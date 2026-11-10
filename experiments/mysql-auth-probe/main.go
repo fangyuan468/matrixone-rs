@@ -20,7 +20,11 @@ import (
 	"vitess.io/vitess/go/vt/vtenv"
 )
 
-type handler struct{ mysql.UnimplementedHandler }
+type handler struct {
+	mysql.UnimplementedHandler
+	preparedID chan uint32
+	longData   chan int
+}
 
 func (handler) Env() *vtenv.Environment { return vtenv.NewTestEnv() }
 func (handler) ComQuery(c *mysql.Conn, q string, cb func(*sqltypes.Result) error) error {
@@ -32,11 +36,19 @@ func (handler) ComQuery(c *mysql.Conn, q string, cb func(*sqltypes.Result) error
 func (handler) ComQueryMulti(*mysql.Conn, string, func(sqltypes.QueryResponse, bool, bool) error) error {
 	return errors.New("not implemented")
 }
-func (handler) ComPrepare(*mysql.Conn, string) ([]*querypb.Field, uint16, error) {
-	return nil, 0, errors.New("not implemented")
+func (h handler) ComPrepare(c *mysql.Conn, query string) ([]*querypb.Field, uint16, error) {
+	if query != "select ?" {
+		return nil, 0, errors.New("only probe statement supported")
+	}
+	h.preparedID <- c.StatementID + 1
+	return nil, 1, nil
 }
-func (handler) ComStmtExecute(*mysql.Conn, *mysql.PrepareData, func(*sqltypes.Result) error) error {
-	return errors.New("not implemented")
+func (h handler) ComStmtExecute(_ *mysql.Conn, prepare *mysql.PrepareData, callback func(*sqltypes.Result) error) error {
+	if prepare.PrepareStmt != "select ?" || prepare.BindVars["v1"] == nil {
+		return errors.New("invalid probe parameter")
+	}
+	h.longData <- len(prepare.BindVars["v1"].Value)
+	return callback(&sqltypes.Result{})
 }
 func (handler) ComRegisterReplica(*mysql.Conn, string, uint16, string, string) error {
 	return errors.New("not implemented")
@@ -72,7 +84,8 @@ func main() {
 	if characterize {
 		auth = static
 	}
-	server, err := mysql.NewFromListener(listener, auth, handler{}, time.Second*5, time.Second*5, false, 0, 0, false)
+	probeHandler := handler{preparedID: make(chan uint32, 1), longData: make(chan int, 1)}
+	server, err := mysql.NewFromListener(listener, auth, probeHandler, time.Second*5, time.Second*5, false, 0, 0, false)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -116,6 +129,12 @@ func main() {
 		return
 	}
 	if err := probeLengths(listener.Addr().String()); err != nil {
+		log.Fatal(err)
+	}
+	if err := probeLongData(listener.Addr().String(), probeHandler); err != nil {
+		log.Fatal(err)
+	}
+	if err := probePacketAllocation(auth); err != nil {
 		log.Fatal(err)
 	}
 	probe("alpha:admin", "synthetic-a", true)

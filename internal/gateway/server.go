@@ -71,7 +71,7 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 			defer session.Close()
 			h := &handler{session: session, ctx: ctx}
 			// Bound aggregate input per command, including fragmented packets.
-			bounded := &boundedConn{Conn: conn, remaining: 128 * 1024}
+			bounded := &boundedConn{Conn: conn, remaining: commandWireBudget}
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 			provider := server.NewInMemoryAuthenticationHandler(mysql.AUTH_NATIVE_PASSWORD)
 			if err := provider.AddUser(user, password, mysql.AUTH_NATIVE_PASSWORD); err != nil {
@@ -90,7 +90,7 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 			h.wire = wire
 			wire.SetStatus(mysql.SERVER_STATUS_AUTOCOMMIT)
 			for ctx.Err() == nil {
-				bounded.remaining = 128 * 1024
+				bounded.remaining = commandWireBudget
 				_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 				if err := wire.HandleCommand(); err != nil {
 					return
@@ -98,23 +98,6 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 			}
 		})
 	}
-}
-
-type boundedConn struct {
-	net.Conn
-	remaining int
-}
-
-func (c *boundedConn) Read(buffer []byte) (int, error) {
-	if c.remaining <= 0 {
-		return 0, errors.New("command exceeds 128 KiB wire budget")
-	}
-	if len(buffer) > c.remaining {
-		buffer = buffer[:c.remaining]
-	}
-	n, err := c.Conn.Read(buffer)
-	c.remaining -= n
-	return n, err
 }
 
 type handshakeAuth struct {

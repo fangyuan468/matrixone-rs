@@ -44,15 +44,19 @@
 | [crates/kernel/tests/vector_ops.rs](../crates/kernel/tests/vector_ops.rs) | 157 |
 | [crates/kernel/tests/vector_slice.rs](../crates/kernel/tests/vector_slice.rs) | 202 |
 | [crates/kernel/tests/vector_unary.rs](../crates/kernel/tests/vector_unary.rs) | 127 |
+| [experiments/mysql-auth-probe/allocation_probe.go](../experiments/mysql-auth-probe/allocation_probe.go) | 97 |
 | [experiments/mysql-auth-probe/length_probe.go](../experiments/mysql-auth-probe/length_probe.go) | 148 |
-| [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 122 |
+| [experiments/mysql-auth-probe/long_data_probe.go](../experiments/mysql-auth-probe/long_data_probe.go) | 81 |
+| [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 141 |
 | [experiments/run.py](../experiments/run.py) | 230 |
 | [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
 | [internal/gateway/autocommit_test.go](../internal/gateway/autocommit_test.go) | 131 |
 | [internal/gateway/catalog_test.go](../internal/gateway/catalog_test.go) | 199 |
+| [internal/gateway/packet_budget.go](../internal/gateway/packet_budget.go) | 63 |
+| [internal/gateway/packet_budget_test.go](../internal/gateway/packet_budget_test.go) | 134 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 233 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
-| [internal/gateway/server.go](../internal/gateway/server.go) | 227 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 210 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 348 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
 | [internal/gateway/vector_literal_test.go](../internal/gateway/vector_literal_test.go) | 40 |
@@ -93,6 +97,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 86 个代码文件，14773 行。
+合计 90 个代码文件，15150 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

@@ -44,7 +44,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 | 对外能力 | 已核对的基线位置 / 测试目录 | 本项目状态 | 验收重点 / 阶段 |
 |---|---|---|---|
 | Go/Rust 原生版本协商 | 本仓库 `native_test.go`、bridge 单测、[交叉链接实验](../compatibility/results/2026-11-11-tenant-abi-macos-arm64.json) | ABI 3.1；2.0 Go/3.0 Rust 与 3.0 Go/2.0 Rust 实际交叉链接拒绝；3.0/3.1 混用系统会话与新操作门禁按已测范围通过，本地 macOS arm64 Verified | Go 的主版本检查拒绝不兼容版本；3.1 租户会话接口另检查 minor；能力位只覆盖本地 SQL/精确 f32/f64 向量/signed 自增/VARCHAR 子集；P0/P1 |
-| MySQL 协议、驱动与 ORM | `pkg/frontend/`；`prepare`、`system_variable` | Connector/J 8.0.15 默认会话状态选项下的基础事务子集 Verified；完整能力 Planned | 握手/认证、包边界、字符编码、预处理、metadata、错误；P1/P2 |
+| MySQL 协议、驱动与 ORM | `pkg/frontend/`；`prepare`、`system_variable` | Connector/J 8.0.15 默认会话状态选项下的基础事务子集 Verified；完整能力 Planned | 握手/认证、包边界、字符编码、预处理、metadata、错误；固定 128 KiB 输入上限及断连与 MO 动态 `max_allowed_packet` 不一致；长参数跨命令内存累计未限制；P1/P2，[ADR 0017](adr/0017-mysql-packet-budget.md) |
 | SQL 方言、类型、NULL、转换 | `pkg/sql/parsers/`、`pkg/sql/plan/`；`dtype`、`expression`、`charset_collation`、`pg_cast` | 子集 Verified；完整类型 Gap | 不止语法，含精度、排序、时区和错误；P1/P2 |
 | DDL、目录、系统表 | `ddl`、`database`、`table`、`metadata`、`view`、`temporary` | 建库/删库/建表与目录查询子集 Verified；系统表/DDL 提交 Gap | 已核对样例的目录结果及执行字段，大小写、其余 metadata 和建库 affected rows 仍有差异；内建 default 不可删；依赖、原子变更、隐式提交、information_schema；P1/P2 |
 | DML、主键、约束和索引 | `dml`、`replace_statement`、`foreign_key`、`auto_increment`、`sequence`、`fake_pk` | 整数主键、无主键重复行 CRUD 及 signed 自增子集 Verified；完整自增/其他约束/索引 Gap | 错误及 affected rows、回滚、唯一性、并发冲突；P1/P2 |

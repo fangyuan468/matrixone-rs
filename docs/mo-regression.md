@@ -15,6 +15,19 @@
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
 
+## 包头资源边界阶段复测
+
+2026-11-11，正式二进制 SHA-256 `d45ae278915b07a9a7f627cee8043a83bf732035da2bdcddf39f58c4a606f94b`，固定 MO 原始 case/result 与官方测试器；本次修复畸形包提前分配，不增加账号或 SQL 功能。
+
+| 原始范围 | 通过 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 |
+|---|---:|---:|---:|---:|---:|
+| `tenant/privilege/create_account_case_sensitive.sql` | 0 | 9 | 0 | 0 | 1 |
+| `database/config_1.sql` | 0 | 1 | 0 | 52 | 1 |
+| `prepare/prepare.test` | 70 | 313 | 0 | 125 | 1 |
+| `optimistic/autocommit_1.sql` | 202 | 80 | 0 | 0 | 1 |
+
+四条命令均返回 1，成功文件与对应上一轮逐字节一致；没有超时、文件级未报告或解析诊断。账号创建/连接失败导致后续异常中包含连接/租户阻塞，不能计为独立 SQL 缺陷；也不能未经验证全部归因于同一缺口。文件级未执行为零不等于异常语句已执行。其余范围、向量及全套未重跑；结果见[摘要](../compatibility/results/2026-11-11-packet-header-macos-arm64.json)，完整日志在本机 `target/mo-regression/packet-header-*-20261111`。
+
 ## 内部账号目录阶段复测
 
 2026-11-11，二进制 SHA-256 `7bfc0d8a03b05908a89c6e85340c7ac1725dddab23182eee32da7bbbeb19a301`。以下用固定的 MO 原始 case/result 与官方测试器；内部目录尚未接入客户端，因此这不是账号兼容验收通过。
