@@ -1,0 +1,5833 @@
+{
+  "title": "Isolated MatrixOne 4.2.8 versus mors: session autocommit and JDBC",
+  "date_local": "2026-11-10",
+  "platform": "macOS arm64 host; linux/arm64 container",
+  "reference": {
+    "image": "matrixorigin/matrixone:4.2.8",
+    "digest": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision_relation": "Unverified",
+    "container": "disposable; no mounts; loopback random port; 2 GiB, 1 CPU; removed",
+    "fixture": "new databases and synthetic rows",
+    "existing_mo_container_changed": false
+  },
+  "mors_binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+  "probe_sha256": {
+    "scripts/autocommit_probe.py": "daebe076ff8fb0952d3dcd2159d661315b29d110127f0f1363dd157eb6f0fe3a",
+    "scripts/AutocommitProbe.java": "741f099aabf09cbebb31ea2a8ceb6afa9c9b27bb2f4e55d41aaf8e9fec1f7584",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393"
+  },
+  "jdbc": {
+    "driver": "MySQL Connector/J 8.0.15",
+    "default_driver_smoke": "passed for both with default session-state options; UTC and useServerPrepStmts=true set",
+    "comparison_options": "UTC, useServerPrepStmts=true, useLocalSessionState=true, alwaysSendSetIsolation=false",
+    "method": "99 recorded steps; compares result values, wire column metadata, affected rows and error information; only status bits IN_TRANS and AUTOCOMMIT are compared",
+    "different_steps": 29,
+    "reference": [
+      {
+        "label": "jdbc-default-connect",
+        "connected": true
+      },
+      {
+        "session": "a",
+        "label": "setup-db",
+        "sql": "CREATE DATABASE mors_autocommit_probe",
+        "affected": 1,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "use",
+        "sql": "USE mors_autocommit_probe",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "b",
+        "label": "use",
+        "sql": "USE mors_autocommit_probe",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "setup-table",
+        "sql": "CREATE TABLE t (id INT PRIMARY KEY, v INT)",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "initial",
+        "sql": "SELECT @@autocommit, @@session.autocommit, @@global.autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@global.autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "1",
+            "1"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-1",
+        "sql": "SET autocommit=1",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "begin",
+        "sql": "BEGIN",
+        "affected": 0,
+        "status": 2067
+      },
+      {
+        "session": "a",
+        "label": "insert-explicit",
+        "sql": "INSERT INTO t VALUES(1,10)",
+        "affected": 1,
+        "status": 2067
+      },
+      {
+        "session": "b",
+        "label": "outside-before",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-1-explicit",
+        "sql": "SET autocommit=1",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "b",
+        "label": "outside-after-set-1",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "rollback-explicit",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "b",
+        "label": "outside-after-rollback",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "explicit-again-begin-1",
+        "sql": "BEGIN",
+        "affected": 0,
+        "status": 2067
+      },
+      {
+        "session": "a",
+        "label": "explicit-again-insert",
+        "sql": "INSERT INTO t VALUES(9,90)",
+        "affected": 1,
+        "status": 2067
+      },
+      {
+        "session": "a",
+        "label": "explicit-again-begin-2",
+        "sql": "BEGIN",
+        "affected": 0,
+        "status": 2067
+      },
+      {
+        "session": "b",
+        "label": "explicit-again-outside",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "explicit-again-rollback",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-0",
+        "sql": "SET autocommit=0",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "a",
+        "label": "off-use",
+        "sql": "USE mors_autocommit_probe",
+        "affected": 0,
+        "status": 2065
+      },
+      {
+        "session": "a",
+        "label": "variables-off",
+        "sql": "SELECT @@autocommit, @@session.autocommit, @@global.autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@global.autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0",
+            "0",
+            "1"
+          ]
+        ],
+        "status": 2065
+      },
+      {
+        "session": "a",
+        "label": "insert-2",
+        "sql": "INSERT INTO t VALUES(2,20)",
+        "affected": 1,
+        "status": 2065
+      },
+      {
+        "session": "b",
+        "label": "outside-uncommitted-2",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-0-again",
+        "sql": "SET autocommit=0",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "b",
+        "label": "outside-after-set-0",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "off-after-repeat",
+        "sql": "SELECT @@autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ],
+        "status": 2065
+      },
+      {
+        "session": "a",
+        "label": "commit-2",
+        "sql": "COMMIT",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "b",
+        "label": "outside-after-commit-2",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "variables-after-commit",
+        "sql": "SELECT @@autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ],
+        "status": 2065
+      },
+      {
+        "session": "a",
+        "label": "insert-3",
+        "sql": "INSERT INTO t VALUES(3,30)",
+        "affected": 1,
+        "status": 2065
+      },
+      {
+        "session": "a",
+        "label": "rollback-3",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "b",
+        "label": "outside-after-rollback-3",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "insert-4",
+        "sql": "INSERT INTO t VALUES(4,40)",
+        "affected": 1,
+        "status": 2065
+      },
+      {
+        "session": "a",
+        "label": "set-1-commit",
+        "sql": "SET autocommit=1",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "b",
+        "label": "outside-after-set-1-commit",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-off-ddl",
+        "sql": "SET autocommit=0",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "a",
+        "label": "insert-5",
+        "sql": "INSERT INTO t VALUES(5,50)",
+        "affected": 1,
+        "status": 2065
+      },
+      {
+        "session": "a",
+        "label": "ddl-while-open",
+        "sql": "CREATE TABLE t2 (id INT)",
+        "affected": 0,
+        "status": 2065
+      },
+      {
+        "session": "b",
+        "label": "outside-after-ddl",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "rollback-after-ddl",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "b",
+        "label": "outside-after-ddl-rollback",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "b",
+        "label": "ddl-rollback-table",
+        "sql": "SELECT * FROM t2",
+        "error": {
+          "code": 1064,
+          "state": "42000",
+          "message": "SQL parser error: table \"t2\" does not exist"
+        },
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "implicit-before-begin",
+        "sql": "SELECT 1",
+        "columns": [
+          {
+            "name": "1",
+            "jdbc_type": -5,
+            "precision": 64,
+            "scale": 0,
+            "wire_type": 8,
+            "wire_charset": 63,
+            "wire_length": 64,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ],
+        "status": 2065
+      },
+      {
+        "session": "a",
+        "label": "insert-before-begin",
+        "sql": "INSERT INTO t VALUES(8,80)",
+        "affected": 1,
+        "status": 2065
+      },
+      {
+        "session": "a",
+        "label": "begin-while-implicit",
+        "sql": "BEGIN",
+        "affected": 0,
+        "status": 2065
+      },
+      {
+        "session": "b",
+        "label": "outside-after-implicit-begin",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "begin-implicit-insert",
+        "sql": "INSERT INTO t VALUES(7,70)",
+        "affected": 1,
+        "status": 2065
+      },
+      {
+        "session": "a",
+        "label": "begin-implicit-rollback",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "b",
+        "label": "begin-implicit-check",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-on",
+        "sql": "SET autocommit=ON",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-off",
+        "sql": "SET @@session.autocommit=OFF",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "a",
+        "label": "set-true",
+        "sql": "SET SESSION autocommit=TRUE",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-false",
+        "sql": "SET SESSION autocommit=FALSE",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "a",
+        "label": "set-default",
+        "sql": "SET autocommit=DEFAULT",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-string-on",
+        "sql": "SET autocommit='ON'",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-string-1",
+        "sql": "SET autocommit='1'",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-invalid-2",
+        "sql": "SET autocommit=2",
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: convert to the system variable bool type failed"
+        },
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "set-invalid-null",
+        "sql": "SET autocommit=NULL",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "null-variable",
+        "sql": "SELECT @@autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-invalid-foo",
+        "sql": "SET autocommit=foo",
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: convert to the system variable bool type failed"
+        },
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "set-multi",
+        "sql": "SET autocommit=0, sql_mode=''",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-on-for-metadata",
+        "sql": "SET autocommit=1",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "variable-metadata",
+        "sql": "SELECT @@autocommit, @@session.autocommit, @@global.autocommit, @@session.autocommit AS alias_value, @@autocommit+1",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@global.autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "alias_value",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit + 1",
+            "jdbc_type": -5,
+            "precision": 64,
+            "scale": 0,
+            "wire_type": 8,
+            "wire_charset": 63,
+            "wire_length": 64,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "1",
+            "1",
+            "1",
+            "2"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "variable-prepared",
+        "sql": "SELECT @@autocommit, @@session.autocommit, @@global.autocommit, @@session.autocommit AS alias_value, @@autocommit+1",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@global.autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "alias_value",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit + 1",
+            "jdbc_type": -5,
+            "precision": 64,
+            "scale": 0,
+            "wire_type": 8,
+            "wire_charset": 63,
+            "wire_length": 64,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "1",
+            "1",
+            "1",
+            "2"
+          ]
+        ],
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "readonly-metadata",
+        "sql": "SELECT @@session.transaction_read_only, @@global.transaction_read_only, @@tx_read_only",
+        "columns": [
+          {
+            "name": "@@transaction_read_only",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@global.transaction_read_only",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@tx_read_only",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-on-before-disconnect",
+        "sql": "SET autocommit=ON",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-off-before-disconnect",
+        "sql": "SET autocommit=OFF",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "a",
+        "label": "set-null-when-off",
+        "sql": "SET autocommit=NULL",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "null-variable-when-off",
+        "sql": "SELECT @@autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "a",
+        "label": "set-off-for-disconnect",
+        "sql": "SET autocommit=0",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "a",
+        "label": "insert-disconnect",
+        "sql": "INSERT INTO t VALUES(6,60)",
+        "affected": 1,
+        "status": 2065
+      },
+      {
+        "session": "b",
+        "label": "outside-after-disconnect",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "jdbc",
+        "label": "jdbc-use",
+        "sql": "USE mors_autocommit_probe",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "label": "jdbc-set-false",
+        "session": "jdbc",
+        "ok": true,
+        "status": 2064
+      },
+      {
+        "session": "jdbc",
+        "label": "jdbc-insert-rollback",
+        "sql": "INSERT INTO t VALUES(11,110)",
+        "affected": 1,
+        "status": 2065
+      },
+      {
+        "session": "b",
+        "label": "jdbc-outside-before-rollback",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "label": "jdbc-rollback",
+        "session": "jdbc",
+        "ok": true,
+        "status": 2064
+      },
+      {
+        "session": "b",
+        "label": "jdbc-outside-after-rollback",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "session": "jdbc",
+        "label": "jdbc-insert-commit",
+        "sql": "INSERT INTO t VALUES(12,120)",
+        "affected": 1,
+        "status": 2065
+      },
+      {
+        "label": "jdbc-commit",
+        "session": "jdbc",
+        "ok": true,
+        "status": 2064
+      },
+      {
+        "session": "b",
+        "label": "jdbc-outside-after-commit",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ],
+          [
+            "12",
+            "120"
+          ]
+        ],
+        "status": 2066
+      },
+      {
+        "label": "jdbc-set-true",
+        "session": "jdbc",
+        "ok": true,
+        "status": 2066
+      },
+      {
+        "session": "d",
+        "label": "drop-setup-db",
+        "sql": "CREATE DATABASE mors_drop_probe",
+        "affected": 1,
+        "status": 2066
+      },
+      {
+        "session": "d",
+        "label": "drop-use",
+        "sql": "USE mors_drop_probe",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "d",
+        "label": "drop-setup-table",
+        "sql": "CREATE TABLE t(id INT PRIMARY KEY)",
+        "affected": 0,
+        "status": 2066
+      },
+      {
+        "session": "d",
+        "label": "drop-setup-row",
+        "sql": "INSERT INTO t VALUES(42)",
+        "affected": 1,
+        "status": 2066
+      },
+      {
+        "session": "d",
+        "label": "drop-disable",
+        "sql": "SET autocommit=0",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "d",
+        "label": "drop-database",
+        "sql": "DROP DATABASE mors_drop_probe",
+        "affected": 1,
+        "status": 2065
+      },
+      {
+        "session": "d",
+        "label": "drop-current",
+        "sql": "SELECT DATABASE()",
+        "columns": [
+          {
+            "name": "DATABASE()",
+            "jdbc_type": 12,
+            "precision": 715827882,
+            "scale": 0,
+            "wire_type": 253,
+            "wire_charset": 33,
+            "wire_length": 4294967295,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ],
+        "status": 2065
+      },
+      {
+        "session": "d",
+        "label": "drop-rollback",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "d",
+        "label": "drop-current-after-rollback",
+        "sql": "SELECT DATABASE()",
+        "columns": [
+          {
+            "name": "DATABASE()",
+            "jdbc_type": 12,
+            "precision": 715827882,
+            "scale": 0,
+            "wire_type": 253,
+            "wire_charset": 33,
+            "wire_length": 4294967295,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ],
+        "status": 2065
+      },
+      {
+        "session": "d",
+        "label": "drop-use-after-rollback",
+        "sql": "USE mors_drop_probe",
+        "affected": 0,
+        "status": 2065
+      },
+      {
+        "session": "d",
+        "label": "drop-check-row",
+        "sql": "SELECT * FROM t",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 32,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 32,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "42"
+          ]
+        ],
+        "status": 2065
+      },
+      {
+        "session": "d",
+        "label": "drop-commit",
+        "sql": "COMMIT",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "d",
+        "label": "drop-database-commit",
+        "sql": "DROP DATABASE mors_drop_probe",
+        "affected": 1,
+        "status": 2065
+      },
+      {
+        "session": "d",
+        "label": "drop-commit-end",
+        "sql": "COMMIT",
+        "affected": 0,
+        "status": 2064
+      },
+      {
+        "session": "d",
+        "label": "drop-use-after-commit",
+        "sql": "USE mors_drop_probe",
+        "error": {
+          "code": 1049,
+          "state": "42000",
+          "message": "Unknown database mors_drop_probe"
+        },
+        "status": 0
+      },
+      {
+        "session": "d",
+        "label": "drop-rollback-end",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 2064
+      }
+    ],
+    "mors": [
+      {
+        "label": "jdbc-default-connect",
+        "connected": true
+      },
+      {
+        "session": "a",
+        "label": "setup-db",
+        "sql": "CREATE DATABASE mors_autocommit_probe",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "use",
+        "sql": "USE mors_autocommit_probe",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "b",
+        "label": "use",
+        "sql": "USE mors_autocommit_probe",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "setup-table",
+        "sql": "CREATE TABLE t (id INT PRIMARY KEY, v INT)",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "initial",
+        "sql": "SELECT @@autocommit, @@session.autocommit, @@global.autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@global.autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "1",
+            "1"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-1",
+        "sql": "SET autocommit=1",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "begin",
+        "sql": "BEGIN",
+        "affected": 0,
+        "status": 3
+      },
+      {
+        "session": "a",
+        "label": "insert-explicit",
+        "sql": "INSERT INTO t VALUES(1,10)",
+        "affected": 1,
+        "status": 3
+      },
+      {
+        "session": "b",
+        "label": "outside-before",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-1-explicit",
+        "sql": "SET autocommit=1",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "b",
+        "label": "outside-after-set-1",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "rollback-explicit",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "b",
+        "label": "outside-after-rollback",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "explicit-again-begin-1",
+        "sql": "BEGIN",
+        "affected": 0,
+        "status": 3
+      },
+      {
+        "session": "a",
+        "label": "explicit-again-insert",
+        "sql": "INSERT INTO t VALUES(9,90)",
+        "affected": 1,
+        "status": 3
+      },
+      {
+        "session": "a",
+        "label": "explicit-again-begin-2",
+        "sql": "BEGIN",
+        "affected": 0,
+        "status": 3
+      },
+      {
+        "session": "b",
+        "label": "explicit-again-outside",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "explicit-again-rollback",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-0",
+        "sql": "SET autocommit=0",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "off-use",
+        "sql": "USE mors_autocommit_probe",
+        "affected": 0,
+        "status": 1
+      },
+      {
+        "session": "a",
+        "label": "variables-off",
+        "sql": "SELECT @@autocommit, @@session.autocommit, @@global.autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@global.autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0",
+            "0",
+            "1"
+          ]
+        ],
+        "status": 1
+      },
+      {
+        "session": "a",
+        "label": "insert-2",
+        "sql": "INSERT INTO t VALUES(2,20)",
+        "affected": 1,
+        "status": 1
+      },
+      {
+        "session": "b",
+        "label": "outside-uncommitted-2",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-0-again",
+        "sql": "SET autocommit=0",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "b",
+        "label": "outside-after-set-0",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "off-after-repeat",
+        "sql": "SELECT @@autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ],
+        "status": 1
+      },
+      {
+        "session": "a",
+        "label": "commit-2",
+        "sql": "COMMIT",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "b",
+        "label": "outside-after-commit-2",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "variables-after-commit",
+        "sql": "SELECT @@autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ],
+        "status": 1
+      },
+      {
+        "session": "a",
+        "label": "insert-3",
+        "sql": "INSERT INTO t VALUES(3,30)",
+        "affected": 1,
+        "status": 1
+      },
+      {
+        "session": "a",
+        "label": "rollback-3",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "b",
+        "label": "outside-after-rollback-3",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "insert-4",
+        "sql": "INSERT INTO t VALUES(4,40)",
+        "affected": 1,
+        "status": 1
+      },
+      {
+        "session": "a",
+        "label": "set-1-commit",
+        "sql": "SET autocommit=1",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "b",
+        "label": "outside-after-set-1-commit",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-off-ddl",
+        "sql": "SET autocommit=0",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "insert-5",
+        "sql": "INSERT INTO t VALUES(5,50)",
+        "affected": 1,
+        "status": 1
+      },
+      {
+        "session": "a",
+        "label": "ddl-while-open",
+        "sql": "CREATE TABLE t2 (id INT)",
+        "affected": 0,
+        "status": 1
+      },
+      {
+        "session": "b",
+        "label": "outside-after-ddl",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "rollback-after-ddl",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "b",
+        "label": "outside-after-ddl-rollback",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "b",
+        "label": "ddl-rollback-table",
+        "sql": "SELECT * FROM t2",
+        "error": {
+          "code": 1146,
+          "state": "42S02",
+          "message": "table mors_autocommit_probe.t2 does not exist"
+        },
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "implicit-before-begin",
+        "sql": "SELECT 1",
+        "columns": [
+          {
+            "name": "1",
+            "jdbc_type": -5,
+            "precision": 20,
+            "scale": 0,
+            "wire_type": 8,
+            "wire_charset": 63,
+            "wire_length": 20,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ],
+        "status": 1
+      },
+      {
+        "session": "a",
+        "label": "insert-before-begin",
+        "sql": "INSERT INTO t VALUES(8,80)",
+        "affected": 1,
+        "status": 1
+      },
+      {
+        "session": "a",
+        "label": "begin-while-implicit",
+        "sql": "BEGIN",
+        "affected": 0,
+        "status": 1
+      },
+      {
+        "session": "b",
+        "label": "outside-after-implicit-begin",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "begin-implicit-insert",
+        "sql": "INSERT INTO t VALUES(7,70)",
+        "affected": 1,
+        "status": 1
+      },
+      {
+        "session": "a",
+        "label": "begin-implicit-rollback",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "b",
+        "label": "begin-implicit-check",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-on",
+        "sql": "SET autocommit=ON",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-off",
+        "sql": "SET @@session.autocommit=OFF",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "set-true",
+        "sql": "SET SESSION autocommit=TRUE",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-false",
+        "sql": "SET SESSION autocommit=FALSE",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "set-default",
+        "sql": "SET autocommit=DEFAULT",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-string-on",
+        "sql": "SET autocommit='ON'",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-string-1",
+        "sql": "SET autocommit='1'",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-invalid-2",
+        "sql": "SET autocommit=2",
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: convert to the system variable bool type failed"
+        },
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "set-invalid-null",
+        "sql": "SET autocommit=NULL",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "null-variable",
+        "sql": "SELECT @@autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-invalid-foo",
+        "sql": "SET autocommit=foo",
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: convert to the system variable bool type failed"
+        },
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "set-multi",
+        "sql": "SET autocommit=0, sql_mode=''",
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        },
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "set-on-for-metadata",
+        "sql": "SET autocommit=1",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "variable-metadata",
+        "sql": "SELECT @@autocommit, @@session.autocommit, @@global.autocommit, @@session.autocommit AS alias_value, @@autocommit+1",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@global.autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "alias_value",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit + 1",
+            "jdbc_type": -5,
+            "precision": 20,
+            "scale": 0,
+            "wire_type": 8,
+            "wire_charset": 63,
+            "wire_length": 20,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "1",
+            "1",
+            "1",
+            "2"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "variable-prepared",
+        "sql": "SELECT @@autocommit, @@session.autocommit, @@global.autocommit, @@session.autocommit AS alias_value, @@autocommit+1",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@global.autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "alias_value",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@autocommit + 1",
+            "jdbc_type": -5,
+            "precision": 20,
+            "scale": 0,
+            "wire_type": 8,
+            "wire_charset": 63,
+            "wire_length": 20,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "1",
+            "1",
+            "1",
+            "2"
+          ]
+        ],
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "readonly-metadata",
+        "sql": "SELECT @@session.transaction_read_only, @@global.transaction_read_only, @@tx_read_only",
+        "columns": [
+          {
+            "name": "@@transaction_read_only",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@global.transaction_read_only",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          },
+          {
+            "name": "@@tx_read_only",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-on-before-disconnect",
+        "sql": "SET autocommit=ON",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-off-before-disconnect",
+        "sql": "SET autocommit=OFF",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "set-null-when-off",
+        "sql": "SET autocommit=NULL",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "null-variable-when-off",
+        "sql": "SELECT @@autocommit",
+        "columns": [
+          {
+            "name": "@@autocommit",
+            "jdbc_type": 12,
+            "precision": 0,
+            "scale": 0,
+            "wire_type": 252,
+            "wire_charset": 33,
+            "wire_length": 0,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "a",
+        "label": "set-off-for-disconnect",
+        "sql": "SET autocommit=0",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "a",
+        "label": "insert-disconnect",
+        "sql": "INSERT INTO t VALUES(6,60)",
+        "affected": 1,
+        "status": 1
+      },
+      {
+        "session": "b",
+        "label": "outside-after-disconnect",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "jdbc",
+        "label": "jdbc-use",
+        "sql": "USE mors_autocommit_probe",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "label": "jdbc-set-false",
+        "session": "jdbc",
+        "ok": true,
+        "status": 0
+      },
+      {
+        "session": "jdbc",
+        "label": "jdbc-insert-rollback",
+        "sql": "INSERT INTO t VALUES(11,110)",
+        "affected": 1,
+        "status": 1
+      },
+      {
+        "session": "b",
+        "label": "jdbc-outside-before-rollback",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "label": "jdbc-rollback",
+        "session": "jdbc",
+        "ok": true,
+        "status": 0
+      },
+      {
+        "session": "b",
+        "label": "jdbc-outside-after-rollback",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "session": "jdbc",
+        "label": "jdbc-insert-commit",
+        "sql": "INSERT INTO t VALUES(12,120)",
+        "affected": 1,
+        "status": 1
+      },
+      {
+        "label": "jdbc-commit",
+        "session": "jdbc",
+        "ok": true,
+        "status": 0
+      },
+      {
+        "session": "b",
+        "label": "jdbc-outside-after-commit",
+        "sql": "SELECT * FROM t ORDER BY id",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "4",
+            "40"
+          ],
+          [
+            "8",
+            "80"
+          ],
+          [
+            "9",
+            "90"
+          ],
+          [
+            "12",
+            "120"
+          ]
+        ],
+        "status": 2
+      },
+      {
+        "label": "jdbc-set-true",
+        "session": "jdbc",
+        "ok": true,
+        "status": 2
+      },
+      {
+        "session": "d",
+        "label": "drop-setup-db",
+        "sql": "CREATE DATABASE mors_drop_probe",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "d",
+        "label": "drop-use",
+        "sql": "USE mors_drop_probe",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "d",
+        "label": "drop-setup-table",
+        "sql": "CREATE TABLE t(id INT PRIMARY KEY)",
+        "affected": 0,
+        "status": 2
+      },
+      {
+        "session": "d",
+        "label": "drop-setup-row",
+        "sql": "INSERT INTO t VALUES(42)",
+        "affected": 1,
+        "status": 2
+      },
+      {
+        "session": "d",
+        "label": "drop-disable",
+        "sql": "SET autocommit=0",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "d",
+        "label": "drop-database",
+        "sql": "DROP DATABASE mors_drop_probe",
+        "affected": 0,
+        "status": 1
+      },
+      {
+        "session": "d",
+        "label": "drop-current",
+        "sql": "SELECT DATABASE()",
+        "columns": [
+          {
+            "name": "DATABASE()",
+            "jdbc_type": 12,
+            "precision": 715827882,
+            "scale": 0,
+            "wire_type": 253,
+            "wire_charset": 33,
+            "wire_length": 4294967295,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ],
+        "status": 1
+      },
+      {
+        "session": "d",
+        "label": "drop-rollback",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "d",
+        "label": "drop-current-after-rollback",
+        "sql": "SELECT DATABASE()",
+        "columns": [
+          {
+            "name": "DATABASE()",
+            "jdbc_type": 12,
+            "precision": 715827882,
+            "scale": 0,
+            "wire_type": 253,
+            "wire_charset": 33,
+            "wire_length": 4294967295,
+            "wire_flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ],
+        "status": 1
+      },
+      {
+        "session": "d",
+        "label": "drop-use-after-rollback",
+        "sql": "USE mors_drop_probe",
+        "affected": 0,
+        "status": 1
+      },
+      {
+        "session": "d",
+        "label": "drop-check-row",
+        "sql": "SELECT * FROM t",
+        "columns": [
+          {
+            "name": "id",
+            "jdbc_type": 4,
+            "precision": 11,
+            "scale": 0,
+            "wire_type": 3,
+            "wire_charset": 63,
+            "wire_length": 11,
+            "wire_flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "42"
+          ]
+        ],
+        "status": 1
+      },
+      {
+        "session": "d",
+        "label": "drop-commit",
+        "sql": "COMMIT",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "d",
+        "label": "drop-database-commit",
+        "sql": "DROP DATABASE mors_drop_probe",
+        "affected": 0,
+        "status": 1
+      },
+      {
+        "session": "d",
+        "label": "drop-commit-end",
+        "sql": "COMMIT",
+        "affected": 0,
+        "status": 0
+      },
+      {
+        "session": "d",
+        "label": "drop-use-after-commit",
+        "sql": "USE mors_drop_probe",
+        "error": {
+          "code": 1049,
+          "state": "42000",
+          "message": "unknown database mors_drop_probe"
+        },
+        "status": 0
+      },
+      {
+        "session": "d",
+        "label": "drop-rollback-end",
+        "sql": "ROLLBACK",
+        "affected": 0,
+        "status": 0
+      }
+    ],
+    "differences": [
+      {
+        "label": "setup-db",
+        "reference": {
+          "affected": 1,
+          "status": 2
+        },
+        "mors": {
+          "affected": 0,
+          "status": 2
+        }
+      },
+      {
+        "label": "outside-before",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [],
+          "status": 2
+        }
+      },
+      {
+        "label": "outside-after-set-1",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "outside-after-rollback",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "explicit-again-outside",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "outside-uncommitted-2",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "set-0-again",
+        "reference": {
+          "affected": 0,
+          "status": 2
+        },
+        "mors": {
+          "affected": 0,
+          "status": 0
+        }
+      },
+      {
+        "label": "outside-after-set-0",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "outside-after-commit-2",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "outside-after-rollback-3",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "outside-after-set-1-commit",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "outside-after-ddl",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "outside-after-ddl-rollback",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "ddl-rollback-table",
+        "reference": {
+          "error": {
+            "code": 1064,
+            "state": "42000",
+            "message": "SQL parser error: table \"t2\" does not exist"
+          },
+          "status": 0
+        },
+        "mors": {
+          "error": {
+            "code": 1146,
+            "state": "42S02",
+            "message": "table mors_autocommit_probe.t2 does not exist"
+          },
+          "status": 0
+        }
+      },
+      {
+        "label": "implicit-before-begin",
+        "reference": {
+          "columns": [
+            {
+              "name": "1",
+              "jdbc_type": -5,
+              "precision": 64,
+              "scale": 0,
+              "wire_type": 8,
+              "wire_charset": 63,
+              "wire_length": 64,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1"
+            ]
+          ],
+          "status": 1
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "1",
+              "jdbc_type": -5,
+              "precision": 20,
+              "scale": 0,
+              "wire_type": 8,
+              "wire_charset": 63,
+              "wire_length": 20,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1"
+            ]
+          ],
+          "status": 1
+        }
+      },
+      {
+        "label": "outside-after-implicit-begin",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "begin-implicit-check",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "set-multi",
+        "reference": {
+          "affected": 0,
+          "status": 2
+        },
+        "mors": {
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "SQL statement is not implemented"
+          },
+          "status": 0
+        }
+      },
+      {
+        "label": "variable-metadata",
+        "reference": {
+          "columns": [
+            {
+              "name": "@@autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@global.autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "alias_value",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@autocommit + 1",
+              "jdbc_type": -5,
+              "precision": 64,
+              "scale": 0,
+              "wire_type": 8,
+              "wire_charset": 63,
+              "wire_length": 64,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "1",
+              "1",
+              "1",
+              "2"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "@@autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@global.autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "alias_value",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@autocommit + 1",
+              "jdbc_type": -5,
+              "precision": 20,
+              "scale": 0,
+              "wire_type": 8,
+              "wire_charset": 63,
+              "wire_length": 20,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "1",
+              "1",
+              "1",
+              "2"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "variable-prepared",
+        "reference": {
+          "prepared": true,
+          "columns": [
+            {
+              "name": "@@autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@global.autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "alias_value",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@autocommit + 1",
+              "jdbc_type": -5,
+              "precision": 64,
+              "scale": 0,
+              "wire_type": 8,
+              "wire_charset": 63,
+              "wire_length": 64,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "1",
+              "1",
+              "1",
+              "2"
+            ]
+          ],
+          "status": 0
+        },
+        "mors": {
+          "prepared": true,
+          "columns": [
+            {
+              "name": "@@autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@global.autocommit",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "alias_value",
+              "jdbc_type": 12,
+              "precision": 0,
+              "scale": 0,
+              "wire_type": 252,
+              "wire_charset": 33,
+              "wire_length": 0,
+              "wire_flags": 0
+            },
+            {
+              "name": "@@autocommit + 1",
+              "jdbc_type": -5,
+              "precision": 20,
+              "scale": 0,
+              "wire_type": 8,
+              "wire_charset": 63,
+              "wire_length": 20,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "1",
+              "1",
+              "1",
+              "2"
+            ]
+          ],
+          "status": 0
+        }
+      },
+      {
+        "label": "outside-after-disconnect",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "jdbc-outside-before-rollback",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "jdbc-outside-after-rollback",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "jdbc-outside-after-commit",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ],
+            [
+              "12",
+              "120"
+            ]
+          ],
+          "status": 2
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            },
+            {
+              "name": "v",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "10"
+            ],
+            [
+              "2",
+              "20"
+            ],
+            [
+              "4",
+              "40"
+            ],
+            [
+              "8",
+              "80"
+            ],
+            [
+              "9",
+              "90"
+            ],
+            [
+              "12",
+              "120"
+            ]
+          ],
+          "status": 2
+        }
+      },
+      {
+        "label": "drop-setup-db",
+        "reference": {
+          "affected": 1,
+          "status": 2
+        },
+        "mors": {
+          "affected": 0,
+          "status": 2
+        }
+      },
+      {
+        "label": "drop-database",
+        "reference": {
+          "affected": 1,
+          "status": 1
+        },
+        "mors": {
+          "affected": 0,
+          "status": 1
+        }
+      },
+      {
+        "label": "drop-check-row",
+        "reference": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 32,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 32,
+              "wire_flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "42"
+            ]
+          ],
+          "status": 1
+        },
+        "mors": {
+          "columns": [
+            {
+              "name": "id",
+              "jdbc_type": 4,
+              "precision": 11,
+              "scale": 0,
+              "wire_type": 3,
+              "wire_charset": 63,
+              "wire_length": 11,
+              "wire_flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "42"
+            ]
+          ],
+          "status": 1
+        }
+      },
+      {
+        "label": "drop-database-commit",
+        "reference": {
+          "affected": 1,
+          "status": 1
+        },
+        "mors": {
+          "affected": 0,
+          "status": 1
+        }
+      },
+      {
+        "label": "drop-use-after-commit",
+        "reference": {
+          "error": {
+            "code": 1049,
+            "state": "42000",
+            "message": "Unknown database mors_drop_probe"
+          },
+          "status": 0
+        },
+        "mors": {
+          "error": {
+            "code": 1049,
+            "state": "42000",
+            "message": "unknown database mors_drop_probe"
+          },
+          "status": 0
+        }
+      }
+    ]
+  },
+  "upstream_regression": {
+    "method": "fixed original MO cases/results and tester; metadata compared; matched statements compared as multiset of case file plus full SQL",
+    "commands_returned": 1,
+    "reason": "remaining expected-output mismatches and tester setup/cleanup errors",
+    "runs": [
+      {
+        "scope": "optimistic/autocommit_1.sql",
+        "before": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "optimistic/autocommit_1.sql",
+          "case_files": 1,
+          "case_result_sha256": "84e7918574a8a16e3980a042780a19aa87f24e2734fa04650f6cafbc10ca2593",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 282,
+            "success": 151,
+            "failed": 131,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 1,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "after": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "optimistic/autocommit_1.sql",
+          "case_files": 1,
+          "case_result_sha256": "84e7918574a8a16e3980a042780a19aa87f24e2734fa04650f6cafbc10ca2593",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 282,
+            "success": 202,
+            "failed": 80,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 1,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "gained_count": 51,
+        "lost_count": 0,
+        "gained": [
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "SELECT @@session.autocommit;",
+            "count": 13
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "SET @@session.autocommit= 0;",
+            "count": 2
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "SET @@session.autocommit=1;",
+            "count": 2
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "SET @@session.autocommit=OFF;",
+            "count": 3
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "SET @@session.autocommit=ON;",
+            "count": 3
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "SET @@session.autocommit=foo;",
+            "count": 2
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "begin;",
+            "count": 3
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "select * from t7;",
+            "count": 1
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "select * from tab1;",
+            "count": 2
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "select * from tab3;",
+            "count": 2
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "select @@autocommit;",
+            "count": 5
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "set @@autocommit=0;",
+            "count": 3
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "set @@autocommit=1;",
+            "count": 2
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "set @@autocommit=OFF;",
+            "count": 2
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "set @@autocommit=ON;",
+            "count": 2
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "set @@autocommit=on;",
+            "count": 1
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "set autocommit=0;",
+            "count": 1
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "set autocommit=1;",
+            "count": 1
+          },
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "sql": "start transaction;",
+            "count": 1
+          }
+        ],
+        "lost": []
+      },
+      {
+        "scope": "array",
+        "before": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "array",
+          "case_files": 4,
+          "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 1272,
+            "success": 684,
+            "failed": 588,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 1,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "after": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "array",
+          "case_files": 4,
+          "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 1272,
+            "success": 684,
+            "failed": 588,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 1,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "gained_count": 0,
+        "lost_count": 0,
+        "gained": [],
+        "lost": []
+      },
+      {
+        "scope": "vector",
+        "before": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "vector",
+          "case_files": 16,
+          "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 974,
+            "success": 203,
+            "failed": 769,
+            "ignored": 2,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 5,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "after": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "vector",
+          "case_files": 16,
+          "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 974,
+            "success": 205,
+            "failed": 767,
+            "ignored": 2,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 5,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "gained_count": 2,
+        "lost_count": 0,
+        "gained": [
+          {
+            "file": "cases/vector/vector_index.sql",
+            "sql": "set autocommit=0;",
+            "count": 1
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "sql": "set autocommit=1;",
+            "count": 1
+          }
+        ],
+        "lost": []
+      },
+      {
+        "scope": "auto_increment",
+        "before": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "auto_increment",
+          "case_files": 2,
+          "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 607,
+            "success": 332,
+            "failed": 275,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 1,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "after": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "auto_increment",
+          "case_files": 2,
+          "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 607,
+            "success": 332,
+            "failed": 275,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 1,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "gained_count": 0,
+        "lost_count": 0,
+        "gained": [],
+        "lost": []
+      },
+      {
+        "scope": "dtype/varchar.test",
+        "before": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "dtype/varchar.test",
+          "case_files": 1,
+          "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 113,
+            "success": 35,
+            "failed": 78,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 1,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "after": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "dtype/varchar.test",
+          "case_files": 1,
+          "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 113,
+            "success": 35,
+            "failed": 78,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 1,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "gained_count": 0,
+        "lost_count": 0,
+        "gained": [],
+        "lost": []
+      },
+      {
+        "scope": "dml/show/show.test",
+        "before": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "dml/show/show.test",
+          "case_files": 1,
+          "case_result_sha256": "b013d2dddba7d7af7372f5e591e2e55abc450d3d5b1ec45425d7f2a6d7f9c24c",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 189,
+            "success": 70,
+            "failed": 119,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 1,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "after": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "dml/show/show.test",
+          "case_files": 1,
+          "case_result_sha256": "b013d2dddba7d7af7372f5e591e2e55abc450d3d5b1ec45425d7f2a6d7f9c24c",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 189,
+            "success": 73,
+            "failed": 116,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "status": "failed",
+          "infrastructure_errors_count": 1,
+          "unreported_files_count": 0,
+          "unexecuted_files_count": 0,
+          "result_parser_diagnostics_count": 0
+        },
+        "gained_count": 3,
+        "lost_count": 0,
+        "gained": [
+          {
+            "file": "cases/dml/show/show.test",
+            "sql": "set autocommit = 1;",
+            "count": 1
+          },
+          {
+            "file": "cases/dml/show/show.test",
+            "sql": "set autocommit = off;",
+            "count": 1
+          },
+          {
+            "file": "cases/dml/show/show.test",
+            "sql": "set autocommit = on;",
+            "count": 1
+          }
+        ],
+        "lost": []
+      }
+    ]
+  },
+  "validation": {
+    "make_check": "passed: Python unit tests, Rust fmt/clippy/workspace tests, Go race/vet, native bridge build and version",
+    "jdbc_probe": "passed assertions; differential reports remaining differences",
+    "inventory": "make inventory"
+  },
+  "limitations": [
+    "The reference image has no OCI source revision; relation to pinned source remains Unverified.",
+    "The 29 differing steps are not 29 independent root causes; many repeat INT result metadata differences.",
+    "Single writer; autocommit-off reads consume the writer permit. No general MO concurrency or isolation compatibility claim.",
+    "Multi-assignment SET, global SET and prepared SET unsupported; repeated SET autocommit=0 has a different immediate OK status flag.",
+    "DROP DATABASE has a total scan budget of 16 MiB and 100000 records; explicit transaction DDL with autocommit on is rejected.",
+    "Full 72-domain regression, Linux CI, actual application replay/migration, failure-injection, and resource improvements were not validated.",
+    "DROP DATABASE budget failure is tested; cancellation injected during its scan was not tested."
+  ]
+}

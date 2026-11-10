@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Run unchanged MO cases/results using the pinned official tester, against a disposable mors."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTER_REVISION = "309a0ca650e0c55e90292767fd61e4976818d66d"
+COUNTS = re.compile(r"TOTAL\s*:\s*(\d+).*?SUCCESS\s*:\s*(\d+).*?FAILED\s*:\s*(\d+).*?IGNORED\s*:\s*(\d+).*?ABNORAML\s*:\s*(\d+)")
+
+
+def checked(args, cwd):
+    return subprocess.check_output(args, cwd=cwd, text=True).strip()
+
+
+def parse_report(text):
+    parsed = []
+    for line in text.splitlines():
+        match = COUNTS.search(line)
+        if match:
+            parsed.append({"file": line.split("]", 1)[0].lstrip("["), **dict(zip(
+                ["total", "success", "failed", "ignored", "abnormal"], map(int, match.groups())))})
+    return parsed
+
+
+def first_mismatches(text):
+    """Keep the first mismatch per file; later table-missing errors often cascade."""
+    first = {}
+    pattern = re.compile(r"\[SCRIPT   FILE\]: (.*?)\n\[ROW    NUMBER\]: (\d+)\n"
+                         r"\[SQL STATEMENT\]: (.*?)\n\[EXPECT RESULT\]:\n(.*?)\n"
+                         r"\[ACTUAL RESULT\]:\n(.*)", re.S)
+    for block in text.split("[ERROR]\n"):
+        match = pattern.search(block)
+        if match:
+            file, row, sql, expected, actual = match.groups()
+            first.setdefault(file, {"file": file, "row": int(row), "sql": sql.strip(),
+                                    "expected": expected.strip(), "actual": actual.strip()})
+    return list(first.values())
+
+
+def assess(entries, expected, timed_out, exit_code):
+    summary = next((entry for entry in entries if entry["file"] == "SUMMARY"), None)
+    files = [entry for entry in entries if entry["file"] != "SUMMARY"]
+    names = {entry["file"].removeprefix("<workspace>/").removeprefix("cases/") for entry in files}
+    missing = sorted(set(expected) - names)
+    unexecuted = [entry["file"] for entry in files
+                  if entry["success"] + entry["failed"] == 0]
+    status = "blocked"
+    if summary and (summary["failed"] or summary["abnormal"]):
+        status = "failed"
+    elif (summary and summary["success"] > 0 and not missing and not unexecuted
+          and not timed_out and exit_code == 0
+          and len(files) == len(expected) and names == set(expected)
+          and all(summary[key] == sum(entry[key] for entry in files)
+                  for key in ["total", "success", "failed", "ignored", "abnormal"])
+          and all(entry["total"] == sum(entry[key] for key in
+                      ["success", "failed", "ignored", "abnormal"]) for entry in entries)):
+        status = "passed"
+    return {"summary": summary, "files": files, "unreported_files": missing,
+            "unexecuted_files": unexecuted, "status": status}
+
+
+def stop(process):
+    if process.poll() is None:
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+
+def run(args):
+    source, tester = args.mo_source.resolve(), args.tester_source.resolve()
+    binary = getattr(args, "binary", ROOT / "bin/mors").resolve()
+    expected = tomllib.loads((ROOT / "upstream/matrixone.toml").read_text())["commit"]
+    if checked(["git", "rev-parse", "HEAD"], source) != expected:
+        raise ValueError("MO source revision differs from upstream/matrixone.toml")
+    if checked(["git", "rev-parse", "HEAD"], tester) != TESTER_REVISION:
+        raise ValueError("tester source revision differs from pinned revision")
+    if not (tester / "target/classes/io/mo/Tester.class").is_file():
+        raise ValueError("compile the pinned tester first: mvn -q -DskipTests compile")
+    case_root = source / "test/distributed/cases"
+    selection = (case_root / args.scope).resolve()
+    if not selection.is_relative_to(case_root) or not selection.exists():
+        raise ValueError("scope must identify an existing path below MO cases")
+    selected = [selection] if selection.is_file() else sorted(selection.rglob("*"))
+    files = [p for p in selected if p.suffix in {".sql", ".test"}]
+    if not files:
+        raise ValueError("scope has no SQL/test cases")
+    # The upstream runner can execute host shell tags. This suite has none; reject future additions.
+    for path in files:
+        if re.search(r"^\s*--\s*@system\b", path.read_text(), re.M):
+            raise ValueError(f"host command requires separate isolated execution: {path.relative_to(case_root)}")
+    digest = hashlib.sha256()
+    for path in files:
+        for artifact in [path, path.with_suffix(".result")]:
+            digest.update(str(artifact.relative_to(case_root)).encode() + b"\0")
+            digest.update(artifact.read_bytes() if artifact.exists() else b"<missing>")
+    output = ROOT / "target/mo-regression" / args.label
+    output.mkdir(parents=True, exist_ok=False)
+    manifest = {"mo_revision": expected, "tester_revision": TESTER_REVISION,
+                "scope": args.scope, "case_files": len(files), "case_result_sha256": digest.hexdigest(),
+                "metadata_compared": True, "known_issue_blocks_ignored": True,
+                "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+                "java": "see java-version.txt", "fixture_user": "fixture",
+                "driver_timezone": "UTC", "socket_timeout_ms": 6000}
+    compiled = hashlib.sha256()
+    for artifact in sorted((tester / "target/classes").rglob("*.class")) + sorted((tester / "lib").glob("*.jar")):
+        compiled.update(str(artifact.relative_to(tester)).encode() + b"\0")
+        compiled.update(artifact.read_bytes())
+    manifest["tester_classes_and_jars_sha256"] = compiled.hexdigest()
+    tester_diff = checked(["git", "diff", "--binary", "HEAD"], tester)
+    (output / "tester.patch").write_text(tester_diff + "\n")
+    manifest["tester_diff_sha256"] = hashlib.sha256(tester_diff.encode()).hexdigest()
+    version = subprocess.run(["java", "-version"], capture_output=True, text=True, check=True)
+    (output / "java-version.txt").write_text(version.stderr)
+    with tempfile.TemporaryDirectory(prefix="mors-cases-", dir=output) as temporary:
+        workspace = Path(temporary)
+        shutil.copytree(case_root, workspace / "cases")
+        shutil.copytree(source / "test/distributed/resources", workspace / "resources")
+        (workspace / "log").mkdir()
+        server_log = (output / "server.log").open("w")
+        server = subprocess.Popen([str(binary), "serve", "--data", str(workspace / "data"),
+                                   "--listen", "127.0.0.1:0", "--user", "fixture"],
+                                  env=dict(os.environ, MORS_PASSWORD="synthetic-regression-only"),
+                                  stdout=subprocess.DEVNULL, stderr=server_log, text=True,
+                                  start_new_session=True)
+        try:
+            # Drain all server diagnostics into a file; a full unread stderr pipe
+            # must not deadlock a large malformed-protocol regression.
+            with (output / "server.log").open() as ready:
+                deadline = time.monotonic() + 15
+                line = ""
+                while time.monotonic() < deadline and not line:
+                    line = ready.readline()
+                    if server.poll() is not None:
+                        break
+                    if not line:
+                        time.sleep(0.02)
+            port = re.search(r"127\.0\.0\.1:(\d+)", line)
+            if port is None:
+                raise RuntimeError("mors startup failed: " + line)
+            (workspace / "mo.yml").write_text(f'''jdbc:
+  driver: "com.mysql.cj.jdbc.Driver"
+  server:
+    - addr: "127.0.0.1:{port.group(1)}"
+  database:
+    default: ""
+  paremeter:
+    continueBatchOnError: "false"
+    useServerPrepStmts: "true"
+    alwaysSendSetIsolation: "false"
+    useLocalSessionState: "true"
+    autoReconnect: "false"
+    serverTimezone: "UTC"
+    connectTimeout: 2000
+    socketTimeout: 6000
+user:
+  name: "fixture"
+  password: "synthetic-regression-only"
+  sysuser: "fixture"
+  syspass: "synthetic-regression-only"
+debug:
+  serverIP: "127.0.0.1"
+  port: 0
+''')
+            (workspace / "run.yml").write_text('path: "cases/"\nmethod: "run"\nrate: 100\nbuiltindb: default\noutfiles: "mors-tester-out"\nwaittime: 2000\n')
+            shutil.copy2(tester / "log4j.properties", workspace)
+            jars = [p for p in sorted((tester / "lib").glob("*.jar")) if not p.name.startswith("mo-tester-")]
+            classpath = os.pathsep.join(map(str, [workspace, tester / "target/classes", *jars]))
+            command = ["java", "-Xms32m", "-Xmx256m", "-XX:ActiveProcessorCount=2",
+                       f"-Dconf.yml={workspace / 'mo.yml'}", f"-Drun.yml={workspace / 'run.yml'}",
+                       "-cp", classpath, "io.mo.Tester", f"path={Path('cases') / args.scope}",
+                       "method=run", "rate=100", "ignore", f"resource={workspace / 'resources'}"]
+            started = time.monotonic()
+            with (output / "tester.log").open("w") as log:
+                process = subprocess.Popen(command, cwd=workspace, stdout=log, stderr=subprocess.STDOUT,
+                                           text=True, start_new_session=True)
+                try:
+                    process.wait(timeout=args.timeout)
+                    manifest["timed_out"] = False
+                except subprocess.TimeoutExpired:
+                    manifest["timed_out"] = True
+                finally:
+                    stop(process)
+                manifest["tester_exit_code"] = process.returncode
+            manifest["seconds"] = time.monotonic() - started
+            for name in ["report.txt", "error.txt", "success.txt"]:
+                path = workspace / "report" / name
+                if path.exists():
+                    (output / name).write_text(path.read_text().replace(str(workspace), "<workspace>"))
+            report = output / "report.txt"
+            errors = output / "error.txt"
+            (output / "first-mismatches.json").write_text(json.dumps(
+                first_mismatches(errors.read_text()) if errors.exists() else [], indent=2) + "\n")
+            entries = parse_report(report.read_text()) if report.exists() else []
+            manifest.update(assess(entries, [str(p.relative_to(case_root)) for p in files],
+                                   manifest["timed_out"], manifest["tester_exit_code"]))
+            log_text = (output / "tester.log").read_text()
+            manifest["result_parser_diagnostics"] = [line for line in log_text.splitlines()
+                                                     if "ResultParser:" in line]
+            manifest["infrastructure_errors"] = [line for line in log_text.splitlines()
+                                                   if "Failed to execute sql" in line]
+            if manifest["status"] == "passed" and (manifest["result_parser_diagnostics"] or manifest["infrastructure_errors"]):
+                manifest["status"] = "blocked"
+        except Exception as error:
+            manifest.update(status="blocked", error=f"{type(error).__name__}: {error}",
+                            summary=None, files=[], unreported_files=[str(p.relative_to(case_root)) for p in files],
+                            unexecuted_files=[], result_parser_diagnostics=[], infrastructure_errors=[])
+        finally:
+            stop(server)
+            server_log.close()
+    (output / "summary.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    compact = {k: v for k, v in manifest.items() if k not in
+               {"files", "unreported_files", "unexecuted_files", "result_parser_diagnostics", "infrastructure_errors"}}
+    for key in ["unreported_files", "unexecuted_files", "result_parser_diagnostics", "infrastructure_errors"]:
+        compact[key + "_count"] = len(manifest[key])
+    if not getattr(args, "quiet", False):
+        print(json.dumps(compact, indent=2))
+        print(f"Evidence: {output}")
+    return 0 if manifest["status"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mo-source", type=Path, required=True)
+    parser.add_argument("--tester-source", type=Path, default=ROOT / "target/mo-tester")
+    parser.add_argument("--binary", type=Path, default=ROOT / "bin/mors")
+    parser.add_argument("--scope", default=".")
+    parser.add_argument("--label", required=True, type=lambda value: value if re.fullmatch(r"[a-zA-Z0-9_-]+", value) else parser.error("invalid label"))
+    parser.add_argument("--timeout", type=int, default=180)
+    raise SystemExit(run(parser.parse_args()))

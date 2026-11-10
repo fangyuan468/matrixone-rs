@@ -1,0 +1,270 @@
+package kernel
+
+/*
+#include "mors.h"
+*/
+import "C"
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"runtime"
+	"sync"
+	"unicode/utf8"
+	"unsafe"
+)
+
+type Error struct {
+	Code    uint16 `json:"code"`
+	State   string `json:"state"`
+	Message string `json:"message"`
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("%d (%s): %s", e.Code, e.State, e.Message) }
+
+type Column struct {
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	Dimension uint32 `json:"dimension,omitempty"`
+}
+type Cell struct {
+	Type  string          `json:"type"`
+	Value json.RawMessage `json:"value,omitempty"`
+}
+type Reply struct {
+	Columns       []Column `json:"columns"`
+	Rows          [][]Cell `json:"rows"`
+	Affected      uint64   `json:"affected"`
+	InsertID      uint64   `json:"insert_id"`
+	InTransaction bool     `json:"in_transaction"`
+	Autocommit    bool     `json:"autocommit"`
+	Parameters    int      `json:"parameters"`
+}
+
+func call(request any, out any) error {
+	input, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	if len(input) > 65536 {
+		return &Error{1037, "HY001", "native request exceeds 64 KiB"}
+	}
+	buffer := C.mors_call((*C.uint8_t)(unsafe.Pointer(&input[0])), C.uint64_t(len(input)))
+	runtime.KeepAlive(input)
+	if buffer.status != 0 {
+		return errors.New("native response allocation failed")
+	}
+	defer C.mors_buffer_free(buffer.token)
+	if buffer.struct_size != C.sizeof_MorsBuffer || buffer.len > 4*1024*1024 || buffer.data == nil {
+		return errors.New("invalid native response layout or size")
+	}
+	data := C.GoBytes(unsafe.Pointer(buffer.data), C.int(buffer.len))
+	var envelope struct {
+		Value json.RawMessage `json:"value"`
+		Error *Error          `json:"error"`
+	}
+	if err = json.Unmarshal(data, &envelope); err != nil {
+		return err
+	}
+	if envelope.Error != nil {
+		return envelope.Error
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(envelope.Value, out)
+}
+
+type Engine struct {
+	mu     sync.Mutex
+	handle uint64
+}
+type Session struct {
+	// Calls serialize like a MySQL connection. State lock is never held across SQL execution.
+	callMu  sync.Mutex
+	stateMu sync.Mutex
+	handle  uint64
+	closed  bool
+}
+
+func Open(path string) (*Engine, error) {
+	info, err := Info()
+	if err != nil {
+		return nil, err
+	}
+	if info.FeatureBits&31 != 31 {
+		return nil, errors.New("local SQL/vector kernel is unavailable")
+	}
+	var result struct {
+		Handle uint64 `json:"handle"`
+	}
+	err = call(map[string]any{"op": "engine_open", "path": path}, &result)
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{handle: result.Handle}, nil
+}
+func (e *Engine) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.handle == 0 {
+		return nil
+	}
+	err := call(map[string]any{"op": "engine_close", "handle": e.handle}, nil)
+	e.handle = 0
+	return err
+}
+func (e *Engine) NewSession() (*Session, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.handle == 0 {
+		return nil, errors.New("engine is closed")
+	}
+	var result struct {
+		Handle uint64 `json:"handle"`
+	}
+	err := call(map[string]any{"op": "session_open", "engine": e.handle}, &result)
+	if err != nil {
+		return nil, err
+	}
+	return &Session{handle: result.Handle}, nil
+}
+func (s *Session) Cancel() error {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.closed {
+		return nil
+	}
+	return call(map[string]any{"op": "cancel", "handle": s.handle}, nil)
+}
+func (s *Session) Close() error {
+	s.stateMu.Lock()
+	if s.closed {
+		s.stateMu.Unlock()
+		return nil
+	}
+	s.closed = true
+	err := call(map[string]any{"op": "cancel", "handle": s.handle}, nil)
+	s.stateMu.Unlock()
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	closeErr := call(map[string]any{"op": "session_close", "handle": s.handle}, nil)
+	return errors.Join(err, closeErr)
+}
+func (s *Session) Execute(ctx context.Context, sql string, args ...any) (Reply, error) {
+	return s.execute(ctx, sql, args, false)
+}
+func (s *Session) Prepare(ctx context.Context, sql string) (Reply, error) {
+	return s.execute(ctx, sql, nil, true)
+}
+func (s *Session) UseDatabase(name string) (Reply, error) {
+	var reply Reply
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.closed {
+		return reply, errors.New("session is closed")
+	}
+	if err := call(map[string]any{"op": "reset_cancel", "handle": s.handle}, nil); err != nil {
+		return reply, err
+	}
+	err := call(map[string]any{"op": "use_database", "handle": s.handle, "name": name}, &reply)
+	return reply, err
+}
+func (s *Session) execute(ctx context.Context, sql string, args []any, prepare bool) (Reply, error) {
+	var result Reply
+	if !utf8.ValidString(sql) {
+		return result, errors.New("SQL must be UTF-8")
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	params := make([]Cell, len(args))
+	for i, value := range args {
+		cell, err := parameter(value)
+		if err != nil {
+			return result, err
+		}
+		params[i] = cell
+	}
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	s.stateMu.Lock()
+	if s.closed {
+		s.stateMu.Unlock()
+		return result, errors.New("session is closed")
+	}
+	err := call(map[string]any{"op": "reset_cancel", "handle": s.handle}, nil)
+	s.stateMu.Unlock()
+	if err != nil {
+		return result, err
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-ctx.Done():
+			_ = s.Cancel()
+		case <-stop:
+		}
+	}()
+	err = call(map[string]any{"op": "execute", "handle": s.handle, "sql": sql, "params": params, "prepare": prepare}, &result)
+	close(stop)
+	<-done // an old cancel cannot race the next request's reset
+	// Successful durable writes stay successful even if their context was cancelled after commit.
+	return result, err
+}
+func parameter(value any) (Cell, error) {
+	var kind string
+	switch v := value.(type) {
+	case nil:
+		return Cell{Type: "null"}, nil
+	case int:
+		value = int64(v)
+		kind = "int"
+	case int32:
+		value = int64(v)
+		kind = "int"
+	case int64:
+		kind = "int"
+	case uint64:
+		if v > math.MaxInt64 {
+			return Cell{}, &Error{1264, "22003", "unsigned integer exceeds supported signed range"}
+		}
+		value = int64(v)
+		kind = "int"
+	case uint32:
+		value = int64(v)
+		kind = "int"
+	case bool:
+		value = int64(0)
+		if v {
+			value = int64(1)
+		}
+		kind = "int"
+	case float64:
+		if math.IsInf(v, 0) || math.IsNaN(v) {
+			return Cell{}, errors.New("non-finite parameter")
+		}
+		kind = "float"
+	case string:
+		if !utf8.ValidString(v) {
+			return Cell{}, errors.New("text parameter must be UTF-8")
+		}
+		kind = "text"
+	case []byte:
+		if v == nil {
+			return Cell{Type: "null"}, nil
+		}
+		return parameter(string(v))
+	default:
+		return Cell{}, fmt.Errorf("unsupported parameter type %T", value)
+	}
+	data, err := json.Marshal(value)
+	return Cell{Type: kind, Value: data}, err
+}

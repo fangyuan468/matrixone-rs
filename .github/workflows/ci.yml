@@ -1,4 +1,4 @@
-name: architecture-contracts
+name: local-kernel-contracts
 on:
   push:
   pull_request:
@@ -20,5 +20,13 @@ jobs:
           cache: false
       - name: Install pinned Rust
         run: rustup show
-      - name: Check architecture contracts
+      - name: Check SQL, native and recovery contracts
         run: make check
+      - name: Run component experiments
+        run: make experiments
+      - name: Preserve experiment evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experiments-${{ matrix.os }}
+          path: target/experiments/results.json

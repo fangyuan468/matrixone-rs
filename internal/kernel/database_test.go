@@ -1,0 +1,144 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+)
+
+func TestSessionLifetimeConcurrencyAndRollback(t *testing.T) {
+	engine, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, query := range []string{"CREATE TABLE t (id BIGINT PRIMARY KEY)", "BEGIN", "INSERT INTO t VALUES (1)"} {
+		if _, err := session.Execute(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 10 {
+				_, _ = session.Execute(ctx, "SELECT id FROM t")
+				_ = session.Cancel()
+			}
+		})
+	}
+	wg.Go(func() {
+		if err := session.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	wg.Wait()
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Execute(ctx, "SELECT 1"); err == nil {
+		t.Fatal("closed session accepted request")
+	}
+	reader, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := reader.Cancel(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.UseDatabase("default"); err != nil {
+		t.Fatalf("database switch inherited stale cancellation: %v", err)
+	}
+	reply, err := reader.Execute(ctx, "SELECT id FROM t")
+	if err != nil || len(reply.Rows) != 0 {
+		t.Fatalf("disconnect rollback: %+v %v", reply, err)
+	}
+	if _, err := reader.Execute(ctx, "INSERT INTO t VALUES (2)"); err != nil {
+		t.Fatalf("writer permit leaked: %v", err)
+	}
+	// Removing the public engine handle must not invalidate a live child session.
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Execute(ctx, "SELECT id FROM t"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.NewSession(); err == nil {
+		t.Fatal("closed engine accepted a session")
+	}
+}
+
+func TestNativeInvalidInputAndCancellation(t *testing.T) {
+	var reply Reply
+	for _, request := range []any{
+		map[string]any{"op": "execute", "handle": uint64(0), "sql": "SELECT 1"},
+		map[string]any{"op": "session_close", "handle": uint64(0)},
+		map[string]any{"op": "unknown"},
+		map[string]any{"op": "engine_open", "path": t.TempDir(), "unexpected": true},
+	} {
+		if err := call(request, &reply); err == nil {
+			t.Fatalf("invalid request accepted: %v", request)
+		}
+	}
+	engine, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := session.Execute(ctx, "CREATE TABLE should_not_exist (id BIGINT PRIMARY KEY)"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-cancel: %v", err)
+	}
+	if _, err := session.Execute(context.Background(), "SELECT id FROM should_not_exist"); err == nil {
+		t.Fatal("cancelled request executed")
+	}
+}
+
+func TestNativeVector64ParameterContract(t *testing.T) {
+	engine, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	// Exercise the public JSON cell contract through C, beyond Rust's enum API.
+	var reply Reply
+	err = call(map[string]any{
+		"op": "execute", "handle": session.handle,
+		"sql": "SELECT l2_distance(?,?),vector_dims(?),?", "prepare": false,
+		"params": []any{
+			map[string]any{"type": "vector64", "value": []float64{16777217, 0}},
+			map[string]any{"type": "vector64", "value": []float64{16777216, 0}},
+			map[string]any{"type": "vector64", "value": []float64{1, 2}},
+			map[string]any{"type": "vector64", "value": []float64{1.0000000000000002, 6.988256209534627e-115}},
+		},
+	}, &reply)
+	if err != nil || len(reply.Rows) != 1 || len(reply.Rows[0]) != 3 {
+		t.Fatalf("vector64 ABI: %+v %v", reply, err)
+	}
+	row := reply.Rows[0]
+	var values []float64
+	if err := json.Unmarshal(row[2].Value, &values); err != nil {
+		t.Fatal(err)
+	}
+	if string(row[0].Value) != "1.0" || string(row[1].Value) != "2" || row[2].Type != "vector64" || len(values) != 2 || values[0] != 1.0000000000000002 || values[1] != 6.988256209534627e-115 {
+		t.Fatalf("vector64 precision/type lost: %+v %v", row, values)
+	}
+}

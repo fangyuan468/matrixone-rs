@@ -1,0 +1,24 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "binary_sha256": "767abbe1848b7c0c8d4084f2e8e034bd6c9b9d768e6c4b214729084672a85dd3",
+  "client_version": "/opt/homebrew/opt/mysql-client/bin/mysql  Ver 9.7.1 for macos26.4 on arm64 (Homebrew)",
+  "version": {
+    "kernel_version": "0.0.1",
+    "abi_major": 1,
+    "abi_minor": 1,
+    "feature_bits": 3,
+    "stage": "local-alpha"
+  },
+  "idle_before": {
+    "rss_kib": 13744,
+    "cpu_seconds": 0.01
+  },
+  "idle_after": {
+    "rss_kib": 10096,
+    "cpu_seconds": 0.01
+  },
+  "idle_sample_seconds": 3.030511832796037,
+  "idle_cpu_percent_one_core": 0.0,
+  "mysql_result": "1\t0\n2\t5\n",
+  "limitations": "3-second empty-service idle sample; not MO parity, throughput, peak memory or performance comparison"
+}

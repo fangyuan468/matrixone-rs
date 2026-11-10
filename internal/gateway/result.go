@@ -1,0 +1,222 @@
+package gateway
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+
+	"github.com/fangyuan468/matrixone-rs/internal/kernel"
+	"github.com/go-mysql-org/go-mysql/mysql"
+)
+
+// The native schema is authoritative even for empty/all-NULL results.
+func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
+	status := uint16(0)
+	if reply.Autocommit {
+		status |= mysql.SERVER_STATUS_AUTOCOMMIT
+	}
+	if reply.InTransaction {
+		status |= mysql.SERVER_STATUS_IN_TRANS
+	}
+	out := &mysql.Result{Status: status, AffectedRows: reply.Affected, InsertId: reply.InsertID}
+	if len(reply.Columns) == 0 {
+		return out, nil
+	}
+	rs := mysql.NewResultset(len(reply.Columns))
+	for i, col := range reply.Columns {
+		field := &mysql.Field{Name: []byte(col.Name), Charset: 63, ColumnLength: 20, Flag: mysql.NUM_FLAG | mysql.BINARY_FLAG}
+		switch col.Kind {
+		case "int":
+			field.Type = mysql.MYSQL_TYPE_LONGLONG
+		case "int32":
+			field.Type = mysql.MYSQL_TYPE_LONG
+			field.ColumnLength = 11
+		case "float":
+			field.Type = mysql.MYSQL_TYPE_DOUBLE
+			field.ColumnLength = 22
+			field.Decimal = 31
+		case "vector_metric":
+			field.Type = mysql.MYSQL_TYPE_DOUBLE
+			field.ColumnLength = 53
+			field.Flag = 0
+		case "vector_normalized", "vector":
+			if col.Dimension == 0 || col.Dimension > 65535 {
+				return nil, fmt.Errorf("invalid native vector dimension")
+			}
+			field.Type = mysql.MYSQL_TYPE_VARCHAR
+			field.Charset = 33
+			field.ColumnLength = col.Dimension * 3
+			field.Flag = 0
+		case "boolean":
+			field.Type = mysql.MYSQL_TYPE_TINY
+			field.ColumnLength = 1
+			field.Flag = 0
+		case "system_bool":
+			field.Type = mysql.MYSQL_TYPE_BLOB
+			field.Charset = 33
+			field.ColumnLength = 0
+			field.Flag = 0
+		case "text", "varchar", "catalog", "catalog_collation":
+			field.Type = mysql.MYSQL_TYPE_VAR_STRING
+			field.Charset = 46
+			field.Flag = 0
+			field.ColumnLength = 4 * 1024 * 1024
+			if col.Kind != "text" {
+				// MO returns utf8_general_ci and its VAR_STRING length falls back to MaxUint32.
+				field.Charset = 33
+				field.ColumnLength = math.MaxUint32
+			}
+			if col.Kind == "catalog" || col.Kind == "catalog_collation" {
+				if !binaryRows {
+					field.Type = mysql.MYSQL_TYPE_STRING
+					field.ColumnLength = 0
+				} else if col.Kind == "catalog_collation" {
+					field.Type = mysql.MYSQL_TYPE_BLOB
+					field.ColumnLength = 12
+				}
+			}
+		default:
+			return nil, fmt.Errorf("unknown native column kind %q", col.Kind)
+		}
+		rs.Fields[i] = field
+		rs.FieldNames[col.Name] = i
+	}
+	encodedBytes := 0
+	for _, values := range reply.Rows {
+		if len(values) != len(reply.Columns) {
+			return nil, fmt.Errorf("native row width mismatch")
+		}
+		var row []byte
+		if binaryRows {
+			row = make([]byte, 1+(len(values)+9)/8)
+		}
+		for i, value := range values {
+			if value.Type == "null" {
+				if binaryRows {
+					row[1+(i+2)/8] |= 1 << ((i + 2) % 8)
+				} else {
+					row = append(row, 0xfb)
+				}
+				continue
+			}
+			data, err := encodeCell(value, reply.Columns[i].Kind, binaryRows)
+			if err != nil {
+				return nil, err
+			}
+			row = append(row, data...)
+		}
+		encodedBytes += len(row)
+		if encodedBytes > 4*1024*1024 {
+			return nil, &kernel.Error{Code: 1037, State: "HY001", Message: "encoded result exceeds 4 MiB"}
+		}
+		rs.RowDatas = append(rs.RowDatas, row)
+	}
+	out.Resultset = rs
+	return out, nil
+}
+
+func encodeCell(cell kernel.Cell, kind string, binaryRow bool) ([]byte, error) {
+	var text []byte
+	switch cell.Type {
+	case "int":
+		var n int64
+		if err := json.Unmarshal(cell.Value, &n); err != nil {
+			return nil, err
+		}
+		if kind == "system_bool" && (n == 0 || n == 1) {
+			return mysql.PutLengthEncodedString(strconv.AppendInt(nil, n, 10)), nil
+		}
+		if kind == "boolean" && (n == 0 || n == 1) {
+			if binaryRow {
+				return []byte{byte(n)}, nil
+			}
+			return mysql.PutLengthEncodedString(strconv.AppendInt(nil, n, 10)), nil
+		}
+		if kind != "int" && kind != "int32" {
+			return nil, fmt.Errorf("integer/schema mismatch")
+		}
+		if binaryRow {
+			if kind == "int32" {
+				if n < math.MinInt32 || n > math.MaxInt32 {
+					return nil, fmt.Errorf("int32 overflow in native result")
+				}
+				return binary.LittleEndian.AppendUint32(nil, uint32(n)), nil
+			}
+			return binary.LittleEndian.AppendUint64(nil, uint64(n)), nil
+		}
+		text = strconv.AppendInt(nil, n, 10)
+	case "float":
+		var n float64
+		if err := json.Unmarshal(cell.Value, &n); err != nil {
+			return nil, err
+		}
+		if (kind != "float" && kind != "vector_metric") || math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil, fmt.Errorf("invalid native floating result")
+		}
+		if binaryRow {
+			return binary.LittleEndian.AppendUint64(nil, math.Float64bits(n)), nil
+		}
+		text = strconv.AppendFloat(nil, n, 'g', -1, 64)
+	case "text":
+		if kind != "text" && kind != "varchar" && kind != "catalog" && kind != "catalog_collation" {
+			return nil, fmt.Errorf("text/schema mismatch")
+		}
+		var value string
+		if err := json.Unmarshal(cell.Value, &value); err != nil {
+			return nil, err
+		}
+		text = []byte(value)
+	case "vector", "vector64":
+		if kind != "text" && kind != "vector_normalized" && kind != "vector" {
+			return nil, fmt.Errorf("invalid native vector result")
+		}
+		var err error
+		text, err = formatVector(cell)
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("unknown native value kind %q", cell.Type)
+	}
+	return mysql.PutLengthEncodedString(text), nil
+}
+
+// MO's ArrayToString uses fixed notation, shortest precision per element type,
+// and comma-space separators. JSON remains the internal storage/ABI encoding.
+func formatVector(cell kernel.Cell) ([]byte, error) {
+	value := bytes.TrimSpace(cell.Value)
+	if len(value) == 0 || value[0] != '[' {
+		return nil, fmt.Errorf("invalid native vector result")
+	}
+	var values []float64
+	bits := 64
+	if cell.Type == "vector" {
+		var narrow []float32
+		if err := json.Unmarshal(cell.Value, &narrow); err != nil {
+			return nil, err
+		}
+		bits = 32
+		for _, value := range narrow {
+			values = append(values, float64(value))
+		}
+	} else if err := json.Unmarshal(cell.Value, &values); err != nil {
+		return nil, err
+	}
+	if len(values) > 4096 {
+		return nil, fmt.Errorf("invalid native vector dimension")
+	}
+	text := []byte{'['}
+	for i, value := range values {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return nil, fmt.Errorf("non-finite native vector element")
+		}
+		if i != 0 {
+			text = append(text, ',', ' ')
+		}
+		text = strconv.AppendFloat(text, value, 'f', -1, bits)
+	}
+	return append(text, ']'), nil
+}

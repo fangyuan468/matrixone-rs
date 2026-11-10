@@ -1,0 +1,5820 @@
+{
+  "date": "2026-11-10",
+  "platform": "macOS arm64",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_digest": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "source_image_relation": "Unverified",
+  "reference_conditions": "disposable local image, no mounts, synthetic rows, loopback random port, 2GiB and 1 CPU, Connector/J 8.0.15",
+  "probe_script_sha256": "484da40bf970e6cc7d1de2bc1edca9a49612bba0d6e47a1e0a73d9f321ec780e",
+  "probe_java_sha256": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+  "probe_summary": {
+    "binary_sha256": "6315047dbb18e101fdbf7aec9db1f64c96d6fd04c0b7a10d92800249cb0a18d3",
+    "steps": 34,
+    "smoke": "passed",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "baseline_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+    "different_steps": 9,
+    "baseline_different_steps": 31
+  },
+  "reference": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_metric_fixture",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_metric_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE v (id INT PRIMARY KEY, f32 VECF32(3), f64 VECF64(3))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO v VALUES (1,'[1,2,3]','[1,2,3]'),(2,'[0,0,0]','[0,0,0]'),(3,NULL,NULL),(4,'[0.8166459,0.66616553,0.4886152]','[0.8166459,0.66616553,0.4886152]')",
+      "prepared": false,
+      "affected": 4
+    },
+    {
+      "label": "f32",
+      "sql": "SELECT l1_norm(f32),l2_norm(f32),inner_product(f32,'[3,1,2]'),cosine_similarity(f32,'[3,1,2]'),cosine_distance(f32,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l1_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "6.0",
+          "3.741657257080078",
+          "-11.0",
+          "0.7857142835855484",
+          "0.2142857164144516"
+        ]
+      ]
+    },
+    {
+      "label": "f32-prepared",
+      "sql": "SELECT l1_norm(f32),l2_norm(f32),inner_product(f32,'[3,1,2]'),cosine_similarity(f32,'[3,1,2]'),cosine_distance(f32,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "l1_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "6.0",
+          "3.741657257080078",
+          "-11.0",
+          "0.7857142835855484",
+          "0.2142857164144516"
+        ]
+      ]
+    },
+    {
+      "label": "f64",
+      "sql": "SELECT l1_norm(f64),l2_norm(f64),inner_product(f64,'[3,1,2]'),cosine_similarity(f64,'[3,1,2]'),cosine_distance(f64,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l1_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "6.0",
+          "3.741657386773941",
+          "-11.0",
+          "0.7857142835855484",
+          "0.2142857164144516"
+        ]
+      ]
+    },
+    {
+      "label": "f64-prepared",
+      "sql": "SELECT l1_norm(f64),l2_norm(f64),inner_product(f64,'[3,1,2]'),cosine_similarity(f64,'[3,1,2]'),cosine_distance(f64,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "l1_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "6.0",
+          "3.741657386773941",
+          "-11.0",
+          "0.7857142835855484",
+          "0.2142857164144516"
+        ]
+      ]
+    },
+    {
+      "label": "mixed",
+      "sql": "SELECT inner_product(f32,f64), cosine_similarity(f32,f64), cosine_distance(f32,f64) FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "inner_product(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-1.3494319915771484",
+          "1.0",
+          "1.1102230246251565E-16"
+        ]
+      ]
+    },
+    {
+      "label": "mixed-reverse",
+      "sql": "SELECT inner_product(f64,f32),cosine_similarity(f64,f32),cosine_distance(f64,f32) FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "inner_product(f64, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f64, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f64, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-1.3494319915771484",
+          "1.0",
+          "1.1102230246251565E-16"
+        ]
+      ]
+    },
+    {
+      "label": "column-pairs",
+      "sql": "SELECT cosine_similarity(f32,f32),cosine_distance(f32,f32),cosine_similarity(f64,f64),cosine_distance(f64,f64) FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cosine_similarity(f32, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f32, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f64, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f64, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.0",
+          "1.1102230246251565E-16",
+          "1.0",
+          "1.1102230246251565E-16"
+        ]
+      ]
+    },
+    {
+      "label": "zero-literal",
+      "sql": "SELECT cosine_similarity('[0,0,0]','[1,2,3]')",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: cosine similarity: one of the vector is zero"
+      }
+    },
+    {
+      "label": "zero-with-null",
+      "sql": "SELECT cosine_similarity(f32,'[1,2,3]') FROM v ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: cosine similarity: one of the vector is zero"
+      }
+    },
+    {
+      "label": "null-invalid",
+      "sql": "SELECT inner_product(NULL,1)",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function inner_product, bad value [ANY BIGINT]"
+      }
+    },
+    {
+      "label": "long-literal",
+      "sql": "SELECT inner_product('[1,2,3,4,5,6,7,8,9]','[9,8,7,6,5,4,3,2,1]') AS dot,cosine_similarity('[1,2,3,4,5,6,7,8,9]','[9,8,7,6,5,4,3,2,1]') AS sim",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "dot",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "sim",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-165.0",
+          "0.5789473652839661"
+        ]
+      ]
+    },
+    {
+      "label": "rounding",
+      "sql": "SELECT l1_norm(f32),l2_norm(f32),l1_norm(f64),l2_norm(f64),inner_product(f32,f32),inner_product(f64,f64) FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l1_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l1_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f32, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f64, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.9714267253875732",
+          "1.161650538444519",
+          "1.9714266299999998",
+          "1.1616504866000061",
+          "-1.3494319915771484",
+          "-1.349431853018031"
+        ]
+      ]
+    },
+    {
+      "label": "literal",
+      "sql": "SELECT inner_product('[1,2,3]','[3,1,2]'),cosine_similarity('[1,2,3]','[3,1,2]'),l1_norm('[1,2,3]'),l2_norm('[1,2,3]')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "inner_product([1,2,3], [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity([1,2,3], [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l1_norm([1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm([1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-11.0",
+          "0.7857142686843872",
+          "6.0",
+          "3.741657257080078"
+        ]
+      ]
+    },
+    {
+      "label": "null",
+      "sql": "SELECT l1_norm(NULL),l2_norm(NULL),inner_product(NULL,'[1,2,3]'),cosine_similarity(NULL,'[1,2,3]'),cosine_distance(NULL,'[1,2,3]')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l1_norm(null)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(null)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(null, [1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(null, [1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(null, [1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "null-columns",
+      "sql": "SELECT l1_norm(f32), l2_norm(f64), inner_product(f32,f64), cosine_similarity(f32,f64), cosine_distance(f32,f64) FROM v WHERE id=3",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l1_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "zero-sim",
+      "sql": "SELECT cosine_similarity(f32,'[1,2,3]') FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cosine_similarity(f32, [1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.0"
+        ]
+      ]
+    },
+    {
+      "label": "zero-dist",
+      "sql": "SELECT cosine_distance(f32,'[1,2,3]') FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cosine_distance(f32, [1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.0"
+        ]
+      ]
+    },
+    {
+      "label": "zero-both",
+      "sql": "SELECT cosine_similarity(f64,f64) FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: cosine similarity: one of the vector is zero"
+      }
+    },
+    {
+      "label": "bad-dim",
+      "sql": "SELECT inner_product(f32,'[1,2]') FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: vector dimension not matched"
+      }
+    },
+    {
+      "label": "bad-literal",
+      "sql": "SELECT l2_norm('[1,bad]')",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting bad to FLOAT"
+      }
+    },
+    {
+      "label": "bad-number",
+      "sql": "SELECT inner_product(1,1)",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function inner_product, bad value [BIGINT BIGINT]"
+      }
+    },
+    {
+      "label": "norm32",
+      "sql": "SELECT normalize_l2(f32),normalize_l2(f64) FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "normalize_l2(f32)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        },
+        {
+          "name": "normalize_l2(f64)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.26726124, 0.5345225, 0.80178374]",
+          "[0.2672612419124244, 0.5345224838248488, 0.8017837257372732]"
+        ]
+      ]
+    },
+    {
+      "label": "norm-prepared",
+      "sql": "SELECT normalize_l2(f32),normalize_l2(f64) FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "normalize_l2(f32)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        },
+        {
+          "name": "normalize_l2(f64)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.26726124, 0.5345225, 0.80178374]",
+          "[0.2672612419124244, 0.5345224838248488, 0.8017837257372732]"
+        ]
+      ]
+    },
+    {
+      "label": "norm-zero",
+      "sql": "SELECT normalize_l2(f32),normalize_l2(f64) FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "normalize_l2(f32)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        },
+        {
+          "name": "normalize_l2(f64)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0, 0, 0]",
+          "[0, 0, 0]"
+        ]
+      ]
+    },
+    {
+      "label": "norm-null",
+      "sql": "SELECT normalize_l2(NULL)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "normalize_l2(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "norm-literal",
+      "sql": "SELECT normalize_l2('[1,2,3]')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "normalize_l2([1,2,3])",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.26726124, 0.5345225, 0.80178374]"
+        ]
+      ]
+    },
+    {
+      "label": "norm-nested",
+      "sql": "SELECT inner_product(normalize_l2(f32),normalize_l2(f32)) AS score FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "score",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-1.0"
+        ]
+      ]
+    },
+    {
+      "label": "summation",
+      "sql": "SELECT summation(f32),summation(f64) FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "summation(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "summation(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.9714266657829285",
+          "1.9714266299999998"
+        ]
+      ]
+    },
+    {
+      "label": "sort-dot",
+      "sql": "SELECT id FROM v WHERE id=1 OR id=4 ORDER BY inner_product(f32,'[1,1,1]') LIMIT 2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ],
+        [
+          "4"
+        ]
+      ]
+    },
+    {
+      "label": "sort-sim",
+      "sql": "SELECT id FROM v WHERE id=1 OR id=4 ORDER BY cosine_similarity(f32,'[1,1,1]') DESC LIMIT 2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "4"
+        ],
+        [
+          "1"
+        ]
+      ]
+    }
+  ],
+  "baseline": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_metric_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_metric_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE v (id INT PRIMARY KEY, f32 VECF32(3), f64 VECF64(3))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO v VALUES (1,'[1,2,3]','[1,2,3]'),(2,'[0,0,0]','[0,0,0]'),(3,NULL,NULL),(4,'[0.8166459,0.66616553,0.4886152]','[0.8166459,0.66616553,0.4886152]')",
+      "prepared": false,
+      "affected": 4
+    },
+    {
+      "label": "f32",
+      "sql": "SELECT l1_norm(f32),l2_norm(f32),inner_product(f32,'[3,1,2]'),cosine_similarity(f32,'[3,1,2]'),cosine_distance(f32,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "f32-prepared",
+      "sql": "SELECT l1_norm(f32),l2_norm(f32),inner_product(f32,'[3,1,2]'),cosine_similarity(f32,'[3,1,2]'),cosine_distance(f32,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "f64",
+      "sql": "SELECT l1_norm(f64),l2_norm(f64),inner_product(f64,'[3,1,2]'),cosine_similarity(f64,'[3,1,2]'),cosine_distance(f64,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "f64-prepared",
+      "sql": "SELECT l1_norm(f64),l2_norm(f64),inner_product(f64,'[3,1,2]'),cosine_similarity(f64,'[3,1,2]'),cosine_distance(f64,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "mixed",
+      "sql": "SELECT inner_product(f32,f64), cosine_similarity(f32,f64), cosine_distance(f32,f64) FROM v WHERE id=4",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "mixed-reverse",
+      "sql": "SELECT inner_product(f64,f32),cosine_similarity(f64,f32),cosine_distance(f64,f32) FROM v WHERE id=4",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "column-pairs",
+      "sql": "SELECT cosine_similarity(f32,f32),cosine_distance(f32,f32),cosine_similarity(f64,f64),cosine_distance(f64,f64) FROM v WHERE id=4",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "zero-literal",
+      "sql": "SELECT cosine_similarity('[0,0,0]','[1,2,3]')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "zero-with-null",
+      "sql": "SELECT cosine_similarity(f32,'[1,2,3]') FROM v ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "null-invalid",
+      "sql": "SELECT inner_product(NULL,1)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "long-literal",
+      "sql": "SELECT inner_product('[1,2,3,4,5,6,7,8,9]','[9,8,7,6,5,4,3,2,1]') AS dot,cosine_similarity('[1,2,3,4,5,6,7,8,9]','[9,8,7,6,5,4,3,2,1]') AS sim",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "rounding",
+      "sql": "SELECT l1_norm(f32),l2_norm(f32),l1_norm(f64),l2_norm(f64),inner_product(f32,f32),inner_product(f64,f64) FROM v WHERE id=4",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "literal",
+      "sql": "SELECT inner_product('[1,2,3]','[3,1,2]'),cosine_similarity('[1,2,3]','[3,1,2]'),l1_norm('[1,2,3]'),l2_norm('[1,2,3]')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "null",
+      "sql": "SELECT l1_norm(NULL),l2_norm(NULL),inner_product(NULL,'[1,2,3]'),cosine_similarity(NULL,'[1,2,3]'),cosine_distance(NULL,'[1,2,3]')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "null-columns",
+      "sql": "SELECT l1_norm(f32), l2_norm(f64), inner_product(f32,f64), cosine_similarity(f32,f64), cosine_distance(f32,f64) FROM v WHERE id=3",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "zero-sim",
+      "sql": "SELECT cosine_similarity(f32,'[1,2,3]') FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "zero-dist",
+      "sql": "SELECT cosine_distance(f32,'[1,2,3]') FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "zero-both",
+      "sql": "SELECT cosine_similarity(f64,f64) FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "bad-dim",
+      "sql": "SELECT inner_product(f32,'[1,2]') FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "bad-literal",
+      "sql": "SELECT l2_norm('[1,bad]')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "bad-number",
+      "sql": "SELECT inner_product(1,1)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "norm32",
+      "sql": "SELECT normalize_l2(f32),normalize_l2(f64) FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "norm-prepared",
+      "sql": "SELECT normalize_l2(f32),normalize_l2(f64) FROM v WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "norm-zero",
+      "sql": "SELECT normalize_l2(f32),normalize_l2(f64) FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "norm-null",
+      "sql": "SELECT normalize_l2(NULL)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "norm-literal",
+      "sql": "SELECT normalize_l2('[1,2,3]')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "norm-nested",
+      "sql": "SELECT inner_product(normalize_l2(f32),normalize_l2(f32)) AS score FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "summation",
+      "sql": "SELECT summation(f32),summation(f64) FROM v WHERE id=4",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sort-dot",
+      "sql": "SELECT id FROM v WHERE id=1 OR id=4 ORDER BY inner_product(f32,'[1,1,1]') LIMIT 2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sort-sim",
+      "sql": "SELECT id FROM v WHERE id=1 OR id=4 ORDER BY cosine_similarity(f32,'[1,1,1]') DESC LIMIT 2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    }
+  ],
+  "mors": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_metric_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_metric_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE v (id INT PRIMARY KEY, f32 VECF32(3), f64 VECF64(3))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO v VALUES (1,'[1,2,3]','[1,2,3]'),(2,'[0,0,0]','[0,0,0]'),(3,NULL,NULL),(4,'[0.8166459,0.66616553,0.4886152]','[0.8166459,0.66616553,0.4886152]')",
+      "prepared": false,
+      "affected": 4
+    },
+    {
+      "label": "f32",
+      "sql": "SELECT l1_norm(f32),l2_norm(f32),inner_product(f32,'[3,1,2]'),cosine_similarity(f32,'[3,1,2]'),cosine_distance(f32,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l1_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "6.0",
+          "3.741657257080078",
+          "-11.0",
+          "0.7857142686843872",
+          "0.2142857164144516"
+        ]
+      ]
+    },
+    {
+      "label": "f32-prepared",
+      "sql": "SELECT l1_norm(f32),l2_norm(f32),inner_product(f32,'[3,1,2]'),cosine_similarity(f32,'[3,1,2]'),cosine_distance(f32,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "l1_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f32, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "6.0",
+          "3.741657257080078",
+          "-11.0",
+          "0.7857142686843872",
+          "0.2142857164144516"
+        ]
+      ]
+    },
+    {
+      "label": "f64",
+      "sql": "SELECT l1_norm(f64),l2_norm(f64),inner_product(f64,'[3,1,2]'),cosine_similarity(f64,'[3,1,2]'),cosine_distance(f64,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l1_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "6.0",
+          "3.741657386773941",
+          "-11.0",
+          "0.7857142857142857",
+          "0.2142857142857143"
+        ]
+      ]
+    },
+    {
+      "label": "f64-prepared",
+      "sql": "SELECT l1_norm(f64),l2_norm(f64),inner_product(f64,'[3,1,2]'),cosine_similarity(f64,'[3,1,2]'),cosine_distance(f64,'[3,1,2]') FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "l1_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f64, [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "6.0",
+          "3.741657386773941",
+          "-11.0",
+          "0.7857142857142857",
+          "0.2142857142857143"
+        ]
+      ]
+    },
+    {
+      "label": "mixed",
+      "sql": "SELECT inner_product(f32,f64), cosine_similarity(f32,f64), cosine_distance(f32,f64) FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "inner_product(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-1.3494319915771484",
+          "1.0",
+          "1.1102230246251565E-16"
+        ]
+      ]
+    },
+    {
+      "label": "mixed-reverse",
+      "sql": "SELECT inner_product(f64,f32),cosine_similarity(f64,f32),cosine_distance(f64,f32) FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "inner_product(f64, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f64, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f64, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-1.3494319915771484",
+          "1.0",
+          "1.1102230246251565E-16"
+        ]
+      ]
+    },
+    {
+      "label": "column-pairs",
+      "sql": "SELECT cosine_similarity(f32,f32),cosine_distance(f32,f32),cosine_similarity(f64,f64),cosine_distance(f64,f64) FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cosine_similarity(f32, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f32, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f64, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f64, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.0",
+          "1.1102230246251565E-16",
+          "1.0",
+          "1.1102230246251565E-16"
+        ]
+      ]
+    },
+    {
+      "label": "zero-literal",
+      "sql": "SELECT cosine_similarity('[0,0,0]','[1,2,3]')",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: cosine similarity: one of the vector is zero"
+      }
+    },
+    {
+      "label": "zero-with-null",
+      "sql": "SELECT cosine_similarity(f32,'[1,2,3]') FROM v ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: cosine similarity: one of the vector is zero"
+      }
+    },
+    {
+      "label": "null-invalid",
+      "sql": "SELECT inner_product(NULL,1)",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function inner_product, bad value [ANY BIGINT]"
+      }
+    },
+    {
+      "label": "long-literal",
+      "sql": "SELECT inner_product('[1,2,3,4,5,6,7,8,9]','[9,8,7,6,5,4,3,2,1]') AS dot,cosine_similarity('[1,2,3,4,5,6,7,8,9]','[9,8,7,6,5,4,3,2,1]') AS sim",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "dot",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "sim",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-165.0",
+          "0.5789473652839661"
+        ]
+      ]
+    },
+    {
+      "label": "rounding",
+      "sql": "SELECT l1_norm(f32),l2_norm(f32),l1_norm(f64),l2_norm(f64),inner_product(f32,f32),inner_product(f64,f64) FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l1_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l1_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f32, f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f64, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.9714267253875732",
+          "1.161650538444519",
+          "1.9714266299999998",
+          "1.1616504866000061",
+          "-1.3494319915771484",
+          "-1.349431853018031"
+        ]
+      ]
+    },
+    {
+      "label": "literal",
+      "sql": "SELECT inner_product('[1,2,3]','[3,1,2]'),cosine_similarity('[1,2,3]','[3,1,2]'),l1_norm('[1,2,3]'),l2_norm('[1,2,3]')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "inner_product([1,2,3], [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity([1,2,3], [3,1,2])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l1_norm([1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm([1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-11.0",
+          "0.7857142686843872",
+          "6.0",
+          "3.741657257080078"
+        ]
+      ]
+    },
+    {
+      "label": "null",
+      "sql": "SELECT l1_norm(NULL),l2_norm(NULL),inner_product(NULL,'[1,2,3]'),cosine_similarity(NULL,'[1,2,3]'),cosine_distance(NULL,'[1,2,3]')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l1_norm(null)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(null)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(null, [1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(null, [1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(null, [1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "null-columns",
+      "sql": "SELECT l1_norm(f32), l2_norm(f64), inner_product(f32,f64), cosine_similarity(f32,f64), cosine_distance(f32,f64) FROM v WHERE id=3",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l1_norm(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "l2_norm(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "inner_product(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_similarity(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cosine_distance(f32, f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "zero-sim",
+      "sql": "SELECT cosine_similarity(f32,'[1,2,3]') FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: cosine similarity: one of the vector is zero"
+      }
+    },
+    {
+      "label": "zero-dist",
+      "sql": "SELECT cosine_distance(f32,'[1,2,3]') FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cosine_distance(f32, [1,2,3])",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.0"
+        ]
+      ]
+    },
+    {
+      "label": "zero-both",
+      "sql": "SELECT cosine_similarity(f64,f64) FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: cosine similarity: one of the vector is zero"
+      }
+    },
+    {
+      "label": "bad-dim",
+      "sql": "SELECT inner_product(f32,'[1,2]') FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: vector dimension not matched"
+      }
+    },
+    {
+      "label": "bad-literal",
+      "sql": "SELECT l2_norm('[1,bad]')",
+      "prepared": false,
+      "error": {
+        "code": 1366,
+        "state": "22001",
+        "message": "Data truncation: invalid vector literal"
+      }
+    },
+    {
+      "label": "bad-number",
+      "sql": "SELECT inner_product(1,1)",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function inner_product, bad value [BIGINT BIGINT]"
+      }
+    },
+    {
+      "label": "norm32",
+      "sql": "SELECT normalize_l2(f32),normalize_l2(f64) FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "normalize_l2(f32)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        },
+        {
+          "name": "normalize_l2(f64)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.26726124, 0.5345225, 0.80178374]",
+          "[0.2672612419124244, 0.5345224838248488, 0.8017837257372732]"
+        ]
+      ]
+    },
+    {
+      "label": "norm-prepared",
+      "sql": "SELECT normalize_l2(f32),normalize_l2(f64) FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "normalize_l2(f32)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        },
+        {
+          "name": "normalize_l2(f64)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.26726124, 0.5345225, 0.80178374]",
+          "[0.2672612419124244, 0.5345224838248488, 0.8017837257372732]"
+        ]
+      ]
+    },
+    {
+      "label": "norm-zero",
+      "sql": "SELECT normalize_l2(f32),normalize_l2(f64) FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "normalize_l2(f32)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        },
+        {
+          "name": "normalize_l2(f64)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0, 0, 0]",
+          "[0, 0, 0]"
+        ]
+      ]
+    },
+    {
+      "label": "norm-null",
+      "sql": "SELECT normalize_l2(NULL)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "normalize_l2(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "norm-literal",
+      "sql": "SELECT normalize_l2('[1,2,3]')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "normalize_l2([1,2,3])",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.26726124, 0.5345225, 0.80178374]"
+        ]
+      ]
+    },
+    {
+      "label": "norm-nested",
+      "sql": "SELECT inner_product(normalize_l2(f32),normalize_l2(f32)) AS score FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "score",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-1.0"
+        ]
+      ]
+    },
+    {
+      "label": "summation",
+      "sql": "SELECT summation(f32),summation(f64) FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "summation(f32)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "summation(f64)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.9714266657829285",
+          "1.9714266299999998"
+        ]
+      ]
+    },
+    {
+      "label": "sort-dot",
+      "sql": "SELECT id FROM v WHERE id=1 OR id=4 ORDER BY inner_product(f32,'[1,1,1]') LIMIT 2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 11,
+          "wire": 3,
+          "charset": 63,
+          "length": 11,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ],
+        [
+          "4"
+        ]
+      ]
+    },
+    {
+      "label": "sort-sim",
+      "sql": "SELECT id FROM v WHERE id=1 OR id=4 ORDER BY cosine_similarity(f32,'[1,1,1]') DESC LIMIT 2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 11,
+          "wire": 3,
+          "charset": 63,
+          "length": 11,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "4"
+        ],
+        [
+          "1"
+        ]
+      ]
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "f32",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l1_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657257080078",
+            "-11.0",
+            "0.7857142835855484",
+            "0.2142857164144516"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l1_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657257080078",
+            "-11.0",
+            "0.7857142686843872",
+            "0.2142857164144516"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "f32-prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "l1_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657257080078",
+            "-11.0",
+            "0.7857142835855484",
+            "0.2142857164144516"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "l1_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657257080078",
+            "-11.0",
+            "0.7857142686843872",
+            "0.2142857164144516"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "f64",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l1_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657386773941",
+            "-11.0",
+            "0.7857142835855484",
+            "0.2142857164144516"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l1_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657386773941",
+            "-11.0",
+            "0.7857142857142857",
+            "0.2142857142857143"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "f64-prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "l1_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657386773941",
+            "-11.0",
+            "0.7857142835855484",
+            "0.2142857164144516"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "l1_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657386773941",
+            "-11.0",
+            "0.7857142857142857",
+            "0.2142857142857143"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "zero-sim",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cosine_similarity(f32, [1,2,3])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: cosine similarity: one of the vector is zero"
+        }
+      }
+    },
+    {
+      "label": "bad-literal",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting bad to FLOAT"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1366,
+          "state": "22001",
+          "message": "Data truncation: invalid vector literal"
+        }
+      }
+    },
+    {
+      "label": "sort-dot",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "4"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 11,
+            "wire": 3,
+            "charset": 63,
+            "length": 11,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "4"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "sort-sim",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 11,
+            "wire": 3,
+            "charset": 63,
+            "length": 11,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ],
+          [
+            "1"
+          ]
+        ]
+      }
+    }
+  ],
+  "baseline_differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "f32",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l1_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657257080078",
+            "-11.0",
+            "0.7857142835855484",
+            "0.2142857164144516"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "f32-prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "l1_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f32, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657257080078",
+            "-11.0",
+            "0.7857142835855484",
+            "0.2142857164144516"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "f64",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l1_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657386773941",
+            "-11.0",
+            "0.7857142835855484",
+            "0.2142857164144516"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "f64-prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "l1_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f64, [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "6.0",
+            "3.741657386773941",
+            "-11.0",
+            "0.7857142835855484",
+            "0.2142857164144516"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "mixed",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "inner_product(f32, f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f32, f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f32, f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "-1.3494319915771484",
+            "1.0",
+            "1.1102230246251565E-16"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "mixed-reverse",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "inner_product(f64, f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f64, f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f64, f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "-1.3494319915771484",
+            "1.0",
+            "1.1102230246251565E-16"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "column-pairs",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cosine_similarity(f32, f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f32, f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f64, f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f64, f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1.0",
+            "1.1102230246251565E-16",
+            "1.0",
+            "1.1102230246251565E-16"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "zero-literal",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: cosine similarity: one of the vector is zero"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "zero-with-null",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: cosine similarity: one of the vector is zero"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "null-invalid",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function inner_product, bad value [ANY BIGINT]"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "long-literal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "dot",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "sim",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "-165.0",
+            "0.5789473652839661"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "rounding",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l1_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l1_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f32, f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f64, f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1.9714267253875732",
+            "1.161650538444519",
+            "1.9714266299999998",
+            "1.1616504866000061",
+            "-1.3494319915771484",
+            "-1.349431853018031"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "literal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "inner_product([1,2,3], [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity([1,2,3], [3,1,2])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l1_norm([1,2,3])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm([1,2,3])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "-11.0",
+            "0.7857142686843872",
+            "6.0",
+            "3.741657257080078"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l1_norm(null)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(null)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(null, [1,2,3])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(null, [1,2,3])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(null, [1,2,3])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "null-columns",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l1_norm(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "l2_norm(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "inner_product(f32, f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_similarity(f32, f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cosine_distance(f32, f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "zero-sim",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cosine_similarity(f32, [1,2,3])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "zero-dist",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cosine_distance(f32, [1,2,3])",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "zero-both",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: cosine similarity: one of the vector is zero"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "bad-dim",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: vector dimension not matched"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "bad-literal",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting bad to FLOAT"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "bad-number",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function inner_product, bad value [BIGINT BIGINT]"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "norm32",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "normalize_l2(f32)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          },
+          {
+            "name": "normalize_l2(f64)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0.26726124, 0.5345225, 0.80178374]",
+            "[0.2672612419124244, 0.5345224838248488, 0.8017837257372732]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "norm-prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "normalize_l2(f32)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          },
+          {
+            "name": "normalize_l2(f64)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0.26726124, 0.5345225, 0.80178374]",
+            "[0.2672612419124244, 0.5345224838248488, 0.8017837257372732]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "norm-zero",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "normalize_l2(f32)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          },
+          {
+            "name": "normalize_l2(f64)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0, 0, 0]",
+            "[0, 0, 0]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "norm-null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "normalize_l2(null)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "norm-literal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "normalize_l2([1,2,3])",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0.26726124, 0.5345225, 0.80178374]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "norm-nested",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "score",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "-1.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "summation",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "summation(f32)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "summation(f64)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1.9714266657829285",
+            "1.9714266299999998"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sort-dot",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "4"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sort-sim",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    }
+  ],
+  "regression_comparison": [
+    {
+      "scope": "array",
+      "before_label": "drop-array-final",
+      "after_label": "metrics-wire-array",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "array",
+        "case_files": 4,
+        "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 4.409953375346959,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 1272,
+          "success": 684,
+          "failed": 588,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/array/array.sql",
+            "total": 200,
+            "success": 65,
+            "failed": 135,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "total": 477,
+            "success": 271,
+            "failed": 206,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "total": 468,
+            "success": 264,
+            "failed": 204,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_knn.sql",
+            "total": 127,
+            "success": 84,
+            "failed": 43,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 19:52:26 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "array",
+        "case_files": 4,
+        "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "6315047dbb18e101fdbf7aec9db1f64c96d6fd04c0b7a10d92800249cb0a18d3",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 4.414783916436136,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 1272,
+          "success": 707,
+          "failed": 565,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/array/array.sql",
+            "total": 200,
+            "success": 84,
+            "failed": 116,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "total": 477,
+            "success": 271,
+            "failed": 206,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "total": 468,
+            "success": 268,
+            "failed": 200,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_knn.sql",
+            "total": 127,
+            "success": 84,
+            "failed": 43,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:28:37 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained_count": 23,
+      "lost_count": 0,
+      "gained": [
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select * FROM vec_table ORDER BY cosine_similarity(b, '[3,1,2]') LIMIT 5;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select * FROM vec_table ORDER BY inner_product(b, '[3,1,2]') LIMIT 5;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select cosine_distance(b,\"[1,2,3]\") from vec_table;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select cosine_distance(null, \"[1,2,3]\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select cosine_similarity(b,\"[1,2,3]\") from vec_table;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select cosine_similarity(b,b), cosine_similarity(c,c) from t8;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select cosine_similarity(b,b), cosine_similarity(c,c) from t9;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select cosine_similarity(null, \"[1,2,3]\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select inner_product(b,\"[1,2,3]\") from vec_table;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select inner_product(null, \"[1,2,3]\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select l1_norm(b) from vec_table;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select l1_norm(null);",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select l2_norm(b) from vec_table;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select l2_norm(b), l2_norm(c) from t7;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select l2_norm(null);",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select normalize_l2(b) from vec_table;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select normalize_l2(null);",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select summation(b) from vec_table;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array.sql",
+          "sql": "select summation(null);",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_1.sql",
+          "sql": "SELECT id, embedding FROM tbl ORDER BY cosine_distance(embedding,'[120,51,70]') ASC LIMIT 3;",
+          "count": 4
+        }
+      ],
+      "lost": []
+    },
+    {
+      "scope": "vector",
+      "before_label": "drop-vector-final",
+      "after_label": "metrics-wire-vector",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "vector",
+        "case_files": 16,
+        "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.341432999819517,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 974,
+          "success": 205,
+          "failed": 767,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "total": 228,
+            "success": 33,
+            "failed": 195,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "total": 170,
+            "success": 18,
+            "failed": 152,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "total": 13,
+            "success": 1,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "total": 20,
+            "success": 4,
+            "failed": 16,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "total": 87,
+            "success": 6,
+            "failed": 81,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "total": 41,
+            "success": 10,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "total": 109,
+            "success": 75,
+            "failed": 34,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "total": 15,
+            "success": 3,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "total": 60,
+            "success": 3,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "total": 9,
+            "success": 5,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "total": 19,
+            "success": 5,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "total": 99,
+            "success": 26,
+            "failed": 73,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 19:52:26 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+          "2026-11-10 19:52:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 19:52:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 19:52:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 19:52:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "vector",
+        "case_files": 16,
+        "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "6315047dbb18e101fdbf7aec9db1f64c96d6fd04c0b7a10d92800249cb0a18d3",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.3485842077061534,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 974,
+          "success": 259,
+          "failed": 713,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "total": 228,
+            "success": 87,
+            "failed": 141,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "total": 170,
+            "success": 18,
+            "failed": 152,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "total": 13,
+            "success": 1,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "total": 20,
+            "success": 4,
+            "failed": 16,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "total": 87,
+            "success": 6,
+            "failed": 81,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "total": 41,
+            "success": 10,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "total": 109,
+            "success": 75,
+            "failed": 34,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "total": 15,
+            "success": 3,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "total": 60,
+            "success": 3,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "total": 9,
+            "success": 5,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "total": 19,
+            "success": 5,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "total": 99,
+            "success": 26,
+            "failed": 73,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:28:37 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+          "2026-11-10 20:28:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 20:28:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 20:28:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 20:28:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "gained_count": 54,
+      "lost_count": 0,
+      "gained": [
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where SUMMATION(vecf32_3) = 33.89660960435867;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where SUMMATION(vecf32_3) > 33.89660960435867;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where SUMMATION(vecf32_3) is null;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where inner_product(vecf32_3,vecf32_3) <= 1.3494319015309593;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where inner_product(vecf32_3,vecf32_3) = 675766.8704508307;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where inner_product(vecf32_3,vecf32_3) is null;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where l1_norm(vecf32_3) <= 1.9715;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where l1_norm(vecf32_3) > 1.9715;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where l1_norm(vecf32_3) is null;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where l2_norm(vecf32_3) <= 1.16166;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where l2_norm(vecf32_3) > 1.16166;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32 where l2_norm(vecf32_3) is null;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select * from vtab32_1 where cosine_similarity(vecf32_3,vecf32_3) <= 0.97882;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select SUMMATION(\"[0.45052445,2.19845265,9.579752]\");",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select SUMMATION(1);",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select SUMMATION(NULL);",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select SUMMATION(vecf32_3) * SUMMATION(vecf32_5) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select SUMMATION(vecf32_3) - SUMMATION(vecf32_5) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select SUMMATION(vecf32_3),SUMMATION(vecf32_5) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select SUMMATION(vecf64_3) + SUMMATION(vecf64_5) from vtab64;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select SUMMATION(vecf64_3),SUMMATION(vecf64_5) from vtab64;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select cosine_similarity(\"[0.45052445,2.19845265,9.579752]\",\"[1,1,1]\");",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select cosine_similarity(1,1);",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select cosine_similarity(NULL,NULL);",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select cosine_similarity(vecf32_3,\"[0,0,-1]\") from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select cosine_similarity(vecf32_3,\"[1,1,1]\") from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select cosine_similarity(vecf32_3,vecf32_3), cosine_similarity(vecf32_5,vecf32_5) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select cosine_similarity(vecf64_3,vecf64_3), cosine_similarity(vecf64_5,vecf64_5) from vtab64;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select inner_product(\"[0.45052445,2.19845265,9.579752]\",\"[1,1,1]\");",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select inner_product(1,1);",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select inner_product(NULL,NULL);",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select inner_product(normalize_l2(vecf32_3),normalize_l2(vecf32_3)) * inner_product(normalize_l2(vecf32_5),normalize_l2(vecf32_5)) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select inner_product(normalize_l2(vecf32_3),normalize_l2(vecf32_3)), inner_product(normalize_l2(vecf32_5),normalize_l2(vecf32_5)),  inner_product(normalize_l2(vecf32_3),normalize_l2(vecf32_3)) - inner_product(normalize_l2(vecf32_5),normalize_l2(vecf32_5)) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select inner_product(vecf32_3,\"[0,0,-1]\") from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select inner_product(vecf32_3,\"[1,1,1]\") from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select inner_product(vecf32_3,vecf32_3), inner_product(vecf32_5,vecf32_5) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select inner_product(vecf64_3,vecf64_3) + inner_product(vecf64_5,vecf64_5) from vtab64;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select inner_product(vecf64_3,vecf64_3), inner_product(vecf64_5,vecf64_5) from vtab64;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l1_norm(\"[1,2,3]\");",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l1_norm(1);",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l1_norm(NULL);",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l1_norm(vecf32_3) * l1_norm(vecf32_5) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l1_norm(vecf32_3) - l1_norm(vecf32_5) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l1_norm(vecf32_3), l1_norm(vecf32_5) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l1_norm(vecf64_3) + l1_norm(vecf64_5) from vtab64;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l1_norm(vecf64_3), l1_norm(vecf64_5) from vtab64;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l2_norm(\"[1,2,3]\");",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l2_norm(1);",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l2_norm(NULL);",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l2_norm(vecf32_3) * l2_norm(vecf32_5) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l2_norm(vecf32_3) - l2_norm(vecf32_5) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l2_norm(vecf32_3), l2_norm(vecf32_5) from vtab32;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l2_norm(vecf64_3) + l2_norm(vecf64_5) from vtab64;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_func.sql",
+          "sql": "select l2_norm(vecf64_3), l2_norm(vecf64_5) from vtab64;",
+          "count": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "scope": "auto_increment",
+      "before_label": "drop-auto-final",
+      "after_label": "metrics-wire-auto",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "auto_increment",
+        "case_files": 2,
+        "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.3289611246436834,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 607,
+          "success": 332,
+          "failed": 275,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/auto_increment/auto_increment.sql",
+            "total": 321,
+            "success": 140,
+            "failed": 181,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/auto_increment/auto_increment_columns.sql",
+            "total": 286,
+            "success": 192,
+            "failed": 94,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 19:53:08 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "auto_increment",
+        "case_files": 2,
+        "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "6315047dbb18e101fdbf7aec9db1f64c96d6fd04c0b7a10d92800249cb0a18d3",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.462803958915174,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 607,
+          "success": 332,
+          "failed": 275,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/auto_increment/auto_increment.sql",
+            "total": 321,
+            "success": 140,
+            "failed": 181,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/auto_increment/auto_increment_columns.sql",
+            "total": 286,
+            "success": 192,
+            "failed": 94,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:28:54 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained_count": 0,
+      "lost_count": 0,
+      "gained": [],
+      "lost": []
+    },
+    {
+      "scope": "optimistic/autocommit_1.sql",
+      "before_label": "autocommit-drop-final",
+      "after_label": "metrics-wire-autocommit",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "optimistic/autocommit_1.sql",
+        "case_files": 1,
+        "case_result_sha256": "84e7918574a8a16e3980a042780a19aa87f24e2734fa04650f6cafbc10ca2593",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.6500037079676986,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 282,
+          "success": 202,
+          "failed": 80,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "total": 282,
+            "success": 202,
+            "failed": 80,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 19:51:37 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "optimistic/autocommit_1.sql",
+        "case_files": 1,
+        "case_result_sha256": "84e7918574a8a16e3980a042780a19aa87f24e2734fa04650f6cafbc10ca2593",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "6315047dbb18e101fdbf7aec9db1f64c96d6fd04c0b7a10d92800249cb0a18d3",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.8565598335117102,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 282,
+          "success": 202,
+          "failed": 80,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "total": 282,
+            "success": 202,
+            "failed": 80,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:28:54 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained_count": 0,
+      "lost_count": 0,
+      "gained": [],
+      "lost": []
+    },
+    {
+      "scope": "dtype/varchar.test",
+      "before_label": "drop-varchar-final",
+      "after_label": "metrics-wire-varchar",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dtype/varchar.test",
+        "case_files": 1,
+        "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.7070895005017519,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 113,
+          "success": 35,
+          "failed": 78,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dtype/varchar.test",
+            "total": 113,
+            "success": 35,
+            "failed": 78,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 19:53:08 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dtype/varchar.test",
+        "case_files": 1,
+        "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "6315047dbb18e101fdbf7aec9db1f64c96d6fd04c0b7a10d92800249cb0a18d3",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.5550135839730501,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 113,
+          "success": 35,
+          "failed": 78,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dtype/varchar.test",
+            "total": 113,
+            "success": 35,
+            "failed": 78,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:29:06 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained_count": 0,
+      "lost_count": 0,
+      "gained": [],
+      "lost": []
+    },
+    {
+      "scope": "dml/show/show.test",
+      "before_label": "drop-show-final",
+      "after_label": "metrics-wire-show",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dml/show/show.test",
+        "case_files": 1,
+        "case_result_sha256": "b013d2dddba7d7af7372f5e591e2e55abc450d3d5b1ec45425d7f2a6d7f9c24c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.5092537496238947,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 189,
+          "success": 73,
+          "failed": 116,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dml/show/show.test",
+            "total": 189,
+            "success": 73,
+            "failed": 116,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 19:53:28 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dml/show/show.test",
+        "case_files": 1,
+        "case_result_sha256": "b013d2dddba7d7af7372f5e591e2e55abc450d3d5b1ec45425d7f2a6d7f9c24c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "6315047dbb18e101fdbf7aec9db1f64c96d6fd04c0b7a10d92800249cb0a18d3",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.648354415781796,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 189,
+          "success": 73,
+          "failed": 116,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dml/show/show.test",
+            "total": 189,
+            "success": 73,
+            "failed": 116,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:29:06 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained_count": 0,
+      "lost_count": 0,
+      "gained": [],
+      "lost": []
+    }
+  ]
+}

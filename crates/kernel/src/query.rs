@@ -1,0 +1,290 @@
+use crate::bind::validate_expr;
+use crate::expr::{compare, eval, truth};
+use crate::schema::table_name;
+use crate::sql::relation;
+use crate::storage::View;
+use crate::types::*;
+use sqlparser::ast::*;
+use std::{cmp::Ordering, sync::atomic::AtomicBool};
+
+pub(crate) fn select(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+) -> Result<Reply> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        unreachable!()
+    };
+    let name = select
+        .from
+        .first()
+        .map(|from| table_name(relation(from)?, context.database))
+        .transpose()?;
+    let schema = name.as_ref().map(|name| view.schema(name)).transpose()?;
+    let mut expressions = Vec::new();
+    let mut columns = Vec::new();
+    for projection in &select.projection {
+        match projection {
+            SelectItem::Wildcard(options) if *options == WildcardAdditionalOptions::default() => {
+                for field in &schema
+                    .as_ref()
+                    .ok_or_else(|| bad("wildcard requires a table"))?
+                    .fields
+                {
+                    expressions.push(Expr::Identifier(Ident::new(&field.name)));
+                    columns.push(Column::new(field.name.clone(), &field.kind));
+                }
+            }
+            SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => {
+                let kind = validate_expr(e, schema.as_ref())?;
+                let vector_predicate = vector_predicate(e, schema.as_ref())?;
+                let variable = crate::variables::boolean_label(e);
+                let name = match projection {
+                    SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
+                    _ => variable
+                        .clone()
+                        .or_else(|| metric_label(e))
+                        .or_else(|| unary_vector_label(e))
+                        .or_else(|| slice_label(e))
+                        .or_else(|| {
+                            (crate::vector_ops::is_vector(&kind) || vector_predicate)
+                                .then(|| vector_label(e))
+                                .flatten()
+                        })
+                        .unwrap_or_else(|| e.to_string()),
+                };
+                let mut column = Column::new(name, &kind);
+                if variable.is_some() {
+                    column.kind = "system_bool".into();
+                } else if vector_predicate {
+                    column.kind = "boolean".into();
+                } else if matches!(e, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("normalize_l2"))
+                {
+                    column.kind = "vector_normalized".into();
+                    column.dimension = match kind {
+                        Kind::Vector(dimension) | Kind::Vector64(dimension) => Some(dimension),
+                        _ => unreachable!(),
+                    };
+                } else if metric_label(e).is_some() {
+                    column.kind = "vector_metric".into();
+                } else if matches!(e, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("database"))
+                {
+                    column.kind = "varchar".into();
+                }
+                columns.push(column);
+                expressions.push(e.clone());
+            }
+            _ => return Err(Error::unsupported("projection is not implemented")),
+        }
+    }
+    if let Some(selection) = &select.selection {
+        validate_expr(selection, schema.as_ref())?;
+    }
+    let mut orders = Vec::new();
+    if let Some(order) = &query.order_by {
+        for item in &order.exprs {
+            if item.nulls_first.is_some() || item.with_fill.is_some() {
+                return Err(Error::unsupported("ORDER BY modifier is not implemented"));
+            }
+            let expression = if let Expr::Identifier(name) = &item.expr {
+                columns
+                    .iter()
+                    .position(|c| c.name.eq_ignore_ascii_case(&name.value))
+                    .map(|i| expressions[i].clone())
+                    .unwrap_or_else(|| item.expr.clone())
+            } else {
+                item.expr.clone()
+            };
+            validate_expr(&expression, schema.as_ref())?;
+            orders.push((expression, item.asc.unwrap_or(true)));
+        }
+    }
+    let limit = if let Some(e) = &query.limit {
+        match eval(e, None, &[], context)? {
+            Cell::Int(n) if n >= 0 => usize::try_from(n).map_err(|_| bad("LIMIT out of range"))?,
+            _ => return Err(bad("LIMIT must be a nonnegative integer")),
+        }
+    } else {
+        usize::MAX
+    };
+    if prepare || limit == 0 {
+        return Ok(Reply {
+            columns,
+            ..Default::default()
+        });
+    }
+    let input = if let Some(name) = &name {
+        view.rows(
+            name,
+            cancel,
+            crate::expr::primary_key(select.selection.as_ref(), schema.as_ref().unwrap(), context),
+        )?
+    } else {
+        vec![(String::new(), vec![])]
+    };
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    for (_, input) in input {
+        check_cancel(cancel)?;
+        if let Some(selection) = &select.selection
+            && truth(eval(selection, schema.as_ref(), &input, context)?)? != Some(true)
+        {
+            continue;
+        }
+        let row = expressions
+            .iter()
+            .map(|e| eval(e, schema.as_ref(), &input, context))
+            .collect::<Result<Row>>()?;
+        let keys = orders
+            .iter()
+            .map(|(e, _)| eval(e, schema.as_ref(), &input, context))
+            .collect::<Result<Row>>()?;
+        bytes += serde_json::to_vec(&row).map_err(storage)?.len()
+            + serde_json::to_vec(&keys).map_err(storage)?.len();
+        if bytes > MAX_RESULT {
+            return Err(Error::resource(
+                "result/sort exceeds 4 MiB; reduce projection or data",
+            ));
+        }
+        rows.push((row, keys));
+        if orders.is_empty() && rows.len() >= limit {
+            break;
+        }
+    }
+    let mut comparison_error = None;
+    rows.sort_by(|a, b| {
+        for (i, (_, ascending)) in orders.iter().enumerate() {
+            match compare(&a.1[i], &b.1[i]) {
+                Ok(cmp) if !cmp.is_eq() => return if *ascending { cmp } else { cmp.reverse() },
+                Err(e) => {
+                    comparison_error = Some(e);
+                    return Ordering::Equal;
+                }
+                _ => {}
+            }
+        }
+        Ordering::Equal
+    });
+    if let Some(error) = comparison_error {
+        return Err(error);
+    }
+    rows.truncate(limit);
+    Ok(Reply {
+        columns,
+        rows: rows.into_iter().map(|(row, _)| row).collect(),
+        ..Default::default()
+    })
+}
+
+fn vector_predicate(expr: &Expr, schema: Option<&Schema>) -> Result<bool> {
+    let Expr::BinaryOp { left, op, right } = expr else {
+        return Ok(false);
+    };
+    if !matches!(
+        op,
+        BinaryOperator::Eq
+            | BinaryOperator::NotEq
+            | BinaryOperator::Lt
+            | BinaryOperator::LtEq
+            | BinaryOperator::Gt
+            | BinaryOperator::GtEq
+    ) {
+        return Ok(false);
+    }
+    Ok(crate::vector_ops::is_vector(&validate_expr(left, schema)?)
+        || crate::vector_ops::is_vector(&validate_expr(right, schema)?))
+}
+
+fn vector_label(expr: &Expr) -> Option<String> {
+    let Expr::BinaryOp { left, op, right } = expr else {
+        return None;
+    };
+    let operand = |expr: &Expr| match expr {
+        Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
+            value.clone()
+        }
+        Expr::Value(Value::Null) => "null".into(),
+        _ => expr.to_string(),
+    };
+    Some(format!("{} {op} {}", operand(left), operand(right)))
+}
+
+fn unary_vector_label(expr: &Expr) -> Option<String> {
+    let Expr::Function(function) = expr else {
+        return None;
+    };
+    let name = function.name.to_string().to_ascii_lowercase();
+    if !matches!(name.as_str(), "abs" | "sqrt") {
+        return None;
+    }
+    let args = crate::bind::args(function).ok()?;
+    let [arg] = args.as_slice() else {
+        return None;
+    };
+    Some(format!("{name}({})", unary_vector_argument(arg)))
+}
+
+fn unary_vector_argument(expr: &Expr) -> String {
+    match expr {
+        Expr::Cast {
+            kind: CastKind::Cast,
+            expr,
+            data_type,
+            format: None,
+        } => format!(
+            "cast({} as {})",
+            unary_vector_argument(expr),
+            data_type.to_string().to_ascii_lowercase()
+        ),
+        Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
+            value.clone()
+        }
+        Expr::Value(Value::Null) => "null".into(),
+        _ => unary_vector_label(expr)
+            .or_else(|| slice_label(expr))
+            .unwrap_or_else(|| expr.to_string()),
+    }
+}
+
+fn slice_label(expr: &Expr) -> Option<String> {
+    let Expr::Function(function) = expr else {
+        return None;
+    };
+    let name = function.name.to_string();
+    if !name.eq_ignore_ascii_case("subvector") {
+        return None;
+    }
+    let args = crate::bind::args(function).ok()?;
+    let args = args
+        .iter()
+        .map(|arg| unary_vector_argument(arg))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("{name}({args})"))
+}
+
+// MO prints string and NULL arguments without SQL quotes in these direct projections.
+fn metric_label(expr: &Expr) -> Option<String> {
+    let Expr::Function(function) = expr else {
+        return None;
+    };
+    let name = function.name.to_string().to_ascii_lowercase();
+    if !crate::vector_metrics::is_metric(&name) {
+        return None;
+    }
+    let arguments = crate::bind::args(function).ok()?;
+    let arguments = arguments
+        .iter()
+        .map(|expr| match expr {
+            Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
+                value.clone()
+            }
+            Expr::Value(Value::Null) => "null".into(),
+            _ => expr.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("{name}({arguments})"))
+}

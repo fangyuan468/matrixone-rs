@@ -1,0 +1,472 @@
+use crate::bind::validate_expr;
+use crate::schema::{ident, schema};
+use crate::types::*;
+use sqlparser::{ast::*, dialect::MySqlDialect, parser::Parser};
+use std::ops::ControlFlow;
+
+pub(crate) enum Command {
+    Begin,
+    Commit,
+    Rollback,
+    SetAutocommit(bool),
+    Use(String),
+    Show(bool),
+    ExplainTable(ObjectName),
+    Describe(ObjectName, bool),
+    ShowCreate(ObjectName),
+    Create(CreateTable),
+    CreateDatabase(String, bool),
+    DropDatabase(String, bool),
+    Drop(ObjectName, bool),
+    Insert(Insert, usize),
+    Update(Statement, usize),
+    Delete(Delete, usize),
+    Select(Query, usize),
+}
+impl Command {
+    pub(crate) fn parameters(&self) -> usize {
+        match self {
+            Self::Insert(_, n) | Self::Update(_, n) | Self::Delete(_, n) | Self::Select(_, n) => *n,
+            _ => 0,
+        }
+    }
+    pub(crate) fn is_ddl(&self) -> bool {
+        matches!(
+            self,
+            Self::Create(_) | Self::CreateDatabase(..) | Self::DropDatabase(..) | Self::Drop(..)
+        )
+    }
+}
+
+fn parse(sql: &str) -> Result<Statement> {
+    let mut statements = Parser::new(&MySqlDialect {})
+        .with_recursion_limit(64)
+        .try_with_sql(sql)
+        .map_err(|e| bad(e.to_string()))?
+        .parse_statements()
+        .map_err(|e| bad(e.to_string()))?;
+    if statements.len() != 1 {
+        return Err(Error::unsupported("exactly one SQL statement is required"));
+    }
+    Ok(statements.remove(0))
+}
+// Compare a reconstructed supported AST, so additional clauses cannot be ignored.
+fn supported(statement: &Statement, canonical: String) -> Result<()> {
+    if *statement != parse(&canonical)? {
+        Err(Error::unsupported("statement contains unsupported clauses"))
+    } else {
+        Ok(())
+    }
+}
+fn join<T: std::fmt::Display>(values: &[T]) -> String {
+    values
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+fn where_clause(selection: &Option<Expr>) -> String {
+    selection
+        .as_ref()
+        .map(|e| format!(" WHERE {e}"))
+        .unwrap_or_default()
+}
+
+fn autocommit_value(expr: &Expr) -> Result<bool> {
+    let value = match expr {
+        Expr::Value(Value::Null) => return Ok(true),
+        Expr::Value(Value::Boolean(value)) => return Ok(*value),
+        Expr::Value(Value::Number(value, _))
+        | Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
+            value.as_str()
+        }
+        Expr::Identifier(value) if value.quote_style.is_none() => value.value.as_str(),
+        _ => {
+            return Err(Error::unsupported(
+                "autocommit expressions are not implemented",
+            ));
+        }
+    };
+    match value.to_ascii_uppercase().as_str() {
+        "1" | "ON" | "DEFAULT" => Ok(true),
+        "0" | "OFF" => Ok(false),
+        _ => Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: convert to the system variable bool type failed",
+        )),
+    }
+}
+pub(crate) fn relation(table: &TableWithJoins) -> Result<&ObjectName> {
+    match &table.relation {
+        TableFactor::Table { name, .. } if table.to_string() == name.to_string() => Ok(name),
+        _ => Err(Error::unsupported(
+            "joins, table aliases and table functions are not implemented",
+        )),
+    }
+}
+
+struct Bind<'a> {
+    params: &'a [Cell],
+    count: usize,
+    prepare: bool,
+    shape: bool,
+}
+impl VisitorMut for Bind<'_> {
+    type Break = Error;
+    fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+        // Validate syntax shape before binding. Literal content is never round-tripped as SQL.
+        if self.shape
+            && let Expr::Value(Value::SingleQuotedString(v) | Value::DoubleQuotedString(v)) = expr
+        {
+            v.clear();
+        }
+
+        if let Expr::Value(Value::Placeholder(name)) = expr {
+            if name != "?" {
+                return ControlFlow::Break(Error::unsupported(
+                    "only positional ? parameters are supported",
+                ));
+            }
+            let value = if self.prepare {
+                Cell::Null
+            } else {
+                match self.params.get(self.count) {
+                    Some(v) => v.clone(),
+                    None => return ControlFlow::Break(bad("missing parameter")),
+                }
+            };
+            self.count += 1;
+            *expr = match value {
+                Cell::Null => Expr::Value(Value::Null),
+                Cell::Int(v) => match parse(&format!("SELECT {v}")) {
+                    Ok(Statement::Query(q)) => match *q.body {
+                        SetExpr::Select(s) => match &s.projection[0] {
+                            SelectItem::UnnamedExpr(e) => e.clone(),
+                            _ => unreachable!(),
+                        },
+                        _ => unreachable!(),
+                    },
+                    _ => return ControlFlow::Break(bad("invalid integer parameter")),
+                },
+                Cell::Float(v) if v.is_finite() => {
+                    Expr::Value(Value::Number(format!("{v:e}"), false))
+                }
+                Cell::Text(v) => Expr::Value(Value::SingleQuotedString(v)),
+                Cell::Vector(v) if v.iter().all(|x| x.is_finite()) => {
+                    vector_parameter(serde_json::to_string(&v).unwrap(), "vecf32", v.len())
+                }
+                Cell::Vector64(v) if v.iter().all(|x| x.is_finite()) => {
+                    vector_parameter(serde_json::to_string(&v).unwrap(), "vecf64", v.len())
+                }
+                _ => return ControlFlow::Break(bad("non-finite parameter")),
+            };
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn vector_parameter(value: String, name: &str, size: usize) -> Expr {
+    Expr::Cast {
+        kind: CastKind::Cast,
+        expr: Box::new(Expr::Value(Value::SingleQuotedString(value))),
+        data_type: DataType::Custom(ObjectName(vec![Ident::new(name)]), vec![size.to_string()]),
+        format: None,
+    }
+}
+
+pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Command> {
+    if sql.len() > MAX_REQUEST {
+        return Err(Error::resource("SQL exceeds 64 KiB"));
+    }
+    let mut statement = parse(sql)?;
+    let mut shape = statement.clone();
+    let mut shape_bind = Bind {
+        params: &[],
+        count: 0,
+        prepare: true,
+        shape: true,
+    };
+    if let ControlFlow::Break(error) = VisitMut::visit(&mut shape, &mut shape_bind) {
+        return Err(error);
+    }
+    classify(shape, shape_bind.count, true)?;
+    let mut bind = Bind {
+        params,
+        count: 0,
+        prepare,
+        shape: false,
+    };
+    if let ControlFlow::Break(error) = VisitMut::visit(&mut statement, &mut bind) {
+        return Err(error);
+    }
+    let count = bind.count;
+    if !prepare && count != params.len() {
+        return Err(bad("parameter count mismatch"));
+    }
+    classify(statement, count, false)
+}
+fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Command> {
+    let supported = |statement: &Statement, canonical: String| {
+        if check_shape {
+            supported(statement, canonical)
+        } else {
+            Ok(())
+        }
+    };
+    match &statement {
+        Statement::SetVariable {
+            local: false,
+            hivevar: false,
+            variables: OneOrManyWithParens::One(name),
+            value,
+        } if value.len() == 1 && count == 0 => {
+            let names = &name.0;
+            let unquoted = names.iter().all(|part| part.quote_style.is_none());
+            let is_session_autocommit = match names.as_slice() {
+                [name] => matches!(
+                    name.value.to_ascii_lowercase().as_str(),
+                    "autocommit" | "@@autocommit"
+                ),
+                [scope, name] => {
+                    scope.value.eq_ignore_ascii_case("@@session")
+                        && name.value.eq_ignore_ascii_case("autocommit")
+                }
+                _ => false,
+            };
+            if !unquoted || !is_session_autocommit {
+                return Err(Error::unsupported(
+                    "system variable assignment is not implemented",
+                ));
+            }
+            // Shape checking intentionally clears string contents before reconstructing SQL.
+            // Validate the value only on the original bound statement.
+            Ok(Command::SetAutocommit(if check_shape {
+                true
+            } else {
+                autocommit_value(&value[0])?
+            }))
+        }
+        Statement::StartTransaction { .. }
+            if matches!(
+                statement.to_string().as_str(),
+                "BEGIN" | "START TRANSACTION"
+            ) =>
+        {
+            Ok(Command::Begin)
+        }
+        Statement::Commit { chain: false } => Ok(Command::Commit),
+        Statement::Rollback {
+            chain: false,
+            savepoint: None,
+        } => Ok(Command::Rollback),
+        Statement::Use(_) => {
+            let name = statement.to_string();
+            Ok(Command::Use(ident(
+                name.strip_prefix("USE ")
+                    .ok_or_else(|| bad("invalid USE"))?
+                    .trim_matches('`'),
+            )?))
+        }
+        Statement::ExplainTable {
+            hive_format: None,
+            has_table_keyword: false,
+            table_name,
+            ..
+        } => Ok(Command::ExplainTable(table_name.clone())),
+        Statement::ShowCreate {
+            obj_type: ShowCreateObject::Table,
+            obj_name,
+        } => Ok(Command::ShowCreate(obj_name.clone())),
+        Statement::ShowColumns {
+            extended: false,
+            full,
+            show_options:
+                ShowStatementOptions {
+                    show_in:
+                        Some(ShowStatementIn {
+                            parent_type: None,
+                            parent_name: Some(name),
+                            ..
+                        }),
+                    starts_with: None,
+                    limit: None,
+                    limit_from: None,
+                    filter_position: None,
+                },
+        } => Ok(Command::Describe(name.clone(), *full)),
+        Statement::CreateDatabase {
+            db_name,
+            if_not_exists,
+            ..
+        } => {
+            supported(
+                &statement,
+                format!(
+                    "CREATE DATABASE {}{db_name}",
+                    if *if_not_exists { "IF NOT EXISTS " } else { "" }
+                ),
+            )?;
+            if db_name.0.len() != 1 {
+                return Err(bad("invalid database name"));
+            }
+            Ok(Command::CreateDatabase(
+                ident(&db_name.0[0].value)?,
+                *if_not_exists,
+            ))
+        }
+        Statement::CreateTable(create) => {
+            let mut definitions = create
+                .columns
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            definitions.extend(create.constraints.iter().map(ToString::to_string));
+            supported(
+                &statement,
+                format!(
+                    "CREATE TABLE {}{} ({}){}",
+                    if create.if_not_exists {
+                        "IF NOT EXISTS "
+                    } else {
+                        ""
+                    },
+                    create.name,
+                    definitions.join(", "),
+                    create
+                        .auto_increment_offset
+                        .map(|v| format!(" AUTO_INCREMENT {v}"))
+                        .unwrap_or_default()
+                ),
+            )?;
+            schema(create)?;
+            Ok(Command::Create(create.clone()))
+        }
+        Statement::Drop {
+            object_type: ObjectType::Database,
+            if_exists,
+            names,
+            ..
+        } if names.len() == 1 && names[0].0.len() == 1 => {
+            supported(
+                &statement,
+                format!(
+                    "DROP DATABASE {}{}",
+                    if *if_exists { "IF EXISTS " } else { "" },
+                    names[0]
+                ),
+            )?;
+            Ok(Command::DropDatabase(
+                ident(&names[0].0[0].value)?,
+                *if_exists,
+            ))
+        }
+        Statement::Drop {
+            object_type: ObjectType::Table,
+            if_exists,
+            names,
+            ..
+        } if names.len() == 1 => {
+            supported(
+                &statement,
+                format!(
+                    "DROP TABLE {}{}",
+                    if *if_exists { "IF EXISTS " } else { "" },
+                    names[0]
+                ),
+            )?;
+            Ok(Command::Drop(names[0].clone(), *if_exists))
+        }
+        Statement::Insert(insert) => {
+            let source = insert
+                .source
+                .as_ref()
+                .ok_or_else(|| Error::unsupported("INSERT requires VALUES"))?;
+            let SetExpr::Values(values) = source.body.as_ref() else {
+                return Err(Error::unsupported("only INSERT VALUES is implemented"));
+            };
+            let cols = if insert.columns.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", join(&insert.columns))
+            };
+            supported(
+                &statement,
+                format!(
+                    "INSERT INTO {}{} VALUES {}",
+                    insert.table_name,
+                    cols,
+                    values
+                        .rows
+                        .iter()
+                        .map(|r| format!("({})", join(r)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )?;
+            for value in values.rows.iter().flatten() {
+                validate_expr(value, None)?;
+            }
+            Ok(Command::Insert(insert.clone(), count))
+        }
+        Statement::Update {
+            table,
+            assignments,
+            selection,
+            ..
+        } => {
+            let name = relation(table)?;
+            supported(
+                &statement,
+                format!(
+                    "UPDATE {name} SET {}{}",
+                    join(assignments),
+                    where_clause(selection)
+                ),
+            )?;
+            Ok(Command::Update(statement, count))
+        }
+        Statement::Delete(delete) => {
+            let FromTable::WithFromKeyword(tables) = &delete.from else {
+                return Err(Error::unsupported("DELETE requires FROM"));
+            };
+            if tables.len() != 1 {
+                return Err(Error::unsupported("multi-table DELETE is not implemented"));
+            }
+            let name = relation(&tables[0])?;
+            supported(
+                &statement,
+                format!("DELETE FROM {name}{}", where_clause(&delete.selection)),
+            )?;
+            Ok(Command::Delete(delete.clone(), count))
+        }
+        Statement::Query(query) => {
+            let SetExpr::Select(select) = query.body.as_ref() else {
+                return Err(Error::unsupported("only SELECT is implemented"));
+            };
+            let mut canonical = format!("SELECT {}", join(&select.projection));
+            if !select.from.is_empty() {
+                if select.from.len() != 1 {
+                    return Err(Error::unsupported(
+                        "multiple FROM tables are not implemented",
+                    ));
+                }
+                canonical += &format!(" FROM {}", relation(&select.from[0])?);
+            }
+            canonical += &where_clause(&select.selection);
+            if let Some(order) = &query.order_by {
+                canonical += &format!(" ORDER BY {}", join(&order.exprs));
+            }
+            if let Some(limit) = &query.limit {
+                canonical += &format!(" LIMIT {limit}");
+            }
+            supported(&statement, canonical)?;
+            Ok(Command::Select(*query.clone(), count))
+        }
+        _ if statement.to_string().eq_ignore_ascii_case("SHOW DATABASES") => {
+            Ok(Command::Show(true))
+        }
+        _ if statement.to_string().eq_ignore_ascii_case("SHOW TABLES") => Ok(Command::Show(false)),
+        _ => Err(Error::unsupported("SQL statement is not implemented")),
+    }
+}

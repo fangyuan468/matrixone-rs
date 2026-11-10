@@ -1,0 +1,134 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    fmt::Display,
+    sync::atomic::{AtomicBool, Ordering},
+};
+pub const MAX_REQUEST: usize = 65_536;
+pub const MAX_RESULT: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_SCAN: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, Serialize)]
+pub struct Error {
+    pub code: u16,
+    pub state: &'static str,
+    pub message: String,
+    #[serde(skip)]
+    pub(crate) fatal: bool,
+}
+pub type Result<T> = std::result::Result<T, Error>;
+impl Error {
+    pub fn new(code: u16, state: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            state,
+            message: message.into(),
+            fatal: false,
+        }
+    }
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self::new(1235, "0A000", message)
+    }
+    pub(crate) fn resource(message: &str) -> Self {
+        Self::new(1037, "HY001", message)
+    }
+}
+pub(crate) fn storage(error: impl Display) -> Error {
+    Error {
+        fatal: true,
+        ..Error::new(1105, "HY000", format!("storage failure: {error}"))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Cell {
+    Null,
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Vector(Vec<f32>),
+    Vector64(Vec<f64>),
+}
+pub(crate) type Row = Vec<Cell>;
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) enum Kind {
+    Int,
+    Int32,
+    Float,
+    Text,
+    Varchar(usize),
+    Vector(usize),
+    Vector64(usize),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Field {
+    pub name: String,
+    pub kind: Kind,
+    pub nullable: bool,
+    #[serde(default)]
+    pub auto_increment: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Schema {
+    pub fields: Vec<Field>,
+    // None uses a storage-only row identity; it is never projected as a column.
+    pub primary: Option<usize>,
+    #[serde(default)]
+    pub sequence: Option<u64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Column {
+    pub name: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dimension: Option<usize>,
+}
+impl Column {
+    pub(crate) fn new(name: String, kind: &Kind) -> Self {
+        Self {
+            name,
+            kind: match kind {
+                Kind::Int => "int",
+                Kind::Int32 => "int32",
+                Kind::Float => "float",
+                Kind::Varchar(_) => "varchar",
+                Kind::Vector(_) | Kind::Vector64(_) => "vector",
+                _ => "text",
+            }
+            .into(),
+            dimension: match kind {
+                Kind::Vector(dimension) | Kind::Vector64(dimension) => Some(*dimension),
+                _ => None,
+            },
+        }
+    }
+}
+#[derive(Debug, Default, Serialize)]
+pub struct Reply {
+    pub columns: Vec<Column>,
+    pub rows: Vec<Row>,
+    pub affected: u64,
+    pub insert_id: u64,
+    pub in_transaction: bool,
+    pub autocommit: bool,
+    pub parameters: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct EvalContext<'a> {
+    pub database: &'a str,
+    pub last_insert_id: u64,
+    pub autocommit: bool,
+}
+
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        Err(Error::new(1317, "70100", "query interrupted"))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn bad(message: impl Into<String>) -> Error {
+    Error::new(1064, "42000", message)
+}

@@ -1,0 +1,213 @@
+use crate::schema::{field_index, vector_kind};
+use crate::types::*;
+use sqlparser::ast::*;
+
+pub(crate) fn args(function: &Function) -> Result<Vec<&Expr>> {
+    let FunctionArguments::List(list) = &function.args else {
+        return Err(Error::unsupported("function arguments are not implemented"));
+    };
+    let values = list
+        .args
+        .iter()
+        .map(|a| match a {
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => Ok(e),
+            _ => Err(Error::unsupported(
+                "named or wildcard function arguments are not implemented",
+            )),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !list.clauses.is_empty()
+        || list.duplicate_treatment.is_some()
+        || function.to_string()
+            != format!(
+                "{}({})",
+                function.name,
+                values
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+    {
+        return Err(Error::unsupported("function modifiers are not implemented"));
+    }
+    Ok(values)
+}
+
+fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<()> {
+    let kinds = values
+        .iter()
+        .map(|e| validate_expr(e, schema))
+        .collect::<Result<Vec<_>>>()?;
+    if kinds
+        .iter()
+        .any(|kind| matches!(kind, Kind::Int | Kind::Int32 | Kind::Float))
+    {
+        let labels = values
+            .iter()
+            .zip(&kinds)
+            .map(|(expr, kind)| {
+                if matches!(expr, Expr::Value(Value::Null)) {
+                    "ANY"
+                } else {
+                    match kind {
+                        Kind::Int => "BIGINT",
+                        Kind::Int32 => "INT",
+                        Kind::Float => "DOUBLE",
+                        Kind::Vector(_) => "VECF32",
+                        Kind::Vector64(_) => "VECF64",
+                        Kind::Text | Kind::Varchar(_) => "VARCHAR",
+                    }
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Err(Error::new(
+            20203,
+            "HY000",
+            format!("invalid argument function {name}, bad value [{labels}]"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind> {
+    if let Some(value) = crate::variables::read(expr, true) {
+        return Ok(match value? {
+            Cell::Int(_) => Kind::Int,
+            _ => Kind::Text,
+        });
+    }
+    match expr {
+        Expr::Identifier(name) => schema
+            .map(|s| field_index(s, &name.value).map(|i| s.fields[i].kind.clone()))
+            .unwrap_or_else(|| Err(bad("column requires a table"))),
+        Expr::Value(Value::Number(value, _)) => {
+            if value.contains(['.', 'e', 'E']) {
+                Ok(Kind::Float)
+            } else {
+                Ok(Kind::Int)
+            }
+        }
+        Expr::Value(Value::Null | Value::SingleQuotedString(_) | Value::DoubleQuotedString(_)) => {
+            Ok(Kind::Text)
+        }
+        Expr::Value(Value::Boolean(_)) => Ok(Kind::Int),
+        Expr::Nested(inner) => validate_expr(inner, schema),
+        Expr::Cast {
+            kind: CastKind::Cast,
+            expr,
+            data_type,
+            format: None,
+        } => {
+            validate_expr(expr, schema)?;
+            vector_kind(data_type)
+        }
+        Expr::IsNull(e) | Expr::IsNotNull(e) => {
+            validate_expr(e, schema)?;
+            Ok(Kind::Int)
+        }
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus | UnaryOperator::Plus,
+            expr,
+        } => validate_expr(expr, schema),
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr,
+        } => {
+            validate_expr(expr, schema)?;
+            Ok(Kind::Int)
+        }
+        Expr::BinaryOp { left, op, right } => {
+            let l = validate_expr(left, schema)?;
+            let r = validate_expr(right, schema)?;
+            match op {
+                BinaryOperator::Plus
+                | BinaryOperator::Minus
+                | BinaryOperator::Multiply
+                | BinaryOperator::Divide => {
+                    if let Some(kind) = crate::vector_ops::arithmetic_kind(op, &l, &r, left, right)?
+                    {
+                        return Ok(kind);
+                    }
+                    if *op == BinaryOperator::Divide {
+                        return Err(Error::unsupported("scalar division is not implemented"));
+                    }
+                    Ok(if l == Kind::Float || r == Kind::Float {
+                        Kind::Float
+                    } else {
+                        Kind::Int
+                    })
+                }
+                BinaryOperator::Eq
+                | BinaryOperator::NotEq
+                | BinaryOperator::Gt
+                | BinaryOperator::Lt
+                | BinaryOperator::GtEq
+                | BinaryOperator::LtEq
+                | BinaryOperator::And
+                | BinaryOperator::Or => Ok(Kind::Int),
+                _ => Err(Error::unsupported("expression operator is not implemented")),
+            }
+        }
+        Expr::Function(f) => {
+            let values = args(f)?;
+            match f.name.to_string().to_ascii_lowercase().as_str() {
+                "subvector" if (2..=3).contains(&values.len()) => {
+                    let kind = validate_expr(values[0], schema)?;
+                    for value in &values[1..] {
+                        if crate::vector_ops::is_vector(&validate_expr(value, schema)?) {
+                            return Err(Error::unsupported("vector slice index must be numeric"));
+                        }
+                    }
+                    match kind {
+                        Kind::Vector64(_) => Ok(Kind::Vector64(65535)),
+                        Kind::Vector(_) | Kind::Text | Kind::Varchar(_) => Ok(Kind::Vector(65535)),
+                        _ => Err(Error::unsupported("subvector requires a vector")),
+                    }
+                }
+                name @ ("abs" | "sqrt") if values.len() == 1 => {
+                    let kind = validate_expr(values[0], schema)?;
+                    match (name, kind) {
+                        ("abs", kind @ (Kind::Vector(_) | Kind::Vector64(_))) => Ok(kind),
+                        ("sqrt", Kind::Vector(_) | Kind::Vector64(_)) => Ok(Kind::Vector64(65535)),
+                        _ => Err(Error::unsupported(
+                            "scalar abs and sqrt are not implemented",
+                        )),
+                    }
+                }
+                "l2_distance" | "l2_distance_sq" if values.len() == 2 => {
+                    for e in values {
+                        validate_expr(e, schema)?;
+                    }
+                    Ok(Kind::Float)
+                }
+                name @ ("inner_product" | "cosine_similarity" | "cosine_distance")
+                    if values.len() == 2 =>
+                {
+                    metric_args(name, &values, schema)?;
+                    Ok(Kind::Float)
+                }
+                name @ ("summation" | "l1_norm" | "l2_norm") if values.len() == 1 => {
+                    metric_args(name, &values, schema)?;
+                    Ok(Kind::Float)
+                }
+                "normalize_l2" if values.len() == 1 => {
+                    metric_args("normalize_l2", &values, schema)?;
+                    Ok(match validate_expr(values[0], schema)? {
+                        kind @ (Kind::Vector(_) | Kind::Vector64(_)) => kind,
+                        _ => Kind::Vector(65535),
+                    })
+                }
+                "vector_dims" if values.len() == 1 => {
+                    validate_expr(values[0], schema)?;
+                    Ok(Kind::Int)
+                }
+                "version" | "database" if values.is_empty() => Ok(Kind::Text),
+                "last_insert_id" if values.is_empty() => Ok(Kind::Int),
+                _ => Err(Error::unsupported("function is not implemented")),
+            }
+        }
+        _ => Err(Error::unsupported("expression is not implemented")),
+    }
+}

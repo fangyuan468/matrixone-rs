@@ -1,0 +1,295 @@
+use mors_kernel::engine::{Cell, Engine, Error, MAX_REQUEST, MAX_RESULT, Session};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::Path,
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+struct Connection {
+    state: Mutex<Session>,
+    engine: Arc<Engine>,
+    cancel: Arc<AtomicBool>,
+    closed: AtomicBool,
+}
+#[derive(Default)]
+struct Registry {
+    next: u64,
+    engines: BTreeMap<u64, Arc<Engine>>,
+    sessions: BTreeMap<u64, Arc<Connection>>,
+    buffers: BTreeMap<u64, Box<[u8]>>,
+}
+static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
+    Mutex::new(Registry {
+        next: 1,
+        ..Default::default()
+    })
+});
+type Result<T> = std::result::Result<T, Error>;
+fn internal(message: &str) -> Error {
+    Error::new(1105, "HY000", message)
+}
+fn invalid() -> Error {
+    Error::new(1105, "HY000", "invalid or closed native handle")
+}
+fn registry() -> Result<std::sync::MutexGuard<'static, Registry>> {
+    REGISTRY
+        .lock()
+        .map_err(|_| internal("native handle registry is poisoned"))
+}
+impl Registry {
+    fn id(&mut self) -> Result<u64> {
+        let id = self.next;
+        self.next = id
+            .checked_add(1)
+            .ok_or_else(|| internal("native handle space exhausted"))?;
+        Ok(id)
+    }
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    EngineOpen {
+        path: String,
+    },
+    EngineClose {
+        handle: u64,
+    },
+    SessionOpen {
+        engine: u64,
+    },
+    SessionClose {
+        handle: u64,
+    },
+    Cancel {
+        handle: u64,
+    },
+    ResetCancel {
+        handle: u64,
+    },
+    Execute {
+        handle: u64,
+        sql: String,
+        #[serde(default)]
+        params: Vec<Cell>,
+        #[serde(default)]
+        prepare: bool,
+    },
+    UseDatabase {
+        handle: u64,
+        name: String,
+    },
+}
+fn connection(handle: u64) -> Result<Arc<Connection>> {
+    registry()?
+        .sessions
+        .get(&handle)
+        .cloned()
+        .ok_or_else(invalid)
+}
+fn invoke(request: Request) -> Result<Value> {
+    match request {
+        Request::UseDatabase { handle, name } => invoke(Request::Execute {
+            handle,
+            sql: format!("USE `{}`", name.replace('`', "``")),
+            params: vec![],
+            prepare: false,
+        }),
+        Request::EngineOpen { path } => {
+            if path.is_empty() || path.len() > 4096 {
+                return Err(internal("invalid data directory"));
+            }
+            let engine = Engine::open(Path::new(&path))?;
+            let mut registry = registry()?;
+            if registry.engines.len() >= 8 {
+                return Err(internal("too many open engines"));
+            }
+            let id = registry.id()?;
+            registry.engines.insert(id, engine);
+            Ok(json!({"handle": id}))
+        }
+        Request::EngineClose { handle } => {
+            registry()?.engines.remove(&handle).ok_or_else(invalid)?;
+            Ok(json!({}))
+        }
+        Request::SessionOpen { engine } => {
+            let mut registry = registry()?;
+            let engine = registry.engines.get(&engine).cloned().ok_or_else(invalid)?;
+            if registry.sessions.len() >= 64 {
+                return Err(internal("too many native sessions"));
+            }
+            let session = engine.session();
+            let connection = Arc::new(Connection {
+                cancel: session.cancel.clone(),
+                state: Mutex::new(session),
+                engine,
+                closed: AtomicBool::new(false),
+            });
+            let id = registry.id()?;
+            registry.sessions.insert(id, connection);
+            Ok(json!({"handle": id}))
+        }
+        Request::SessionClose { handle } => {
+            let connection = registry()?.sessions.remove(&handle).ok_or_else(invalid)?;
+            connection.closed.store(true, Ordering::Release);
+            connection.cancel.store(true, Ordering::Release);
+            // Arc keeps in-flight users alive. Dropping Session rolls back an open transaction.
+            let guard = connection
+                .state
+                .lock()
+                .map_err(|_| internal("session poisoned"))?;
+            drop(guard);
+            Ok(json!({}))
+        }
+        Request::Cancel { handle } => {
+            connection(handle)?.cancel.store(true, Ordering::Release);
+            Ok(json!({}))
+        }
+        Request::ResetCancel { handle } => {
+            connection(handle)?.cancel.store(false, Ordering::Release);
+            Ok(json!({}))
+        }
+        Request::Execute {
+            handle,
+            sql,
+            params,
+            prepare,
+        } => {
+            let connection = connection(handle)?;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let mut session = connection
+                    .state
+                    .lock()
+                    .map_err(|_| internal("session poisoned"))?;
+                if connection.closed.load(Ordering::Acquire) {
+                    return Err(invalid());
+                }
+                serde_json::to_value(session.execute(&sql, &params, prepare)?)
+                    .map_err(|_| internal("result serialization failed"))
+            }));
+            match result {
+                Ok(value) => value,
+                Err(_) => {
+                    connection.engine.stop();
+                    Err(internal("native panic; engine stopped, restart required"))
+                }
+            }
+        }
+    }
+}
+
+#[repr(C)]
+pub struct MorsBuffer {
+    struct_size: u32,
+    status: i32,
+    data: *const u8,
+    len: u64,
+    token: u64,
+}
+impl MorsBuffer {
+    fn failure() -> Self {
+        Self {
+            struct_size: std::mem::size_of::<Self>() as u32,
+            status: -1,
+            data: std::ptr::null(),
+            len: 0,
+            token: 0,
+        }
+    }
+}
+fn response(result: Result<Value>) -> Result<MorsBuffer> {
+    let value = match result {
+        Ok(value) => json!({"value": value}),
+        Err(error) => json!({"error": error}),
+    };
+    let mut bytes =
+        serde_json::to_vec(&value).map_err(|_| internal("JSON serialization failure"))?;
+    if bytes.len() > MAX_RESULT {
+        bytes = serde_json::to_vec(
+            &json!({"error": Error::new(1037, "HY001", "serialized result exceeds 4 MiB")}),
+        )
+        .map_err(|_| internal("JSON serialization failure"))?;
+    }
+    let bytes = bytes.into_boxed_slice();
+    let mut registry = registry()?;
+    if registry.buffers.len() >= 64
+        || registry.buffers.values().map(|b| b.len()).sum::<usize>() + bytes.len()
+            > 16 * 1024 * 1024
+    {
+        return Err(internal("unreleased response budget exceeded"));
+    }
+    let token = registry.id()?;
+    let result = MorsBuffer {
+        struct_size: std::mem::size_of::<MorsBuffer>() as u32,
+        status: 0,
+        data: bytes.as_ptr(),
+        len: bytes.len() as u64,
+        token,
+    };
+    registry.buffers.insert(token, bytes);
+    Ok(result)
+}
+
+/// # Safety
+/// Non-null input must identify `len` readable bytes for this synchronous call.
+/// A successful returned buffer is immutable and valid until its token is freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mors_call(input: *const u8, len: u64) -> MorsBuffer {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if len == 0 || len > MAX_REQUEST as u64 || input.is_null() {
+            return response(Err(internal(
+                "invalid request pointer or size (maximum 64 KiB)",
+            )));
+        }
+        // SAFETY: caller guarantees readability; length was bounded before forming the slice.
+        let input = unsafe { std::slice::from_raw_parts(input, len as usize) };
+        let request = serde_json::from_slice::<Request>(input)
+            .map_err(|_| internal("invalid native request"));
+        response(request.and_then(invoke))
+    }));
+    result
+        .ok()
+        .and_then(std::result::Result::ok)
+        .unwrap_or_else(MorsBuffer::failure)
+}
+
+/// Free exactly the Rust-owned buffer associated with this token. Never dereferences caller memory.
+#[unsafe(no_mangle)]
+pub extern "C" fn mors_buffer_free(token: u64) -> i32 {
+    catch_unwind(|| match registry() {
+        Ok(mut r) => {
+            if r.buffers.remove(&token).is_some() {
+                0
+            } else {
+                -1
+            }
+        }
+        _ => -1,
+    })
+    .unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invalid_input_and_double_release() {
+        // SAFETY: null input is explicitly rejected before any dereference.
+        let buffer = unsafe { mors_call(std::ptr::null(), 0) };
+        assert_eq!(buffer.status, 0);
+        // SAFETY: response is live until its token is released below.
+        let value: Value = serde_json::from_slice(unsafe {
+            std::slice::from_raw_parts(buffer.data, buffer.len as usize)
+        })
+        .unwrap();
+        assert!(value.get("error").is_some());
+        assert_eq!(mors_buffer_free(buffer.token), 0);
+        assert_eq!(mors_buffer_free(buffer.token), -1);
+        assert!(invoke(Request::SessionOpen { engine: u64::MAX }).is_err());
+    }
+}

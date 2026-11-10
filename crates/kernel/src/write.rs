@@ -1,0 +1,381 @@
+use crate::bind::validate_expr;
+use crate::expr::{eval, truth};
+use crate::schema::{coerce, field_index, has_variable_vector, schema, table_name};
+use crate::sql::{Command, relation};
+use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, View, next_row_id, row_key};
+use crate::types::*;
+use redb::{ReadableTable, WriteTransaction};
+use sqlparser::ast::*;
+use std::{collections::HashSet, sync::atomic::AtomicBool};
+
+pub(crate) fn execute(
+    command: Command,
+    tx: &WriteTransaction,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    sequences: &crate::sequences::Sequences,
+) -> Result<Reply> {
+    let database = context.database;
+    let view = View::Write(tx);
+    match command {
+        Command::DropDatabase(name, if_exists) => {
+            if name == "default" {
+                return Err(Error::unsupported(
+                    "local-alpha built-in default database cannot be dropped",
+                ));
+            }
+            if let Err(error) = view.database_exists(&name) {
+                return if error.code == 1049 && if_exists {
+                    Ok(Reply::default())
+                } else if error.code == 1049 {
+                    Err(Error::new(
+                        1008,
+                        "HY000",
+                        format!("Can't drop database '{name}'; database doesn't exist"),
+                    ))
+                } else {
+                    Err(error)
+                };
+            }
+            // Stage the complete deletion before mutating an existing transaction.
+            let tables = view.tables(&name)?;
+            let mut data = tx.open_table(ROWS).map_err(storage)?;
+            let mut keys = Vec::new();
+            let mut size = 0usize;
+            let start = format!("{name}.");
+            let end = format!("{name}/");
+            for entry in data.range(start.as_str()..end.as_str()).map_err(storage)? {
+                check_cancel(cancel)?;
+                let (key, value) = entry.map_err(storage)?;
+                size = size
+                    .saturating_add(key.value().len())
+                    .saturating_add(value.value().len());
+                if size > MAX_SCAN || keys.len() >= 100_000 {
+                    return Err(Error::resource(
+                        "database deletion exceeds local-alpha scan budget",
+                    ));
+                }
+                keys.push(key.value().to_owned());
+            }
+            check_cancel(cancel)?;
+            // No cancellation or other recoverable failures after the first mutation.
+            for key in keys {
+                data.remove(key.as_str()).map_err(storage)?;
+            }
+            drop(data);
+            let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
+            for table in tables {
+                catalog
+                    .remove(format!("{name}.{table}").as_str())
+                    .map_err(storage)?;
+            }
+            drop(catalog);
+            tx.open_table(DATABASES)
+                .map_err(storage)?
+                .remove(name.as_str())
+                .map_err(storage)?;
+            Ok(Reply::default())
+        }
+        Command::CreateDatabase(name, if_not_exists) => {
+            // Database metadata is part of the same durable redb transaction.
+            let mut dbs = tx.open_table(DATABASES).map_err(storage)?;
+            if dbs.get(name.as_str()).map_err(storage)?.is_some() && !if_not_exists {
+                return Err(Error::new(1007, "HY000", "database already exists"));
+            }
+            dbs.insert(name.as_str(), 1).map_err(storage)?;
+            Ok(Reply::default())
+        }
+        Command::Create(create) => {
+            let name = table_name(&create.name, database)?;
+            view.database_exists(name.split('.').next().unwrap())?;
+            let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
+            if catalog.get(name.as_str()).map_err(storage)?.is_some() {
+                if create.if_not_exists {
+                    return Ok(Reply::default());
+                }
+                return Err(Error::new(1050, "42S01", "table already exists"));
+            }
+            let mut schema = schema(&create)?;
+            if schema.fields.iter().any(|f| f.auto_increment) {
+                sequences.create(
+                    tx,
+                    &mut schema,
+                    u64::from(create.auto_increment_offset.unwrap_or(1)).max(1),
+                )?;
+            }
+            let data = serde_json::to_vec(&schema).map_err(storage)?;
+            let required = schema
+                .fields
+                .iter()
+                .map(|f| match f.kind {
+                    Kind::Varchar(_) => 4,
+                    Kind::Vector64(_) => 2,
+                    _ => 1,
+                })
+                .max()
+                .unwrap_or(1)
+                .max(if schema.sequence.is_some() { 3 } else { 1 });
+            if required > 1 {
+                // Atomically prevent older readers from opening an unknown value/schema type.
+                // Existing rows need no rewrite; the minimum reader is never downgraded.
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map(|v| v.value())
+                    .unwrap_or(1);
+                format
+                    .insert("version", version.max(required))
+                    .map_err(storage)?;
+            }
+            catalog
+                .insert(name.as_str(), data.as_slice())
+                .map_err(storage)?;
+            Ok(Reply::default())
+        }
+        Command::Drop(name, if_exists) => {
+            let name = table_name(&name, database)?;
+            if let Err(e) = view.schema(&name) {
+                if if_exists && e.code == 1146 {
+                    return Ok(Reply::default());
+                }
+                return Err(e);
+            }
+            let rows = view.rows(&name, cancel, None)?;
+            tx.open_table(CATALOG)
+                .map_err(storage)?
+                .remove(name.as_str())
+                .map_err(storage)?;
+            let mut data = tx.open_table(ROWS).map_err(storage)?;
+            for (key, _) in rows {
+                data.remove(key.as_str()).map_err(storage)?;
+            }
+            Ok(Reply::default())
+        }
+        command => {
+            let (name, selection) = match &command {
+                Command::Insert(insert, _) => (table_name(&insert.table_name, database)?, None),
+                Command::Update(
+                    Statement::Update {
+                        table, selection, ..
+                    },
+                    _,
+                ) => (table_name(relation(table)?, database)?, selection.as_ref()),
+                Command::Delete(delete, _) => {
+                    let FromTable::WithFromKeyword(from) = &delete.from else {
+                        unreachable!()
+                    };
+                    (
+                        table_name(relation(&from[0])?, database)?,
+                        delete.selection.as_ref(),
+                    )
+                }
+                _ => return Err(Error::unsupported("write statement is not implemented")),
+            };
+            let schema = view.schema(&name)?;
+            if let Some(e) = selection {
+                validate_expr(e, Some(&schema))?;
+            }
+            let mut changes: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+            let mut changed_bytes = 0;
+            let mut insert_id = 0;
+            let mut requires_variable_vectors = false;
+            match &command {
+                Command::Insert(insert, _) => {
+                    let SetExpr::Values(values) = insert.source.as_ref().unwrap().body.as_ref()
+                    else {
+                        unreachable!()
+                    };
+                    let indices = if insert.columns.is_empty() {
+                        (0..schema.fields.len()).collect::<Vec<_>>()
+                    } else {
+                        insert
+                            .columns
+                            .iter()
+                            .map(|i| field_index(&schema, &i.value))
+                            .collect::<Result<Vec<_>>>()?
+                    };
+                    if indices.iter().copied().collect::<HashSet<_>>().len() != indices.len() {
+                        return Err(bad("duplicate INSERT column"));
+                    }
+                    let mut hidden = if schema.primary.is_none() {
+                        Some(next_row_id(tx, &name)?)
+                    } else {
+                        None
+                    };
+                    let mut rows = Vec::new();
+                    let mut input_bytes = 0;
+                    for values in &values.rows {
+                        check_cancel(cancel)?;
+                        if values.len() != indices.len()
+                            && !(values.is_empty() && insert.columns.is_empty())
+                        {
+                            return Err(Error::new(1136, "21S01", "column count mismatch"));
+                        }
+                        let mut row = vec![Cell::Null; schema.fields.len()];
+                        for (expr, index) in values.iter().zip(&indices) {
+                            validate_expr(expr, None)?;
+                            row[*index] = eval(expr, None, &[], context)?;
+                        }
+                        let row = row
+                            .into_iter()
+                            .zip(&schema.fields)
+                            .map(|(v, f)| {
+                                if f.auto_increment && matches!(v, Cell::Null) {
+                                    Ok(v)
+                                } else {
+                                    coerce(v, f)
+                                }
+                            })
+                            .collect::<Result<Row>>()?;
+                        input_bytes += serde_json::to_vec(&row).map_err(storage)?.len();
+                        if input_bytes > MAX_SCAN {
+                            return Err(Error::resource("write set exceeds 16 MiB"));
+                        }
+                        requires_variable_vectors |= has_variable_vector(&row, &schema);
+                        rows.push(row);
+                    }
+                    check_cancel(cancel)?;
+                    insert_id = sequences.fill(&schema, &mut rows)?;
+                    let data = tx.open_table(ROWS).map_err(storage)?;
+                    let mut keys = HashSet::new();
+                    for row in rows {
+                        check_cancel(cancel)?;
+                        let id = if let Some(primary) = schema.primary {
+                            let Cell::Int(id) = row[primary] else {
+                                return Err(bad("invalid primary key"));
+                            };
+                            id
+                        } else {
+                            let id = hidden
+                                .ok_or_else(|| Error::resource("hidden row identity exhausted"))?;
+                            hidden = id.checked_add(1);
+                            id
+                        };
+                        let key = row_key(&name, id);
+                        if !keys.insert(key.clone())
+                            || data.get(key.as_str()).map_err(storage)?.is_some()
+                        {
+                            let message = if let Some(primary) = schema.primary {
+                                format!(
+                                    "Duplicate entry '{id}' for key '{}'",
+                                    schema.fields[primary].name
+                                )
+                            } else {
+                                "duplicate primary key".into()
+                            };
+                            return Err(Error::new(1062, "23000", message));
+                        }
+                        let bytes = serde_json::to_vec(&row).map_err(storage)?;
+                        changed_bytes += bytes.len();
+                        if changed_bytes > MAX_SCAN {
+                            return Err(Error::resource("write set exceeds 16 MiB"));
+                        }
+                        changes.push((key, Some(bytes)));
+                    }
+                }
+                Command::Update(Statement::Update { assignments, .. }, _) => {
+                    let mut targets = HashSet::new();
+                    let assignments = assignments
+                        .iter()
+                        .map(|a| {
+                            let AssignmentTarget::ColumnName(name) = &a.target else {
+                                return Err(Error::unsupported(
+                                    "tuple assignment is not implemented",
+                                ));
+                            };
+                            if name.0.len() != 1 {
+                                return Err(Error::unsupported(
+                                    "qualified assignment is not implemented",
+                                ));
+                            }
+                            let index = field_index(&schema, &name.0[0].value)?;
+                            if Some(index) == schema.primary || schema.fields[index].auto_increment || !targets.insert(index) {
+                                return Err(Error::unsupported(
+                                    "primary-key/auto-increment updates or duplicate assignments are not implemented",
+                                ));
+                            }
+                            validate_expr(&a.value, Some(&schema))?;
+                            Ok((index, &a.value))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    for (key, row) in view.rows(
+                        &name,
+                        cancel,
+                        crate::expr::primary_key(selection, &schema, context),
+                    )? {
+                        check_cancel(cancel)?;
+                        if let Some(e) = selection
+                            && truth(eval(e, Some(&schema), &row, context)?)? != Some(true)
+                        {
+                            continue;
+                        }
+                        let mut new = row.clone();
+                        // MySQL single-table assignments are evaluated left to right.
+                        for (index, expr) in &assignments {
+                            new[*index] = coerce(
+                                eval(expr, Some(&schema), &new, context)?,
+                                &schema.fields[*index],
+                            )?;
+                        }
+                        if new != row {
+                            requires_variable_vectors |= has_variable_vector(&new, &schema);
+                            let bytes = serde_json::to_vec(&new).map_err(storage)?;
+                            changed_bytes += bytes.len();
+                            if changed_bytes > MAX_SCAN {
+                                return Err(Error::resource("write set exceeds 16 MiB"));
+                            }
+                            changes.push((key, Some(bytes)));
+                        }
+                    }
+                }
+                Command::Delete(_, _) => {
+                    for (key, row) in view.rows(
+                        &name,
+                        cancel,
+                        crate::expr::primary_key(selection, &schema, context),
+                    )? {
+                        check_cancel(cancel)?;
+                        if let Some(e) = selection
+                            && truth(eval(e, Some(&schema), &row, context)?)? != Some(true)
+                        {
+                            continue;
+                        }
+                        changes.push((key, None));
+                    }
+                }
+                _ => unreachable!(),
+            }
+            if changed_bytes > MAX_SCAN {
+                return Err(Error::resource("write set exceeds 16 MiB"));
+            }
+            check_cancel(cancel)?;
+            let affected = changes.len() as u64;
+            if requires_variable_vectors {
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map(|v| v.value())
+                    .unwrap_or(1);
+                format.insert("version", version.max(5)).map_err(storage)?;
+            }
+            let mut data = tx.open_table(ROWS).map_err(storage)?;
+            // Validation finishes before the first mutation: semantic errors preserve statement atomicity.
+            // Once applying starts, finish this bounded statement; late cancellation cannot imply rollback.
+            for (key, value) in changes {
+                if let Some(bytes) = value {
+                    data.insert(key.as_str(), bytes.as_slice())
+                        .map_err(storage)?;
+                } else {
+                    data.remove(key.as_str()).map_err(storage)?;
+                }
+            }
+            Ok(Reply {
+                affected,
+                insert_id,
+                ..Default::default()
+            })
+        }
+    }
+}

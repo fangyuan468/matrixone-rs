@@ -1,0 +1,198 @@
+package kernel
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestSQLCrashWorker(t *testing.T) {
+	stage := os.Getenv("MORS_TEST_CRASH_STAGE")
+	if stage == "" {
+		return
+	}
+	engine, err := Open(os.Getenv("MORS_TEST_CRASH_PATH"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	execute := func(query string) {
+		if _, err := session.Execute(context.Background(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	execute("CREATE TABLE accounts (id BIGINT PRIMARY KEY, balance BIGINT, embedding VECF32(2), precise VECF64(2))")
+	execute("INSERT INTO accounts VALUES (1,100,'[0,0]','[16777217,0]'),(2,100,'[3,4]','[16777217,0]')")
+	execute("CREATE TABLE events(v INT)")
+	execute("INSERT INTO events VALUES(1),(1)")
+	execute("CREATE DATABASE disposable")
+	execute("CREATE TABLE disposable.t(v INT)")
+	execute("INSERT INTO disposable.t VALUES(3),(3)")
+	execute("CREATE TABLE generated(id INT PRIMARY KEY AUTO_INCREMENT)")
+	execute("INSERT INTO generated VALUES()")
+	execute("CREATE TABLE labels(id INT PRIMARY KEY, name VARCHAR(3))")
+	execute("INSERT INTO labels VALUES(1,'中🙂文'),(2,NULL)")
+	execute("CREATE TABLE slices(id INT PRIMARY KEY, v VECF32(2))")
+	execute("INSERT INTO slices VALUES(1,'[1,2]')")
+	execute("BEGIN")
+	execute("UPDATE slices SET v=subvector(v,3) WHERE id=1")
+	execute("UPDATE labels SET name='已更新' WHERE id=1")
+	execute("INSERT INTO generated VALUES()")
+	execute("INSERT INTO events VALUES(2),(2)")
+	execute("UPDATE accounts SET balance = 90, embedding = '[6,8]', precise = '[16777220,4]' WHERE id = 1")
+	if stage != "partial" {
+		execute("UPDATE accounts SET balance = 110 WHERE id = 2")
+	}
+	if stage == "committed" {
+		execute("COMMIT")
+		execute("DROP DATABASE disposable")
+	}
+	fmt.Println("MORS_CRASH_READY")
+	select {} // parent kills the actual SQL/native process, not a component-only fixture
+}
+
+func TestSQLProcessCrashRecovery(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []string{"partial", "precommit", "committed"} {
+		t.Run(stage, func(t *testing.T) {
+			path := t.TempDir()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, executable, "-test.run=^TestSQLCrashWorker$")
+			command.Env = append(os.Environ(), "MORS_TEST_CRASH_STAGE="+stage, "MORS_TEST_CRASH_PATH="+path)
+			pipe, err := command.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := command.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = command.Process.Kill(); _ = command.Wait() }()
+			scanner := bufio.NewScanner(pipe)
+			ready := false
+			for scanner.Scan() {
+				if scanner.Text() == "MORS_CRASH_READY" {
+					ready = true
+					break
+				}
+			}
+			if !ready {
+				t.Fatalf("worker did not reach %s: %v", stage, scanner.Err())
+			}
+			if err := command.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			_ = command.Wait()
+			engine, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer engine.Close()
+			session, err := engine.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			slices, err := session.Execute(context.Background(), "SELECT v FROM slices WHERE id=1")
+			wantSlice := `[1.0,2.0]`
+			if stage == "committed" {
+				wantSlice = `[]`
+			}
+			if err != nil || len(slices.Rows) != 1 || string(slices.Rows[0][0].Value) != wantSlice {
+				t.Fatalf("slice after %s: %+v %v", stage, slices, err)
+			}
+			labels, err := session.Execute(context.Background(), "SELECT name FROM labels ORDER BY id")
+			wantName := `"中🙂文"`
+			if stage == "committed" {
+				wantName = `"已更新"`
+			}
+			if err != nil || len(labels.Rows) != 2 || labels.Columns[0].Kind != "varchar" || string(labels.Rows[0][0].Value) != wantName || labels.Rows[1][0].Type != "null" {
+				t.Fatalf("VARCHAR after %s: %+v %v", stage, labels, err)
+			}
+			if _, err := session.Execute(context.Background(), "UPDATE labels SET name='四个字符' WHERE id=1"); err == nil {
+				t.Fatal("VARCHAR constraint lost after crash")
+			}
+			generated, err := session.Execute(context.Background(), "SELECT id FROM generated ORDER BY id")
+			wantGenerated := 1
+			if stage == "committed" {
+				wantGenerated = 2
+			}
+			if err != nil || len(generated.Rows) != wantGenerated {
+				t.Fatalf("generated rows after %s: %+v %v", stage, generated, err)
+			}
+			next, err := session.Execute(context.Background(), "INSERT INTO generated VALUES()")
+			if err != nil || next.InsertID != 3 {
+				t.Fatalf("sequence reused after %s: %+v %v", stage, next, err)
+			}
+			reply, err := session.Execute(context.Background(), "SELECT balance, l2_distance(embedding,'[0,0]'), l2_distance(precise,'[16777217,0]') FROM accounts ORDER BY id")
+			if err != nil || len(reply.Rows) != 2 {
+				t.Fatalf("recovery: %+v %v", reply, err)
+			}
+			want := [][]string{{"100", "0.0", "0.0"}, {"100", "5.0", "0.0"}}
+			if stage == "committed" {
+				want = [][]string{{"90", "10.0", "5.0"}, {"110", "5.0", "0.0"}}
+			}
+			for i, row := range reply.Rows {
+				for j, value := range row {
+					if string(value.Value) != want[i][j] {
+						t.Fatalf("%s row %d col %d: %s, want %s", stage, i, j, value.Value, want[i][j])
+					}
+				}
+			}
+			events, err := session.Execute(context.Background(), "SELECT v FROM events ORDER BY v")
+			wantCount := 2
+			if stage == "committed" {
+				wantCount = 4
+			}
+			if err != nil || len(events.Rows) != wantCount {
+				t.Fatalf("hidden identities after %s: %+v %v", stage, events, err)
+			}
+			if _, err := session.Execute(context.Background(), "INSERT INTO events VALUES(4),(4)"); err != nil {
+				t.Fatal(err)
+			}
+			disposable, err := session.Execute(context.Background(), "SELECT v FROM disposable.t")
+			if stage == "committed" {
+				if err == nil {
+					t.Fatal("committed database drop lost after crash")
+				}
+			} else if err != nil || len(disposable.Rows) != 2 {
+				t.Fatalf("unrelated database lost: %+v %v", disposable, err)
+			}
+		})
+	}
+}
+
+func TestSQLRejectsDamagedStorageHeader(t *testing.T) {
+	path := t.TempDir()
+	engine, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(path, "mors.redb"), os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteAt([]byte("damaged!"), 0)
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if engine, err := Open(path); err == nil {
+		_ = engine.Close()
+		t.Fatal("damaged header accepted")
+	}
+}

@@ -1,0 +1,88 @@
+# 代码文件行数
+
+由 `make inventory` 生成；物理行数包含注释和空行，不含依赖与构建产物。
+
+行数只作人工检查提示，不设置统一硬上限，不作为质量目标或验收依据；拆分以职责、依赖和生命周期为准。
+
+| 文件 | 物理行数 |
+|---|---:|
+| [api/native/experiments.h](../api/native/experiments.h) | 14 |
+| [api/native/mors.h](../api/native/mors.h) | 41 |
+| [cmd/mors/main.go](../cmd/mors/main.go) | 71 |
+| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 295 |
+| [crates/bridge/src/experiments.rs](../crates/bridge/src/experiments.rs) | 115 |
+| [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 36 |
+| [crates/kernel/src/bin/storage_lab.rs](../crates/kernel/src/bin/storage_lab.rs) | 299 |
+| [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
+| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 213 |
+| [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 162 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 314 |
+| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 287 |
+| [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 30 |
+| [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 290 |
+| [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 238 |
+| [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 255 |
+| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 472 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 141 |
+| [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 134 |
+| [crates/kernel/src/variables.rs](../crates/kernel/src/variables.rs) | 74 |
+| [crates/kernel/src/vector.rs](../crates/kernel/src/vector.rs) | 355 |
+| [crates/kernel/src/vector_metrics.rs](../crates/kernel/src/vector_metrics.rs) | 192 |
+| [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 201 |
+| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 381 |
+| [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 249 |
+| [crates/kernel/tests/catalog_queries.rs](../crates/kernel/tests/catalog_queries.rs) | 186 |
+| [crates/kernel/tests/common/mod.rs](../crates/kernel/tests/common/mod.rs) | 44 |
+| [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 899 |
+| [crates/kernel/tests/varchar.rs](../crates/kernel/tests/varchar.rs) | 216 |
+| [crates/kernel/tests/vector_literal.rs](../crates/kernel/tests/vector_literal.rs) | 187 |
+| [crates/kernel/tests/vector_metrics.rs](../crates/kernel/tests/vector_metrics.rs) | 233 |
+| [crates/kernel/tests/vector_ops.rs](../crates/kernel/tests/vector_ops.rs) | 157 |
+| [crates/kernel/tests/vector_slice.rs](../crates/kernel/tests/vector_slice.rs) | 202 |
+| [crates/kernel/tests/vector_unary.rs](../crates/kernel/tests/vector_unary.rs) | 127 |
+| [experiments/run.py](../experiments/run.py) | 230 |
+| [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
+| [internal/gateway/autocommit_test.go](../internal/gateway/autocommit_test.go) | 131 |
+| [internal/gateway/catalog_test.go](../internal/gateway/catalog_test.go) | 199 |
+| [internal/gateway/result.go](../internal/gateway/result.go) | 222 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 195 |
+| [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 307 |
+| [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
+| [internal/gateway/vector_literal_test.go](../internal/gateway/vector_literal_test.go) | 40 |
+| [internal/gateway/vector_metrics_test.go](../internal/gateway/vector_metrics_test.go) | 111 |
+| [internal/gateway/vector_ops_test.go](../internal/gateway/vector_ops_test.go) | 74 |
+| [internal/gateway/vector_slice_test.go](../internal/gateway/vector_slice_test.go) | 53 |
+| [internal/gateway/vector_unary_test.go](../internal/gateway/vector_unary_test.go) | 59 |
+| [internal/kernel/database.go](../internal/kernel/database.go) | 270 |
+| [internal/kernel/database_test.go](../internal/kernel/database_test.go) | 144 |
+| [internal/kernel/experiments.go](../internal/kernel/experiments.go) | 74 |
+| [internal/kernel/experiments_test.go](../internal/kernel/experiments_test.go) | 129 |
+| [internal/kernel/native.go](../internal/kernel/native.go) | 29 |
+| [internal/kernel/native_test.go](../internal/kernel/native_test.go) | 16 |
+| [internal/kernel/recovery_test.go](../internal/kernel/recovery_test.go) | 198 |
+| [scripts/AutocommitProbe.java](../scripts/AutocommitProbe.java) | 181 |
+| [scripts/CheckConnect.java](../scripts/CheckConnect.java) | 9 |
+| [scripts/TesterMetadataCheck.java](../scripts/TesterMetadataCheck.java) | 26 |
+| [scripts/VectorHexProbe.java](../scripts/VectorHexProbe.java) | 68 |
+| [scripts/VectorLiteralProbe.java](../scripts/VectorLiteralProbe.java) | 70 |
+| [scripts/VectorMetricProbe.java](../scripts/VectorMetricProbe.java) | 130 |
+| [scripts/VectorOpsProbe.java](../scripts/VectorOpsProbe.java) | 72 |
+| [scripts/VectorSliceProbe.java](../scripts/VectorSliceProbe.java) | 88 |
+| [scripts/VectorUnaryProbe.java](../scripts/VectorUnaryProbe.java) | 70 |
+| [scripts/autocommit_probe.py](../scripts/autocommit_probe.py) | 179 |
+| [scripts/code_inventory.py](../scripts/code_inventory.py) | 73 |
+| [scripts/mo_regression.py](../scripts/mo_regression.py) | 242 |
+| [scripts/mo_regression_suite.py](../scripts/mo_regression_suite.py) | 81 |
+| [scripts/prepare_mo_tester.py](../scripts/prepare_mo_tester.py) | 35 |
+| [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 62 |
+| [scripts/vector_hex_oracle.go](../scripts/vector_hex_oracle.go) | 91 |
+| [scripts/vector_hex_probe.py](../scripts/vector_hex_probe.py) | 94 |
+| [scripts/vector_literal_probe.py](../scripts/vector_literal_probe.py) | 103 |
+| [scripts/vector_metric_probe.py](../scripts/vector_metric_probe.py) | 85 |
+| [scripts/vector_ops_probe.py](../scripts/vector_ops_probe.py) | 102 |
+| [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
+| [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
+
+合计 76 个代码文件，12141 行。
+
+边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

@@ -1,16 +1,30 @@
-//! Rust database kernel boundary. SQL and storage are not implemented yet.
-//!
-//! Planned modules and their dependencies are specified in docs/code-layout.md.
+//! Local SQL kernel. Supported contracts are documented in docs/compatibility.md.
+
+mod bind;
+mod catalog_query;
+pub mod engine;
+mod expr;
+mod query;
+mod schema;
+mod sequences;
+mod sql;
+mod storage;
+mod types;
+mod variables;
+mod vector;
+mod vector_metrics;
+mod vector_ops;
+mod write;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Feature bits stay zero until the corresponding external contracts pass.
-pub const IMPLEMENTED_FEATURES: u64 = 0;
+pub const IMPLEMENTED_FEATURES: u64 = 31; // SQL, f32/f64 vectors, signed auto-increment, VARCHAR
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn architecture_stage_does_not_advertise_sql_support() {
-        assert_eq!(super::IMPLEMENTED_FEATURES, 0);
+    fn only_verified_subset_bits_are_advertised() {
+        assert_eq!(super::IMPLEMENTED_FEATURES, 31);
     }
 }

@@ -1,0 +1,307 @@
+package gateway
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"math"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fangyuan468/matrixone-rs/internal/kernel"
+	driver "github.com/go-sql-driver/mysql"
+)
+
+// All credentials and rows in this file are synthetic fixtures.
+func startTestServer(t *testing.T, path string) (*sql.DB, func()) {
+	t.Helper()
+	engine, err := kernel.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only") }()
+	config := driver.NewConfig()
+	config.User, config.Passwd = "fixture", "fixture-only"
+	config.Net, config.Addr, config.DBName = "tcp", listener.Addr().String(), "default"
+	config.Timeout = 2 * time.Second
+	config.ReadTimeout, config.WriteTimeout = 5*time.Second, 5*time.Second
+	db, err := sql.Open("mysql", config.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(4)
+	stop := func() {
+		_ = db.Close()
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(6 * time.Second):
+			t.Error("server did not stop")
+		}
+		if err := engine.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+	return db, stop
+}
+
+func execSQL(t *testing.T, db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, query string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func TestMySQLClientTransactionsVectorsAndRestart(t *testing.T) {
+	path := t.TempDir()
+	db, stop := startTestServer(t, path)
+	if err := db.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, db, "CREATE TABLE items (id BIGINT PRIMARY KEY, tenant INT NOT NULL, note TEXT, embedding VECF32(2))")
+	statement, err := db.Prepare("INSERT INTO items VALUES (?, ?, ?, ?)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range [][]any{{int64(math.MinInt64), 1, nil, "[0,0]"}, {int64(math.MaxInt64), 1, "far", "[3,4]"}, {int64(3), 2, "other", "[0,0]"}} {
+		if _, err := statement.Exec(row...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = statement.Close()
+	var id int64
+	var distance float64
+	var note sql.NullString
+	// Prepared SELECT exercises binary integer, float and NULL encoding.
+	err = db.QueryRow("SELECT id, l2_distance(embedding, ?) AS distance, note FROM items WHERE tenant = ? ORDER BY distance LIMIT 1", "[0,0]", 1).Scan(&id, &distance, &note)
+	if err != nil || id != math.MinInt64 || distance != 0 || note.Valid {
+		t.Fatalf("binary result: %d %g %+v %v", id, distance, note, err)
+	}
+	rows, err := db.Query("SELECT tenant, embedding FROM items WHERE id = 0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns, err := rows.ColumnTypes()
+	if err != nil || len(columns) != 2 || columns[0].DatabaseTypeName() != "INT" {
+		t.Fatalf("empty schema: %+v %v", columns, err)
+	}
+	if rows.Next() || rows.Err() != nil {
+		t.Fatal("expected empty result")
+	}
+	_ = rows.Close()
+
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, tx, "UPDATE items SET note = 'temporary', embedding = '[6,8]' WHERE id = 9223372036854775807")
+	if err := db.QueryRow("SELECT note FROM items WHERE id = 9223372036854775807").Scan(&note); err != nil || note.String != "far" {
+		t.Fatalf("dirty read: %+v %v", note, err)
+	}
+	_, err = db.Exec("INSERT INTO items VALUES (4,1,NULL,'[0,0]')")
+	var sqlError *driver.MySQLError
+	if !errors.As(err, &sqlError) || sqlError.Number != 1205 {
+		t.Fatalf("writer contention: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, tx, "DELETE FROM items WHERE id = 3")
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("SELECT DISTINCT tenant FROM items")
+	if !errors.As(err, &sqlError) || string(sqlError.SQLState[:]) != "0A000" {
+		t.Fatalf("unsupported SQL: %v", err)
+	}
+	stop()
+	db, stop = startTestServer(t, path)
+	defer stop()
+	if err := db.QueryRow("SELECT id, l2_distance(embedding, '[0,0]') FROM items ORDER BY id DESC LIMIT 1").Scan(&id, &distance); err != nil || id != math.MaxInt64 || distance != 5 {
+		t.Fatalf("restart result: %d %g %v", id, distance, err)
+	}
+}
+
+func TestAuthenticationAndIdleShutdown(t *testing.T) {
+	engine, err := kernel.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only") }()
+	defer cancel()
+	config := driver.NewConfig()
+	config.User, config.Passwd, config.Net, config.Addr = "fixture", "incorrect-fixture", "tcp", listener.Addr().String()
+	config.Timeout = time.Second
+	db, _ := sql.Open("mysql", config.FormatDSN())
+	if err := db.Ping(); err == nil {
+		t.Error("incorrect password accepted")
+	}
+	_ = db.Close()
+	config.Passwd, config.DBName = "fixture-only", "missing"
+	db, _ = sql.Open("mysql", config.FormatDSN())
+	if err := db.Ping(); err == nil {
+		t.Error("unknown database accepted")
+	}
+	_ = db.Close()
+	idle, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idle.Close()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown waited for idle handshake timeout")
+	}
+}
+
+func TestPreparedStringsRemainData(t *testing.T) {
+	db, stop := startTestServer(t, t.TempDir())
+	defer stop()
+	execSQL(t, db, "CREATE TABLE t (id BIGINT PRIMARY KEY, note TEXT)")
+	want := "quote' slash\\ ; DROP TABLE t; --"
+	execSQL(t, db, "INSERT INTO t VALUES (?,?)", 1, want)
+	var got string
+	if err := db.QueryRow("SELECT note FROM t WHERE id=?", 1).Scan(&got); err != nil || got != want {
+		t.Fatalf("parameter roundtrip: %q %v", got, err)
+	}
+}
+
+func TestVector64TextBinaryPrecisionAndOutputBudget(t *testing.T) {
+	db, stop := startTestServer(t, t.TempDir())
+	defer stop()
+	execSQL(t, db, "CREATE TABLE t(id INT PRIMARY KEY, small VECF32(2), wide VECF64(2))")
+	execSQL(t, db, "INSERT INTO t VALUES(?,?,?)", 1, "[16777217,0]", "[16777217,0]")
+	execSQL(t, db, "INSERT INTO t VALUES(2,NULL,NULL)")
+	for _, binaryRows := range []bool{false, true} {
+		query := "SELECT small,wide,l2_distance(wide,'[16777216,0]'),l2_distance_sq(small,wide),vector_dims(wide) FROM t WHERE id=1"
+		var args []any
+		if binaryRows {
+			query = "SELECT small,wide,l2_distance(wide,?),l2_distance_sq(small,wide),vector_dims(wide) FROM t WHERE id=?"
+			args = []any{"[16777216,0]", 1}
+		}
+		var small, wide string
+		var distance, squared float64
+		var dims int64
+		err := db.QueryRow(query, args...).Scan(&small, &wide, &distance, &squared, &dims)
+		if err != nil || small != "[16777216, 0]" || wide != "[16777217, 0]" || distance != 1 || squared != 1 || dims != 2 {
+			t.Fatalf("binary=%v: %q %q %g %g %d %v", binaryRows, small, wide, distance, squared, dims, err)
+		}
+	}
+	var vector string
+	if err := db.QueryRow("SELECT CAST(? AS VECF64(2))", "[1.0000000000000002,1e-9]").Scan(&vector); err != nil || vector != "[1.0000000000000002, 0.000000001]" {
+		t.Fatalf("f64 CAST display: %q %v", vector, err)
+	}
+	if err := db.QueryRow("SELECT CAST(? AS VECF32(2))", "[0.8166459,1e-9]").Scan(&vector); err != nil || vector != "[0.8166459, 0.000000001]" {
+		t.Fatalf("f32 CAST display: %q %v", vector, err)
+	}
+	var nullVector sql.NullString
+	var nullDims sql.NullInt64
+	var nullDistance sql.NullFloat64
+	if err := db.QueryRow("SELECT wide,vector_dims(wide),l2_distance(wide,?) FROM t WHERE id=?", "[0,0]", 2).Scan(&nullVector, &nullDims, &nullDistance); err != nil || nullVector.Valid || nullDims.Valid || nullDistance.Valid {
+		t.Fatalf("binary NULL: %+v %+v %+v %v", nullVector, nullDims, nullDistance, err)
+	}
+	// Fixed notation expands exponent-form JSON; the final wire result must
+	// respect the budget even when the native response is much smaller.
+	execSQL(t, db, "CREATE TABLE large(v VECF64(4096))")
+	long := "[" + strings.Repeat("1e-300,", 4095) + "1e-300]"
+	for i := 0; i < 4; i++ {
+		execSQL(t, db, "INSERT INTO large VALUES(?)", long)
+	}
+	err := db.QueryRow("SELECT v FROM large").Scan(&vector)
+	var sqlError *driver.MySQLError
+	if !errors.As(err, &sqlError) || sqlError.Number != 1037 {
+		t.Fatalf("expanded wire budget: %v", err)
+	}
+	if err := db.QueryRow("SELECT v FROM large LIMIT 1").Scan(&vector); err != nil || len(vector) < 1_000_000 {
+		t.Fatalf("bounded result after rejection: bytes=%d %v", len(vector), err)
+	}
+}
+
+func TestGeneratedKeysPreparedVectorsAndSessionIsolation(t *testing.T) {
+	db, stop := startTestServer(t, t.TempDir())
+	defer stop()
+	execSQL(t, db, "CREATE TABLE generated(id BIGINT PRIMARY KEY AUTO_INCREMENT,v VECF64(2)) AUTO_INCREMENT=10")
+	ctx := context.Background()
+	a, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	assertID := func(res sql.Result, err error, want int64) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := res.LastInsertId()
+		if err != nil || got != want {
+			t.Fatalf("generated key %d, want %d: %v", got, want, err)
+		}
+	}
+	res, err := a.ExecContext(ctx, "INSERT INTO generated(v) VALUES(?)", "[16777217,0]")
+	assertID(res, err, 10)
+	res, err = a.ExecContext(ctx, "INSERT INTO generated(v) VALUES('[16777217,0]'),('[16777220,4]')")
+	assertID(res, err, 12) // MO returns the last generated ID, unlike MySQL's first.
+	var id int64
+	if err := b.QueryRowContext(ctx, "SELECT last_insert_id()").Scan(&id); err != nil || id != 0 {
+		t.Fatalf("session isolation %d %v", id, err)
+	}
+	var distance float64
+	if err := a.QueryRowContext(ctx, "SELECT id,l2_distance(v,?) FROM generated WHERE id=last_insert_id()", "[16777217,0]").Scan(&id, &distance); err != nil || id != 12 || distance != 5 {
+		t.Fatalf("prepared generated vector: %d %g %v", id, distance, err)
+	}
+	tx, err := a.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = tx.ExecContext(ctx, "INSERT INTO generated VALUES()")
+	assertID(res, err, 13)
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.QueryRowContext(ctx, "SELECT last_insert_id()").Scan(&id); err != nil || id != 13 {
+		t.Fatalf("rollback session state %d %v", id, err)
+	}
+	res, err = a.ExecContext(ctx, "INSERT INTO generated VALUES()")
+	assertID(res, err, 14)
+	res, err = a.ExecContext(ctx, "INSERT INTO generated(id) VALUES(100)")
+	assertID(res, err, 0)
+	if _, err := a.ExecContext(ctx, "INSERT INTO generated(id) VALUES(NULL),(10)"); err == nil {
+		t.Fatal("duplicate batch accepted")
+	}
+	res, err = a.ExecContext(ctx, "INSERT INTO generated VALUES()")
+	assertID(res, err, 102)
+}

@@ -1,0 +1,1799 @@
+{
+  "date": "2026-11-10",
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "status": "partial; all four original regression scopes failed",
+  "implementation": "uncommitted worktree; identified by binary SHA-256, not Git HEAD",
+  "abi": {
+    "major": 1,
+    "minor": 4,
+    "feature_bits": 31
+  },
+  "binary_sha256": "cb3ddebb5bc569f99a7034a000a494c969503af1effebcca0f2d2ff3aa6b344d",
+  "comparison_identity": "multiset of (case file, full SQL stripped only at edges); duplicate counts retained; no SQL normalization",
+  "comparisons": [
+    {
+      "scope": "varchar",
+      "before_label": "varchar-before",
+      "after_label": "varchar-final",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dtype/varchar.test",
+        "case_files": 1,
+        "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "32e8fd5f95316bb454a6dcc49ba83e1017681577d57d7dee92aa7fdf73ca8d58",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.3914216673001647,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 113,
+          "success": 12,
+          "failed": 101,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dtype/varchar.test",
+            "total": 113,
+            "success": 12,
+            "failed": 101,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 16:31:37 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dtype/varchar.test",
+        "case_files": 1,
+        "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "cb3ddebb5bc569f99a7034a000a494c969503af1effebcca0f2d2ff3aa6b344d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.6146850418299437,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 113,
+          "success": 35,
+          "failed": 78,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dtype/varchar.test",
+            "total": 113,
+            "success": 35,
+            "failed": 78,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 16:36:05 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained": [
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "create table t0 (a varchar(10));",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t0 values('1.1');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t0 values('5');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t0 values('0.3');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t0 values('-1.22');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "create table t1 (a varchar(10));",
+          "count": 2
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t1 values('abcdef');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t1 values('_bcdef');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t1 values('a_cdef');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t1 values('ab_def');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t1 values('abc_ef');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t1 values('abcd_f');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t1 values('abcde_');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "create table job( jobid int primary key, jobTitle varchar(50) );",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into job values (1,'President'), (2,'VP Sales'), (3,'VP Marketing'), (4,'Sales Manager (APAC)'), (5,'Sale Manager (EMEA)'), (6,'Sales Manager (NA)'), (7,'Sales Rep'), (8,'Marketing');",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "CREATE TABLE t1 (a varchar(3), b int primary key);",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "INSERT INTO t1 VALUES ('1',1),('1',2);",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "INSERT INTO t1 VALUES ('1',3);",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "update t1 set a='a' where a='1';",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "drop table t1;",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "insert into t1 values(\"\");",
+          "count": 1
+        },
+        {
+          "file": "cases/dtype/varchar.test",
+          "sql": "select * from t1 where a='1';",
+          "count": 1
+        }
+      ],
+      "lost": [],
+      "first_mismatches": [
+        {
+          "file": "cases/dtype/varchar.test",
+          "row": 13,
+          "sql": "select a+0.5 from t0;",
+          "expected": "➤ a + 0.5[12,0,0]  𝄀\n1.6  𝄀\n5.5  𝄀\n0.8  𝄀\n-0.72",
+          "actual": "mixed-type arithmetic is not implemented"
+        }
+      ],
+      "artifact_sha256": {
+        "varchar-before": {
+          "summary.json": "abfd64349fc227b16fee78d18acc8b8b259c09c14227dc488852d4f257dd68fb",
+          "success.txt": "7cc63f418b2ee51a9cd09b85782456c22c9bac71328f37b21f3784a71213adb0",
+          "first-mismatches.json": "1bc614516eadbd88e855a19ce703179960312d3ac89a7ed08c98b99488649e7a"
+        },
+        "varchar-final": {
+          "summary.json": "70daf92ce02fced19858d90f4feb30c13af94543913e0bdbc7bbc7bf111c2faa",
+          "success.txt": "ebd3d8f828bb5876a3b7650de5f74d5d3c51d0124309b50d83e5407da22514a7",
+          "first-mismatches.json": "44f652c7253962e3b5f059971944e7a21a2cb51849d72cb3f8a33729323ade1a"
+        }
+      }
+    },
+    {
+      "scope": "auto_increment",
+      "before_label": "auto_increment-auto-final",
+      "after_label": "auto-varchar-final",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "auto_increment",
+        "case_files": 2,
+        "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "32e8fd5f95316bb454a6dcc49ba83e1017681577d57d7dee92aa7fdf73ca8d58",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.854726416990161,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 607,
+          "success": 223,
+          "failed": 384,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/auto_increment/auto_increment.sql",
+            "total": 321,
+            "success": 116,
+            "failed": 205,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/auto_increment/auto_increment_columns.sql",
+            "total": 286,
+            "success": 107,
+            "failed": 179,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 16:07:17 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "auto_increment",
+        "case_files": 2,
+        "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "cb3ddebb5bc569f99a7034a000a494c969503af1effebcca0f2d2ff3aa6b344d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.6864778343588114,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 607,
+          "success": 320,
+          "failed": 287,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/auto_increment/auto_increment.sql",
+            "total": 321,
+            "success": 134,
+            "failed": 187,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/auto_increment/auto_increment_columns.sql",
+            "total": 286,
+            "success": 186,
+            "failed": 100,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 16:36:05 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained": [
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "Create table auto_increment14(col1 int primary key auto_increment, col2 varchar(10))auto_increment = 100;",
+          "count": 2
+        },
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "insert into auto_increment14 values (-2147483648, 'aaa');",
+          "count": 2
+        },
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "Insert into auto_increment14 values();",
+          "count": 4
+        },
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "Select last_insert_id();",
+          "count": 2
+        },
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "insert into auto_increment14(col2) values ('22222');",
+          "count": 2
+        },
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "select * from auto_increment14 order by col1;",
+          "count": 2
+        },
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "select * from auto_increment14 order by col1 desc;",
+          "count": 2
+        },
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "Drop table auto_increment14;",
+          "count": 2
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "create table t1( a bigint primary key auto_increment, b varchar(10) );",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1(b) values ('bbb');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1 values (3, 'ccc');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1(b) values ('bbb1111');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "select * from t1 order by a;",
+          "count": 5
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1 values (2, 'aaaa1111');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1(b) values ('aaaa1111');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1 values (100, 'xxxx');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1(b) values ('xxxx');",
+          "count": 2
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1 values (0, 'xxxx');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1 values (-1000, 'yyy');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1 values (NULL, 'yyy');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1(b) values ('xefrsdfgds');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1 values (-9223372036854775808,'xefrsdfgds');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1 values (9223372036854775807,'xefrsdfgds');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "drop table t1;",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "create table t2 ( c int primary key auto_increment, d varchar(10) );",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t2 values (-2147483648, 'aaa');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "select * from t2 order by c;",
+          "count": 3
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t2(d) values ('1111');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t2 values(2147483647, 'bbb');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "drop table t2;",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "create table t3( a int primary key auto_increment, b varchar(10) );",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t3 values (-19, 'aaa');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t3(b) values ('bbb');",
+          "count": 3
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "select * from t3 order by a;",
+          "count": 2
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "delete from t3 where b='bbb';",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t3 values (1, 'aaa');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "delete from t3;",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "drop table t3;",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "create table t4( a bigint  auto_increment, b varchar(10) );",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4(b) values ('bbb');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4 values (1, 'ccc');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4 values (3, 'ccc');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4(b) values ('bbb1111');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "select * from t4 order by a;",
+          "count": 5
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4 values (2, 'aaaa1111');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4(b) values ('aaaa1111');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4 values (100, 'xxxx');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4(b) values ('xxxx');",
+          "count": 2
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4 values (0, 'xxxx');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4 values (-1000, 'yyy');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4 values (NULL, 'yyy');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4(b) values ('xefrsdfgds');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4 values (-9223372036854775808,'xefrsdfgds');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t4 values (9223372036854775807,'xefrsdfgds');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "drop table t4;",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "create table t5 ( c int auto_increment, d varchar(10) );",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t5 values (-2147483648, 'aaa');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "select * from t5 order by c;",
+          "count": 4
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t5(d) values ('1111');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t5 values(2147483647, 'bbb');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "drop table t5;",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "create table t11( a int primary key auto_increment, b bigint auto_increment, c varchar(25) );",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "select * from t11 order by a;",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "drop table t11;",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "create table t12( a int primary key auto_increment, b bigint auto_increment, c varchar(25) );",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "select * from t12 order by a;",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "drop table t12;",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "create table t13( a int primary key auto_increment, b bigint auto_increment, c varchar(25) );",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "drop table t13;",
+          "count": 1
+        }
+      ],
+      "lost": [],
+      "first_mismatches": [
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "row": 13,
+          "sql": "Insert into auto_increment01 values(1);",
+          "expected": "➤ Duplicate entry '1' for key 'col1'[12,0,0]",
+          "actual": "duplicate primary key"
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "row": 10,
+          "sql": "show create table t1;",
+          "expected": "➤ Table[12,0,0]  ¦  Create Table[12,0,0]  𝄀\nt1  ¦  CREATE TABLE `t1` (\\n  `a` bigint NOT NULL AUTO_INCREMENT,\\n  `b` varchar(10) DEFAULT NULL,\\n  PRIMARY KEY (`a`)\\n)",
+          "actual": "SQL statement is not implemented"
+        }
+      ],
+      "artifact_sha256": {
+        "auto_increment-auto-final": {
+          "summary.json": "fd87974d990941a346629339aa829d2d9b5205d6ba6fa952d7a4e0b2574d65f1",
+          "success.txt": "c76e5d5570e86c5aa58234a373c068751b3d148844511c648c58fe50605cb2d3",
+          "first-mismatches.json": "8058b01dd94ba60a00b0d6597ab4ef4fe067d70a4a5468da18f86dd99402aa3d"
+        },
+        "auto-varchar-final": {
+          "summary.json": "1e1e462c8bb4dd444b56630927d7d987be0adec5c5d3b46ac5d198721e78a6ab",
+          "success.txt": "5fc365466752ad17be233e4d0ba97608cb4740b279516302fc8b9137344f2cab",
+          "first-mismatches.json": "e7b035f1fe5da2b77bb6ee6e57c43942c79bf47eebdbe235e776f47e1a524299"
+        }
+      }
+    },
+    {
+      "scope": "vector",
+      "before_label": "vector-auto-final",
+      "after_label": "vector-varchar-final",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "vector",
+        "case_files": 16,
+        "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "32e8fd5f95316bb454a6dcc49ba83e1017681577d57d7dee92aa7fdf73ca8d58",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 4.872936749830842,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 974,
+          "success": 203,
+          "failed": 769,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "total": 228,
+            "success": 33,
+            "failed": 195,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "total": 170,
+            "success": 16,
+            "failed": 154,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "total": 13,
+            "success": 1,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "total": 20,
+            "success": 4,
+            "failed": 16,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "total": 87,
+            "success": 6,
+            "failed": 81,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "total": 41,
+            "success": 10,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "total": 109,
+            "success": 75,
+            "failed": 34,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "total": 15,
+            "success": 3,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "total": 60,
+            "success": 3,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "total": 9,
+            "success": 5,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "total": 19,
+            "success": 5,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "total": 99,
+            "success": 26,
+            "failed": 73,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 16:07:17 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+          "2026-11-10 16:07:19 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 16:07:19 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 16:07:19 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 16:07:19 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "vector",
+        "case_files": 16,
+        "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "cb3ddebb5bc569f99a7034a000a494c969503af1effebcca0f2d2ff3aa6b344d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.979317458346486,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 974,
+          "success": 203,
+          "failed": 769,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "total": 228,
+            "success": 33,
+            "failed": 195,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "total": 170,
+            "success": 16,
+            "failed": 154,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "total": 13,
+            "success": 1,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "total": 20,
+            "success": 4,
+            "failed": 16,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "total": 87,
+            "success": 6,
+            "failed": 81,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "total": 41,
+            "success": 10,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "total": 109,
+            "success": 75,
+            "failed": 34,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "total": 15,
+            "success": 3,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "total": 60,
+            "success": 3,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "total": 9,
+            "success": 5,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "total": 19,
+            "success": 5,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "total": 99,
+            "success": 26,
+            "failed": 73,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 16:36:24 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+          "2026-11-10 16:36:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 16:36:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 16:36:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 16:36:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "gained": [],
+      "lost": [],
+      "first_mismatches": [
+        {
+          "file": "cases/vector/vector_func.sql",
+          "row": 4,
+          "sql": "insert into vtab32(vecf32_3,vecf32_5) values(\"[0.8166459,NULL,0.4886152]\",NULL);",
+          "expected": "➤ internal error: error while casting NULL to FLOAT[12,0,0]",
+          "actual": "Data truncation: invalid vector literal"
+        },
+        {
+          "file": "cases/vector/vector_index.sql",
+          "row": 3,
+          "sql": "SET experimental_ivf_index = 1;",
+          "expected": "null",
+          "actual": "SQL statement is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_index_edge_cases.sql",
+          "row": 11,
+          "sql": "CREATE TABLE test_vector_edge_cases (\nid INT PRIMARY KEY,\nname VARCHAR(100),\nscore FLOAT,\nembedding vecf32(16)\n);",
+          "expected": "null",
+          "actual": "type FLOAT is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivf.sql",
+          "row": 13,
+          "sql": "CREATE TABLE `ca_specify_answer_dataset` (\n`id` bigint NOT NULL AUTO_INCREMENT,\n`question_vector` vecf32(1024) DEFAULT NULL,\n`question` varchar(255) DEFAULT NULL,\n`type` varchar(255) DEFAULT NULL,\n`output_result` text DEFAULT NULL,\n`status` int DEFAULT NULL COMMENT '是否在启用状态：1 是，0 否',\n`created_at` timestamp DEFAULT CURRENT_TIMESTAMP(),\n`updated_at` timestamp DEFAULT CURRENT_TIMESTAMP() ON UPDATE CURRENT_TIMESTAMP(),\nPRIMARY KEY (`id`),\nKEY `ca_specify_answer_dataset_vec_index` USING ivfflat (`question_vector`) lists = 256  op_type 'vector_l2_ops'\n);",
+          "expected": "null",
+          "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 11, Column: 49"
+        },
+        {
+          "file": "cases/vector/vector_ivf_f64.sql",
+          "row": 13,
+          "sql": "CREATE TABLE `ca_specify_answer_dataset` (\n`id` bigint NOT NULL AUTO_INCREMENT,\n`question_vector` vecf64(1024) DEFAULT NULL,\n`question` varchar(255) DEFAULT NULL,\n`type` varchar(255) DEFAULT NULL,\n`output_result` text DEFAULT NULL,\n`status` int DEFAULT NULL COMMENT '是否在启用状态：1 是，0 否',\n`created_at` timestamp DEFAULT CURRENT_TIMESTAMP(),\n`updated_at` timestamp DEFAULT CURRENT_TIMESTAMP() ON UPDATE CURRENT_TIMESTAMP(),\nPRIMARY KEY (`id`),\nKEY `ca_specify_answer_dataset_vec_index` USING ivfflat (`question_vector`) lists = 256  op_type 'vector_l2_ops'\n);",
+          "expected": "null",
+          "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 11, Column: 49"
+        },
+        {
+          "file": "cases/vector/vector_ivf_membership.sql",
+          "row": 12,
+          "sql": "set ivf_preload_entries = 0;",
+          "expected": "null",
+          "actual": "SQL statement is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode.sql",
+          "row": 3,
+          "sql": "CREATE TABLE `mini_vector_data` (`id` VARCHAR(64) NOT NULL, `text` TEXT DEFAULT NULL, `vec` vecf32(8) DEFAULT NULL COMMENT '8-dim embedding vector', `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (`id`));",
+          "expected": "null",
+          "actual": "column option is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode_advanced.sql",
+          "row": 15,
+          "sql": "CREATE TABLE vector_test_advanced (\nid INT PRIMARY KEY,\nname VARCHAR(100),\ncategory VARCHAR(50),\nscore FLOAT,\nactive BOOLEAN DEFAULT true,\nembedding vecf32(16)\n);",
+          "expected": "null",
+          "actual": "type FLOAT is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+          "row": 6,
+          "sql": "set ivf_preload_entries = 0;",
+          "expected": "null",
+          "actual": "SQL statement is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivf_retry.sql",
+          "row": 23,
+          "sql": "create index idx_phase1 using ivfflat on t_phase1(vec) lists=2 op_type 'vector_l2_ops';",
+          "expected": "null",
+          "actual": "sql parser error: Expected: ON, found: using at Line: 1, Column: 25"
+        },
+        {
+          "file": "cases/vector/vector_ivf_session_var.sql",
+          "row": 3,
+          "sql": "CREATE TABLE `mini_vector_data` (`id` VARCHAR(64) NOT NULL, `text` TEXT DEFAULT NULL, `vec` vecf32(8) DEFAULT NULL COMMENT '8-dim embedding vector', `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (`id`));",
+          "expected": "null",
+          "actual": "column option is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_committed_search.sql",
+          "row": 14,
+          "sql": "CREATE INDEX idx_ivf_committed USING ivfflat ON t_ivfflat_committed(embedding) lists=2 op_type 'vector_l2_ops';",
+          "expected": "null",
+          "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 32"
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+          "row": 12,
+          "sql": "CREATE INDEX idx_vec USING ivfflat ON t_ivfflat_entries_panic(embedding) lists=2 op_type 'vector_l2_ops';",
+          "expected": "null",
+          "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 22"
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+          "row": 12,
+          "sql": "CREATE INDEX idx_ivf_inmem USING ivfflat ON t_ivfflat_inmem(embedding) lists=2 op_type 'vector_l2_ops';",
+          "expected": "null",
+          "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 28"
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+          "row": 18,
+          "sql": "CREATE TABLE t1 (\nid varchar(64) NOT NULL PRIMARY KEY,\nembedding vecf32(4) DEFAULT NULL,\nKEY idx_emb USING ivfflat (embedding) lists = 2 op_type 'vector_l2_ops'\n);",
+          "expected": "null",
+          "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 4, Column: 19"
+        },
+        {
+          "file": "cases/vector/vector_type.sql",
+          "row": 1,
+          "sql": "create table vtab1(id int primary key auto_increment,`vecf32` vecf32(0));",
+          "expected": "➤ Data truncation: data out of range: data type vecf32,  typeLen cannot be less than 1[12,0,0]",
+          "actual": "vector dimension must be 1..4096"
+        }
+      ],
+      "artifact_sha256": {
+        "vector-auto-final": {
+          "summary.json": "ecec39e40109f504509ce36615012140f73ee8c9e1e9e248fe73839956f1dd1f",
+          "success.txt": "577fb154c47de374cb7ed66da4d5911103de7e48ac27d2544ad8526c1718b330",
+          "first-mismatches.json": "5fb601a92b8244f206609f02ee086bf1d581634caa8c9b1112b476a06ef50159"
+        },
+        "vector-varchar-final": {
+          "summary.json": "74af6476a069882fe5f1a120b1e6f26445986480df31b5efe3e24c5b1a8304eb",
+          "success.txt": "577fb154c47de374cb7ed66da4d5911103de7e48ac27d2544ad8526c1718b330",
+          "first-mismatches.json": "dd0ab5e4d6974f6ca7c59a13606f4e507a00a84fcae2861e23ad2d1ebb44caca"
+        }
+      }
+    },
+    {
+      "scope": "array",
+      "before_label": "array-auto-final",
+      "after_label": "array-varchar-final",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "array",
+        "case_files": 4,
+        "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "32e8fd5f95316bb454a6dcc49ba83e1017681577d57d7dee92aa7fdf73ca8d58",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 5.7375567918643355,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 1272,
+          "success": 609,
+          "failed": 663,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/array/array.sql",
+            "total": 200,
+            "success": 64,
+            "failed": 136,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "total": 477,
+            "success": 271,
+            "failed": 206,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "total": 468,
+            "success": 264,
+            "failed": 204,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_knn.sql",
+            "total": 127,
+            "success": 10,
+            "failed": 117,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 16:07:17 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "array",
+        "case_files": 4,
+        "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "cb3ddebb5bc569f99a7034a000a494c969503af1effebcca0f2d2ff3aa6b344d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 5.1919489577412605,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 1272,
+          "success": 683,
+          "failed": 589,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/array/array.sql",
+            "total": 200,
+            "success": 64,
+            "failed": 136,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "total": 477,
+            "success": 271,
+            "failed": 206,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "total": 468,
+            "success": 264,
+            "failed": 204,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_knn.sql",
+            "total": 127,
+            "success": 84,
+            "failed": 43,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 16:36:24 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained": [
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "create table t6(a int primary key,b vecf32(4), c varchar(3) );",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t6 values(1, \"[1,0,0,0]\" , \"1\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t6 values(2, \"[2,0,0,0]\", \"2\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t6 values(3, \"[3,0,0,0]\", \"3\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t6 values(4, \"[11,11,0,0]\", \"4\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t6 values(5, \"[12,12,0,0]\", \"5\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t6 values(6, \"[13,13,0,0]\", \"6\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "create table t1(a int primary key,b vecf32(4), c varchar(3) );",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(1, \"[1,0,0,0]\" , \"1\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(2, \"[2,0,0,0]\", \"2\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(3, \"[3,0,0,0]\", \"3\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(4, \"[11,11,0,0]\", \"4\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(5, \"[12,12,0,0]\", \"5\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(6, \"[13,13,0,0]\", \"6\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(7, \"[111,111,111,0]\", \"7\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(8, \"[112,112,112,0]\", \"8\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(9, \"[113,113,113,0]\", \"9\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a, b from t1 order by l2_distance(b, \"[111,111,111,0]\") limit 3;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(10, \"[114,114,114,0]\", \"10\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a, b from t1 order by l2_distance(b, \"[111,111,111,0]\") limit 4;",
+          "count": 2
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a,b,c from t1 order by l2_distance(b, \"[111,111,111,0]\") limit 4;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(11, \"[1111,1111,1111,1111]\", \"11\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(12, \"[1112,1112,1112,1112]\", \"12\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t1 values(13, \"[1113,1113,1113,1113]\", \"13\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a, b from t1 order by l2_distance(b, \"[1,0,0,0]\") limit 3;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a, b from t1 order by l2_distance(b, \"[11,11,0,0]\") limit 3;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "create table t3(a int,b vecf32(4), c varchar(3));",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(1, \"[1,0,0,0]\" , \"1\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(2, \"[2,0,0,0]\", \"2\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(3, \"[3,0,0,0]\", \"3\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(4, \"[11,11,0,0]\", \"4\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(5, \"[12,12,0,0]\", \"5\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(6, \"[13,13,0,0]\", \"6\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(7, \"[111,111,111,0]\", \"7\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(8, \"[112,112,112,0]\", \"8\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(9, \"[113,113,113,0]\", \"9\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a, b from t3 order by l2_distance(b, \"[111,111,111,0]\") limit 3;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(10, \"[114,114,114,0]\", \"10\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a, b from t3 order by l2_distance(b, \"[111,111,111,0]\") limit 4;",
+          "count": 2
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a,b,c from t3 order by l2_distance(b, \"[111,111,111,0]\") limit 4;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(11, \"[1111,1111,1111,1111]\", \"11\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(12, \"[1112,1112,1112,1112]\", \"12\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t3 values(13, \"[1113,1113,1113,1113]\", \"13\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a, b from t3 order by l2_distance(b, \"[1,0,0,0]\") limit 3;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a, b from t3 order by l2_distance(b, \"[11,11,0,0]\") limit 3;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "create table t4(a int primary key,b vecf32(4), c varchar(3) );",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t4 values(1, \"[1,0,0,0]\" , \"1\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t4 values(2, \"[2,0,0,0]\", \"2\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t4 values(3, \"[3,0,0,0]\", \"3\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t4 values(4, \"[11,11,0,0]\", \"4\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t4 values(5, \"[12,12,0,0]\", \"5\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t4 values(6, \"[13,13,0,0]\", \"6\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t4 values(7, \"[111,111,111,0]\", \"7\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t4 values(8, \"[112,112,112,0]\", \"8\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t4 values(9, NULL, \"9\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a, b from t4 order by l2_distance(b, \"[111,111,111,0]\") limit 3;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t4 values(10, \"[114,114,114,0]\", \"10\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "create table t5(a int primary key,b vecf32(4), c varchar(3) );",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t5 values(1, \"[1,0,0,0]\" , \"1\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t5 values(2, \"[2,0,0,0]\", \"2\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t5 values(3, \"[3,0,0,0]\", \"3\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t5 values(4, \"[11,11,0,0]\", \"4\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t5 values(5, \"[12,12,0,0]\", \"5\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t5 values(6, \"[13,13,0,0]\", \"6\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t5 values(7, \"[111,111,111,0]\", \"7\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t5 values(8, \"[112,112,112,0]\", \"8\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t5 values(9, \"[1113,1113,1113,1113]\", \"9\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t5 values(10, \"[0,0,0,0]\", \"10\");",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a, b from t5 order by l2_distance(b, \"[111,111,111,0]\") limit 3;",
+          "count": 2
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "select a, b from t5 order by l2_distance(b, \"[111,111,111,0]\") limit 2;",
+          "count": 1
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "sql": "insert into t5 values(11, \"[114,114,114,0]\", \"11\");",
+          "count": 1
+        }
+      ],
+      "lost": [],
+      "first_mismatches": [
+        {
+          "file": "cases/array/array.sql",
+          "row": 9,
+          "sql": "desc vec_table;",
+          "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nb  ¦  VECF32(3)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nc  ¦  VECF64(3)  ¦  YES  ¦    ¦  null  ¦    ¦",
+          "actual": "SQL statement is not implemented"
+        },
+        {
+          "file": "cases/array/array_index.sql",
+          "row": 9,
+          "sql": "insert into t1 values(1, \"[1,2,3]\" , \"[1,2,3,4,5\");",
+          "expected": "➤ internal error: malformed vector input: [1,2,3,4,5[12,0,0]",
+          "actual": "Data truncation: invalid vector literal"
+        },
+        {
+          "file": "cases/array/array_index_1.sql",
+          "row": 9,
+          "sql": "insert into t1 values(1, \"[1,2,3]\" , \"[1,2,3,4,5\");",
+          "expected": "➤ internal error: malformed vector input: [1,2,3,4,5[12,0,0]",
+          "actual": "Data truncation: invalid vector literal"
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "row": 1,
+          "sql": "SET probe_limit = 1;",
+          "expected": "null",
+          "actual": "SQL statement is not implemented"
+        }
+      ],
+      "artifact_sha256": {
+        "array-auto-final": {
+          "summary.json": "f1d49a5fe64c241c1a40b65b2e26083cab9d4f47a1d7e898c9092a31d2e4e6ae",
+          "success.txt": "66ba9d9a298c8e84c61dacece7312774763d672d0ff56d0392262eec633158ff",
+          "first-mismatches.json": "26d52a1c5606cd8fd687f5e67dacd2ec418d60b05b245be38b1a8b8e59333635"
+        },
+        "array-varchar-final": {
+          "summary.json": "16422117b6f6129a2d178a12b2e9c0500bb3bd371382a49a3aea1f912954369a",
+          "success.txt": "8232973b62943d8aaafd11cf2d6b2d7ca616701e950ee26c751966693de5f69e",
+          "first-mismatches.json": "26d52a1c5606cd8fd687f5e67dacd2ec418d60b05b245be38b1a8b8e59333635"
+        }
+      }
+    }
+  ],
+  "reader_gate_experiment": {
+    "purpose": "isolated alpha reader gates; not power-loss or MO migration validation",
+    "binary_sha256": {
+      "old": "32e8fd5f95316bb454a6dcc49ba83e1017681577d57d7dee92aa7fdf73ca8d58",
+      "new": "cb3ddebb5bc569f99a7034a000a494c969503af1effebcca0f2d2ff3aa6b344d"
+    },
+    "steps": [
+      {
+        "name": "old creates v3 with vector and auto",
+        "observed": "1\n"
+      },
+      {
+        "name": "new reads v3 and atomically enables varchar v4",
+        "observed": "5\n1\n2\n中🙂文\n"
+      },
+      {
+        "name": "old refuses v4",
+        "observed": {
+          "exit_code": 1,
+          "stderr": "1235 (0A000): unsupported storage format"
+        }
+      },
+      {
+        "name": "new reopens values and sequence",
+        "observed": "中🙂文\n5\n1\n2\n3\n"
+      },
+      {
+        "name": "length constraint persists",
+        "observed": "ERROR 1406 (22001) at line 1: data too long for column name"
+      },
+      {
+        "name": "dropping all tables does not downgrade",
+        "observed": {
+          "exit_code": 1,
+          "stderr": "1235 (0A000): unsupported storage format"
+        }
+      },
+      {
+        "name": "varchar-only v4 reopens without sequence sidecar",
+        "observed": {
+          "rows": "a  \n中🙂文\n",
+          "sequence_file_exists": false
+        }
+      }
+    ],
+    "status": "passed"
+  },
+  "validation": {
+    "make_check": "passed: Rust fmt/Clippy, 3 unit and 15 SQL integration tests; 6 Python report tests; Go race/vet, real MySQL client and three SQL/native SIGKILL boundaries",
+    "original_case_results": "unchanged; no live reference MO started",
+    "full_72_domain_suite": "not rerun",
+    "new_dependencies": false,
+    "existing_mo_container": "not modified"
+  },
+  "known_gaps": [
+    "VARCHAR(0), length units, explicit collations/charsets and string primary keys",
+    "implicit numeric/string coercion, VARCHAR CAST, string functions/LIKE, non-NULL defaults",
+    "MO cast error text/code differs from local strict 1406/22001 length contract",
+    "complete sorting/collation semantics and prepared initial metadata",
+    "no short-write/full-disk/mid-fsync/power-loss, online backup or same-identity old-sidecar snapshot rollback detection",
+    "no full MO parity, application migration or comparable CPU/memory performance evidence"
+  ]
+}

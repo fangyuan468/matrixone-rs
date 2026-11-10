@@ -1,18 +1,43 @@
-.PHONY: build check clean
+.PHONY: build check clean experiments inventory mo-tester mo-regression mo-regression-suite
+
+# cgo does not track external static archive/header changes in its Go build cache.
+# Include their digest in cgo's compilation flags, without clearing the user's cache.
+NATIVE_ID = $$(python3 -c 'import hashlib,pathlib; h=hashlib.file_digest(open("target/release/libmors_bridge.a","rb"),"sha256"); h.update(pathlib.Path("api/native/mors.h").read_bytes()); print(h.hexdigest())')
 
 build:
 	cargo build --release --locked -p mors-bridge
 	mkdir -p bin
-	CGO_ENABLED=1 go build -o bin/mors ./cmd/mors
+	CGO_ENABLED=1 CGO_CFLAGS="$${CGO_CFLAGS:--O2 -g} -DMORS_NATIVE_BUILD_ID=$(NATIVE_ID)" go build -o bin/mors ./cmd/mors
 
 check:
+	python3 scripts/code_inventory.py > /dev/null
+	python3 -m unittest discover -s scripts -p 'test_*.py'
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo test --workspace --locked
 	$(MAKE) build
-	CGO_ENABLED=1 go test -race ./...
+	CGO_ENABLED=1 CGO_CFLAGS="$${CGO_CFLAGS:--O2 -g} -DMORS_NATIVE_BUILD_ID=$(NATIVE_ID)" go test -race -count=1 ./...
 	CGO_ENABLED=1 go vet ./...
 	./bin/mors version
 
+inventory:
+	python3 scripts/code_inventory.py --write docs/code-size-report.md
+
+mo-tester:
+	python3 scripts/prepare_mo_tester.py
+
+mo-regression: build
+	python3 scripts/mo_regression.py --mo-source "$(MO_SOURCE)" --scope "$(or $(SCOPE),.)" --label "$(LABEL)"
+
+mo-regression-suite: build
+	python3 scripts/mo_regression_suite.py --mo-source "$(MO_SOURCE)" --label "$(LABEL)"
+
 clean:
 	cargo clean
+
+# Optional MO_SOURCE audits the upstream import graph without modifying it.
+experiments:
+	cargo fmt --all -- --check
+	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+	cargo test --workspace --all-features --locked
+	python3 experiments/run.py $(if $(MO_SOURCE),--mo-source "$(MO_SOURCE)")

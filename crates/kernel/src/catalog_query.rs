@@ -1,0 +1,162 @@
+//! Read-only rendering of the subset of catalog facts represented by Schema.
+use crate::schema::table_name;
+use crate::storage::View;
+use crate::types::*;
+use sqlparser::ast::ObjectName;
+
+fn resolve(view: &View<'_>, name: &ObjectName, database: &str) -> Result<(String, Schema)> {
+    let qualified = table_name(name, database)?;
+    let (database, table) = qualified.split_once('.').expect("validated table name");
+    view.database_exists(database)?;
+    Ok((table.into(), view.schema(&qualified)?))
+}
+
+fn description_columns(names: &[&str]) -> Vec<Column> {
+    names
+        .iter()
+        .map(|name| Column {
+            name: (*name).into(),
+            kind: if *name == "Collation" {
+                "catalog_collation"
+            } else {
+                "catalog"
+            }
+            .into(),
+            dimension: None,
+        })
+        .collect()
+}
+
+fn type_name(kind: &Kind, show_create: bool) -> String {
+    match (kind, show_create) {
+        (Kind::Int, true) => "bigint".into(),
+        (Kind::Int32, true) => "int".into(),
+        (Kind::Float, true) => "double".into(),
+        (Kind::Text, true) => "text".into(),
+        (Kind::Varchar(n), true) => format!("varchar({n})"),
+        (Kind::Vector(n), true) => format!("vecf32({n})"),
+        (Kind::Vector64(n), true) => format!("vecf64({n})"),
+        (Kind::Int, false) => "BIGINT(64)".into(),
+        (Kind::Int32, false) => "INT(32)".into(),
+        (Kind::Float, false) => "DOUBLE(0)".into(),
+        (Kind::Text, false) => "TEXT(0)".into(),
+        (Kind::Varchar(n), false) => format!("VARCHAR({n})"),
+        (Kind::Vector(n), false) => format!("VECF32({n})"),
+        (Kind::Vector64(n), false) => format!("VECF64({n})"),
+    }
+}
+
+pub(crate) fn describe(
+    view: &View<'_>,
+    name: &ObjectName,
+    database: &str,
+    full: bool,
+    prepare: bool,
+) -> Result<Reply> {
+    let (_, schema) = resolve(view, name, database)?;
+    let mut names = vec!["Field", "Type"];
+    if full {
+        names.push("Collation");
+    }
+    names.extend(["Null", "Key", "Default", "Extra"]);
+    if full {
+        names.push("Privileges");
+    }
+    names.push("Comment");
+    let rows = if prepare {
+        vec![]
+    } else {
+        schema
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                let mut row = vec![
+                    Cell::Text(field.name.clone()),
+                    Cell::Text(type_name(&field.kind, false)),
+                ];
+                if full {
+                    row.push(Cell::Null);
+                }
+                row.extend([
+                    Cell::Text(
+                        if field.nullable && !field.auto_increment {
+                            "YES"
+                        } else {
+                            "NO"
+                        }
+                        .into(),
+                    ),
+                    Cell::Text(
+                        if schema.primary == Some(index) {
+                            "PRI"
+                        } else {
+                            ""
+                        }
+                        .into(),
+                    ),
+                    Cell::Null,
+                    Cell::Text(
+                        if field.auto_increment {
+                            "auto_increment"
+                        } else {
+                            ""
+                        }
+                        .into(),
+                    ),
+                ]);
+                if full {
+                    row.push(Cell::Text("select,insert,update,references".into()));
+                }
+                row.push(Cell::Text(String::new()));
+                row
+            })
+            .collect()
+    };
+    Ok(Reply {
+        columns: description_columns(&names),
+        rows,
+        ..Default::default()
+    })
+}
+
+pub(crate) fn show_create(
+    view: &View<'_>,
+    name: &ObjectName,
+    database: &str,
+    prepare: bool,
+) -> Result<Reply> {
+    let (table, schema) = resolve(view, name, database)?;
+    let rows = if prepare {
+        vec![]
+    } else {
+        let mut definitions = schema
+            .fields
+            .iter()
+            .map(|field| {
+                let mut definition = format!("  `{}` {}", field.name, type_name(&field.kind, true));
+                if field.auto_increment {
+                    definition.push_str(" NOT NULL AUTO_INCREMENT");
+                } else if field.nullable {
+                    definition.push_str(" DEFAULT NULL");
+                } else {
+                    definition.push_str(" NOT NULL");
+                }
+                definition
+            })
+            .collect::<Vec<_>>();
+        if let Some(primary) = schema.primary {
+            definitions.push(format!("  PRIMARY KEY (`{}`)", schema.fields[primary].name));
+        }
+        let ddl = format!("CREATE TABLE `{table}` (\n{}\n)", definitions.join(",\n"));
+        vec![vec![Cell::Text(table), Cell::Text(ddl)]]
+    };
+    Ok(Reply {
+        columns: ["Table", "Create Table"]
+            .into_iter()
+            .map(|name| Column::new(name.into(), &Kind::Varchar(65535)))
+            .collect(),
+        rows,
+        ..Default::default()
+    })
+}

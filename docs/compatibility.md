@@ -1,17 +1,20 @@
 # MO 替代能力矩阵
 
 最终目标是 MO 的对外能力对齐；以下分期顺序不构成永久删减。
-当前仅跨语言构建骨架可用，**不能替代 MO**。
+当前有真实 MySQL 客户端可连接的本地 SQL/事务/精确向量子集，**不能替代 MO**。
+尚无通过完整业务验收的可切换应用；源码/用例复用与数据库切换分别评估，见 [MO 复用与拓扑评估](mo-reuse-and-topology-assessment.md)。
+最终争取已验收应用只调整连接配置，但已有数据/权限/历史仍需迁移。旧 CN/TN/LogService 混跑、磁盘格式和原集群滚动升级不属于内部兼容目标。
 
 ## 基线与证据口径
 
 参考版本固定于 [`upstream/matrixone.toml`](../upstream/matrixone.toml)：
 `matrixorigin/matrixone@f964de9bf3494da9afed7e001f0b44ba23b6f8eb`。
 基线是当前检查的源码，不等于本机运行镜像，也不保证涵盖所有 MO 商业服务。
+2026-11-10 只读观察：本地 matrixflow-mo 为 matrixorigin/matrixone:4.2.8，linux/arm64，镜像 digest `sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6`；未读取其凭证或业务数据。使用同镜像独立实例完成部分目录、重复键、Unicode 和会话事务差分，见 [目录证据](../compatibility/results/2026-11-10-catalog-wire-macos-arm64.json)和[事务证据](../compatibility/results/2026-11-10-autocommit-macos-arm64.json)。镜像无 OCI revision 标签，与参考源码是否同版仍为 Unverified。
 
 **Confirmed：** 已查看的源码存在 parser/plan/compile/vm/TAE、向量和全文实现；
 [`test/distributed/cases`](https://github.com/matrixorigin/matrixone/tree/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/test/distributed/cases)
-含 775 个 `.sql` 文件及下表领域目录。这证明可作为能力调查与测试输入，不证明测试都通过或本项目已兼容。
+含 775 个 `.sql`、234 个 `.test`，共 1009 个文件及下表领域目录。已接入固定官方测试器，实际结果见 [MO 回归记录](mo-regression.md)；文件进入执行不等于其中的语句都执行或通过。
 
 **Unverified：** 全部测试在参考版本的运行结果、具体并发隔离语义、真实业务 SQL 覆盖率、生产迁移与性能收益。
 README 的产品能力描述只用于列出范围，不代替行为证据。
@@ -39,16 +42,16 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 
 | 对外能力 | 已核对的基线位置 / 测试目录 | 本项目状态 | 验收重点 / 阶段 |
 |---|---|---|---|
-| Go/Rust 原生版本协商 | 本仓库 `native_test.go`、bridge 单测 | Verified：本地 macOS arm64 | ABI major、版本与零能力位；P0 |
-| MySQL 协议、驱动与 ORM | `pkg/frontend/`；`prepare`、`system_variable` | Planned | 握手/认证、包边界、字符编码、预处理、metadata、错误；P1/P2 |
-| SQL 方言、类型、NULL、转换 | `pkg/sql/parsers/`、`pkg/sql/plan/`；`dtype`、`expression`、`charset_collation`、`pg_cast` | Planned | 不止语法，含精度、排序、时区和错误；P1/P2 |
-| DDL、目录、系统表 | `ddl`、`database`、`table`、`metadata`、`view`、`temporary` | Planned | 依赖、原子变更、隐式提交、information_schema；P1/P2 |
-| DML、主键、约束和索引 | `dml`、`replace_statement`、`foreign_key`、`auto_increment`、`sequence`、`fake_pk` | Planned | 错误及 affected rows、回滚、唯一性、并发冲突；P1/P2 |
-| 事务与隔离、锁、取消 | `pkg/vm/engine/tae/`；`optimistic`、`pessimistic_transaction`、`disttae` | Planned；精确隔离语义 Unverified | 并发历史、read-your-writes、死锁、DDL、未知提交结果；P1/P2/P6 |
+| Go/Rust 原生版本协商 | 本仓库 `native_test.go`、bridge 单测、[交叉链接实验](../compatibility/results/2026-11-10-vector-slice-macos-arm64.json) | ABI 2.0、P0 Go 与 2.0 Rust、当前 Go 与 1.2 Rust 交叉拒绝本地 macOS arm64 Verified；1.8 archive 混用 Unverified | Go 的主版本检查拒绝不兼容版本；能力位只覆盖本地 SQL/精确 f32/f64 向量/signed 自增/VARCHAR 子集；P0/P1 |
+| MySQL 协议、驱动与 ORM | `pkg/frontend/`；`prepare`、`system_variable` | Connector/J 8.0.15 默认会话状态选项下的基础事务子集 Verified；完整能力 Planned | 握手/认证、包边界、字符编码、预处理、metadata、错误；P1/P2 |
+| SQL 方言、类型、NULL、转换 | `pkg/sql/parsers/`、`pkg/sql/plan/`；`dtype`、`expression`、`charset_collation`、`pg_cast` | 子集 Verified；完整类型 Gap | 不止语法，含精度、排序、时区和错误；P1/P2 |
+| DDL、目录、系统表 | `ddl`、`database`、`table`、`metadata`、`view`、`temporary` | 建库/删库/建表与目录查询子集 Verified；系统表/DDL 提交 Gap | 已核对样例的目录结果及执行字段，大小写、其余 metadata 和建库 affected rows 仍有差异；内建 default 不可删；依赖、原子变更、隐式提交、information_schema；P1/P2 |
+| DML、主键、约束和索引 | `dml`、`replace_statement`、`foreign_key`、`auto_increment`、`sequence`、`fake_pk` | 整数主键、无主键重复行 CRUD 及 signed 自增子集 Verified；完整自增/其他约束/索引 Gap | 错误及 affected rows、回滚、唯一性、并发冲突；P1/P2 |
+| 事务与隔离、锁、取消 | `pkg/vm/engine/tae/`；`optimistic`、`pessimistic_transaction`、`disttae` | 本地单写者自动提交、隐式事务与部分事务 DDL 子集 Verified；MO 隔离/锁 Gap | 自动提交关闭时 SELECT 也占用唯一写者，事务内删库有 16 MiB/10 万行总扫描预算；自动提交开启时显式事务 DDL 拒绝；并发历史、死锁和未知提交结果仍待验证；P1/P2/P6 |
 | 连接、聚合、子查询、CTE、窗口 | `join`、`subquery`、`cte`、`recursive_cte`、`window`、`union`、`time_window` | Planned | 结果多重集、NULL、相关查询、内存压力与 spill；P3 |
 | 优化器、统计、EXPLAIN、计划缓存 | `optimizer`、`analyze`、`hint`、`plan_cache` | Planned | 语义等价、失效、真实计划、关键业务性能；P3 |
 | 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | Planned | 所有对象与旁路隔离、撤权、重绑定、恢复后权限；P2 |
-| 数组、向量类型/函数及检索 | `pkg/vectorindex/`；`array`、`vector` | Planned | 距离/top-k、过滤、更新删除、索引恢复、快照可见性；P4 |
+| 数组、向量类型/函数及检索 | `pkg/vectorindex/`；`array`、`vector` | VECF32/VECF64、CAST、算术/比较、向量 abs/sqrt、切片、距离、范数、余弦、负内积与归一化子集已实现；完整向量/ANN Gap | array 795/1272、vector 335/974 语句匹配，整体失败；标量重载、余弦批处理及部分输入/错误仍有差异；P4 完整 SQL/融合验收 |
 | 全文与融合查询 | `pkg/fulltext/`；`fulltext` | Planned | 分词/评分/DDL、事务新写入、标量过滤与关联；P4 |
 | JSON、地理与扩展函数 | `function`、`geo`、`dtype` | Planned | 函数、返回类型和异常；函数清单需逐项提取；P2/P5 |
 | LOAD/导入导出、Stage、外部数据 | `load_data`、`stage`、`save_query_result`、`query_result` | Planned | 格式、权限、部分失败、原子性与大数据内存；P5 |
@@ -61,6 +64,10 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 | 应用替换、数据迁移与回退 | 需引入实际应用查询/驱动清单 | Planned；业务覆盖 Unverified | 迁移前后数据、并发行为、性能及故障演练；P7 |
 
 以上为领域清单，不是完整 SQL/函数枚举。P1/P2 必须从上游测试和真实调用中生成更细的机器可执行清单。
+
+已验证的实验子集见 [实验说明与原始结果](../experiments/README.md)：Go/Rust 批量求和与协作取消；
+redb/SQLite 回滚、稳定读快照和 30 次进程强杀恢复；USearch 128 维 L2 检索、精确基线、租户过滤、保存重载和删除重插；
+redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差分通过，不能将领域状态整体提升为 Verified。
 云平台私有控制面不从开源仓库推定存在；如应用依赖对应接口，将其登记为额外待验证外部契约。
 内部节点端口与拓扑不要求照搬，但客户端实际依赖的管理/监控接口不能静默取消。
 
@@ -69,6 +76,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 每条能力记录应含：目标 MO SHA/镜像摘要、查询/协议输入、前置数据/配置、预期类型及结果、错误码/SQLSTATE、事务状态、本项目版本、原始证据和结论。
 参考服务以独立临时实例运行，避免污染本机正在使用的 MO；不以版本不一致的本机实例自动生成权威结果。
 运行器必须理解上游 case 的账号切换、等待、并发和结果规则，不能只按分号切 SQL。
+现由固定版本 mo-tester 处理这些规则；唯一比较器补丁为列数不等时返回 false，避免越界终止。原始 SQL/result 不改写，默认 metadata 比较保留并服从上游用例指令；已有 issue/skip 单列。认证失败后的未执行、解析异常、超时、工具预备/清理失败均不能算通过。按领域隔离用于发现缺口，不能替代跨领域、完整服务与隔离 MO 参考实例验收。
 
 结果比较需区分有序结果与无序多重集；后者保留重复项。
 精确比较类型、NULL、decimal 和错误，不默认把所有数值转 float；近似向量召回使用明确阈值和精确基线。
@@ -77,7 +85,27 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 
 ## 差异与升级记录
 
-目前尚无可执行 SQL 实现，具体行为差异用例尚未产生；表中 Planned 不表示兼容。
+当前可执行子集（Verified 仅指标明范围；部分样例的 MO 差分另行列出，不代表整领域通过）：
+
+| 范围 | 证据 | 已知 Gap / 后续阶段 |
+|---|---|---|
+| MySQL 握手、密码拒绝、切库、文本/二进制参数结果 | internal/gateway/server_test.go、autocommit_test.go；独立 mysql CLI；[隔离参考差分](../compatibility/results/2026-11-10-autocommit-macos-arm64.json) | Connector/J 默认会话状态选项下基础事务通过，原始测试器使用 `useLocalSessionState=true`；单身份/无 TLS/RBAC，prepared 初始 metadata 不完整，协议库包装导致部分预处理执行错误变为 1105，部分状态及结果字段仍不同；P2 |
+| 建库/删库/切库/SHOW、整数主键或无主键表、CRUD、过滤投影排序 LIMIT | crates/kernel/tests/local_sql.rs | 无 decimal/日期/完整排序规则、系统目录与复杂查询；P2/P3 |
+| 已支持表的 DESC/DESCRIBE、SHOW [FULL] COLUMNS 与 SHOW CREATE | crates/kernel/tests/catalog_queries.rs；internal/gateway/catalog_test.go；[隔离参考差分](mo-regression.md#目录字段与重复键差分) | 指定样例的普通/二进制执行字段及 show.test:236 已匹配；DESC 等服务端 prepare 错误码/状态匹配但文本不同。当前目录丢失原始标识符大小写；过滤/EXTENDED、指定列 DESC、索引/视图/非 NULL 默认值等未实现。SHOW CREATE 不含表级自增水位，不能代替备份/迁移；P2 |
+| BIGINT 精度、INT 范围、NULL、参数文本不当 SQL 执行 | Rust SQL 测试及真实驱动测试 | 不支持完整类型转换、操作符/函数；P2 |
+| VARCHAR(1..65535)、省略长度默认 65535、Unicode 标量计数、NULL/空串/尾空格、严格超长拒绝 | crates/kernel/tests/varchar.rs；internal/gateway/varchar_test.go；三个 SQL 强杀边界；[原始回归](mo-regression.md#varchar-增量复测) | 原始 varchar 35/113，整体失败；VARCHAR(0)/长度单位/显式字符集排序规则/字符串主键、隐式数字转换、CAST/LIKE/字符串函数/非 NULL 默认值仍缺失；MO cast 错误与本地 1406/22001 不同，不能声明完整错误兼容；P2 |
+| 提交/回滚、读己之写、其他读者看已提交、重复键语句原子性 | Rust SQL、驱动、会话关闭测试；[自动提交差分](mo-regression.md#自动提交与事务-ddl-差分) | 隐式事务亦占单写者、冲突即 1205；无死锁/savepoint，自动提交开启时显式事务内 DDL 拒绝；P2 |
+| redb v1–v5 读取门禁、重启与三个 SQL/native 进程强杀边界 | local_sql.rs、varchar.rs、vector_slice.rs；internal/kernel/recovery_test.go；真实旧/新二进制 CLI 实验 | 首个 f64/自增/VARCHAR 表分别至少提升到 v2/v3/v4，首次写入长度与声明不同的类型化向量同事务提升到 v5，不降级；旧二进制拒绝 v5，新二进制重启可读。无自增 v4/v5 无需 sidecar，自增身份缺失/部分缺失及 sidecar 缺失/错配/未知格式/损坏头拒绝。启用自增后两个文件需整体保留，无在线备份，不能识别同身份旧快照回退；短写/满盘/fsync/断电及 MO/通用迁移未验证；P1/P7 |
+| VECF32/VECF64(1..4096)、CAST、L2/L2²、vector_dims、过滤排序、向量随行事务/恢复 | Rust SQL、真实驱动、SQL 恢复测试；[原始回归增量](mo-regression.md#vecf64-增量复测) | MO 上限为 65535；完整类型推导/浮点舍入、其他函数/ANN DDL/全文融合未对齐；P4 |
+| 向量求和、L1/L2 范数、负内积、余弦相似度/距离和 L2 归一化 | Rust/Go 测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-metrics-macos-arm64.json)；[最新对照](../compatibility/results/2026-11-10-vector-literal-macos-arm64.json) | 34 个探针步骤现有 8 处与参考不同；批处理余弦值及零向量行为、整数字段 metadata 未对齐；非有限结果显式报错；P4 |
+| 向量四则运算、数字标量运算、六种比较与排序子集 | Rust/Go 测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-operators-macos-arm64.json)；[最新对照](../compatibility/results/2026-11-10-vector-literal-macos-arm64.json) | 83 个探针步骤中 82 个与参考完全一致；建库影响行数、其他类型组合及非有限结果仍有差异或未验证；向量列字段改为 VARCHAR（始于 ABI 1.8）；P4 |
+| 类型化向量 abs/sqrt | Rust/Go 测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-unary-macos-arm64.json)；[原始回归](mo-regression.md#向量-abs-与-sqrt-增量复测) | 58 步中 45 步与参考完全一致；标量 abs/sqrt 重载、建库影响行数仍不同；P4 |
+| 向量切片和类型化可变长度写入 | Rust/Go/进程恢复测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-slice-macos-arm64.json)；[最新对照](../compatibility/results/2026-11-10-vector-literal-macos-arm64.json) | 83 步中 77 步完全一致，剩余有 INT/距离字段和 affected rows 差异；支持已验证起点、长度、NULL、空值、嵌套及事务写入，其他类型转换和 MO 的 65535 元素上限未对齐；P4 |
+| 向量文本和错误子集 | Rust/Go 测试；[十六进制隔离 MO 差分及原始回归](../compatibility/results/2026-11-10-vector-hex-macos-arm64.json)；[ADR 0012](adr/0012-vector-literal-errors.md) | 十六进制探针 67 步中 65 步一致，原有文本探针 77 步中 71 步一致；有限十六进制值及错误已覆盖所测样例；NaN/Inf、预处理错误码和建库影响行数仍未对齐；P4 |
+| INT/BIGINT 自增、多个独立列、起始值、零/NULL/省略生成、LAST_INSERT_ID()、客户端生成键 | Rust SQL、真实驱动/强杀恢复；[自增原始回归](mo-regression.md#目录字段与重复键差分)；ADR 0004 | auto_increment 332/607，整体失败；其他整数类型、更新自增列、NO_AUTO_VALUE_ON_ZERO、表起始值超过 parser u32、预分配边界下的混合批次、完整错误/metadata 未对齐；P2 |
+| 有界请求/结果/扫描、并发关闭/取消 | database_test.go、bridge 单测、组件取消实验 | 无全局内存计费、Arrow 流/背压/spill，原生 I/O 不能立即取消；P1/P3 |
+
+这些是子集与明确差异，不将整领域提升为 Verified，也不把未实现能力永久删除。
 开始实现后每条 Gap 包含复现、影响面、目标阶段、修复或显式不兼容决策与回归测试。
 用户要求的对齐能力不能由开发者自行标记为“无需实现”；更改最终范围需用户决定。
 

@@ -1,0 +1,255 @@
+//! Autonomous sequence commits must survive rollback of the main row transaction.
+use crate::storage::{CATALOG, FORMAT};
+use crate::types::*;
+use redb::{Database, Durability, ReadableTable, TableDefinition, WriteTransaction};
+use std::{
+    collections::{HashSet, hash_map::RandomState},
+    hash::BuildHasher,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
+};
+
+const COUNTERS: TableDefinition<&str, u64> = TableDefinition::new("counters_v1");
+const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
+type Identity = (u64, u64);
+
+pub(crate) struct Sequences {
+    path: PathBuf,
+    db: Mutex<Option<Database>>,
+}
+
+impl Sequences {
+    pub(crate) fn open(path: &Path, expected: Option<Identity>) -> Result<Self> {
+        let sequences = Self {
+            path: path.join("sequences.redb"),
+            db: Mutex::new(None),
+        };
+        if let Some(expected) = expected {
+            let guard = sequences.lock(false)?;
+            let tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
+            if identity(&tx)? != expected {
+                return Err(storage("sequence store identity mismatch"));
+            }
+        }
+        Ok(sequences)
+    }
+
+    fn lock(&self, create: bool) -> Result<MutexGuard<'_, Option<Database>>> {
+        let mut guard = self
+            .db
+            .lock()
+            .map_err(|_| storage("sequence lock poisoned"))?;
+        if guard.is_none() {
+            let exists = self.path.try_exists().map_err(storage)?;
+            if !exists && !create {
+                return Err(storage("required sequence store is missing"));
+            }
+            let mut builder = Database::builder();
+            builder.set_cache_size(512 * 1024);
+            let db = if exists {
+                builder.open(&self.path)
+            } else {
+                builder.create(&self.path)
+            }
+            .map_err(storage)?;
+            let mut tx = db.begin_write().map_err(storage)?;
+            tx.set_durability(Durability::Immediate).map_err(storage)?;
+            {
+                let mut meta = tx.open_table(META).map_err(storage)?;
+                if exists {
+                    if meta.get("version").map_err(storage)?.map(|v| v.value()) != Some(1) {
+                        return Err(storage("unsupported sequence store format"));
+                    }
+                } else {
+                    meta.insert("version", 1).map_err(storage)?;
+                    // Independent OS-seeded standard-library hash states; identity, not a secret.
+                    meta.insert("id_hi", RandomState::new().hash_one("mors-sequence-hi"))
+                        .map_err(storage)?;
+                    meta.insert("id_lo", RandomState::new().hash_one("mors-sequence-lo"))
+                        .map_err(storage)?;
+                    meta.insert("next_object", 1).map_err(storage)?;
+                    tx.open_table(COUNTERS).map_err(storage)?;
+                }
+            }
+            identity(&tx)?;
+            tx.commit().map_err(storage)?;
+            *guard = Some(db);
+        }
+        Ok(guard)
+    }
+
+    pub(crate) fn create(
+        &self,
+        main: &WriteTransaction,
+        schema: &mut Schema,
+        start: u64,
+    ) -> Result<()> {
+        let guard = self.lock(true)?;
+        let mut tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
+        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let identity = identity(&tx)?;
+        let object;
+        {
+            let mut meta = tx.open_table(META).map_err(storage)?;
+            object = required(&meta, "next_object")?;
+            meta.insert(
+                "next_object",
+                object
+                    .checked_add(1)
+                    .ok_or_else(|| storage("sequence object IDs exhausted"))?,
+            )
+            .map_err(storage)?;
+            let mut counters = tx.open_table(COUNTERS).map_err(storage)?;
+            for (index, field) in schema
+                .fields
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.auto_increment)
+            {
+                if start > maximum(field) {
+                    return Err(out_of_range());
+                }
+                counters
+                    .insert(format!("{object}/{index}").as_str(), start)
+                    .map_err(storage)?;
+            }
+        }
+        // A failed main DDL can leave an unreachable object. Never reuse its identity.
+        tx.commit()
+            .map_err(|e| storage(format!("sequence commit outcome unknown: {e}")))?;
+        let mut format = main.open_table(FORMAT).map_err(storage)?;
+        for (key, value) in [
+            ("sequence_id_hi", identity.0),
+            ("sequence_id_lo", identity.1),
+        ] {
+            if format
+                .get(key)
+                .map_err(storage)?
+                .is_some_and(|v| v.value() != value)
+            {
+                return Err(storage("sequence store identity mismatch"));
+            }
+            format.insert(key, value).map_err(storage)?;
+        }
+        schema.sequence = Some(object);
+        Ok(())
+    }
+
+    pub(crate) fn fill(&self, schema: &Schema, rows: &mut [Row]) -> Result<u64> {
+        let Some(object) = schema.sequence else {
+            return Ok(0);
+        };
+        let guard = self.lock(false)?;
+        let mut tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
+        tx.set_durability(Durability::Immediate).map_err(storage)?;
+        let mut last = 0;
+        {
+            let mut counters = tx.open_table(COUNTERS).map_err(storage)?;
+            for (index, field) in schema
+                .fields
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.auto_increment)
+            {
+                last = 0;
+                let key = format!("{object}/{index}");
+                let mut next = required(&counters, &key)?;
+                let manuals: HashSet<u64> = rows
+                    .iter()
+                    .filter_map(|row| match row[index] {
+                        Cell::Int(v) if v > 0 => Some(v as u64),
+                        _ => None,
+                    })
+                    .collect();
+                let high = manuals.iter().copied().max().unwrap_or(0);
+                for row in rows.iter_mut() {
+                    match row[index] {
+                        Cell::Null | Cell::Int(0) => {
+                            while manuals.contains(&next) {
+                                next += 1;
+                            }
+                            if next == 0 || next > maximum(field) {
+                                return Err(out_of_range());
+                            }
+                            row[index] = Cell::Int(next as i64);
+                            last = next;
+                            next += 1;
+                        }
+                        Cell::Int(v) if v > 0 => next = next.max(v as u64 + 1),
+                        // MO's skipped-range filter converts signed negatives to u64:
+                        // it discards the holes below this batch's positive high-water mark.
+                        // A negative-only batch still never advances the sequence.
+                        Cell::Int(_) => next = next.max(high + 1),
+                        _ => return Err(storage("unvalidated auto-increment value")),
+                    }
+                }
+                counters
+                    .insert(key.as_str(), next.max(high + 1))
+                    .map_err(storage)?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| storage(format!("sequence commit outcome unknown: {e}")))?;
+        Ok(last)
+    }
+}
+
+fn required(table: &impl ReadableTable<&'static str, u64>, key: &str) -> Result<u64> {
+    table
+        .get(key)
+        .map_err(storage)?
+        .map(|v| v.value())
+        .ok_or_else(|| storage(format!("missing sequence metadata: {key}")))
+}
+fn identity(tx: &WriteTransaction) -> Result<Identity> {
+    let meta = tx.open_table(META).map_err(storage)?;
+    Ok((required(&meta, "id_hi")?, required(&meta, "id_lo")?))
+}
+fn maximum(field: &Field) -> u64 {
+    if field.kind == Kind::Int32 {
+        i32::MAX as u64
+    } else {
+        i64::MAX as u64
+    }
+}
+fn out_of_range() -> Error {
+    Error::new(1264, "22003", "AUTO_INCREMENT value out of range")
+}
+
+pub(crate) fn expected(main: &WriteTransaction, version: u64) -> Result<Option<Identity>> {
+    if version < 3 {
+        return Ok(None);
+    }
+    let format = main.open_table(FORMAT).map_err(storage)?;
+    let hi = format
+        .get("sequence_id_hi")
+        .map_err(storage)?
+        .map(|v| v.value());
+    let lo = format
+        .get("sequence_id_lo")
+        .map_err(storage)?
+        .map(|v| v.value());
+    match (hi, lo) {
+        (Some(hi), Some(lo)) => Ok(Some((hi, lo))),
+        (None, None) if version >= 4 => {
+            // v4 also covers VARCHAR-only stores. Missing identities are only legal
+            // when no auto-increment schema requires the autonomous store.
+            for entry in main
+                .open_table(CATALOG)
+                .map_err(storage)?
+                .iter()
+                .map_err(storage)?
+            {
+                let (_, data) = entry.map_err(storage)?;
+                let schema: Schema = serde_json::from_slice(data.value()).map_err(storage)?;
+                if schema.sequence.is_some() || schema.fields.iter().any(|f| f.auto_increment) {
+                    return Err(storage(
+                        "auto-increment schema is missing sequence identity",
+                    ));
+                }
+            }
+            Ok(None)
+        }
+        _ => Err(storage("missing sequence identity")),
+    }
+}

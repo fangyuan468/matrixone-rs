@@ -1,0 +1,5225 @@
+{
+  "title": "Isolated MO 4.2.8 catalog metadata and duplicate-key differential",
+  "date_local": "2026-11-10",
+  "platform": "macOS arm64 host; linux/arm64 container",
+  "reference": {
+    "image": "matrixorigin/matrixone:4.2.8",
+    "digest": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision_relation": "Unverified",
+    "container": "disposable; no mounts; loopback random port; 2 GiB memory, 1 CPU; removed",
+    "fixture": "new mors_probe database; synthetic integer, vector and Unicode rows; fresh server",
+    "connector": "MySQL Connector/J 8.0.15, UTC, useServerPrepStmts=true, useLocalSessionState=true, alwaysSendSetIsolation=false",
+    "raw_mysql_client": "go-mysql v1.13.0",
+    "existing_mo_container_changed": false
+  },
+  "mors_binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+  "baseline_binary_sha256": "8eae1d882f7ac893c29718f609c0cef62499443dd8f797bd248e32dc393bc83c",
+  "probe_sha256": {
+    "jdbc_java": "6e06f2b13fcaa39e316137cf2f489f72eddebcf2de4f24e10f9c7c25d76c9d11",
+    "wire_go": "570b31b4a0b248f8203abe7db3c3aa29bf1bbcd9311bafc288622da28a5bbf88"
+  },
+  "jdbc": {
+    "mo": [
+      {
+        "label": "create-db",
+        "sql": "CREATE DATABASE mors_probe",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "use-db",
+        "sql": "USE mors_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "create-t1",
+        "sql": "CREATE TABLE t1(a INT PRIMARY KEY,b INT,c INT)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "insert-base",
+        "sql": "INSERT INTO t1 VALUES(1,10,20)",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "duplicate-existing",
+        "sql": "INSERT INTO t1 VALUES(1,11,21)",
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "sqlstate": "23000",
+          "message": "Duplicate entry '1' for key 'a'"
+        }
+      },
+      {
+        "label": "duplicate-batch",
+        "sql": "INSERT INTO t1 VALUES(2,12,22),(2,13,23)",
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "sqlstate": "23000",
+          "message": "Duplicate entry '2' for key 'a'"
+        }
+      },
+      {
+        "label": "duplicate-negative-setup",
+        "sql": "INSERT INTO t1 VALUES(-7,1,1)",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "duplicate-negative",
+        "sql": "INSERT INTO t1 VALUES(-7,2,2)",
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "sqlstate": "23000",
+          "message": "Duplicate entry '-7' for key 'a'"
+        }
+      },
+      {
+        "label": "after-duplicates",
+        "sql": "SELECT * FROM t1 ORDER BY a",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc_type": 4,
+            "type_name": "INT",
+            "precision": 32,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 32
+          },
+          {
+            "name": "b",
+            "jdbc_type": 4,
+            "type_name": "INT",
+            "precision": 32,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 32
+          },
+          {
+            "name": "c",
+            "jdbc_type": 4,
+            "type_name": "INT",
+            "precision": 32,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 32
+          }
+        ],
+        "rows": [
+          [
+            "-7",
+            "1",
+            "1"
+          ],
+          [
+            "1",
+            "10",
+            "20"
+          ]
+        ]
+      },
+      {
+        "label": "create-items",
+        "sql": "CREATE TABLE items(id BIGINT PRIMARY KEY AUTO_INCREMENT,name VARCHAR(10),v VECF32(3))",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "insert-unicode-literal",
+        "sql": "INSERT INTO items(name,v) VALUES('新🙂字','[1,2,3]')",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "insert-unicode-parameter",
+        "sql": "INSERT INTO items(name,v) VALUES(?,?)",
+        "prepared": true,
+        "affected": 1
+      },
+      {
+        "label": "select-unicode",
+        "sql": "SELECT name FROM items ORDER BY id",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "name",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "新🙂字"
+          ],
+          [
+            "中🙂文"
+          ]
+        ]
+      },
+      {
+        "label": "select-unicode",
+        "sql": "SELECT name FROM items ORDER BY id",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "name",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "新🙂字"
+          ],
+          [
+            "中🙂文"
+          ]
+        ]
+      },
+      {
+        "label": "columns-t1",
+        "sql": "SHOW COLUMNS FROM t1",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          }
+        ],
+        "rows": [
+          [
+            "a",
+            "INT(32)",
+            "NO",
+            "PRI",
+            null,
+            "",
+            ""
+          ],
+          [
+            "b",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "c",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "columns-t1",
+        "sql": "SHOW COLUMNS FROM t1",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "a",
+            "INT(32)",
+            "NO",
+            "PRI",
+            null,
+            "",
+            ""
+          ],
+          [
+            "b",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "c",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "desc-items",
+        "sql": "DESC items",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "desc-items",
+        "sql": "DESC items",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "full-items",
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Collation",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Privileges",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            null,
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "full-items",
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Collation",
+            "jdbc_type": 12,
+            "type_name": "TINYTEXT",
+            "precision": 4,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 4
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Privileges",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            null,
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "create-items",
+        "sql": "SHOW CREATE TABLE items",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Create Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "items",
+            "CREATE TABLE `items` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `name` varchar(10) DEFAULT NULL,\n  `v` vecf32(3) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n)"
+          ]
+        ]
+      },
+      {
+        "label": "create-items",
+        "sql": "SHOW CREATE TABLE items",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Create Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "items",
+            "CREATE TABLE `items` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `name` varchar(10) DEFAULT NULL,\n  `v` vecf32(3) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n)"
+          ]
+        ]
+      }
+    ],
+    "mors_before": [
+      {
+        "label": "create-db",
+        "sql": "CREATE DATABASE mors_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "use-db",
+        "sql": "USE mors_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "create-t1",
+        "sql": "CREATE TABLE t1(a INT PRIMARY KEY,b INT,c INT)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "insert-base",
+        "sql": "INSERT INTO t1 VALUES(1,10,20)",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "duplicate-existing",
+        "sql": "INSERT INTO t1 VALUES(1,11,21)",
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "sqlstate": "23000",
+          "message": "duplicate primary key"
+        }
+      },
+      {
+        "label": "duplicate-batch",
+        "sql": "INSERT INTO t1 VALUES(2,12,22),(2,13,23)",
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "sqlstate": "23000",
+          "message": "duplicate primary key"
+        }
+      },
+      {
+        "label": "duplicate-negative-setup",
+        "sql": "INSERT INTO t1 VALUES(-7,1,1)",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "duplicate-negative",
+        "sql": "INSERT INTO t1 VALUES(-7,2,2)",
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "sqlstate": "23000",
+          "message": "duplicate primary key"
+        }
+      },
+      {
+        "label": "after-duplicates",
+        "sql": "SELECT * FROM t1 ORDER BY a",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc_type": 4,
+            "type_name": "INT",
+            "precision": 11,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 11
+          },
+          {
+            "name": "b",
+            "jdbc_type": 4,
+            "type_name": "INT",
+            "precision": 11,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 11
+          },
+          {
+            "name": "c",
+            "jdbc_type": 4,
+            "type_name": "INT",
+            "precision": 11,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 11
+          }
+        ],
+        "rows": [
+          [
+            "-7",
+            "1",
+            "1"
+          ],
+          [
+            "1",
+            "10",
+            "20"
+          ]
+        ]
+      },
+      {
+        "label": "create-items",
+        "sql": "CREATE TABLE items(id BIGINT PRIMARY KEY AUTO_INCREMENT,name VARCHAR(10),v VECF32(3))",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "insert-unicode-literal",
+        "sql": "INSERT INTO items(name,v) VALUES('新🙂字','[1,2,3]')",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "insert-unicode-parameter",
+        "sql": "INSERT INTO items(name,v) VALUES(?,?)",
+        "prepared": true,
+        "affected": 1
+      },
+      {
+        "label": "select-unicode",
+        "sql": "SELECT name FROM items ORDER BY id",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "name",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 536870911,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 536870911
+          }
+        ],
+        "rows": [
+          [
+            "新🙂字"
+          ],
+          [
+            "中🙂文"
+          ]
+        ]
+      },
+      {
+        "label": "select-unicode",
+        "sql": "SELECT name FROM items ORDER BY id",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "name",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 536870911,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 536870911
+          }
+        ],
+        "rows": [
+          [
+            "新🙂字"
+          ],
+          [
+            "中🙂文"
+          ]
+        ]
+      },
+      {
+        "label": "columns-t1",
+        "sql": "SHOW COLUMNS FROM t1",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          }
+        ],
+        "rows": [
+          [
+            "a",
+            "INT(32)",
+            "NO",
+            "PRI",
+            null,
+            "",
+            ""
+          ],
+          [
+            "b",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "c",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "columns-t1",
+        "sql": "SHOW COLUMNS FROM t1",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          }
+        ],
+        "rows": [
+          [
+            "a",
+            "INT(32)",
+            "NO",
+            "PRI",
+            null,
+            "",
+            ""
+          ],
+          [
+            "b",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "c",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "desc-items",
+        "sql": "DESC items",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "desc-items",
+        "sql": "DESC items",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "full-items",
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Collation",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Privileges",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            null,
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "full-items",
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Collation",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Privileges",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            null,
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "create-items",
+        "sql": "SHOW CREATE TABLE items",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Create Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          }
+        ],
+        "rows": [
+          [
+            "items",
+            "CREATE TABLE `items` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `name` varchar(10) DEFAULT NULL,\n  `v` vecf32(3) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n)"
+          ]
+        ]
+      },
+      {
+        "label": "create-items",
+        "sql": "SHOW CREATE TABLE items",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          },
+          {
+            "name": "Create Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 1048576,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 1048576
+          }
+        ],
+        "rows": [
+          [
+            "items",
+            "CREATE TABLE `items` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `name` varchar(10) DEFAULT NULL,\n  `v` vecf32(3) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n)"
+          ]
+        ]
+      }
+    ],
+    "mors_after": [
+      {
+        "label": "create-db",
+        "sql": "CREATE DATABASE mors_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "use-db",
+        "sql": "USE mors_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "create-t1",
+        "sql": "CREATE TABLE t1(a INT PRIMARY KEY,b INT,c INT)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "insert-base",
+        "sql": "INSERT INTO t1 VALUES(1,10,20)",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "duplicate-existing",
+        "sql": "INSERT INTO t1 VALUES(1,11,21)",
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "sqlstate": "23000",
+          "message": "Duplicate entry '1' for key 'a'"
+        }
+      },
+      {
+        "label": "duplicate-batch",
+        "sql": "INSERT INTO t1 VALUES(2,12,22),(2,13,23)",
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "sqlstate": "23000",
+          "message": "Duplicate entry '2' for key 'a'"
+        }
+      },
+      {
+        "label": "duplicate-negative-setup",
+        "sql": "INSERT INTO t1 VALUES(-7,1,1)",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "duplicate-negative",
+        "sql": "INSERT INTO t1 VALUES(-7,2,2)",
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "sqlstate": "23000",
+          "message": "Duplicate entry '-7' for key 'a'"
+        }
+      },
+      {
+        "label": "after-duplicates",
+        "sql": "SELECT * FROM t1 ORDER BY a",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc_type": 4,
+            "type_name": "INT",
+            "precision": 11,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 11
+          },
+          {
+            "name": "b",
+            "jdbc_type": 4,
+            "type_name": "INT",
+            "precision": 11,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 11
+          },
+          {
+            "name": "c",
+            "jdbc_type": 4,
+            "type_name": "INT",
+            "precision": 11,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 11
+          }
+        ],
+        "rows": [
+          [
+            "-7",
+            "1",
+            "1"
+          ],
+          [
+            "1",
+            "10",
+            "20"
+          ]
+        ]
+      },
+      {
+        "label": "create-items",
+        "sql": "CREATE TABLE items(id BIGINT PRIMARY KEY AUTO_INCREMENT,name VARCHAR(10),v VECF32(3))",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "insert-unicode-literal",
+        "sql": "INSERT INTO items(name,v) VALUES('新🙂字','[1,2,3]')",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "insert-unicode-parameter",
+        "sql": "INSERT INTO items(name,v) VALUES(?,?)",
+        "prepared": true,
+        "affected": 1
+      },
+      {
+        "label": "select-unicode",
+        "sql": "SELECT name FROM items ORDER BY id",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "name",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "新🙂字"
+          ],
+          [
+            "中🙂文"
+          ]
+        ]
+      },
+      {
+        "label": "select-unicode",
+        "sql": "SELECT name FROM items ORDER BY id",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "name",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "新🙂字"
+          ],
+          [
+            "中🙂文"
+          ]
+        ]
+      },
+      {
+        "label": "columns-t1",
+        "sql": "SHOW COLUMNS FROM t1",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          }
+        ],
+        "rows": [
+          [
+            "a",
+            "INT(32)",
+            "NO",
+            "PRI",
+            null,
+            "",
+            ""
+          ],
+          [
+            "b",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "c",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "columns-t1",
+        "sql": "SHOW COLUMNS FROM t1",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "a",
+            "INT(32)",
+            "NO",
+            "PRI",
+            null,
+            "",
+            ""
+          ],
+          [
+            "b",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "c",
+            "INT(32)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "desc-items",
+        "sql": "DESC items",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "desc-items",
+        "sql": "DESC items",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            "YES",
+            "",
+            null,
+            "",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "full-items",
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Collation",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Privileges",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 1,
+            "type_name": "CHAR",
+            "precision": 0,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 0
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            null,
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "full-items",
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Field",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Type",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Collation",
+            "jdbc_type": 12,
+            "type_name": "TINYTEXT",
+            "precision": 4,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 4
+          },
+          {
+            "name": "Null",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Key",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Default",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Extra",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Privileges",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Comment",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "id",
+            "BIGINT(64)",
+            null,
+            "NO",
+            "PRI",
+            null,
+            "auto_increment",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "name",
+            "VARCHAR(10)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ],
+          [
+            "v",
+            "VECF32(3)",
+            null,
+            "YES",
+            "",
+            null,
+            "",
+            "select,insert,update,references",
+            ""
+          ]
+        ]
+      },
+      {
+        "label": "create-items",
+        "sql": "SHOW CREATE TABLE items",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Create Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "items",
+            "CREATE TABLE `items` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `name` varchar(10) DEFAULT NULL,\n  `v` vecf32(3) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n)"
+          ]
+        ]
+      },
+      {
+        "label": "create-items",
+        "sql": "SHOW CREATE TABLE items",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          },
+          {
+            "name": "Create Table",
+            "jdbc_type": 12,
+            "type_name": "VARCHAR",
+            "precision": 715827882,
+            "scale": 0,
+            "nullable": 1,
+            "display_size": 715827882
+          }
+        ],
+        "rows": [
+          [
+            "items",
+            "CREATE TABLE `items` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `name` varchar(10) DEFAULT NULL,\n  `v` vecf32(3) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n)"
+          ]
+        ]
+      }
+    ]
+  },
+  "wire": {
+    "mo": [
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "error": "ERROR 1064 (42000): SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 32 near \" DESC items\";",
+        "prepared": true,
+        "sql": "DESC items"
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "error": "ERROR 1064 (42000): SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 36 near \" DESCRIBE items\";",
+        "prepared": true,
+        "sql": "DESCRIBE items"
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "error": "ERROR 1064 (42000): SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 35 near \" EXPLAIN items\";",
+        "prepared": true,
+        "sql": "EXPLAIN items"
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Field",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Type",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Null",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Key",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Default",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Extra",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Comment",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Field",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Type",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Null",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Key",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Default",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Extra",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Comment",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Collation",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Privileges",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Field",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Type",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 12,
+        "name": "Collation",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 252
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Null",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Key",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Default",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Extra",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Privileges",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Comment",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Table",
+        "prepared": false,
+        "sql": "SHOW CREATE TABLE items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Create Table",
+        "prepared": false,
+        "sql": "SHOW CREATE TABLE items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Table",
+        "prepared": true,
+        "sql": "SHOW CREATE TABLE items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Create Table",
+        "prepared": true,
+        "sql": "SHOW CREATE TABLE items",
+        "type": 253
+      }
+    ],
+    "mors_after": [
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "DESC items",
+        "type": 254
+      },
+      {
+        "error": "ERROR 1064 (42000): prepared DESC/DESCRIBE/EXPLAIN TABLE is not supported",
+        "prepared": true,
+        "sql": "DESC items"
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "DESCRIBE items",
+        "type": 254
+      },
+      {
+        "error": "ERROR 1064 (42000): prepared DESC/DESCRIBE/EXPLAIN TABLE is not supported",
+        "prepared": true,
+        "sql": "DESCRIBE items"
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "EXPLAIN items",
+        "type": 254
+      },
+      {
+        "error": "ERROR 1064 (42000): prepared DESC/DESCRIBE/EXPLAIN TABLE is not supported",
+        "prepared": true,
+        "sql": "EXPLAIN items"
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Field",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Type",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Null",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Key",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Default",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Extra",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Comment",
+        "prepared": true,
+        "sql": "SHOW FIELDS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Field",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Type",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Null",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Key",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Default",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Extra",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Comment",
+        "prepared": true,
+        "sql": "SHOW COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Field",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Type",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Collation",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Null",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Key",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Default",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Extra",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Privileges",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 0,
+        "name": "Comment",
+        "prepared": false,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 254
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Field",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Type",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 12,
+        "name": "Collation",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 252
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Null",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Key",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Default",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Extra",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Privileges",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Comment",
+        "prepared": true,
+        "sql": "SHOW FULL COLUMNS FROM items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Table",
+        "prepared": false,
+        "sql": "SHOW CREATE TABLE items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Create Table",
+        "prepared": false,
+        "sql": "SHOW CREATE TABLE items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Table",
+        "prepared": true,
+        "sql": "SHOW CREATE TABLE items",
+        "type": 253
+      },
+      {
+        "charset": 33,
+        "decimal": 0,
+        "flag": 0,
+        "length": 4294967295,
+        "name": "Create Table",
+        "prepared": true,
+        "sql": "SHOW CREATE TABLE items",
+        "type": 253
+      }
+    ],
+    "matched_descriptors": 71,
+    "prepare_error_code_state_match": 3,
+    "prepare_error_message_match": false
+  },
+  "upstream_regression": [
+    {
+      "scope": "auto_increment",
+      "before_label": "auto-catalog-initial",
+      "after_label": "auto-wire-final",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "auto_increment",
+        "case_files": 2,
+        "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "8eae1d882f7ac893c29718f609c0cef62499443dd8f797bd248e32dc393bc83c",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 4.0966223338618875,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 607,
+          "success": 323,
+          "failed": 284,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/auto_increment/auto_increment.sql",
+            "total": 321,
+            "success": 135,
+            "failed": 186,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/auto_increment/auto_increment_columns.sql",
+            "total": 286,
+            "success": 188,
+            "failed": 98,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 17:02:27 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "auto_increment",
+        "case_files": 2,
+        "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 4.27106187492609,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 607,
+          "success": 332,
+          "failed": 275,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/auto_increment/auto_increment.sql",
+            "total": 321,
+            "success": 140,
+            "failed": 181,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/auto_increment/auto_increment_columns.sql",
+            "total": 286,
+            "success": 192,
+            "failed": 94,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 17:25:21 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained": [
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "Insert into auto_increment01 values(1);",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "Insert into auto_increment03 values(10000);",
+          "count": 2
+        },
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "Insert into auto_increment04 values(10);",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "sql": "Insert into auto_increment04 values(11);",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t1 values (1, 'ccc');",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t6(a,b) values (100, 400);",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t8(a) values (1);",
+          "count": 1
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "sql": "insert into t9 (c) values (1);",
+          "count": 1
+        }
+      ],
+      "lost": [],
+      "first_mismatches": [
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "row": 27,
+          "sql": "Create table auto_increment02(col1 int auto_increment unique key)auto_increment = 10;",
+          "expected": "null",
+          "actual": "sql parser error: Expected: ',' or ')' after column definition, found: key at Line: 1, Column: 62"
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "row": 42,
+          "sql": "insert into t1 values ('-2000', 'yyy');",
+          "expected": "null",
+          "actual": "Data truncation: value is out of range or has wrong type for a"
+        }
+      ],
+      "artifact_sha256": {
+        "auto-catalog-initial": {
+          "summary.json": "40f4a8155c071aee6345ad25924153cea6d61b3e2903760aa8cf595a2303764b",
+          "success.txt": "353ccbc98bf2cc56508d997df9dcb3b5f18fd5137345d3a7c401f269701b0afe",
+          "first-mismatches.json": "aaed0bc803aa1712612c5150766b6bea47bc3224603bd3cc4d012178bbfb7de3",
+          "error.txt": "ea8be0eebdc1b175b1653279eeb0093995769b33c9faead4fad48159c1903406"
+        },
+        "auto-wire-final": {
+          "summary.json": "0820732a050c6a52d36ce3db56a5c2446e6e1cb270ba990843a29253bbf73e5d",
+          "success.txt": "aedb83b2d5e057b21a2bdd159628043ce23b83fa155b6504ec5443b00f440dad",
+          "first-mismatches.json": "4d464a7571cfd1374fbc5b40b148c058b0b09b04877102c377fec6d861355545",
+          "error.txt": "b42e302611d13c2c1323dd364714d560b35559dd890dff5192097bf3054d5d51"
+        }
+      }
+    },
+    {
+      "scope": "array",
+      "before_label": "array-catalog-initial",
+      "after_label": "array-wire-final",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "array",
+        "case_files": 4,
+        "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "8eae1d882f7ac893c29718f609c0cef62499443dd8f797bd248e32dc393bc83c",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 5.689001999795437,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 1272,
+          "success": 684,
+          "failed": 588,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/array/array.sql",
+            "total": 200,
+            "success": 65,
+            "failed": 135,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "total": 477,
+            "success": 271,
+            "failed": 206,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "total": 468,
+            "success": 264,
+            "failed": 204,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_knn.sql",
+            "total": 127,
+            "success": 84,
+            "failed": 43,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 17:02:27 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "array",
+        "case_files": 4,
+        "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 5.7581407921388745,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 1272,
+          "success": 684,
+          "failed": 588,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/array/array.sql",
+            "total": 200,
+            "success": 65,
+            "failed": 135,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "total": 477,
+            "success": 271,
+            "failed": 206,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "total": 468,
+            "success": 264,
+            "failed": 204,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_knn.sql",
+            "total": 127,
+            "success": 84,
+            "failed": 43,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 17:25:21 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained": [],
+      "lost": [],
+      "first_mismatches": [
+        {
+          "file": "cases/array/array.sql",
+          "row": 13,
+          "sql": "set save_query_result = on;",
+          "expected": "null",
+          "actual": "SQL statement is not implemented"
+        },
+        {
+          "file": "cases/array/array_index.sql",
+          "row": 9,
+          "sql": "insert into t1 values(1, \"[1,2,3]\" , \"[1,2,3,4,5\");",
+          "expected": "➤ internal error: malformed vector input: [1,2,3,4,5[12,0,0]",
+          "actual": "Data truncation: invalid vector literal"
+        },
+        {
+          "file": "cases/array/array_index_1.sql",
+          "row": 9,
+          "sql": "insert into t1 values(1, \"[1,2,3]\" , \"[1,2,3,4,5\");",
+          "expected": "➤ internal error: malformed vector input: [1,2,3,4,5[12,0,0]",
+          "actual": "Data truncation: invalid vector literal"
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "row": 1,
+          "sql": "SET probe_limit = 1;",
+          "expected": "null",
+          "actual": "SQL statement is not implemented"
+        }
+      ],
+      "artifact_sha256": {
+        "array-catalog-initial": {
+          "summary.json": "9803b8fc14a930fe384da6dcedc17625092af12594278b47edca65eb030beb5f",
+          "success.txt": "a864fd94a166ceae7ca66b77cfa1100906248653550378863fb7ba7890f321ab",
+          "first-mismatches.json": "88c553c817e50e1b9a9956b09ff284b8e389b3e0e48685bd285adf2afecded46",
+          "error.txt": "231cf86f6581bca7045d5302eaae6859d39c5c309a5d45add52b6497981cce82"
+        },
+        "array-wire-final": {
+          "summary.json": "308d0f7f3ef8e336e172b5db80840966fbf082e06beda06d56c4af69f43eb690",
+          "success.txt": "a864fd94a166ceae7ca66b77cfa1100906248653550378863fb7ba7890f321ab",
+          "first-mismatches.json": "88c553c817e50e1b9a9956b09ff284b8e389b3e0e48685bd285adf2afecded46",
+          "error.txt": "4d9824254f04a4ca7bf5bb020f722fad329850c5ee0b95d8cc1bdd3e55cea49d"
+        }
+      }
+    },
+    {
+      "scope": "vector",
+      "before_label": "vector-catalog-final",
+      "after_label": "vector-wire-final",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "vector",
+        "case_files": 16,
+        "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "8eae1d882f7ac893c29718f609c0cef62499443dd8f797bd248e32dc393bc83c",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.7285725409165025,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 974,
+          "success": 203,
+          "failed": 769,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "total": 228,
+            "success": 33,
+            "failed": 195,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "total": 170,
+            "success": 16,
+            "failed": 154,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "total": 13,
+            "success": 1,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "total": 20,
+            "success": 4,
+            "failed": 16,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "total": 87,
+            "success": 6,
+            "failed": 81,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "total": 41,
+            "success": 10,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "total": 109,
+            "success": 75,
+            "failed": 34,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "total": 15,
+            "success": 3,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "total": 60,
+            "success": 3,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "total": 9,
+            "success": 5,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "total": 19,
+            "success": 5,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "total": 99,
+            "success": 26,
+            "failed": 73,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 17:04:27 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+          "2026-11-10 17:04:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 17:04:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 17:04:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 17:04:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "vector",
+        "case_files": 16,
+        "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.3145558750256896,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 974,
+          "success": 203,
+          "failed": 769,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "total": 228,
+            "success": 33,
+            "failed": 195,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "total": 170,
+            "success": 16,
+            "failed": 154,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "total": 13,
+            "success": 1,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "total": 20,
+            "success": 4,
+            "failed": 16,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "total": 87,
+            "success": 6,
+            "failed": 81,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "total": 41,
+            "success": 10,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "total": 109,
+            "success": 75,
+            "failed": 34,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "total": 15,
+            "success": 3,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "total": 60,
+            "success": 3,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "total": 9,
+            "success": 5,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "total": 19,
+            "success": 5,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "total": 99,
+            "success": 26,
+            "failed": 73,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 17:25:53 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+          "2026-11-10 17:25:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 17:25:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 17:25:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 17:25:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "gained": [],
+      "lost": [],
+      "first_mismatches": [
+        {
+          "file": "cases/vector/vector_func.sql",
+          "row": 4,
+          "sql": "insert into vtab32(vecf32_3,vecf32_5) values(\"[0.8166459,NULL,0.4886152]\",NULL);",
+          "expected": "➤ internal error: error while casting NULL to FLOAT[12,0,0]",
+          "actual": "Data truncation: invalid vector literal"
+        },
+        {
+          "file": "cases/vector/vector_index.sql",
+          "row": 3,
+          "sql": "SET experimental_ivf_index = 1;",
+          "expected": "null",
+          "actual": "SQL statement is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_index_edge_cases.sql",
+          "row": 11,
+          "sql": "CREATE TABLE test_vector_edge_cases (\nid INT PRIMARY KEY,\nname VARCHAR(100),\nscore FLOAT,\nembedding vecf32(16)\n);",
+          "expected": "null",
+          "actual": "type FLOAT is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivf.sql",
+          "row": 13,
+          "sql": "CREATE TABLE `ca_specify_answer_dataset` (\n`id` bigint NOT NULL AUTO_INCREMENT,\n`question_vector` vecf32(1024) DEFAULT NULL,\n`question` varchar(255) DEFAULT NULL,\n`type` varchar(255) DEFAULT NULL,\n`output_result` text DEFAULT NULL,\n`status` int DEFAULT NULL COMMENT '是否在启用状态：1 是，0 否',\n`created_at` timestamp DEFAULT CURRENT_TIMESTAMP(),\n`updated_at` timestamp DEFAULT CURRENT_TIMESTAMP() ON UPDATE CURRENT_TIMESTAMP(),\nPRIMARY KEY (`id`),\nKEY `ca_specify_answer_dataset_vec_index` USING ivfflat (`question_vector`) lists = 256  op_type 'vector_l2_ops'\n);",
+          "expected": "null",
+          "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 11, Column: 49"
+        },
+        {
+          "file": "cases/vector/vector_ivf_f64.sql",
+          "row": 13,
+          "sql": "CREATE TABLE `ca_specify_answer_dataset` (\n`id` bigint NOT NULL AUTO_INCREMENT,\n`question_vector` vecf64(1024) DEFAULT NULL,\n`question` varchar(255) DEFAULT NULL,\n`type` varchar(255) DEFAULT NULL,\n`output_result` text DEFAULT NULL,\n`status` int DEFAULT NULL COMMENT '是否在启用状态：1 是，0 否',\n`created_at` timestamp DEFAULT CURRENT_TIMESTAMP(),\n`updated_at` timestamp DEFAULT CURRENT_TIMESTAMP() ON UPDATE CURRENT_TIMESTAMP(),\nPRIMARY KEY (`id`),\nKEY `ca_specify_answer_dataset_vec_index` USING ivfflat (`question_vector`) lists = 256  op_type 'vector_l2_ops'\n);",
+          "expected": "null",
+          "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 11, Column: 49"
+        },
+        {
+          "file": "cases/vector/vector_ivf_membership.sql",
+          "row": 12,
+          "sql": "set ivf_preload_entries = 0;",
+          "expected": "null",
+          "actual": "SQL statement is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode.sql",
+          "row": 3,
+          "sql": "CREATE TABLE `mini_vector_data` (`id` VARCHAR(64) NOT NULL, `text` TEXT DEFAULT NULL, `vec` vecf32(8) DEFAULT NULL COMMENT '8-dim embedding vector', `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (`id`));",
+          "expected": "null",
+          "actual": "column option is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode_advanced.sql",
+          "row": 15,
+          "sql": "CREATE TABLE vector_test_advanced (\nid INT PRIMARY KEY,\nname VARCHAR(100),\ncategory VARCHAR(50),\nscore FLOAT,\nactive BOOLEAN DEFAULT true,\nembedding vecf32(16)\n);",
+          "expected": "null",
+          "actual": "type FLOAT is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+          "row": 6,
+          "sql": "set ivf_preload_entries = 0;",
+          "expected": "null",
+          "actual": "SQL statement is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivf_retry.sql",
+          "row": 23,
+          "sql": "create index idx_phase1 using ivfflat on t_phase1(vec) lists=2 op_type 'vector_l2_ops';",
+          "expected": "null",
+          "actual": "sql parser error: Expected: ON, found: using at Line: 1, Column: 25"
+        },
+        {
+          "file": "cases/vector/vector_ivf_session_var.sql",
+          "row": 3,
+          "sql": "CREATE TABLE `mini_vector_data` (`id` VARCHAR(64) NOT NULL, `text` TEXT DEFAULT NULL, `vec` vecf32(8) DEFAULT NULL COMMENT '8-dim embedding vector', `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (`id`));",
+          "expected": "null",
+          "actual": "column option is not implemented"
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_committed_search.sql",
+          "row": 14,
+          "sql": "CREATE INDEX idx_ivf_committed USING ivfflat ON t_ivfflat_committed(embedding) lists=2 op_type 'vector_l2_ops';",
+          "expected": "null",
+          "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 32"
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+          "row": 12,
+          "sql": "CREATE INDEX idx_vec USING ivfflat ON t_ivfflat_entries_panic(embedding) lists=2 op_type 'vector_l2_ops';",
+          "expected": "null",
+          "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 22"
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+          "row": 12,
+          "sql": "CREATE INDEX idx_ivf_inmem USING ivfflat ON t_ivfflat_inmem(embedding) lists=2 op_type 'vector_l2_ops';",
+          "expected": "null",
+          "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 28"
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+          "row": 18,
+          "sql": "CREATE TABLE t1 (\nid varchar(64) NOT NULL PRIMARY KEY,\nembedding vecf32(4) DEFAULT NULL,\nKEY idx_emb USING ivfflat (embedding) lists = 2 op_type 'vector_l2_ops'\n);",
+          "expected": "null",
+          "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 4, Column: 19"
+        },
+        {
+          "file": "cases/vector/vector_type.sql",
+          "row": 1,
+          "sql": "create table vtab1(id int primary key auto_increment,`vecf32` vecf32(0));",
+          "expected": "➤ Data truncation: data out of range: data type vecf32,  typeLen cannot be less than 1[12,0,0]",
+          "actual": "vector dimension must be 1..4096"
+        }
+      ],
+      "artifact_sha256": {
+        "vector-catalog-final": {
+          "summary.json": "4b64dcd17398c88e248a2883f62ead98693b9058dea6d5d2cd4159e350a0b069",
+          "success.txt": "577fb154c47de374cb7ed66da4d5911103de7e48ac27d2544ad8526c1718b330",
+          "first-mismatches.json": "dd0ab5e4d6974f6ca7c59a13606f4e507a00a84fcae2861e23ad2d1ebb44caca",
+          "error.txt": "cd9971863f1bc99412eae9fef02b2c69b8f11c694fbed18695ac237e92980301"
+        },
+        "vector-wire-final": {
+          "summary.json": "ba40cbc15796a19b3e27fc42e1d7dced0aa4f0e1f35fcb86127e534e577f178e",
+          "success.txt": "577fb154c47de374cb7ed66da4d5911103de7e48ac27d2544ad8526c1718b330",
+          "first-mismatches.json": "dd0ab5e4d6974f6ca7c59a13606f4e507a00a84fcae2861e23ad2d1ebb44caca",
+          "error.txt": "f04d1d5b6493fc64879752e84f69f4410dccdbc60885c9668aeae93d8654c8d4"
+        }
+      }
+    },
+    {
+      "scope": "dtype/varchar.test",
+      "before_label": "varchar-catalog-final",
+      "after_label": "varchar-wire-final",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dtype/varchar.test",
+        "case_files": 1,
+        "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "8eae1d882f7ac893c29718f609c0cef62499443dd8f797bd248e32dc393bc83c",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.5583567498251796,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 113,
+          "success": 35,
+          "failed": 78,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dtype/varchar.test",
+            "total": 113,
+            "success": 35,
+            "failed": 78,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 17:04:27 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dtype/varchar.test",
+        "case_files": 1,
+        "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.8123435415327549,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 113,
+          "success": 35,
+          "failed": 78,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dtype/varchar.test",
+            "total": 113,
+            "success": 35,
+            "failed": 78,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 17:25:53 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained": [],
+      "lost": [],
+      "first_mismatches": [
+        {
+          "file": "cases/dtype/varchar.test",
+          "row": 13,
+          "sql": "select a+0.5 from t0;",
+          "expected": "➤ a + 0.5[12,0,0]  𝄀\n1.6  𝄀\n5.5  𝄀\n0.8  𝄀\n-0.72",
+          "actual": "mixed-type arithmetic is not implemented"
+        }
+      ],
+      "artifact_sha256": {
+        "varchar-catalog-final": {
+          "summary.json": "39ce88187addc39261a8ae96879d1c52a55d2f2d906c758e13bf5787c795803c",
+          "success.txt": "ebd3d8f828bb5876a3b7650de5f74d5d3c51d0124309b50d83e5407da22514a7",
+          "first-mismatches.json": "44f652c7253962e3b5f059971944e7a21a2cb51849d72cb3f8a33729323ade1a",
+          "error.txt": "8cd00bf44ca4e2671b3586b9d8b28fc3385a2af65f10964c1ff99e39903b3055"
+        },
+        "varchar-wire-final": {
+          "summary.json": "785e8958289fd9bc3f701744c62f77757fcb616c9a45b8b3743924876e1206cc",
+          "success.txt": "ebd3d8f828bb5876a3b7650de5f74d5d3c51d0124309b50d83e5407da22514a7",
+          "first-mismatches.json": "44f652c7253962e3b5f059971944e7a21a2cb51849d72cb3f8a33729323ade1a",
+          "error.txt": "a7b77acff4c99332bbafde3e4a32e3457ed2d4f692e1d1ea31b236e7e2c1ab8a"
+        }
+      }
+    },
+    {
+      "scope": "dml/show/show.test",
+      "before_label": "show-catalog-initial",
+      "after_label": "show-wire-final",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dml/show/show.test",
+        "case_files": 1,
+        "case_result_sha256": "b013d2dddba7d7af7372f5e591e2e55abc450d3d5b1ec45425d7f2a6d7f9c24c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "8eae1d882f7ac893c29718f609c0cef62499443dd8f797bd248e32dc393bc83c",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.607177915982902,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 189,
+          "success": 68,
+          "failed": 121,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dml/show/show.test",
+            "total": 189,
+            "success": 68,
+            "failed": 121,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 17:03:22 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dml/show/show.test",
+        "case_files": 1,
+        "case_result_sha256": "b013d2dddba7d7af7372f5e591e2e55abc450d3d5b1ec45425d7f2a6d7f9c24c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.49964287504553795,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 189,
+          "success": 70,
+          "failed": 119,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dml/show/show.test",
+            "total": 189,
+            "success": 70,
+            "failed": 119,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 17:26:14 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained": [
+        {
+          "file": "cases/dml/show/show.test",
+          "sql": "show columns from t1;",
+          "count": 1
+        },
+        {
+          "file": "cases/dml/show/show.test",
+          "sql": "show create table a;",
+          "count": 1
+        }
+      ],
+      "lost": [],
+      "first_mismatches": [
+        {
+          "file": "cases/dml/show/show.test",
+          "row": 8,
+          "sql": "create table tt(col2 float comment '\"%$^&*()_+@!\\'');",
+          "expected": "null",
+          "actual": "type FLOAT is not implemented"
+        }
+      ],
+      "artifact_sha256": {
+        "show-catalog-initial": {
+          "summary.json": "a55f59dcee2c42eecfef239261bde08c91a48648e7417dce6d889a84a4fa57d4",
+          "success.txt": "1f155c1a407f6b85e3cf916cc64a90b914145308a71eb4763eac2e9545228c5b",
+          "first-mismatches.json": "f22cd63ef4af8c53e08ca7e711e63df4594225ec00a571ecf5625095f8dcaaac",
+          "error.txt": "2478058938128899e42cd716dc20dc698a2992b24922952cd6d7adb78da9abfd"
+        },
+        "show-wire-final": {
+          "summary.json": "5ac8f65e84af6481f17efe1e62dc13087c57f96df2f35732ff238b675f380e24",
+          "success.txt": "052a6473469fbf16339dccf6413031e0683f8b92a44de52cabd3fd92db9dc9e4",
+          "first-mismatches.json": "f22cd63ef4af8c53e08ca7e711e63df4594225ec00a571ecf5625095f8dcaaac",
+          "error.txt": "332df61f95c5fdc2b651cf2503b8e09428ea0c16979dca755a242ce55166d791"
+        }
+      }
+    }
+  ],
+  "validation": {
+    "make_check": "passed after final test assertions: fmt/clippy, Rust, Go race/vet, recovery and Python suites",
+    "raw_metadata_compared": true,
+    "upstream_cases_modified": false,
+    "full_72_domain_suite": "not rerun",
+    "losses": 0,
+    "fixture_credentials": "ephemeral public image default and synthetic mors fixture; never copied from an existing container",
+    "jdbc_unicode_reference": "literal and prepared parameter inserts plus text/binary SELECT match reference values and column metadata"
+  },
+  "limitations": [
+    "MO image/source commit relationship is unverified",
+    "initial COM_STMT_PREPARE field metadata is still placeholder",
+    "default Connector/J initialization fails at SET autocommit; recorded, not fixed",
+    "CREATE DATABASE affected count and INT field precision differ",
+    "prepared DESC error wording differs despite matching code/state",
+    "prepared execution errors may become 1105 in protocol dependency",
+    "existing identifier normalization loses original case",
+    "vector/ANN, tenant permissions, complete SQL and storage recovery remain incomplete",
+    "not a performance or replacement acceptance"
+  ]
+}

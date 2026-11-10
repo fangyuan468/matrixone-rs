@@ -1,143 +1,157 @@
-# 目录与代码文件组织
+# 目录、文件规模与组合方式
 
-目录按领域职责组织；Rust 先用两个 crate、内部模块保持单向依赖。
-下文分别列出**已存在文件**与**按阶段创建的规划文件**。规划目录不会提前创建空代码或成功占位接口。
+按变化原因和领域职责拆文件，先跑通真实路径，不预建空模块。当前只有两个 Rust crate。
+每个代码文件的物理行数见 [自动清单](code-size-report.md)，运行 `make inventory` 刷新；包含测试、实验、头文件和工具，排除依赖与构建产物。
 
-## 当前文件
+## 文件规模标准
+
+- 行数、文件数和 diff 大小只作人工检查提示，不设置统一区间或硬上限，不作为质量目标或验收依据。
+- 共同维护同一状态、事务或资源生命周期约束的代码优先放在一起，保持 owner 和关键约束可见。
+- 混入独立变化的职责、依赖或生命周期且增加理解、修改或测试成本时，才按实际职责拆分。
+- 不通过压缩格式、随意搬函数或拆空接口满足行数；先指出不同职责和调用关系。
+- 函数表达可命名的用例步骤；错误处理和事务边界不因拆分变得难以追踪。
+- 测试跟随 owner，端到端和恢复测试独立；每次能力变化刷新清单与 CHANGELOG。
+
+## 当前目录与责任
 
 ```text
-matrixone-rs/
-├── README.md                         # 定位、当前状态、设计入口
-├── AGENTS.md                         # 开发与变更约束
-├── CHANGELOG.md                      # 实际交付及验证记录
-├── LICENSE / NOTICE                  # Apache-2.0 与来源
-├── Cargo.toml / Cargo.lock           # Rust workspace；锁定依赖
-├── rust-toolchain.toml               # 固定 Rust 工具链
-├── go.mod                           # Go module，当前无第三方依赖
-├── Makefile                         # build / check / clean
-├── .gitignore                       # 编译、数据与 profile 产物
-├── .github/workflows/ci.yml          # Linux / macOS 构建验证
-├── upstream/matrixone.toml           # MO 参考提交与推进规则
-├── api/native/mors.h                 # 已实现的 C ABI 声明
-├── cmd/mors/main.go                  # 程序入口；目前仅 version
-├── internal/kernel/
-│   ├── native.go                    # 唯一 cgo 包；ABI/版本读取
-│   └── native_test.go               # 真实 Go→C→Rust 链接测试
-├── crates/
-│   ├── kernel/
-│   │   ├── Cargo.toml               # mors-kernel
-│   │   └── src/lib.rs               # 内核版本与能力声明
-│   └── bridge/
-│       ├── Cargo.toml               # mors-bridge，staticlib / rlib
-│       └── src/lib.rs               # 三个只读 C ABI 导出及测试
-└── docs/
-    ├── architecture.md              # 分层、行为与不变量
-    ├── code-layout.md               # 本文：文件职责与依赖
-    ├── native-api.md                # 跨语言契约与演进
-    ├── compatibility.md             # MO 能力、证据与状态
-    ├── roadmap.md                   # 阶段验收、测试与交付门禁
-    └── adr/0001-go-application-rust-kernel.md
+cmd/mors/main.go                 version / serve、配置与信号关闭
+internal/gateway/
+  server.go                     MySQL 接入、会话生命周期、超时与准入
+  result.go                     Rust 类型到 MySQL 文本/二进制结果编码
+  server_test.go                真实驱动、认证、事务、向量、重启与关闭验收
+  catalog_test.go               真实驱动目录查询与预处理结果验收
+  autocommit_test.go            真实驱动自动提交、状态与会话隔离验收
+  varchar_test.go               VARCHAR 文本/二进制元数据、Unicode 约束及恢复验收
+  vector_metrics_test.go        指标与归一化的文本/二进制字段和真实驱动验收
+  vector_ops_test.go            向量及布尔字段、参数、空结果的真实驱动验收
+  vector_unary_test.go          向量 abs/sqrt、NULL 与负零的真实驱动验收
+  vector_slice_test.go          切片空向量、参数、字段和无效 native 值验收
+  vector_literal_test.go        向量字面量、错误及预处理写入真实驱动验收
+internal/kernel/
+  native.go / native_test.go    ABI/版本协商
+  database.go                   唯一 cgo 适配、句柄、请求、取消与释放
+  database_test.go              并发关闭、取消、父子生命周期、无效请求
+  recovery_test.go              SQL/native 子进程强杀恢复、损坏头拒绝
+  experiments*.go               可选批量 FFI/取消实验
+api/native/mors.h               正式 C ABI；experiments.h 是隔离实验接口
+crates/bridge/src/
+  lib.rs                        版本及能力位导出
+  database.rs                   具体句柄表、C 请求/结果所有权、panic 边界
+  experiments.rs                可选 FFI 组件实验
+crates/kernel/src/
+  lib.rs                        模块与已验收子集能力位
+  engine.rs                     引擎/会话、事务生命周期、用例编排
+  catalog_query.rs              从事务目录视图生成 DESC/SHOW 元数据和建表文本
+  sql.rs                        单一 parser、参数绑定、支持范围校验
+  bind.rs                       名称/表达式类型与函数形状校验
+  schema.rs                     表定义、名称规则、约束、写入类型校验
+  expr.rs                       标量求值、NULL/比较、保守主键定位选择
+  query.rs                      过滤、投影、排序、LIMIT
+  write.rs                      DDL/DML 校验、写集合与原子应用
+  storage.rs                    redb 视图、目录读取、行定位/扫描
+  sequences.rs                  独立序号存储生命周期、格式身份、对象及批量分配
+  vector.rs                     f32/f64 文本解析、向量解码/转换、切片、维度/有限值、abs/sqrt 与 L2/L2²
+  vector_metrics.rs             精确指标与归一化、输入精度和数值边界
+  vector_ops.rs                 向量运算类型推导、逐元素/标量计算与比较
+  variables.rs                  当前 alpha 系统变量读取和直接投影命名，未知变量拒绝
+  types.rs                      值、schema、错误、预算与取消的共享类型
+  bin/*_lab.rs                  可选存储/向量组件实验
+crates/kernel/tests/local_sql.rs Rust SQL/事务/向量/边界验收
+crates/kernel/tests/catalog_queries.rs 目录查询、失败边界、重新建表和重启验收
+crates/kernel/tests/autocommit.rs 自动提交、事务 DDL、断连及删库预算验收
+crates/kernel/tests/varchar.rs   VARCHAR 写入/事务、读取版本和身份损坏验收
+crates/kernel/tests/vector_metrics.rs 指标/归一化、精度、事务及重启验收
+crates/kernel/tests/vector_ops.rs 算术/比较、参数、错误原子性及回滚重启验收
+crates/kernel/tests/vector_unary.rs abs/sqrt 精度、负零、NULL 与结果字段验收
+crates/kernel/tests/vector_slice.rs 切片组合、可变长度写入与读取版本/事务验收
+crates/kernel/tests/vector_literal.rs 文本精度、错误、失败语句及事务验收
+crates/kernel/tests/common/mod.rs 两组 SQL 集成测试共用的临时引擎/目录 Fixture
+scripts/code_inventory.py        行数与已有语言/模块边界检查
+scripts/mo_regression.py         单范围官方 case/result、临时 SQL 服务与完整性判定
+scripts/mo_regression_suite.py   分领域隔离 JVM/引擎、冻结二进制和汇总
+scripts/prepare_mo_tester.py      固定官方工具版本、严格列数补丁和 Java 回归
+scripts/test_mo_regression.py     零执行/部分执行/异常/忽略/超时不能误报通过
+scripts/autocommit_probe.py      隔离服务、可选 MO 容器及 JDBC 自动提交差分
+scripts/vector_metric_probe.py   隔离服务及可选 MO 容器的向量指标差分
+scripts/vector_ops_probe.py      向量算术/比较差分和本地 smoke
+scripts/vector_unary_probe.py    向量 abs/sqrt、类型推导差分和本地 smoke
+scripts/vector_slice_probe.py    切片差分、旧读取器拒绝与新读取器重启验收
+scripts/vector_literal_probe.py  向量文本及错误的隔离服务差分和本地 smoke
+scripts/vector_hex_probe.py      十六进制向量字面量、事务和参数的隔离服务差分
+scripts/vector_hex_oracle.go     固定种子生成数值边界并输出 Go 浮点参考结果
+scripts/VectorMetricProbe.java   向量数值、错误与实际 JDBC/wire 元数据探针
+scripts/VectorOpsProbe.java      逐元素/标量运算与比较 JDBC 差分样例
+scripts/VectorUnaryProbe.java    abs/sqrt、混合精度与嵌套表达式 JDBC 样例
+scripts/VectorSliceProbe.java    向量切片、列写入及重启读取 JDBC 样例
+scripts/VectorLiteralProbe.java  向量文本、列写入及预处理错误 JDBC 样例
+scripts/VectorHexProbe.java      十六进制向量文本、写入、回滚和 JDBC 参数样例
+scripts/AutocommitProbe.java     JDBC 文本、预处理、事务和跨连接可见性探针
+scripts/CheckConnect.java        临时参考容器 SQL 就绪探针
+scripts/TesterMetadataCheck.java 列数不同必须返回不相等，保留元数据比较
+upstream/mo-tester-metadata.patch 官方比较器列数越界修补，不修改 case/result
+experiments/run.py               组件实验；service_smoke.py 为独立 CLI 验收
 ```
 
-`target/`、`bin/` 为生成物，不提交；数据库数据、临时文件与性能采样不放源码目录。
-当前没有 SQL server、数据目录初始化命令和数据库运行配置。
+`target/`、`bin/` 和临时数据库为生成物。测试只使用合成数据，不连接现有 MO。
+`make check` 与 `make experiments` 顺序运行，Go 链接同一 Rust 静态库产物。
+构建把 Rust archive/头文件摘要加入 cgo flags，使 Go 缓存失效；避免仅修改 Rust 后仍链接或测试旧内核，不清空用户全局缓存。
 
-## Go 应用层规划
+## 高内聚、低耦合的组合
 
-以下文件在对应功能进入实施时创建。阶段编号见 [路线图](roadmap.md)。
+```mermaid
+flowchart TD
+    CLI[Go cmd/mors] --> Gateway[Go gateway]
+    Gateway --> Adapter[Go internal/kernel]
+    Adapter --> Bridge[Rust bridge]
+    Bridge --> Engine[Rust engine]
+    Engine --> SQL[sql]
+    Engine --> Query[query]
+    Engine --> Write[write]
+    Engine --> CatalogQuery[catalog_query]
+    Engine --> Storage[storage]
+    Engine --> Sequences[sequences]
+    Write --> Sequences
+    CatalogQuery --> Schema[schema]
+    CatalogQuery --> Storage
+    Sequences --> Storage
+    Query --> SQL
+    Write --> SQL
+    Query --> Expr[expr]
+    Write --> Expr
+    SQL --> Bind[bind]
+    Expr --> Bind
+    Bind --> Schema
+    Expr --> Schema
+    Schema --> Vector[vector]
+    Expr --> Vector
+    Expr --> VectorOps[vector_ops]
+    Bind --> VectorOps
+    VectorOps --> Vector
+    Bind --> Variables[variables]
+    Expr --> Variables
+    Variables --> Types
+    Storage --> Types[types]
+    Vector --> Types
+```
 
-| 路径/文件 | 责任及主要输出 | 阶段 |
+图省略上层对共享类型、schema 和 storage 的直接依赖；源码直接模块依赖环检查纳入 `make check`。
+组合使用具体类型与直接调用，没有通用插件、反射式 registry 或空 CN/TN 包。
+bridge 的句柄表只管理现有引擎、会话、缓冲区的实际所有权。
+
+| 变化 | 修改 owner | 不应影响 |
 |---|---|---|
-| `cmd/mors/main.go` | CLI 解析、组合根、启动与关闭；不写数据库业务 | 已有；P1 扩展 |
-| `internal/config/config.go` | 启动参数解析与校验；区分应用和内核配置 | P1 |
-| `internal/gateway/server.go` | 监听、连接限额、接入停止及连接排空 | P1 |
-| `internal/gateway/connection.go` | 握手/命令/结果协议状态与断连处理 | P1 |
-| `internal/gateway/protocol.go` | 包编码、错误映射、能力协商；优先评估成熟库 | P1 |
-| `internal/session/session.go` | 认证身份、租户、角色、请求与内核句柄关联 | P1 |
-| `internal/session/variables.go` | 会话变量类型、作用域与内核同步 | P2 |
-| `internal/auth/authenticate.go` | 认证协议及凭证校验，不直接操作数据库文件 | P1 |
-| `internal/auth/authorize.go` | 对 Rust 提供的访问集合执行权限策略 | P2；P1 限定单一主体 |
-| `internal/kernel/native.go` | cgo 入口、版本协商与原生类型转换 | 已有 |
-| `internal/kernel/engine.go` | Open/Close、内核配置、健康；封装引擎句柄 | P1 |
-| `internal/kernel/session.go` | Session、事务请求与生命周期适配 | P1 |
-| `internal/kernel/statement.go` | Prepare/Execute、访问集合及授权结果适配 | P1/P2 |
-| `internal/kernel/cursor.go` | 批次租约、Arrow 释放、取消和背压 | P1 |
-| `internal/kernel/error.go` | 原生错误到 Go 类型；不吞掉未知提交结果 | P1 |
-| `internal/admin/http.go` | 受控健康与管理入口，权限独立检查 | P1/P2 |
-| `internal/admin/metrics.go` | 聚合两侧指标并导出；保持原始计费口径 | P1 |
+| MySQL 包/结果编码 | gateway | SQL 求值、磁盘格式 |
+| ABI 布局/缓冲区释放 | bridge + internal/kernel | Rust SQL/存储语义 |
+| 标量运算 | bind + expr；向量计算归 vector / vector_metrics / vector_ops | Go 不计算 SQL、redb 行格式不变 |
+| VARCHAR 类型/长度 | types + schema；write 原子提高最低读取版本 | Go 不检查字符长度；Cell::Text 不新增副本类型 |
+| SQL 形状 | sql + query/write 用例 | Go 不增加第二套 parser |
+| 行定位/目录读取 | storage | wire protocol |
+| DESC/SHOW 建表文本 | catalog_query + sql；目录事实仍由 storage/schema 所有 | Go 不重复解析表定义 |
+| 当前系统变量读取 | variables + bind/expr | Go 不伪造初始化 SQL 结果 |
+| 提交/回滚/失败状态 | engine + 存储契约测试 | Go 不自行判断提交结果 |
 
-Go 包依赖：`cmd` 组合各包；`gateway` 使用 `session/auth/kernel`；`auth` 通过 `kernel` 读取受限元数据；`admin` 调用 `kernel`。
-`kernel` 不导入 gateway/auth/session。公共身份与访问类型先放唯一 owner 附近，不为打破循环建立泛化 `common` 包。
-只有 `internal/kernel` 出现 `import "C"`。其他包不接触原生指针、Arrow release 函数或 Rust 分配器。
-Go 不出现 SQL parser、优化器、WAL 或事务冲突判定的第二套实现。
-
-## Rust bridge 规划
-
-| 文件 | 责任 | 阶段 |
-|---|---|---|
-| `crates/bridge/src/lib.rs` | C ABI 导出、参数校验与请求适配；错误不得 unwind 过边界 | 已有；P1 扩展 |
-| `crates/bridge/src/handles.rs` | 不透明引擎/会话/语句/游标句柄；失效与释放规则 | P1 |
-| `crates/bridge/src/error.rs` | 稳定状态码、SQLSTATE、显式错误释放 | P1 |
-| `crates/bridge/src/stream.rs` | Arrow C Data/Stream 适配与批次租约 | P1 |
-
-bridge 只依赖内核公开 API，不含 SQL/存储业务。`unsafe` 限制在实际 FFI 必需位置，每处写明安全前提。
-`api/native/mors.h` 与实现同步演进；当前不把尚未实施的函数提前写成可调用声明。
-
-## Rust kernel 规划
-
-所有路径相对 `crates/kernel/src/`；同一领域小规模时可先用单文件，达到实际复杂度再拆为表内文件。
-这里给出稳定职责和建议落点，不要求第一阶段创建所有文件。
-
-| 模块与文件 | 责任 | 首次阶段 |
-|---|---|---|
-| `lib.rs`、`engine.rs` | 最小公开 API、引擎配置、请求编排及关闭顺序 | 已有/P1 |
-| `types/mod.rs`、`scalar.rs`、`column.rs`、`batch.rs`、`ids.rs` | 统一类型/NULL/批次、稳定对象与事务标识 | P1 |
-| `runtime/mod.rs`、`memory.rs`、`cancel.rs`、`metrics.rs` | 内存租约、取消、可观测状态 | P1 |
-| `runtime/scheduler.rs` | 查询并行与后台任务配额；不引入通用调度平台 | P3 |
-| `sql/mod.rs`、`parse.rs`、`bind.rs` | 方言解析、名称与类型绑定、访问依赖 | P1 |
-| `sql/logical.rs`、`physical.rs` | 逻辑/物理计划表示，供优化和执行共享 | P1/P3 |
-| `sql/functions.rs` | 函数签名、类型与求值语义；按实际增长再细分 | P2 |
-| `optimizer/mod.rs`、`rules.rs`、`cost.rs` | 语义保持的规则、统计与代价；不执行查询 | P3 |
-| `exec/mod.rs`、`pipeline.rs`、`expr.rs`、`scan.rs`、`write.rs` | 批量数据流、表达式、读写算子 | P1 |
-| `exec/join.rs`、`aggregate.rs`、`sort.rs`、`spill.rs` | 连接、聚合、排序及溢写 | P3 |
-| `catalog/mod.rs`、`schema.rs`、`snapshot.rs` | 对象定义、目录版本、系统表读视图 | P1/P2 |
-| `txn/mod.rs`、`transaction.rs`、`mvcc.rs`、`conflict.rs` | 事务状态、快照、冲突与提交协调 | P1/P2 |
-| `storage/mod.rs`、`wal.rs`、`recovery.rs` | 存储边界、日志、恢复与文件格式 | P1 |
-| `storage/manifest.rs`、`segment.rs`、`checkpoint.rs` | 段元数据、列式段、检查点与回收 | P1/P3 |
-| `index/mod.rs`、`primary.rs`、`secondary.rs` | 主键定位、二级索引维护与一致性 | P1/P2 |
-| `index/vector.rs`、`fulltext.rs` | 检索索引、增量可见性与恢复 | P4 |
-| `history/mod.rs`、`snapshot.rs`、`pitr.rs`、`branch.rs` | 历史视图与分支操作，复用事务时间线 | P5 |
-| `exchange/mod.rs`、`import.rs`、`export.rs`、`cdc.rs` | 数据交换与提交位点管理 | P5 |
-| `extension/mod.rs`、`udf.rs`、`procedure.rs` | 外部函数与过程能力；安全边界单独设计 | P5 |
-| `replication/mod.rs`、`log.rs`、`shard.rs` | 副本日志、分片及分布式提交入口 | P6 |
-
-`mod.rs` 只用于模块声明、必要公开类型和小规模领域代码，不创建空模块树。
-物理计划、表达式与类型的归属统一，不能在 sql/optimizer/exec 各维护一套可漂移的结构。
-是否采用 Arrow/DataFusion/现成存储库会改变文件实现量；选型后更新本表，不照着目录重新实现第三方库。
-禁止依赖方向与持久化 owner 以 [架构第 4 节](architecture.md#4-内核分层与依赖方向)为准。
-
-## 测试与工具组织
-
-以下均为规划，功能实施时同步创建真实用例：
-
-| 路径 | 验证内容 |
-|---|---|
-| Go 同目录 `*_test.go`、Rust 单元测试 | 纯逻辑、状态转换与边界 |
-| `crates/bridge/tests/` | 真实 ABI、所有权、并发、取消与释放 |
-| `crates/kernel/tests/` | 内核端到端、事务历史、格式与恢复 |
-| `tests/protocol/` | MySQL 客户端/驱动、包边界、预处理、错误和断连 |
-| `tests/compat/` | MO 差分运行器、基线清单、输出规范化与差异登记 |
-| `tests/recovery/` | 子进程 crash、故障注入、文件损坏与旧格式 fixture |
-| `tests/workloads/` | 应用迁移与业务事务轨迹；只用合成/获授权脱敏数据 |
-| `bench/` | 固定查询、数据生成器、环境与原始测量结果说明 |
-| `scripts/` | 当前确实需要的构建/测试辅助脚本；不放业务规则 |
-
-不直接把上游全部测试复制进来后声称通过；先确认 harness、权限、环境依赖和结果语义。
-差分测试的排序、时间戳与随机值归一化必须精确限定，不能吞掉类型、错误、NULL 或事务差异。
-性能产物保存版本与执行命令；真实数据库文件、凭证、机器 profile 不提交。
-
-## 文件规模与变更原则
-
-新增文件必须能指向当前能力、测试或明确设计文档。先实现纵向路径，再按真实边界拆分。
-不提前引入独立微服务、插件 registry、全局 manager、跨模块 `utils`、多套配置框架或通用仓储层。
-跨领域行为变更同步改 owner、调用方、契约测试、能力矩阵及 `CHANGELOG.md`。
+当前执行器直接消费 sqlparser AST，schema 也使用 AST，这是已有小型子集的实际耦合。
+接入真实优化规则或第二个执行框架时，再引入必要的类型化计划，不预建 optimizer/plan 空层。
+storage/vector/types 不依赖 parser；通用错误构造归 types，避免底层反向依赖 SQL。
+当前没有 Arrow 流、完整优化器、ANN 持久索引或集群实现；未来按真实能力创建文件。

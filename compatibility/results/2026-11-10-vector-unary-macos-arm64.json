@@ -1,0 +1,5609 @@
+{
+  "date": "2026-11-10",
+  "platform": "macOS arm64",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_digest": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "source_image_relation": "Unverified",
+  "reference_conditions": "disposable local image, no mounts, synthetic rows, loopback random port, 2GiB and 1 CPU, Connector/J 8.0.15",
+  "probe_files_sha256": {
+    "scripts/vector_unary_probe.py": "26b0a35dd2805c44c77237c895edaad6707a7dd43aa5e02b9a8647a5b38a0816",
+    "scripts/VectorUnaryProbe.java": "2e11710627f666612849e32fdcdb86e68e8beeb399eb5ff9da94d6b1660776a6",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393"
+  },
+  "probe_summary": {
+    "binary_sha256": "2d48bec53fe7786bb5ff53f3576d32876ead15ebf9a84c612a07e8765c812f67",
+    "steps": 58,
+    "smoke": "passed",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "baseline_sha256": "2224959bf58a69aafc572eaf977a9d43c965ac3b7896fa949d350600ca8e3acd",
+    "different_steps": 13,
+    "baseline_different_steps": 49
+  },
+  "reference": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_unary_fixture",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_unary_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE v (id INT PRIMARY KEY, f VECF32(3), d VECF64(3))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO v VALUES (1,'[1,2,3]','[1,2,3]'),(2,'[-1,-2,3]','[-1,-2,3]'),(3,NULL,NULL),(4,'[2,3,0.0000000000000001]','[2,3,0.0000000000000001]'),(5,'[-0.0,0,-0.0]','[-0.0,0,-0.0]')",
+      "prepared": false,
+      "affected": 5
+    },
+    {
+      "label": "abs-f",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-f-prepared",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-f-negative",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-f-precision",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 3, 0.0000000000000001]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-f-zero",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 0, -0]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-d",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-d-prepared",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-d-negative",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-d-precision",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 3, 0.0000000000000001]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-d-zero",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 0, -0]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-null",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=3",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "abs-empty",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "abs-literal",
+      "sql": "SELECT abs('[1,2,3]') AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value [1,2,3]"
+      }
+    },
+    {
+      "label": "abs-integer",
+      "sql": "SELECT abs(-4) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "4"
+        ]
+      ]
+    },
+    {
+      "label": "abs-decimal",
+      "sql": "SELECT abs(-2.5) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 3,
+          "scale": 1,
+          "precision": 2,
+          "wire": 0,
+          "charset": 63,
+          "length": 4,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "2.5"
+        ]
+      ]
+    },
+    {
+      "label": "abs-null-literal",
+      "sql": "SELECT abs(NULL) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "abs-label",
+      "sql": "SELECT abs(f) FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "abs(f)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-f",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-f-prepared",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-f-negative",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-f-precision",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.4142135623730951, 1.7320508075688772, 0.000000010000000084311918]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-f-zero",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 0, -0]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-d",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-d-prepared",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-d-negative",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-d-precision",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.4142135623730951, 1.7320508075688772, 0.00000001]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-d-zero",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 0, -0]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-null",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=3",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-empty",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "sqrt-literal",
+      "sql": "SELECT sqrt('[1,2,3]') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.0"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-integer",
+      "sql": "SELECT sqrt(-4) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-decimal",
+      "sql": "SELECT sqrt(-2.5) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-null-literal",
+      "sql": "SELECT sqrt(NULL) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-label",
+      "sql": "SELECT sqrt(f) FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "sqrt(f)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "nested-sqrt-abs",
+      "sql": "SELECT sqrt(abs(f)) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "nested-arithmetic",
+      "sql": "SELECT f+sqrt(f) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 3.414213562373095, 4.732050807568877]"
+        ]
+      ]
+    },
+    {
+      "label": "nested-arithmetic-reverse",
+      "sql": "SELECT sqrt(f)+f AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 3.414213562373095, 4.732050807568877]"
+        ]
+      ]
+    },
+    {
+      "label": "nested-arithmetic-empty",
+      "sql": "SELECT f+sqrt(f) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f32-f64-short-empty",
+      "sql": "SELECT f+CAST('[1,2]' AS VECF64(2)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-short-f32-empty",
+      "sql": "SELECT CAST('[1,2]' AS VECF64(2))+f AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f32-long-f64-empty",
+      "sql": "SELECT CAST('[1,2,3,4]' AS VECF32(4))+d AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-f32-long-empty",
+      "sql": "SELECT d+CAST('[1,2,3,4]' AS VECF32(4)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f32-short-f32-empty",
+      "sql": "SELECT CAST('[1,2]' AS VECF32(2))+f AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f32-f32-short-empty",
+      "sql": "SELECT f+CAST('[1,2]' AS VECF32(2)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-short-f64-empty",
+      "sql": "SELECT CAST('[1,2]' AS VECF64(2))+d AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-f64-short-empty",
+      "sql": "SELECT d+CAST('[1,2]' AS VECF64(2)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "sqrt-negative-cast",
+      "sql": "SELECT sqrt(CAST('[1,2,-3]' AS VECF32(3))) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "abs-cast-label",
+      "sql": "SELECT abs(CAST('[-1,-2,3]' AS VECF32(3)))",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "abs(cast([-1,-2,3] as vecf32(3)))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-cast-label",
+      "sql": "SELECT sqrt(CAST('[1,2,3]' AS VECF32(3)))",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "sqrt(cast([1,2,3] as vecf32(3)))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-mixed-rows",
+      "sql": "SELECT sqrt(f) AS result FROM v ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ],
+        [
+          null
+        ],
+        [
+          null
+        ],
+        [
+          "[1.4142135623730951, 1.7320508075688772, 0.000000010000000084311918]"
+        ],
+        [
+          "[-0, 0, -0]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-overflow",
+      "sql": "SELECT abs(-9223372036854775808) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type int, '-9223372036854775808'"
+      }
+    },
+    {
+      "label": "sqrt-positive-integer",
+      "sql": "SELECT sqrt(4) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "2.0"
+        ]
+      ]
+    },
+    {
+      "label": "abs-double",
+      "sql": "SELECT abs(-2.5e0) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "2.5"
+        ]
+      ]
+    },
+    {
+      "label": "abs-metric",
+      "sql": "SELECT abs(inner_product(f,f)) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "14.0"
+        ]
+      ]
+    }
+  ],
+  "baseline": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_unary_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_unary_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE v (id INT PRIMARY KEY, f VECF32(3), d VECF64(3))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO v VALUES (1,'[1,2,3]','[1,2,3]'),(2,'[-1,-2,3]','[-1,-2,3]'),(3,NULL,NULL),(4,'[2,3,0.0000000000000001]','[2,3,0.0000000000000001]'),(5,'[-0.0,0,-0.0]','[-0.0,0,-0.0]')",
+      "prepared": false,
+      "affected": 5
+    },
+    {
+      "label": "abs-f",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-f-prepared",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-f-negative",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-f-precision",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-f-zero",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-d",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-d-prepared",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-d-negative",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-d-precision",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-d-zero",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-null",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=3",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-empty",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-literal",
+      "sql": "SELECT abs('[1,2,3]') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-integer",
+      "sql": "SELECT abs(-4) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-decimal",
+      "sql": "SELECT abs(-2.5) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-null-literal",
+      "sql": "SELECT abs(NULL) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-label",
+      "sql": "SELECT abs(f) FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-f",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-f-prepared",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-f-negative",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-f-precision",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-f-zero",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-d",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-d-prepared",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-d-negative",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-d-precision",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-d-zero",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-null",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=3",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-empty",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-literal",
+      "sql": "SELECT sqrt('[1,2,3]') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-integer",
+      "sql": "SELECT sqrt(-4) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-decimal",
+      "sql": "SELECT sqrt(-2.5) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-null-literal",
+      "sql": "SELECT sqrt(NULL) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-label",
+      "sql": "SELECT sqrt(f) FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "nested-sqrt-abs",
+      "sql": "SELECT sqrt(abs(f)) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "nested-arithmetic",
+      "sql": "SELECT f+sqrt(f) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "nested-arithmetic-reverse",
+      "sql": "SELECT sqrt(f)+f AS result FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "nested-arithmetic-empty",
+      "sql": "SELECT f+sqrt(f) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "f32-f64-short-empty",
+      "sql": "SELECT f+CAST('[1,2]' AS VECF64(2)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-short-f32-empty",
+      "sql": "SELECT CAST('[1,2]' AS VECF64(2))+f AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f32-long-f64-empty",
+      "sql": "SELECT CAST('[1,2,3,4]' AS VECF32(4))+d AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 4,
+          "wire": 15,
+          "charset": 33,
+          "length": 12,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-f32-long-empty",
+      "sql": "SELECT d+CAST('[1,2,3,4]' AS VECF32(4)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f32-short-f32-empty",
+      "sql": "SELECT CAST('[1,2]' AS VECF32(2))+f AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f32-f32-short-empty",
+      "sql": "SELECT f+CAST('[1,2]' AS VECF32(2)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-short-f64-empty",
+      "sql": "SELECT CAST('[1,2]' AS VECF64(2))+d AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-f64-short-empty",
+      "sql": "SELECT d+CAST('[1,2]' AS VECF64(2)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "sqrt-negative-cast",
+      "sql": "SELECT sqrt(CAST('[1,2,-3]' AS VECF32(3))) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-cast-label",
+      "sql": "SELECT abs(CAST('[-1,-2,3]' AS VECF32(3)))",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-cast-label",
+      "sql": "SELECT sqrt(CAST('[1,2,3]' AS VECF32(3)))",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-mixed-rows",
+      "sql": "SELECT sqrt(f) AS result FROM v ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-overflow",
+      "sql": "SELECT abs(-9223372036854775808) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "sqrt-positive-integer",
+      "sql": "SELECT sqrt(4) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-double",
+      "sql": "SELECT abs(-2.5e0) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "abs-metric",
+      "sql": "SELECT abs(inner_product(f,f)) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    }
+  ],
+  "mors": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_unary_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_unary_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE v (id INT PRIMARY KEY, f VECF32(3), d VECF64(3))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO v VALUES (1,'[1,2,3]','[1,2,3]'),(2,'[-1,-2,3]','[-1,-2,3]'),(3,NULL,NULL),(4,'[2,3,0.0000000000000001]','[2,3,0.0000000000000001]'),(5,'[-0.0,0,-0.0]','[-0.0,0,-0.0]')",
+      "prepared": false,
+      "affected": 5
+    },
+    {
+      "label": "abs-f",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-f-prepared",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-f-negative",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-f-precision",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 3, 0.0000000000000001]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-f-zero",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 0, -0]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-d",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-d-prepared",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-d-negative",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-d-precision",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 3, 0.0000000000000001]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-d-zero",
+      "sql": "SELECT abs(d) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 0, -0]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-null",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=3",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "abs-empty",
+      "sql": "SELECT abs(f) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "abs-literal",
+      "sql": "SELECT abs('[1,2,3]') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    },
+    {
+      "label": "abs-integer",
+      "sql": "SELECT abs(-4) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    },
+    {
+      "label": "abs-decimal",
+      "sql": "SELECT abs(-2.5) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    },
+    {
+      "label": "abs-null-literal",
+      "sql": "SELECT abs(NULL) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    },
+    {
+      "label": "abs-label",
+      "sql": "SELECT abs(f) FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "abs(f)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-f",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-f-prepared",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-f-negative",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-f-precision",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.4142135623730951, 1.7320508075688772, 0.000000010000000084311918]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-f-zero",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 0, -0]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-d",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-d-prepared",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-d-negative",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-d-precision",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.4142135623730951, 1.7320508075688772, 0.00000001]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-d-zero",
+      "sql": "SELECT sqrt(d) AS result FROM v WHERE id=5",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 0, -0]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-null",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=3",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-empty",
+      "sql": "SELECT sqrt(f) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "sqrt-literal",
+      "sql": "SELECT sqrt('[1,2,3]') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    },
+    {
+      "label": "sqrt-integer",
+      "sql": "SELECT sqrt(-4) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    },
+    {
+      "label": "sqrt-decimal",
+      "sql": "SELECT sqrt(-2.5) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    },
+    {
+      "label": "sqrt-null-literal",
+      "sql": "SELECT sqrt(NULL) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    },
+    {
+      "label": "sqrt-label",
+      "sql": "SELECT sqrt(f) FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "sqrt(f)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "nested-sqrt-abs",
+      "sql": "SELECT sqrt(abs(f)) AS result FROM v WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "nested-arithmetic",
+      "sql": "SELECT f+sqrt(f) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 3.414213562373095, 4.732050807568877]"
+        ]
+      ]
+    },
+    {
+      "label": "nested-arithmetic-reverse",
+      "sql": "SELECT sqrt(f)+f AS result FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 3.414213562373095, 4.732050807568877]"
+        ]
+      ]
+    },
+    {
+      "label": "nested-arithmetic-empty",
+      "sql": "SELECT f+sqrt(f) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f32-f64-short-empty",
+      "sql": "SELECT f+CAST('[1,2]' AS VECF64(2)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-short-f32-empty",
+      "sql": "SELECT CAST('[1,2]' AS VECF64(2))+f AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f32-long-f64-empty",
+      "sql": "SELECT CAST('[1,2,3,4]' AS VECF32(4))+d AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-f32-long-empty",
+      "sql": "SELECT d+CAST('[1,2,3,4]' AS VECF32(4)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f32-short-f32-empty",
+      "sql": "SELECT CAST('[1,2]' AS VECF32(2))+f AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f32-f32-short-empty",
+      "sql": "SELECT f+CAST('[1,2]' AS VECF32(2)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-short-f64-empty",
+      "sql": "SELECT CAST('[1,2]' AS VECF64(2))+d AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "f64-f64-short-empty",
+      "sql": "SELECT d+CAST('[1,2]' AS VECF64(2)) AS result FROM v WHERE id=99",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "sqrt-negative-cast",
+      "sql": "SELECT sqrt(CAST('[1,2,-3]' AS VECF32(3))) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "abs-cast-label",
+      "sql": "SELECT abs(CAST('[-1,-2,3]' AS VECF32(3)))",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "abs(cast([-1,-2,3] as vecf32(3)))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 3,
+          "wire": 15,
+          "charset": 33,
+          "length": 9,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2, 3]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-cast-label",
+      "sql": "SELECT sqrt(CAST('[1,2,3]' AS VECF32(3)))",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "sqrt(cast([1,2,3] as vecf32(3)))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ]
+      ]
+    },
+    {
+      "label": "sqrt-mixed-rows",
+      "sql": "SELECT sqrt(f) AS result FROM v ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 65535,
+          "wire": 15,
+          "charset": 33,
+          "length": 196605,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 1.4142135623730951, 1.7320508075688772]"
+        ],
+        [
+          null
+        ],
+        [
+          null
+        ],
+        [
+          "[1.4142135623730951, 1.7320508075688772, 0.000000010000000084311918]"
+        ],
+        [
+          "[-0, 0, -0]"
+        ]
+      ]
+    },
+    {
+      "label": "abs-overflow",
+      "sql": "SELECT abs(-9223372036854775808) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    },
+    {
+      "label": "sqrt-positive-integer",
+      "sql": "SELECT sqrt(4) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    },
+    {
+      "label": "abs-double",
+      "sql": "SELECT abs(-2.5e0) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    },
+    {
+      "label": "abs-metric",
+      "sql": "SELECT abs(inner_product(f,f)) AS result FROM v WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "scalar abs and sqrt are not implemented"
+      }
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "abs-literal",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value [1,2,3]"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-integer",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-decimal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 3,
+            "scale": 1,
+            "precision": 2,
+            "wire": 0,
+            "charset": 63,
+            "length": 4,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2.5"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-null-literal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-literal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-integer",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-decimal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-null-literal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-overflow",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int, '-9223372036854775808'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-positive-integer",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-double",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2.5"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-metric",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "14.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "scalar abs and sqrt are not implemented"
+        }
+      }
+    }
+  ],
+  "baseline-differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "abs-f",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2, 3]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-f-prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2, 3]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-f-negative",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2, 3]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-f-precision",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[2, 3, 0.0000000000000001]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-f-zero",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[-0, 0, -0]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-d",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2, 3]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-d-prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2, 3]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-d-negative",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2, 3]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-d-precision",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[2, 3, 0.0000000000000001]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-d-zero",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[-0, 0, -0]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-empty",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-literal",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value [1,2,3]"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-integer",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-decimal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 3,
+            "scale": 1,
+            "precision": 2,
+            "wire": 0,
+            "charset": 63,
+            "length": 4,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2.5"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-null-literal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-label",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "abs(f)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2, 3]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-f",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 1.4142135623730951, 1.7320508075688772]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-f-prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 1.4142135623730951, 1.7320508075688772]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-f-negative",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-f-precision",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1.4142135623730951, 1.7320508075688772, 0.000000010000000084311918]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-f-zero",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[-0, 0, -0]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-d",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 1.4142135623730951, 1.7320508075688772]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-d-prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 1.4142135623730951, 1.7320508075688772]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-d-negative",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-d-precision",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1.4142135623730951, 1.7320508075688772, 0.00000001]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-d-zero",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[-0, 0, -0]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-empty",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-literal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-integer",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-decimal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-null-literal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-label",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "sqrt(f)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 1.4142135623730951, 1.7320508075688772]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "nested-sqrt-abs",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 1.4142135623730951, 1.7320508075688772]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "nested-arithmetic",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[2, 3.414213562373095, 4.732050807568877]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "nested-arithmetic-reverse",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[2, 3.414213562373095, 4.732050807568877]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "nested-arithmetic-empty",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "f32-f64-short-empty",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "f32-long-f64-empty",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 4,
+            "wire": 15,
+            "charset": 33,
+            "length": 12,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "sqrt-negative-cast",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-cast-label",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "abs(cast([-1,-2,3] as vecf32(3)))",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 3,
+            "wire": 15,
+            "charset": 33,
+            "length": 9,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2, 3]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-cast-label",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "sqrt(cast([1,2,3] as vecf32(3)))",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 1.4142135623730951, 1.7320508075688772]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-mixed-rows",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 65535,
+            "wire": 15,
+            "charset": 33,
+            "length": 196605,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 1.4142135623730951, 1.7320508075688772]"
+          ],
+          [
+            null
+          ],
+          [
+            null
+          ],
+          [
+            "[1.4142135623730951, 1.7320508075688772, 0.000000010000000084311918]"
+          ],
+          [
+            "[-0, 0, -0]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-overflow",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int, '-9223372036854775808'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "sqrt-positive-integer",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-double",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2.5"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "abs-metric",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "14.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    }
+  ],
+  "operator_control": {
+    "summary": {
+      "binary_sha256": "2d48bec53fe7786bb5ff53f3576d32876ead15ebf9a84c612a07e8765c812f67",
+      "steps": 83,
+      "smoke": "passed",
+      "reference_image": null,
+      "baseline_sha256": "2224959bf58a69aafc572eaf977a9d43c965ac3b7896fa949d350600ca8e3acd"
+    },
+    "changed_steps_between_old_and_new": 0
+  },
+  "original_case_comparisons": [
+    {
+      "scope": "array",
+      "before_label": "ops-array",
+      "after_label": "unary-array",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "array",
+        "case_files": 4,
+        "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2224959bf58a69aafc572eaf977a9d43c965ac3b7896fa949d350600ca8e3acd",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 4.4624913753941655,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 1272,
+          "success": 768,
+          "failed": 504,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/array/array.sql",
+            "total": 200,
+            "success": 141,
+            "failed": 59,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "total": 477,
+            "success": 273,
+            "failed": 204,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "total": 468,
+            "success": 270,
+            "failed": 198,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_knn.sql",
+            "total": 127,
+            "success": 84,
+            "failed": 43,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:58:46 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "array",
+        "case_files": 4,
+        "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2d48bec53fe7786bb5ff53f3576d32876ead15ebf9a84c612a07e8765c812f67",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 4.9051501248031855,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 1272,
+          "success": 773,
+          "failed": 499,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/array/array.sql",
+            "total": 200,
+            "success": 146,
+            "failed": 54,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "total": 477,
+            "success": 273,
+            "failed": 204,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "total": 468,
+            "success": 270,
+            "failed": 198,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/array/array_index_knn.sql",
+            "total": 127,
+            "success": 84,
+            "failed": 43,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 21:14:32 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained_count": 5,
+      "lost_count": 0,
+      "gained": [
+        "[cases/array/array.sql]:select b + sqrt(b) from vec_table;",
+        "[cases/array/array.sql]:select abs(b) from vec_table;",
+        "[cases/array/array.sql]:select abs(cast(\"[-1,-2,3]\" as vecf32(3)));",
+        "[cases/array/array.sql]:select sqrt(b) from vec_table;",
+        "[cases/array/array.sql]:select sqrt(cast(\"[1,2,-3]\" as vecf32(3)));"
+      ],
+      "lost": []
+    },
+    {
+      "scope": "vector",
+      "before_label": "ops-vector",
+      "after_label": "unary-vector",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "vector",
+        "case_files": 16,
+        "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2224959bf58a69aafc572eaf977a9d43c965ac3b7896fa949d350600ca8e3acd",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.2719313325360417,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 974,
+          "success": 291,
+          "failed": 681,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "total": 228,
+            "success": 100,
+            "failed": 128,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "total": 170,
+            "success": 18,
+            "failed": 152,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "total": 13,
+            "success": 1,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "total": 20,
+            "success": 4,
+            "failed": 16,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "total": 87,
+            "success": 6,
+            "failed": 81,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "total": 41,
+            "success": 10,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "total": 109,
+            "success": 75,
+            "failed": 34,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "total": 15,
+            "success": 3,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "total": 60,
+            "success": 3,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "total": 9,
+            "success": 5,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "total": 19,
+            "success": 5,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "total": 99,
+            "success": 45,
+            "failed": 54,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:58:46 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+          "2026-11-10 20:58:47 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 20:58:47 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 20:58:47 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 20:58:47 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "vector",
+        "case_files": 16,
+        "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2d48bec53fe7786bb5ff53f3576d32876ead15ebf9a84c612a07e8765c812f67",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.873714417219162,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 974,
+          "success": 291,
+          "failed": 681,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "total": 228,
+            "success": 100,
+            "failed": 128,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "total": 170,
+            "success": 18,
+            "failed": 152,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "total": 13,
+            "success": 1,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "total": 20,
+            "success": 4,
+            "failed": 16,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "total": 87,
+            "success": 6,
+            "failed": 81,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "total": 41,
+            "success": 10,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "total": 109,
+            "success": 75,
+            "failed": 34,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "total": 15,
+            "success": 3,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "total": 60,
+            "success": 3,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "total": 9,
+            "success": 5,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "total": 19,
+            "success": 5,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "total": 99,
+            "success": 45,
+            "failed": 54,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 21:14:32 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+          "2026-11-10 21:14:33 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 21:14:33 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 21:14:33 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 21:14:33 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "gained_count": 0,
+      "lost_count": 0,
+      "gained": [],
+      "lost": []
+    },
+    {
+      "scope": "auto_increment",
+      "before_label": "ops-auto",
+      "after_label": "unary-auto",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "auto_increment",
+        "case_files": 2,
+        "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2224959bf58a69aafc572eaf977a9d43c965ac3b7896fa949d350600ca8e3acd",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.523189874365926,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 607,
+          "success": 332,
+          "failed": 275,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/auto_increment/auto_increment.sql",
+            "total": 321,
+            "success": 140,
+            "failed": 181,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/auto_increment/auto_increment_columns.sql",
+            "total": 286,
+            "success": 192,
+            "failed": 94,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:59:00 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "auto_increment",
+        "case_files": 2,
+        "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2d48bec53fe7786bb5ff53f3576d32876ead15ebf9a84c612a07e8765c812f67",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.790354583412409,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 607,
+          "success": 332,
+          "failed": 275,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/auto_increment/auto_increment.sql",
+            "total": 321,
+            "success": 140,
+            "failed": 181,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/auto_increment/auto_increment_columns.sql",
+            "total": 286,
+            "success": 192,
+            "failed": 94,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 21:14:52 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained_count": 0,
+      "lost_count": 0,
+      "gained": [],
+      "lost": []
+    },
+    {
+      "scope": "optimistic/autocommit_1.sql",
+      "before_label": "ops-autocommit",
+      "after_label": "unary-autocommit",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "optimistic/autocommit_1.sql",
+        "case_files": 1,
+        "case_result_sha256": "84e7918574a8a16e3980a042780a19aa87f24e2734fa04650f6cafbc10ca2593",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2224959bf58a69aafc572eaf977a9d43c965ac3b7896fa949d350600ca8e3acd",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.8617776669561863,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 282,
+          "success": 202,
+          "failed": 80,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "total": 282,
+            "success": 202,
+            "failed": 80,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:59:00 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "optimistic/autocommit_1.sql",
+        "case_files": 1,
+        "case_result_sha256": "84e7918574a8a16e3980a042780a19aa87f24e2734fa04650f6cafbc10ca2593",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2d48bec53fe7786bb5ff53f3576d32876ead15ebf9a84c612a07e8765c812f67",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.2035850416868925,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 282,
+          "success": 202,
+          "failed": 80,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "total": 282,
+            "success": 202,
+            "failed": 80,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 21:14:52 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained_count": 0,
+      "lost_count": 0,
+      "gained": [],
+      "lost": []
+    },
+    {
+      "scope": "dtype/varchar.test",
+      "before_label": "ops-varchar",
+      "after_label": "unary-varchar",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dtype/varchar.test",
+        "case_files": 1,
+        "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2224959bf58a69aafc572eaf977a9d43c965ac3b7896fa949d350600ca8e3acd",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.608169000595808,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 113,
+          "success": 35,
+          "failed": 78,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dtype/varchar.test",
+            "total": 113,
+            "success": 35,
+            "failed": 78,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:59:18 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dtype/varchar.test",
+        "case_files": 1,
+        "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2d48bec53fe7786bb5ff53f3576d32876ead15ebf9a84c612a07e8765c812f67",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.803288540802896,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 113,
+          "success": 35,
+          "failed": 78,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dtype/varchar.test",
+            "total": 113,
+            "success": 35,
+            "failed": 78,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 21:15:18 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained_count": 0,
+      "lost_count": 0,
+      "gained": [],
+      "lost": []
+    },
+    {
+      "scope": "dml/show/show.test",
+      "before_label": "ops-show",
+      "after_label": "unary-show",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dml/show/show.test",
+        "case_files": 1,
+        "case_result_sha256": "b013d2dddba7d7af7372f5e591e2e55abc450d3d5b1ec45425d7f2a6d7f9c24c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2224959bf58a69aafc572eaf977a9d43c965ac3b7896fa949d350600ca8e3acd",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.7050524596124887,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 189,
+          "success": 73,
+          "failed": 116,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dml/show/show.test",
+            "total": 189,
+            "success": 73,
+            "failed": 116,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 20:59:18 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "dml/show/show.test",
+        "case_files": 1,
+        "case_result_sha256": "b013d2dddba7d7af7372f5e591e2e55abc450d3d5b1ec45425d7f2a6d7f9c24c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "2d48bec53fe7786bb5ff53f3576d32876ead15ebf9a84c612a07e8765c812f67",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.9224724164232612,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 189,
+          "success": 73,
+          "failed": 116,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/dml/show/show.test",
+            "total": 189,
+            "success": 73,
+            "failed": 116,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 21:15:18 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "gained_count": 0,
+      "lost_count": 0,
+      "gained": [],
+      "lost": []
+    }
+  ]
+}

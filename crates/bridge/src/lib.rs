@@ -1,6 +1,11 @@
 //! Versioned C ABI; owns no application policy or database semantics.
 
-const ABI_VERSION: u32 = 1 << 16;
+const ABI_VERSION: u32 = 2 << 16;
+
+mod database;
+
+#[cfg(feature = "experiments")]
+mod experiments;
 
 /// ABI version is `(major << 16) | minor`. Major mismatches are incompatible.
 #[unsafe(no_mangle)]

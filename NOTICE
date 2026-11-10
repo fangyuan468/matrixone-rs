@@ -13,3 +13,31 @@ license headers and NOTICE requirements, and identify their source revision.
 
 Additional design references are linked in docs/architecture.md. Referencing a
 design does not mean a referenced engine or library is included in this build.
+
+Runtime implementation dependencies (source distributions retain their licenses):
+- redb 4.5.0: MIT OR Apache-2.0, https://github.com/cberner/redb
+- sqlparser-rs 0.53.0: Apache-2.0, https://github.com/apache/datafusion-sqlparser-rs
+- serde / serde_json: MIT OR Apache-2.0, https://github.com/serde-rs
+- fhex 2.0.2: Apache-2.0, https://github.com/rvagg/fhex
+- go-mysql 1.13.0: MIT, https://github.com/go-mysql-org/go-mysql
+- go-sql-driver/mysql 1.10.1 (client tests): MPL-2.0, https://github.com/go-sql-driver/mysql
+See Cargo.lock and go.sum for the full transitive dependency set, including
+protocol-library dependencies; this list does not replace distribution notices.
+
+Optional component experiments (disabled in the normal build):
+- rusqlite 0.41.1: MIT, https://github.com/rusqlite/rusqlite
+  Uses bundled SQLite 3.54.1, public domain, https://sqlite.org/copyright.html
+- USearch 2.26.6 Rust bindings and native engine: Apache-2.0,
+  https://github.com/unum-cloud/USearch
+  Includes NumKong 7.8.7: Apache-2.0, https://github.com/ashvardanian/NumKong
+Dependency source distributions retain their licenses; packaging these binaries
+must include the applicable dependency licenses and notices.
+
+Optional upstream SQL regression tooling (not linked into the runtime):
+- mo-tester, matrixorigin/mo-tester at 309a0ca650e0c55e90292767fd61e4976818d66d:
+  Apache-2.0, https://github.com/matrixorigin/mo-tester
+  upstream/mo-tester-metadata.patch adds a strict column-count mismatch check.
+- Unchanged MatrixOne test cases and expected results are read from the pinned
+  external checkout, copied only into disposable regression directories.
+  compatibility/results records their hashes, counts and failure excerpts;
+  those synthetic test excerpts originate from the MatrixOne reference above.

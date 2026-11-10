@@ -21,9 +21,9 @@ type BuildInfo struct {
 
 func Info() (BuildInfo, error) {
 	v := uint32(C.mors_abi_version())
-	if v>>16 != 1 {
+	if v>>16 != 2 {
 		return BuildInfo{}, fmt.Errorf("unsupported kernel ABI major: %d", v>>16)
 	}
 	return BuildInfo{Version: C.GoString(C.mors_kernel_version()), ABIMajor: v >> 16,
-		ABIMinor: v & 0xffff, FeatureBits: uint64(C.mors_feature_bits()), Stage: "architecture"}, nil
+		ABIMinor: v & 0xffff, FeatureBits: uint64(C.mors_feature_bits()), Stage: "local-alpha"}, nil
 }

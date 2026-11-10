@@ -1,0 +1,486 @@
+# MO 原始用例回归与缺口
+
+2026-11-10，macOS arm64。**Confirmed：已接入并实际运行原始用例，尚不能替代 MO。**
+已实现 JDBC 初始化变量、DROP DATABASE、无主键表、VECF64、自增、VARCHAR 及目录查询子集，按相同输入复测修复效果。各节统计对应不同二进制，不能混为最新全套结果。
+
+## 固定输入与执行
+
+- MO：`f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，来自 `upstream/matrixone.toml`；775 个 SQL、234 个 test，共 1009 个文件。
+- 官方 mo-tester：`309a0ca650e0c55e90292767fd61e4976818d66d`；Java 17.0.19；JDBC Connector/J 8.0.15。
+- 工具、用例/结果、编译后的测试器和服务二进制均记录 SHA-256；当前实现未提交，以实际二进制摘要识别，不能用旧 Git HEAD 冒充实现版本。
+- Go 单身份 `fixture` + 合成密码；独立 loopback 随机端口、临时数据/资源目录，不连接正在使用的 MO，也不改动上游文件。
+- 工具负责会话、等待、排序/正则、预期错误、忽略及结果比较。保留默认 metadata 比较并服从上游指令，不切分号、不修改 SQL 或预期结果。`ignore` 仅采用上游 issue 标记，忽略数单列。
+- 默认 2 个领域并发，每个 JVM 最多 256 MiB、2 个 active processors；每个领域有独立引擎/JVM。这个隔离方式用于发现缺口，不证明跨领域组合或完整服务兼容。
+
+[可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
+完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
+
+## 向量十六进制文本增量复测
+
+固定源码、测试器、用例/result 摘要与 JDBC 选项，上一轮二进制为
+`90535d201a01709c220c2256f6777145606c99c58e1513422f83c9517700ddd0`，本轮为
+`cabb4a21acb06997c402a23859c8d7e4928120575e11d0828c359f967e0b13ad`。
+六组原始用例按 `success.txt` 的文件和完整 SQL 多重集比较，新增 0、丢失 0：
+
+| 原始范围 | 总语句 | 通过 | 不一致 | 忽略 |
+|---|---:|---:|---:|---:|
+| array | 1272 | 795 | 477 | 0 |
+| vector | 974 | 335 | 637 | 2 |
+| auto_increment | 607 | 332 | 275 | 0 |
+| optimistic/autocommit_1.sql | 282 | 202 | 80 | 0 |
+| dtype/varchar.test | 113 | 35 | 78 | 0 |
+| dml/show/show.test | 189 | 73 | 116 | 0 |
+
+六条 `scripts/mo_regression.py` 均返回 1，整体失败；测试器预备/清理错误
+依次为 1/5/1/1/1/1，包含 `DROP ACCOUNT` 和 `mo_ctl`；成功语句包含预期
+错误和清理，不能换算成功能覆盖率；未重跑 72 个领域。
+
+独立 MO 4.2.8/JDBC 十六进制探针共 67 步，完全一致从 25 增至 65；
+剩余建库影响行数及预处理执行错误码。原有 77 步文本探针相对上次保存的
+参考结果从 69 提高到 71；旧的算术、指标、abs/sqrt 和切片探针输出不变。
+镜像与固定源码是否同版 Unverified。使用随机端口、无挂载及合成数据，
+一次性容器结束后移除。
+
+[可移植证据](../compatibility/results/2026-11-10-vector-hex-macos-arm64.json)
+包含结果、差异、脚本摘要和六组回归，本机完整报告位于
+`target/mo-regression/hex2-*`。可执行
+`python3 scripts/vector_hex_probe.py --output target/vector-hex-probe-001 --reference-image matrixorigin/matrixone:4.2.8 --mo-source /path/to/matrixone`
+并指定 `--baseline-binary` 复测；另用
+`cargo test -p mors-kernel --lib vector_hex_matches_go -- --ignored --nocapture`
+对 100,036 个固定种子输入运行 f32/f64 位模式对照，需要本机 Go。
+
+## 向量文本与错误增量复测
+
+固定源码、测试器、用例/result 摘要及 JDBC 选项，二进制从
+`74116e057a35e81d2fddf252690e69c8069fa285b43fda1d61233ed1af30dfb0` 更新至
+`90535d201a01709c220c2256f6777145606c99c58e1513422f83c9517700ddd0`。
+按 `success.txt` 的文件和完整 SQL 多重集比较：
+
+| 原始范围 | 总语句 | 通过：前 → 后 | 后续不一致 | 忽略 | 新增 / 丢失 |
+|---|---:|---:|---:|---:|---:|
+| array | 1272 | 789 → 795 | 477 | 0 | 6 / 0 |
+| vector | 974 | 322 → 335 | 637 | 2 | 13 / 0 |
+| auto_increment | 607 | 332 → 332 | 275 | 0 | 0 / 0 |
+| optimistic/autocommit_1.sql | 282 | 202 → 202 | 80 | 0 | 0 / 0 |
+| dtype/varchar.test | 113 | 35 → 35 | 78 | 0 | 0 / 0 |
+| dml/show/show.test | 189 | 73 → 73 | 116 | 0 | 0 / 0 |
+
+六条 `scripts/mo_regression.py` 命令均返回 1，整体失败；测试器预备/清理错误
+依次为 1/5/1/1/1/1，包含不支持的 `DROP ACCOUNT` 和 `mo_ctl`。无超时、漏文件
+或结果解析异常。成功语句包含预期错误及清理，不等于功能覆盖率；未重跑 72 个领域。
+
+独立 MO 4.2.8 与 mors 使用 Connector/J 8.0.15 执行 77 步，完全一致从 14 步
+增加至 69 步。其余差异是建库影响行数、f32/f64 NaN/Inf 和十六进制文本，
+以及预处理更新的错误包装；镜像与固定源码是否同版 Unverified。
+此前算术、指标、切片探针对参考的差异分别为 2→1、9→8、11→6，
+abs/sqrt 探针 13 处差异不变；均比较结果、错误和字段。
+
+[可移植证据](../compatibility/results/2026-11-10-vector-literal-macos-arm64.json)
+包含三端输入/结果、完整差异、对照和六组回归；本地完整报告位于
+`target/mo-regression/literal2-*`。复现可执行
+`python3 scripts/vector_literal_probe.py --output target/vector-literal-probe-001 --reference-image matrixorigin/matrixone:4.2.8 --mo-source /path/to/matrixone`，
+并传 `--baseline-binary` 指定旧版二进制；使用已有本地镜像、无挂载和合成数据，临时参考实例结束后移除。
+
+## 向量切片增量复测
+
+固定源码、测试器、用例/result 摘要及 JDBC 选项，二进制从
+`2d48bec53fe7786bb5ff53f3576d32876ead15ebf9a84c612a07e8765c812f67` 更新至
+`74116e057a35e81d2fddf252690e69c8069fa285b43fda1d61233ed1af30dfb0`。
+按 `success.txt` 的文件和完整 SQL 多重集比较：
+
+| 原始范围 | 总语句 | 通过：前 → 后 | 后续不一致 | 忽略 | 新增 / 丢失 |
+|---|---:|---:|---:|---:|---:|
+| array | 1272 | 773 → 789 | 483 | 0 | 16 / 0 |
+| vector | 974 | 291 → 322 | 650 | 2 | 31 / 0 |
+| auto_increment | 607 | 332 → 332 | 275 | 0 | 0 / 0 |
+| optimistic/autocommit_1.sql | 282 | 202 → 202 | 80 | 0 | 0 / 0 |
+| dtype/varchar.test | 113 | 35 → 35 | 78 | 0 | 0 / 0 |
+| dml/show/show.test | 189 | 73 → 73 | 116 | 0 | 0 / 0 |
+
+六条回归命令均返回 1，整体失败；测试器预备/清理错误依次为 1/5/1/1/1/1，
+包含不支持的 `DROP ACCOUNT` 和 `mo_ctl`；无超时、漏文件或结果解析异常。
+成功语句包含预期错误和清理，不能换算为功能覆盖率；未重跑全部 72 个领域。
+
+独立 MO 4.2.8 与 mors 使用 Connector/J 8.0.15 执行 83 步，完全一致从 4 步
+增至 72 步。其余差异包括建库及 UPDATE 影响行数、字面量错误码/文本、
+INT 和距离字段 metadata。此前 83 步算术、58 步 abs/sqrt 和 34 步指标
+探针前后完全一致。参考镜像与固定源码是否同版 Unverified。
+
+[可移植证据](../compatibility/results/2026-11-10-vector-slice-macos-arm64.json)
+包含三端输入/结果、差异和六组回归；本地完整报告位于 `target/mo-regression/slice-*`。
+`scripts/vector_slice_probe.py` 可附带 `--baseline-binary` 实验旧读取器拒绝 v5
+及新读取器重启，并可选用无挂载、合成数据的独立参考容器。
+
+## 向量 abs 与 sqrt 增量复测
+
+2026-11-10，固定源码、测试器、用例/result 摘要及 JDBC 选项，二进制从
+`2224959bf58a69aafc572eaf977a9d43c965ac3b7896fa949d350600ca8e3acd` 更新至
+`2d48bec53fe7786bb5ff53f3576d32876ead15ebf9a84c612a07e8765c812f67`。
+按 `success.txt` 的文件和完整 SQL 多重集比较：
+
+| 原始范围 | 总语句 | 通过：前 → 后 | 后续不一致 | 忽略 | 新增 / 丢失 |
+|---|---:|---:|---:|---:|---:|
+| array | 1272 | 768 → 773 | 499 | 0 | 5 / 0 |
+| vector | 974 | 291 → 291 | 681 | 2 | 0 / 0 |
+| auto_increment | 607 | 332 → 332 | 275 | 0 | 0 / 0 |
+| optimistic/autocommit_1.sql | 282 | 202 → 202 | 80 | 0 | 0 / 0 |
+| dtype/varchar.test | 113 | 35 → 35 | 78 | 0 | 0 / 0 |
+| dml/show/show.test | 189 | 73 → 73 | 116 | 0 | 0 / 0 |
+
+六条 `scripts/mo_regression.py` 均返回 1，整体失败；测试器预备/清理错误
+依次 1/5/1/1/1/1，包含未支持的 `DROP ACCOUNT` 和 `mo_ctl`。无漏报文件、
+超时或结果解析异常；成功语句数不是功能覆盖率，未重跑全部 72 领域。
+
+独立 MO 4.2.8 和 mors 使用 Connector/J 8.0.15 执行 58 步：45 步结果、错误和
+字段完全一致；12 个标量函数步骤尚未实现，另有建库影响行数差异。覆盖类型化
+向量正负数、负零、NULL、嵌套、混合精度、空结果和部分文本/预处理执行。
+此前 83 步向量算术探针前后结果完全相同。镜像与固定源码是否同版 Unverified。
+
+[可移植证据](../compatibility/results/2026-11-10-vector-unary-macos-arm64.json)
+包含三端完整输入/结果及字段、差异、摘要与六组回归；完整本地报告位于
+`target/mo-regression/unary-*`。复现可执行
+`python3 scripts/vector_unary_probe.py --output target/vector-unary-probe-001 --reference-image matrixorigin/matrixone:4.2.8 --mo-source /path/to/matrixone`；
+只使用已有本地镜像、无挂载和合成数据，临时参考实例结束后移除。
+
+## 向量算术与比较增量复测
+
+2026-11-10，固定同一源码、测试器、用例/result 摘要及 JDBC 选项，二进制从
+`6315047dbb18e101fdbf7aec9db1f64c96d6fd04c0b7a10d92800249cb0a18d3` 更新至
+`2224959bf58a69aafc572eaf977a9d43c965ac3b7896fa949d350600ca8e3acd`。
+按 `success.txt` 的文件和完整 SQL 多重集比较，重复次数保留：
+
+| 原始范围 | 总语句 | 通过：前 → 后 | 后续不一致 | 忽略 | 新增 / 丢失 |
+|---|---:|---:|---:|---:|---:|
+| array | 1272 | 707 → 768 | 504 | 0 | 61 / 0 |
+| vector | 974 | 259 → 291 | 681 | 2 | 32 / 0 |
+| auto_increment | 607 | 332 → 332 | 275 | 0 | 0 / 0 |
+| optimistic/autocommit_1.sql | 282 | 202 → 202 | 80 | 0 | 0 / 0 |
+| dtype/varchar.test | 113 | 35 → 35 | 78 | 0 | 0 / 0 |
+| dml/show/show.test | 189 | 73 → 73 | 116 | 0 | 0 / 0 |
+
+六条 `scripts/mo_regression.py` 均返回 1，整体失败；测试器预备/清理错误
+依次为 1/5/1/1/1/1，包含未支持的 `DROP ACCOUNT` 和 `mo_ctl`。无漏报文件、
+超时或解析异常；成功数包含预期错误和清理语句，不等于功能覆盖率。
+未重跑全部 72 个领域。
+
+独立 MO 4.2.8 和 mors 使用 Connector/J 8.0.15 执行 83 步，比较结果、错误及
+实际 MySQL 字段：81 步完全一致；余下为建库影响行数与非法字面量错误。
+覆盖四则运算、f32/f64 混合、向量与数字、不同维度、比较/排序、NULL、
+除零、溢出和部分文本/预处理结果。新增字段类型后重跑既有 34 步向量指标
+探针，两版逐步结果完全相同；其 9 个对 MO 差异仍存在。
+镜像与固定源码是否同版仍为 Unverified，非有限向量运算、所有数据类型组合、
+预处理初始字段、业务轨迹和性能仍未全面验证。
+
+[可移植证据](../compatibility/results/2026-11-10-vector-operators-macos-arm64.json)
+包含三端完整输入/结果及字段、差异、二进制和探针摘要、六组回归及 SQL 多重集；
+完整本地报告位于 `target/mo-regression/ops-*`。可执行
+`python3 scripts/vector_ops_probe.py --output target/vector-ops-probe-001 --reference-image matrixorigin/matrixone:4.2.8 --mo-source /path/to/matrixone`；
+使用已有本地镜像、无挂载和合成数据，临时参考实例结束后移除。
+
+## 向量指标与归一化增量复测
+
+2026-11-10，固定同一源码、测试器、用例/result 摘要及 JDBC 选项，二进制从
+`c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2` 更新至
+`6315047dbb18e101fdbf7aec9db1f64c96d6fd04c0b7a10d92800249cb0a18d3`。
+`success.txt` 按文件和完整 SQL 的多重集比较，重复次数保留：
+
+| 原始范围 | 总语句 | 通过：前 → 后 | 后续不一致 | 忽略 | 新增 / 丢失 |
+|---|---:|---:|---:|---:|---:|
+| array | 1272 | 684 → 707 | 565 | 0 | 23 / 0 |
+| vector | 974 | 205 → 259 | 713 | 2 | 54 / 0 |
+| auto_increment | 607 | 332 → 332 | 275 | 0 | 0 / 0 |
+| optimistic/autocommit_1.sql | 282 | 202 → 202 | 80 | 0 | 0 / 0 |
+| dtype/varchar.test | 113 | 35 → 35 | 78 | 0 | 0 / 0 |
+| dml/show/show.test | 189 | 73 → 73 | 116 | 0 | 0 / 0 |
+
+六条 `scripts/mo_regression.py` 均返回 1，整体失败；工具预备/清理错误依次
+1/5/1/1/1/1，包括未支持的 `DROP ACCOUNT` 和 vector 的 `mo_ctl`。无漏报文件、
+超时或解析异常；通过数不是功能覆盖率。本轮没有重跑全套 72 领域。
+
+使用无挂载、随机 loopback 端口、合成数据、2 GiB/1 CPU 的独立 MO 4.2.8 实例，
+以 Connector/J 8.0.15 执行 34 步；全部比较字段、结果和错误，25 步完全一致，
+其中 30 个非 setup 步骤中 22 个一致。`normalize_l2` 的 f32/f64、零向量、NULL、
+字面量、嵌套、文本及预处理样例和直接结果字段已匹配。
+剩余差异：列与常量的余弦批处理精度及零向量（5 步）、非法向量字面量错误
+（1 步），以及既有建库影响行数和 INT 投影字段（3 步）。批处理是否采用依赖
+同一执行批内的 NULL，不能只凭表达式形状假定参考路径。镜像无源码 revision
+标签，与固定源码是否同版仍为 Unverified；未测完整维度、非有限数、全部函数
+类型组合或 ANN。
+
+[可移植证据](../compatibility/results/2026-11-10-vector-metrics-macos-arm64.json)
+含两侧 34 步原始字段/结果、差异、两版摘要、六组回归及新增 SQL 多重集；
+本机完整日志位于 `target/mo-regression/metrics-wire-*`。复现可执行
+`python3 scripts/vector_metric_probe.py --output target/vector-probe-001 --reference-image matrixorigin/matrixone:4.2.8 --mo-source /path/to/matrixone`；
+它只使用已有本地镜像并清理临时容器。
+
+## 实际结果
+
+| 范围 | 文件 | 语句总数 | 通过 | 不一致 | 忽略 | 异常/未执行 |
+|---|---:|---:|---:|---:|---:|---:|
+| 上轮全套 72 个领域（VECF64 前） | 1009 | 96,302 | 5,544 | 24,706 | 1,179 | 64,873 |
+| 向量目录（VECF64 后） | 16 | 974 | 149 | 823 | 2 | 0 |
+| dataXtest | 1 | 7 | 7 | 0 | 0 | 0 |
+
+全套返回失败，不存在“已对齐”的结论。649 个文件没有产生成功或失败的语句比较，其中包含上游 skip/零执行文件及连接阻塞文件。
+998 个文件存在失败/异常记录；641 个文件的第一处记录是测试器无法取得有效连接。租户或账号创建失败后，官方连接管理器会停止后续连接，**64,873 不能解释为 64,873 个独立 SQL 缺陷**。
+通过数也包含清理语句、预期错误及上游指定的比较规则，不是功能覆盖率。
+
+`dataXtest` 的 7 条 SQL 原样全部匹配，但测试器预备阶段 `DROP ACCOUNT IF EXISTS shuyuan` 仍不支持，因此我们的整体状态保留 `blocked`，不把它包装成完整验收通过。
+
+无主键表修复前后，固定相同工具、相同输入的 70 个公共领域/1007 个文件：
+
+| 语句比较 | 修复前 | 修复后 |
+|---|---:|---:|
+| 通过 | 4,079 | 5,541 |
+| 不一致 | 26,144 | 24,682 |
+| 忽略 | 1,179 | 1,179 |
+| 异常/未执行 | 64,873 | 64,873 |
+
+增加 1,462 条通过；没有通过删除 case、忽略失败或改写预期取得提升。完整新版统计额外补入两个仅含 `.test` 的目录 `plan_cache`、`sql_inject`，因此与旧版全量总数不能直接相减。
+
+## VECF64 增量复测
+
+固定同一 MO/测试器版本、输入摘要、metadata/ignore/驱动设置，使用上轮保存的二进制重新跑 array 基线，再跑新增实现；vector 基线复用相同配置的 `vector-hidden-identity`。
+最终二进制 SHA-256 为 `fdb6154e66049103c10edbf1ceb37bb827ae1b8919627761828a774d4d35e771`，旧版为 `b13e36c4028b4f9b2c41406adbf8a174d902dedcea22c822885832e37c4e939a`。
+
+| 范围 | 语句 | 通过：前 → 后 | 不一致：前 → 后 | 忽略 | 异常 |
+|---|---:|---:|---:|---:|---:|
+| array，4 个文件 | 1272 | 542 → 599（+57） | 730 → 673 | 0 | 0 |
+| vector，16 个文件 | 974 | 147 → 149（+2） | 825 → 823 | 2 | 0 |
+
+两组仍返回失败，工具预备租户操作仍存在错误；没有漏文件、超时或解析异常。对 success.txt 中“文件+完整 SQL”的多重集比较，新增加 57/2 条匹配，没有减少既有匹配项；不是按行号定位的独立全量语义证明。
+全套 72 个领域本轮未重跑，不能把上轮全套统计当作新二进制的全量结果。
+
+**Confirmed：** VECF64 表/写入、向量 CAST、vector_dims、L2² 与向量输出格式新增原始用例匹配。array.sql 首处失败从第 8 行建表移至第 9 行 DESC；其他差异包括向量算术/函数、结果缓存、比较、索引及错误信息。
+该轮 vector_func.sql 仍在首行 AUTO_INCREMENT 建表失败；自增增量见下节。
+
+本地测试覆盖 `16777217` 与 `16777216` 的区分、f32/f64 混合和文本精度选择、原生参数、MySQL 文本/二进制结果、NULL、坏维度/非有限/累加溢出、批次原子性、回滚/重启和三个强杀边界。
+补充的逐位回读测试实际发现 `6.988256209534627e-115` 变为 `6.988256209534625e-115`；定位为默认 JSON 解析损失 2 ULP，kernel/bridge 显式启用 float_roundtrip 后，1024 个固定种子位模式候选及极值/次正规数/负零通过存储重开，真实 C 请求验证该小数。中间版本 `13451964…` 的回归保留为 array/vector-f64-after，不能用于最终精度声明；上述统计已用修复后的最终二进制重跑。
+fixed notation 可能把指数 JSON 展开，新增最终 wire 4 MiB 预算测试；拒绝后连接仍可处理受限查询。
+真实旧/新服务 + mysql CLI 实验验证 v1 数据保留、首次 f64 DDL 提升到 v2、旧二进制明确拒绝以及删表后不降级。没有 MO 数据转换、满盘/短写/mid-fsync 或断电验证。
+
+[可移植增量证据](../compatibility/results/2026-11-10-vector64-macos-arm64.json)保留前后摘要、每文件统计、匹配多重集增量、首处差异、产物摘要和读取版本实验。
+本机原始证据位于 `target/mo-regression/array-f64-before`、`array-f64-final`、`vector-f64-final` 及 `target/vector64-reader-check-final.json`。
+
+## AUTO_INCREMENT 增量复测
+
+本轮固定同一源码、官方测试器和严格列数补丁，原始 SQL/result 不改写。
+最终 ABI 1.3、能力位 15；二进制 SHA-256：
+`32e8fd5f95316bb454a6dcc49ba83e1017681577d57d7dee92aa7fdf73ca8d58`。
+基线为上一轮最终 VECF64 二进制 `fdb6154e…`，不是更早的 f32 版本。
+
+| 原始范围 | 总语句 | 原成功 | 新成功 | 新不一致 | 忽略 | 异常 | 成功多重集增量/丢失 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| auto_increment（2 文件） | 607 | 50 | 223 | 384 | 0 | 0 | +173 / 0 |
+| vector（16 文件） | 974 | 149 | 203 | 769 | 2 | 0 | +54 / 0 |
+| array（4 文件） | 1272 | 599 | 609 | 663 | 0 | 0 | +10 / 0 |
+
+按“文件名＋完整 SQL”保留重复次数比较。三组整体均 failed，命令返回 1；
+预备/清理 DROP ACCOUNT 等错误仍为 1/5/1，不能因为语句增量宣称整个范围通过。
+无漏报文件、零执行文件、结果解析异常或超时；全套 72 领域本轮没有重跑。
+
+**Confirmed：** vector_func.sql 首行自增建表和合法插入已匹配，首处差异推进至第 4 行
+向量含 NULL 元素的错误返回；第 16 行 SUMMATION 及后续函数/ANN 仍有真实缺口。
+auto_increment.sql 首处差异为第 13 行重复键错误文本；auto_increment_columns.sql
+第 8 行 VARCHAR 建表仍不支持，后续缺表不能当作独立生成器失败。
+
+本地补充回滚、失败批次、断连、多个会话、多个自增列、混合显式值、INT/BIGINT 边界、
+删行、删库/重建、重启、SIGKILL 后不重发、序号文件缺失/身份错配/未知格式/损坏头。
+源代码复核确认 MO 的负数过滤会丢弃批内正数水位以下的候选空洞，补齐该路径后
+重跑完整 make check 和三组原始回归。首轮 `445f87cc…` 仅为中间版本，计数相同。
+真实旧/新服务与 mysql CLI 通过 v2 → v3、回滚消耗、旧读取者拒绝、新版继续发号和
+删表后不降级验证；最终二进制与读取实验摘要一致。
+
+[可移植证据](../compatibility/results/2026-11-10-auto-increment-macos-arm64.json)包含前后摘要、
+逐文件统计、全部新增成功 SQL、多重集丢失检查、首处差异、产物摘要及读取版本实验。
+本机原始证据：`target/mo-regression/auto-baseline-f64`、`auto_increment-auto-final`、
+`vector-auto-final`、`array-auto-final`、`target/sequence-reader-check-final.json`；
+新旧二进制分别冻结于 `auto-final-binary/mors`、`auto-before/mors`。
+
+独立序号文件与主库必须一起保留；没有在线备份/复制，不支持恢复旧序号快照。
+详见 [ADR 0004](adr/0004-local-auto-increment.md)。完整自增、类型、错误、向量及租户能力
+仍有缺口，没有业务替换或性能收益结论。
+
+## VARCHAR 增量复测
+
+继续使用同一 MO 源码、测试器、metadata/ignore 设置及原始 case/result；未启动参考 MO 实时差分。
+基线为上一轮自增最终二进制 `32e8fd5f95316bb454a6dcc49ba83e1017681577d57d7dee92aa7fdf73ca8d58`；
+本轮最终 ABI 1.4、能力位 31，二进制 SHA-256：
+`cb3ddebb5bc569f99a7034a000a494c969503af1effebcca0f2d2ff3aa6b344d`。
+
+| 原始范围 | 总语句 | 原成功 | 新成功 | 新不一致 | 忽略 | 异常 | 成功多重集增量/丢失 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| dtype/varchar.test（1 文件） | 113 | 12 | 35 | 78 | 0 | 0 | +23 / 0 |
+| auto_increment（2 文件） | 607 | 223 | 320 | 287 | 0 | 0 | +97 / 0 |
+| vector（16 文件） | 974 | 203 | 203 | 769 | 2 | 0 | +0 / 0 |
+| array（4 文件） | 1272 | 609 | 683 | 589 | 0 | 0 | +74 / 0 |
+
+四组仍为 failed，四条运行命令均返回 1；预备/清理 DROP ACCOUNT 等错误分别 1/1/5/1。
+输入摘要与基线完全相同；“文件＋完整 SQL”保留重复次数比较，无旧成功项丢失。
+没有漏报/未执行文件、结果解析异常或超时；全套 72 领域未重跑。成功数包含清理与预期错误，不是覆盖率。
+
+**Confirmed：** 原始 VARCHAR 建表及部分文本写入/读取匹配；首处差异为 varchar.test:13
+`select a+0.5 from t0`，本地拒绝未实现的混合类型运算。
+auto_increment_columns.sql 首处差异从第 8 行 VARCHAR 建表推进至第 10 行 SHOW CREATE TABLE。
+array.sql 仍在第 9 行 DESC 不支持；vector_func.sql 仍在第 4 行非法向量元素的错误文本不同。
+VARCHAR 在此处解除建表阻塞，不等于字符串转换/函数、目录查询或完整向量能力通过。
+
+本地 Rust/真实 MySQL 文本和二进制测试覆盖 Unicode 标量长度（中文、emoji、组合字符）、
+尾空格、空串、NULL、预处理参数/空结果元数据、超长 INSERT/UPDATE 语句原子性、回滚与重启。
+三个 SQL/native 强杀边界检查 VARCHAR 值和恢复后的长度约束；身份缺失 fixture 必须拒绝。
+旧/新服务 + mysql CLI 验证 v3 → v4、原有 f64/自增保留、新版重开、旧版拒绝、删表不降级，
+以及仅 VARCHAR 的 v4 无需序号文件。不包含短写/满盘/mid-fsync/断电或通用迁移。
+
+Go 按核对过的 MO 前端路径输出 VAR_STRING 与 u32::MAX 长度，而非内部字符上限；
+VARCHAR 值仍用 Cell::Text，长度约束仅由 Rust schema 执行。VARCHAR(0)、显式排序规则、字符串主键、
+隐式数字转换、VARCHAR CAST/LIKE/字符串函数仍为 Gap。MO 部分 cast 错误为 1105，本地超长错误为 1406/22001，错误契约未对齐。
+
+[可移植证据](../compatibility/results/2026-11-10-varchar-macos-arm64.json)保存四组前后统计、
+全部新增成功 SQL、旧成功丢失检查、首处差异、工具/输入/产物摘要和读取实验。
+本机原始证据为 `target/mo-regression/varchar-before`、`varchar-final`、`auto-varchar-final`、
+`vector-varchar-final`、`array-varchar-final`；读取实验为 `target/varchar-reader-check-final.json`；
+二进制冻结于 `target/varchar-baseline-binary/mors` 和 `target/varchar-final-binary/mors`。
+实现与格式取舍见 [ADR 0005](adr/0005-varchar-and-reader-gates.md)。
+
+## 目录查询增量复测
+
+本节保留当时的二进制和结论；其中对参考实例及字段差异的未验证状态已由后续“目录字段与重复键差分”更新。
+
+基线为上一轮二进制 `cb3ddebb5bc569f99a7034a000a494c969503af1effebcca0f2d2ff3aa6b344d`；
+当前 `make check` 通过的最终二进制为 `8eae1d882f7ac893c29718f609c0cef62499443dd8f797bd248e32dc393bc83c`。
+同一 MO 源码、测试器、metadata/ignore 设置和原始 SQL/result；`show.test` 前后均使用单文件重新回放。
+
+| 原始范围 | 总语句 | 原成功 | 新成功 | 新不一致 | 忽略 | 异常 | 成功多重集增量/丢失 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| auto_increment（2 文件） | 607 | 320 | 323 | 284 | 0 | 0 | +3 / 0 |
+| array（4 文件） | 1272 | 683 | 684 | 588 | 0 | 0 | +1 / 0 |
+| vector（16 文件） | 974 | 203 | 203 | 769 | 2 | 0 | +0 / 0 |
+| dtype/varchar.test（1 文件） | 113 | 35 | 35 | 78 | 0 | 0 | +0 / 0 |
+| dml/show/show.test（1 文件） | 189 | 68 | 68 | 121 | 0 | 0 | +0 / 0 |
+
+五组整体 failed，运行命令均返回 1；工具预备/清理 DROP ACCOUNT 错误分别 1/1/5/1/1。
+没有漏报/未执行文件、超时或结果解析异常；未重跑全套 72 领域。匹配计数包括预期错误及清理，不能作为完整能力覆盖率。
+
+**Confirmed：** auto_increment_columns.sql 的第一处差异由第 10 行 SHOW CREATE 推进至第 15 行重复键错误文本；
+array.sql 的 DESC 已匹配，第一处差异推进至第 13 行 `SET save_query_result`。新增匹配为 3 条 SHOW CREATE 和 1 条 DESC。
+show.test:236 对同一组行，实际值与预期一致但 metadata 不一致：原始结果是 `Field[1,0,0]`，当前为 `Field[12,1048576,0]`，因此该条仍失败。
+当前 MO 源码 `pkg/catalog/types.go` 将 attname 定义为 VARCHAR，`mysql_cmd_executor.go` 将 T_varchar 映射为 VAR_STRING；
+这些源码事实与该历史结果中 JDBC CHAR 类型是否反映同一运行配置尚不清楚。**Unverified：** 固定 MO 参考实例和本机 4.2.8 的实时 metadata；需隔离实例验证后决定目标，不能为了计数盲改类型。
+
+Rust 测试覆盖各已有类型、主键/自增/NULL、完整列信息、未知库表、事务内读取、SHOW CREATE 重新建表和重启；
+真实 MySQL 驱动验证普通及预处理路径。当前仅有目录内已支持属性；名字原始大小写已丢失，
+LIKE/WHERE/EXTENDED、指定列 DESC、非 NULL 默认值、索引、视图和完整权限仍有 Gap。
+SHOW CREATE 不含表级自增起始值/水位，不是可恢复备份；MO `ConstructCreateTableSQL` 现有路径也未输出该表级选项。
+
+[可移植证据](../compatibility/results/2026-11-10-catalog-macos-arm64.json)包含前后统计、
+全部新增/丢失 SQL、首处差异、show.test 的 metadata 原文及输入/产物摘要；
+本机原始目录为 `target/mo-regression/auto-catalog-initial`、`array-catalog-initial`、
+`vector-catalog-final`、`varchar-catalog-final`、`show-catalog-before`、`show-catalog-initial`。
+`target/catalog-final-binary/mors` 冻结该轮二进制。最初将文件误写成 `show.sql` 导致路径不存在、未执行 case；
+改用 `show.test` 后两轮回放均完成并返回失败。
+
+## 目录字段与重复键差分
+
+使用与本机容器相同 digest 的 `matrixorigin/matrixone:4.2.8`，新建无挂载的临时容器、随机 loopback 端口、全新合成数据；设置 2 GiB/1 CPU 上限，实验后移除。未连接或修改现有 MO；镜像与固定源码提交是否同版仍为 Unverified。
+用 Connector/J 8.0.15（UTC、`useServerPrepStmts=true`、`useLocalSessionState=true`、`alwaysSendSetIsolation=false`）和原始 MySQL 字段对照普通及预处理执行：
+
+- `DESC`、`DESCRIBE`、`EXPLAIN table`、`SHOW [FULL] COLUMNS/FIELDS` 和 `SHOW CREATE` 的 71 个执行字段描述符（类型、charset、长度、flag、精度）匹配。MO 对前三者的服务端 prepare 返回 1064/42000，JDBC 回退文本查询；本项目同码同状态，错误文本不同。协议库的初始 prepare 字段仍为占位。
+- 已存在键、批内重复及负数主键的 1062/23000 和错误文本匹配；失败批次不留下部分行。VARCHAR 的普通字面量与预处理参数读写中文/emoji，返回值和普通/二进制结果字段也匹配该参考 fixture。
+- 该轮差异：默认 JDBC 因 `SET autocommit` 连接失败（上述测试参数绕开；后续已修复，见本轮事务差分）；建库 affected rows 为 0 而 MO 为 1；INT 结果的 JDBC precision 为 11 而 MO 为 32。标识符原始大小写、更多类型、过滤条件和 prepared 执行错误仍未全面对齐。
+
+以下为原始 MO 源码测试器回放，输入及测试器摘要与上一轮相同；基线二进制 SHA-256 为 `8eae1d882f7ac893c29718f609c0cef62499443dd8f797bd248e32dc393bc83c`，本轮为 `90d9449a8ded0790189d579001aac87ed5be14ec594f36d4e7937548d29d791c`。按文件和完整 SQL 多重集对比：
+
+| 原始范围 | 总语句 | 原成功 | 新成功 | 新不一致 | 忽略 | 异常 | 新增 / 丢失 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| auto_increment | 607 | 323 | 332 | 275 | 0 | 0 | 9 / 0 |
+| array | 1272 | 684 | 684 | 588 | 0 | 0 | 0 / 0 |
+| vector | 974 | 203 | 203 | 769 | 2 | 0 | 0 / 0 |
+| dtype/varchar.test | 113 | 35 | 35 | 78 | 0 | 0 | 0 / 0 |
+| dml/show/show.test | 189 | 68 | 70 | 119 | 0 | 0 | 2 / 0 |
+
+五组命令均返回 1，测试器预备/清理错误分别为 1/1/5/1/1；没有漏文件、超时或结果解析异常。成功数包含预期错误及清理，不是完整覆盖率。自增列用例首处差异从重复键前进到第 42 行字符串转整数；show.test:236 的 `SHOW COLUMNS` 及一条 SHOW CREATE 新匹配。向量能力本轮没有新增；全套 72 领域未重跑。
+
+完整输入摘要、前后记录、具体新增/丢失 SQL、字段和首处差异见 [可移植证据](../compatibility/results/2026-11-10-catalog-wire-macos-arm64.json)；本机原始文件在 `target/mo-regression/{auto,array,vector,varchar,show}-wire-final` 和 `target/catalog-probe`。实现决策见 [ADR 0006](adr/0006-catalog-metadata-and-duplicate-keys.md)。
+
+## 自动提交与事务 DDL 差分
+
+在独立的 MO 4.2.8 容器和 mors 临时服务上运行 Connector/J 8.0.15；99 个步骤覆盖保持默认会话状态选项的驱动连接和 `setAutoCommit`/commit/rollback、双连接可见性、重复设置、`BEGIN`、事务 DDL、断连回滚以及普通和预处理结果字段。探针设置 UTC 和 `useServerPrepStmts=true`，基础操作及两端的探针断言通过；按行、字段、影响行数、错误及 IN_TRANS/AUTOCOMMIT 状态比较仍有 29 个步骤不同，其中 21 个步骤含结果字段差异，很多是重复出现的 INT/BIGINT 元数据，不是 29 个独立问题。
+
+已确认的差异包括：重复 `SET autocommit=0` 的 OK 状态、`SET` 多项赋值、建库/删库影响行数、缺表错误、整数表达式 metadata 及部分错误文本。关闭自动提交时读取也占用本项目唯一写者；事务内删库预扫描总计受 16 MiB/10 万条记录限制；自动提交开启时显式事务内 DDL 仍拒绝。镜像与固定源码是否同版为 Unverified。
+
+以下使用同一批固定原始 case/result 和测试器，以文件路径及完整 SQL 多重集比较；二进制 SHA-256 为 `c4bc7d8f23baf8cf722ca5ac9af149a004f8b047ad138a2c9c7c6d5277f79fb2`：
+
+| 原始范围 | 总语句 | 原成功 | 新成功 | 新不一致 | 忽略 | 异常 | 新增 / 丢失 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| optimistic/autocommit_1.sql | 282 | 151 | 202 | 80 | 0 | 0 | 51 / 0 |
+| array | 1272 | 684 | 684 | 588 | 0 | 0 | 0 / 0 |
+| vector | 974 | 203 | 205 | 767 | 2 | 0 | 2 / 0 |
+| auto_increment | 607 | 332 | 332 | 275 | 0 | 0 | 0 / 0 |
+| dtype/varchar.test | 113 | 35 | 35 | 78 | 0 | 0 | 0 / 0 |
+| dml/show/show.test | 189 | 70 | 73 | 116 | 0 | 0 | 3 / 0 |
+
+六条回归命令均返回 1；测试器预备/清理错误分别为 1/1/5/1/1/1，包含不支持的 `DROP ACCOUNT`。没有漏报或漏执行文件、超时或结果解析异常。原始测试器使用 `useLocalSessionState=true`，独立探针另外验证默认会话状态选项；未重跑全部 72 个领域。成功数包含预期错误及清理，不是功能覆盖率。
+
+每个步骤的两端结果、输入摘要、前后成功项及命令口径见 [可移植证据](../compatibility/results/2026-11-10-autocommit-macos-arm64.json)，复现入口为 `scripts/autocommit_probe.py` 和 `scripts/mo_regression.py`；设计与已知限制见 [ADR 0007](adr/0007-session-autocommit.md)。
+
+## 已落地修复
+
+| 行为 | 实现与验证 |
+|---|---|
+| JDBC 初始化与自动提交 | Rust 持有会话开关和隐式事务；默认 Connector/J 基础操作与双连接可见性已验证，单写者和完整语法仍有缺口，见 ADR 0007 |
+| DROP DATABASE | 同一 redb 事务删除所属数据和目录；关闭自动提交时支持回滚，有总扫描预算；当前库被删后 DATABASE() 为空字符串；正常重启和确认提交后强杀恢复验证 |
+| 无主键表 | 存储内部标识、保留重复行、不泄露隐藏列；CRUD、NULL、失败批次原子性、回滚、重启追加和提交前后强杀验证 |
+| VECF64 与向量值链路 | f64 不经 f32、向量 CAST、L2²、维度、MO 格式输出及编码预算；ABI 1.2 与最低读取格式 v2，原始回归和旧/新二进制实验见上节 |
+| signed 自增及会话生成键 | 独立序号自主提交，回滚/强杀不重发，格式 v3 与 sidecar 身份门禁；真实客户端和原始回归见上节 |
+| VARCHAR 长度及元数据 | Rust Unicode 标量校验/批次原子性，Go 类型编码；格式 v4、无自增单文件、损坏身份拒绝及读取实验见上节 |
+| 目录查询子集 | 复用事务目录渲染 DESC/SHOW COLUMNS/SHOW CREATE；原始结果匹配及 metadata 缺口见上节 |
+| 自动回归门禁 | 零结果、漏文件、全忽略、异常、超时、不一致汇总和重复文件不能误报通过；6 个 Python 回归测试 |
+
+内建 `default` 仍不可删除；无主键表不代表完整 AUTO_INCREMENT、复合主键、二级索引或 MO fake-PK 系统接口兼容。
+持久性验证包含进程故障、格式拒绝及 v1–v5 读取门禁，未覆盖短写、满盘、mid-fsync、断电或通用跨版本迁移，不能提升为生产耐久性声明。
+
+## 从真实差异确定后续顺序
+
+以下均为 **Confirmed** 的具体差异，文件路径相对 MO 的 `test/distributed/`；不是按领域名称推断整类功能失败。
+
+| 前置缺口 | 实际用例与位置 | 实际返回 / 影响 |
+|---|---|---|
+| 租户/账号及目录 | `cases/database/config_1.sql:2`、`cases/system_variable/lower_case_table_names.sql:1` | CREATE ACCOUNT 解析失败，后续身份切换无法执行；先解除大面积连接阻塞 |
+| AUTO_INCREMENT（已修复 signed 子集） | `cases/vector/vector_func.sql:1` | 首行建表及合法插入已匹配；当前首处差异是第 22 行 GROUP BY 的错误行为 |
+| VECF64 首处建表（已修复子集） | `cases/array/array.sql:8` | 原始建表/写入/输出及 DESC 子集匹配；当前首处差异是第 13 行结果缓存设置，完整向量能力未对齐 |
+| VARCHAR（已修复长度/读写子集） | `cases/auto_increment/auto_increment_columns.sql:8`、`cases/dtype/varchar.test:13` | 自增表中的 VARCHAR 建表已匹配；SHOW CREATE 与混合类型运算仍失败，不能统称字符串类型完整兼容 |
+| 其他常用类型 | `cases/dtype/TimeToInt.sql:12` | DATETIME 未实现；其他类型须逐项对照 |
+| 向量设置/索引 | `cases/vector/vector_index.sql:3` | SET experimental_ivf_index 不支持；后续索引/函数也有真实差异，不能只接受 SET 返回成功 |
+| SQL 预处理语法 | `cases/prepare/prepare.test:5` | PREPARE ... FROM 解析失败；MySQL binary prepare 子集通过不代表 SQL PREPARE/EXECUTE 兼容 |
+| IN 谓词 | `cases/dml/checkpoint/checkpoint.test:13` | expression is not implemented；后续 checkpoint/snapshot 仍是其他独立缺口 |
+
+租户路径已核对：Go server.NewConn 目前只配置单身份，Rust 目录/存储键仅含数据库和表，尚无账号边界；官方 ConnectionManager 任一新登录失败会设置 isServerUp=false，造成后续连接失效。协议库的 CredentialProvider/NewCustomizedConn 可复用，但不能代替账号持久化、租户对象隔离和角色授权。
+signed 自增和 VARCHAR 已解除部分建表阻塞，后续沿原始失败补 SHOW CREATE/DESC、常用类型转换、向量标量函数和错误契约；租户按“持久目录 → Go 认证/会话身份 → Rust 租户对象边界 → 角色/授权”的完整路径实现和负向验证，使未执行语句能进入比较。账号创建/授权不做成功占位。
+每次修复使用原 case/result 回放并保存新 LABEL；前置条件、未实现能力和后续连锁报错分开判断。
+`unknown database tpch` 等跨文件状态问题仍需核实上游执行顺序与准备条件，标记 **Unverified**，不能靠自动建库或修改预期隐藏。
+
+## 工具问题与修补边界
+
+首次执行确实失败过，原始日志保留：
+
+1. JDBC 初始化系统变量缺失，之后又遇到测试配置误用 `utf8mb4` 作为 Java 编码名；已纠正，使用实际无结果转码配置。内核当前严格写入类型验证报告 STRICT_TRANS_TABLES，不伪称 MO 默认配置。
+2. mo-tester 对绝对文件路径全局替换扩展名，误改工作树的 `.claude`，导致结果文件找不到。这批异常不计 SQL 对比；现用临时工作目录下的相对 `cases/…` 路径。
+3. 空 outfiles 配置导致工具空指针；现只指向临时资源目录内的合成输出名。
+4. 全套结果列数不同触发官方 `RSMetaData.equals` 越界，阻断整套执行。[唯一工具补丁](../upstream/mo-tester-metadata.patch)在列数不同/空 metadata 时返回 false；没有关闭比较。Java 回归验证双向宽度不等、相等和 full metadata。
+5. 官方工具任一登录失败会停止后续连接；改为领域隔离并完整保留异常，未修改认证失败处理或把未执行记为通过。
+
+`all-baseline`/早期 `vector-first-cases` 的结果解析异常不能作为能力报告；`all-actual-baseline` 的工具崩溃也不能作为全套已执行证据。
+正式数据取自修正配置并加严格列数检查后的 `domains-hidden-identity`。
+
+## 复现
+
+```sh
+make mo-tester
+make check
+make mo-regression MO_SOURCE=/path/to/pinned/matrixone SCOPE=vector LABEL=vector-002
+make mo-regression-suite MO_SOURCE=/path/to/pinned/matrixone LABEL=all-002
+```
+
+需要 Java 17、Maven、Git；LABEL 唯一，不覆盖历史结果。`mo-tester` 只操作 `target/mo-tester`，已有其他版本会拒绝覆盖。运行器拒绝上游 host-shell 指令，源仓库只读。
+兼容失败返回非零是当前真实结果；本地 `make check` 与测试器自身 Java 回归已通过。
+**Unverified：** 固定源码对应参考服务的完整实时结果、4.2.8 未覆盖的其他能力、真实业务切换/迁移、完整资源收益、远端 CI 及生产故障语义。隔离 4.2.8 的有限差分见上节。

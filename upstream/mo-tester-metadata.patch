@@ -1,0 +1,13 @@
+diff --git a/src/main/java/io/mo/result/RSMetaData.java b/src/main/java/io/mo/result/RSMetaData.java
+--- a/src/main/java/io/mo/result/RSMetaData.java
++++ b/src/main/java/io/mo/result/RSMetaData.java
+@@ -65,6 +65,9 @@ public class RSMetaData {
+     }
+ 
+     public boolean equals(RSMetaData meta) {
++        if (meta == null || columnCount != meta.columnCount) {
++            return false;
++        }
+         for (int i = 0; i < columnCount; i++) {
+             if (this.fullMetaInfo) {
+                 String f1 = this.stringAt(i);

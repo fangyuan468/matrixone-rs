@@ -1,0 +1,5264 @@
+{
+  "date": "2026-11-10",
+  "platform": "macos-arm64",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_digest": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "source_image_relation": "Unverified",
+  "reference_conditions": "disposable local image, no mounts, synthetic rows, loopback random port, 2GiB and 1 CPU, Connector/J 8.0.15",
+  "files_sha256": {
+    "scripts/vector_hex_probe.py": "a4956a385362f4c5f032bb7d74393b179846a5d004a7ac2ffbcced7ab9e32e5e",
+    "scripts/VectorHexProbe.java": "a161cd426d20eca778ec111d7686d18137a33f6e84152e56ed8d041378aa9cb6",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+    "scripts/vector_hex_oracle.go": "049f405f599465caa91f47a87d80d33a7724d61177cb21853b8f18e0e587a19a",
+    "scripts/mo_regression.py": "15e94bb468783d9240bd905fa2ad5652359d0fb67f3b11ae1141a95b4fb5f2a8",
+    "crates/kernel/src/vector.rs": "9e3bd26ff68d3b3017cecbf2c62361fa54561c2a184ca873aaac689ef9fc1551",
+    "crates/kernel/tests/vector_literal.rs": "74bd2048705e3cac59ff0f5cd5fa6861518ca7274f392d0ce1bb1ea5846fa0f7",
+    "crates/kernel/Cargo.toml": "c3bca8fb665b4d1f80f89fe19517c713484c4c4e6a292264b71adeefab6595d3",
+    "Cargo.lock": "2cc1813e00380e384f564baab594a215c41bc2cb6bf75b9ebf853ad24f18d24f"
+  },
+  "versions": {
+    "go": "go version go1.25.7 darwin/arm64",
+    "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+  },
+  "go_oracle": {
+    "command": "cargo test -p mors-kernel --lib vector_hex_matches_go -- --ignored --nocapture",
+    "seed": 20261110,
+    "inputs": 100036,
+    "mismatches": 0,
+    "meaning": "exact f32/f64 bit pattern or rejection, non-finite results rejected; deterministic sample, not exhaustive"
+  },
+  "probe_summary": {
+    "binary_sha256": "cabb4a21acb06997c402a23859c8d7e4928120575e11d0828c359f967e0b13ad",
+    "steps": 67,
+    "smoke": "passed",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "baseline_sha256": "90535d201a01709c220c2256f6777145606c99c58e1513422f83c9517700ddd0",
+    "different_steps": 2,
+    "baseline_different_steps": 42
+  },
+  "reference": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_hex_fixture",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_hex_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE v (id INT PRIMARY KEY, f VECF32(2), d VECF64(2))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO v VALUES(1,'[1,2]','[1,2]')",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "VECF32-basic",
+      "sql": "SELECT CAST('[0x1p2,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-negative-zero",
+      "sql": "SELECT CAST('[-0x0p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-prefix-underscore",
+      "sql": "SELECT CAST('[0x_1p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-mantissa-underscore",
+      "sql": "SELECT CAST('[0x1.2_0p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2.25, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-exponent-underscore",
+      "sql": "SELECT CAST('[0x1p1_0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1024, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-upper",
+      "sql": "SELECT CAST('[0X1.AP+2,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[6.5, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-fraction",
+      "sql": "SELECT CAST('[0x.8p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f32-tie-even",
+      "sql": "SELECT CAST('[0x1.000001p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f32-tie-up",
+      "sql": "SELECT CAST('[0x1.000003p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000002, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f32-above-tie",
+      "sql": "SELECT CAST('[0x1.00000100000001p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000001, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f64-tie-even",
+      "sql": "SELECT CAST('[0x1.00000000000008p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f64-above-tie",
+      "sql": "SELECT CAST('[0x1.000000000000080001p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f32-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-149,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.000000000000000000000000000000000000000000001, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f32-half-subnormal",
+      "sql": "SELECT CAST('[0x1p-150,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f64-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-1074,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-huge-negative-exponent",
+      "sql": "SELECT CAST('[0x1p-99999999999999999999,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-huge-zero",
+      "sql": "SELECT CAST('[-0x0p99999999999999999999,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-huge-positive-exponent",
+      "sql": "SELECT CAST('[0x1p99999999999999999999,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p99999999999999999999 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-missing-exponent",
+      "sql": "SELECT CAST('[0x1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-missing-mantissa",
+      "sql": "SELECT CAST('[0x.p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x.p1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-double-underscore",
+      "sql": "SELECT CAST('[0x__1p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x__1p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-underscore-before-p",
+      "sql": "SELECT CAST('[0x1_p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1_p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-underscore-after-p",
+      "sql": "SELECT CAST('[0x1p_1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p_1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-trailing-underscore",
+      "sql": "SELECT CAST('[0x1p1_,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p1_ to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-dot-underscore",
+      "sql": "SELECT CAST('[0x1._0p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1._0p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-double-sign",
+      "sql": "SELECT CAST('[--0x1p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting --0x1p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF64-basic",
+      "sql": "SELECT CAST('[0x1p2,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-negative-zero",
+      "sql": "SELECT CAST('[-0x0p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-prefix-underscore",
+      "sql": "SELECT CAST('[0x_1p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-mantissa-underscore",
+      "sql": "SELECT CAST('[0x1.2_0p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2.25, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-exponent-underscore",
+      "sql": "SELECT CAST('[0x1p1_0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1024, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-upper",
+      "sql": "SELECT CAST('[0X1.AP+2,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[6.5, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-fraction",
+      "sql": "SELECT CAST('[0x.8p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f32-tie-even",
+      "sql": "SELECT CAST('[0x1.000001p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000000596046448, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f32-tie-up",
+      "sql": "SELECT CAST('[0x1.000003p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000001788139343, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f32-above-tie",
+      "sql": "SELECT CAST('[0x1.00000100000001p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000000596046448, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f64-tie-even",
+      "sql": "SELECT CAST('[0x1.00000000000008p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f64-above-tie",
+      "sql": "SELECT CAST('[0x1.000000000000080001p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000000000000002, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f32-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-149,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.000000000000000000000000000000000000000000001401298464324817, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f32-half-subnormal",
+      "sql": "SELECT CAST('[0x1p-150,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.0000000000000000000000000000000000000000000007006492321624085, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f64-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-1074,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-huge-negative-exponent",
+      "sql": "SELECT CAST('[0x1p-99999999999999999999,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-huge-zero",
+      "sql": "SELECT CAST('[-0x0p99999999999999999999,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-huge-positive-exponent",
+      "sql": "SELECT CAST('[0x1p99999999999999999999,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p99999999999999999999 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-missing-exponent",
+      "sql": "SELECT CAST('[0x1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-missing-mantissa",
+      "sql": "SELECT CAST('[0x.p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x.p1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-double-underscore",
+      "sql": "SELECT CAST('[0x__1p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x__1p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-underscore-before-p",
+      "sql": "SELECT CAST('[0x1_p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1_p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-underscore-after-p",
+      "sql": "SELECT CAST('[0x1p_1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p_1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-trailing-underscore",
+      "sql": "SELECT CAST('[0x1p1_,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p1_ to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-dot-underscore",
+      "sql": "SELECT CAST('[0x1._0p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1._0p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-double-sign",
+      "sql": "SELECT CAST('[--0x1p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting --0x1p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "update-valid",
+      "sql": "UPDATE v SET f='[0x1p2,0x1p1]',d='[0x1p2,0x1p1]' WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "select-valid",
+      "sql": "SELECT f,d FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]",
+          "[4, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "update-invalid",
+      "sql": "UPDATE v SET f='[0x1p_2,0x1p1]' WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p_2 to FLOAT"
+      }
+    },
+    {
+      "label": "select-after-invalid",
+      "sql": "SELECT f,d FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]",
+          "[4, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "rollback",
+      "sql": "ROLLBACK",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "select-after-rollback",
+      "sql": "SELECT f,d FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]",
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-valid",
+      "sql": "UPDATE v SET f=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "select-after-prepared",
+      "sql": "SELECT f FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-invalid",
+      "sql": "UPDATE v SET f=? WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p_2 to FLOAT"
+      }
+    },
+    {
+      "label": "select-after-prepared-invalid",
+      "sql": "SELECT f FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]"
+        ]
+      ]
+    }
+  ],
+  "mors": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_hex_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_hex_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE v (id INT PRIMARY KEY, f VECF32(2), d VECF64(2))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO v VALUES(1,'[1,2]','[1,2]')",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "VECF32-basic",
+      "sql": "SELECT CAST('[0x1p2,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-negative-zero",
+      "sql": "SELECT CAST('[-0x0p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-prefix-underscore",
+      "sql": "SELECT CAST('[0x_1p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-mantissa-underscore",
+      "sql": "SELECT CAST('[0x1.2_0p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2.25, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-exponent-underscore",
+      "sql": "SELECT CAST('[0x1p1_0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1024, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-upper",
+      "sql": "SELECT CAST('[0X1.AP+2,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[6.5, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-fraction",
+      "sql": "SELECT CAST('[0x.8p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f32-tie-even",
+      "sql": "SELECT CAST('[0x1.000001p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f32-tie-up",
+      "sql": "SELECT CAST('[0x1.000003p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000002, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f32-above-tie",
+      "sql": "SELECT CAST('[0x1.00000100000001p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000001, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f64-tie-even",
+      "sql": "SELECT CAST('[0x1.00000000000008p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f64-above-tie",
+      "sql": "SELECT CAST('[0x1.000000000000080001p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f32-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-149,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.000000000000000000000000000000000000000000001, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f32-half-subnormal",
+      "sql": "SELECT CAST('[0x1p-150,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-f64-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-1074,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-huge-negative-exponent",
+      "sql": "SELECT CAST('[0x1p-99999999999999999999,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-huge-zero",
+      "sql": "SELECT CAST('[-0x0p99999999999999999999,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF32-huge-positive-exponent",
+      "sql": "SELECT CAST('[0x1p99999999999999999999,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p99999999999999999999 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-missing-exponent",
+      "sql": "SELECT CAST('[0x1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-missing-mantissa",
+      "sql": "SELECT CAST('[0x.p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x.p1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-double-underscore",
+      "sql": "SELECT CAST('[0x__1p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x__1p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-underscore-before-p",
+      "sql": "SELECT CAST('[0x1_p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1_p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-underscore-after-p",
+      "sql": "SELECT CAST('[0x1p_1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p_1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-trailing-underscore",
+      "sql": "SELECT CAST('[0x1p1_,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p1_ to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-dot-underscore",
+      "sql": "SELECT CAST('[0x1._0p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1._0p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-double-sign",
+      "sql": "SELECT CAST('[--0x1p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting --0x1p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF64-basic",
+      "sql": "SELECT CAST('[0x1p2,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-negative-zero",
+      "sql": "SELECT CAST('[-0x0p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-prefix-underscore",
+      "sql": "SELECT CAST('[0x_1p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-mantissa-underscore",
+      "sql": "SELECT CAST('[0x1.2_0p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[2.25, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-exponent-underscore",
+      "sql": "SELECT CAST('[0x1p1_0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1024, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-upper",
+      "sql": "SELECT CAST('[0X1.AP+2,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[6.5, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-fraction",
+      "sql": "SELECT CAST('[0x.8p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f32-tie-even",
+      "sql": "SELECT CAST('[0x1.000001p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000000596046448, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f32-tie-up",
+      "sql": "SELECT CAST('[0x1.000003p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000001788139343, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f32-above-tie",
+      "sql": "SELECT CAST('[0x1.00000100000001p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000000596046448, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f64-tie-even",
+      "sql": "SELECT CAST('[0x1.00000000000008p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f64-above-tie",
+      "sql": "SELECT CAST('[0x1.000000000000080001p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1.0000000000000002, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f32-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-149,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.000000000000000000000000000000000000000000001401298464324817, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f32-half-subnormal",
+      "sql": "SELECT CAST('[0x1p-150,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.0000000000000000000000000000000000000000000007006492321624085, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-f64-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-1074,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-huge-negative-exponent",
+      "sql": "SELECT CAST('[0x1p-99999999999999999999,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-huge-zero",
+      "sql": "SELECT CAST('[-0x0p99999999999999999999,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[-0, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "VECF64-huge-positive-exponent",
+      "sql": "SELECT CAST('[0x1p99999999999999999999,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p99999999999999999999 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-missing-exponent",
+      "sql": "SELECT CAST('[0x1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-missing-mantissa",
+      "sql": "SELECT CAST('[0x.p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x.p1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-double-underscore",
+      "sql": "SELECT CAST('[0x__1p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x__1p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-underscore-before-p",
+      "sql": "SELECT CAST('[0x1_p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1_p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-underscore-after-p",
+      "sql": "SELECT CAST('[0x1p_1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p_1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-trailing-underscore",
+      "sql": "SELECT CAST('[0x1p1_,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p1_ to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-dot-underscore",
+      "sql": "SELECT CAST('[0x1._0p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1._0p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-double-sign",
+      "sql": "SELECT CAST('[--0x1p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting --0x1p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "update-valid",
+      "sql": "UPDATE v SET f='[0x1p2,0x1p1]',d='[0x1p2,0x1p1]' WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "select-valid",
+      "sql": "SELECT f,d FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]",
+          "[4, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "update-invalid",
+      "sql": "UPDATE v SET f='[0x1p_2,0x1p1]' WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p_2 to FLOAT"
+      }
+    },
+    {
+      "label": "select-after-invalid",
+      "sql": "SELECT f,d FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]",
+          "[4, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "rollback",
+      "sql": "ROLLBACK",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "select-after-rollback",
+      "sql": "SELECT f,d FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]",
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-valid",
+      "sql": "UPDATE v SET f=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "select-after-prepared",
+      "sql": "SELECT f FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-invalid",
+      "sql": "UPDATE v SET f=? WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1105,
+        "state": "HY000",
+        "message": "ERROR 20101 (HY000): internal error: error while casting 0x1p_2 to FLOAT"
+      }
+    },
+    {
+      "label": "select-after-prepared-invalid",
+      "sql": "SELECT f FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[4, 2]"
+        ]
+      ]
+    }
+  ],
+  "baseline": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_hex_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_hex_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE v (id INT PRIMARY KEY, f VECF32(2), d VECF64(2))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO v VALUES(1,'[1,2]','[1,2]')",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "VECF32-basic",
+      "sql": "SELECT CAST('[0x1p2,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p2 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-negative-zero",
+      "sql": "SELECT CAST('[-0x0p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting -0x0p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-prefix-underscore",
+      "sql": "SELECT CAST('[0x_1p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x_1p1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-mantissa-underscore",
+      "sql": "SELECT CAST('[0x1.2_0p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.2_0p1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-exponent-underscore",
+      "sql": "SELECT CAST('[0x1p1_0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p1_0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-upper",
+      "sql": "SELECT CAST('[0X1.AP+2,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0X1.AP+2 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-fraction",
+      "sql": "SELECT CAST('[0x.8p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x.8p1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-f32-tie-even",
+      "sql": "SELECT CAST('[0x1.000001p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.000001p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-f32-tie-up",
+      "sql": "SELECT CAST('[0x1.000003p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.000003p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-f32-above-tie",
+      "sql": "SELECT CAST('[0x1.00000100000001p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.00000100000001p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-f64-tie-even",
+      "sql": "SELECT CAST('[0x1.00000000000008p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.00000000000008p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-f64-above-tie",
+      "sql": "SELECT CAST('[0x1.000000000000080001p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.000000000000080001p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-f32-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-149,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p-149 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-f32-half-subnormal",
+      "sql": "SELECT CAST('[0x1p-150,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p-150 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-f64-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-1074,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p-1074 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-huge-negative-exponent",
+      "sql": "SELECT CAST('[0x1p-99999999999999999999,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p-99999999999999999999 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-huge-zero",
+      "sql": "SELECT CAST('[-0x0p99999999999999999999,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting -0x0p99999999999999999999 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-huge-positive-exponent",
+      "sql": "SELECT CAST('[0x1p99999999999999999999,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p99999999999999999999 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-missing-exponent",
+      "sql": "SELECT CAST('[0x1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-missing-mantissa",
+      "sql": "SELECT CAST('[0x.p1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x.p1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-double-underscore",
+      "sql": "SELECT CAST('[0x__1p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x__1p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-underscore-before-p",
+      "sql": "SELECT CAST('[0x1_p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1_p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-underscore-after-p",
+      "sql": "SELECT CAST('[0x1p_1,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p_1 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-trailing-underscore",
+      "sql": "SELECT CAST('[0x1p1_,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p1_ to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-dot-underscore",
+      "sql": "SELECT CAST('[0x1._0p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1._0p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF32-double-sign",
+      "sql": "SELECT CAST('[--0x1p0,2]' AS VECF32(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting --0x1p0 to FLOAT"
+      }
+    },
+    {
+      "label": "VECF64-basic",
+      "sql": "SELECT CAST('[0x1p2,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p2 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-negative-zero",
+      "sql": "SELECT CAST('[-0x0p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting -0x0p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-prefix-underscore",
+      "sql": "SELECT CAST('[0x_1p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x_1p1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-mantissa-underscore",
+      "sql": "SELECT CAST('[0x1.2_0p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.2_0p1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-exponent-underscore",
+      "sql": "SELECT CAST('[0x1p1_0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p1_0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-upper",
+      "sql": "SELECT CAST('[0X1.AP+2,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0X1.AP+2 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-fraction",
+      "sql": "SELECT CAST('[0x.8p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x.8p1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-f32-tie-even",
+      "sql": "SELECT CAST('[0x1.000001p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.000001p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-f32-tie-up",
+      "sql": "SELECT CAST('[0x1.000003p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.000003p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-f32-above-tie",
+      "sql": "SELECT CAST('[0x1.00000100000001p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.00000100000001p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-f64-tie-even",
+      "sql": "SELECT CAST('[0x1.00000000000008p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.00000000000008p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-f64-above-tie",
+      "sql": "SELECT CAST('[0x1.000000000000080001p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1.000000000000080001p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-f32-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-149,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p-149 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-f32-half-subnormal",
+      "sql": "SELECT CAST('[0x1p-150,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p-150 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-f64-min-subnormal",
+      "sql": "SELECT CAST('[0x1p-1074,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p-1074 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-huge-negative-exponent",
+      "sql": "SELECT CAST('[0x1p-99999999999999999999,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p-99999999999999999999 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-huge-zero",
+      "sql": "SELECT CAST('[-0x0p99999999999999999999,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting -0x0p99999999999999999999 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-huge-positive-exponent",
+      "sql": "SELECT CAST('[0x1p99999999999999999999,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p99999999999999999999 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-missing-exponent",
+      "sql": "SELECT CAST('[0x1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-missing-mantissa",
+      "sql": "SELECT CAST('[0x.p1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x.p1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-double-underscore",
+      "sql": "SELECT CAST('[0x__1p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x__1p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-underscore-before-p",
+      "sql": "SELECT CAST('[0x1_p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1_p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-underscore-after-p",
+      "sql": "SELECT CAST('[0x1p_1,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p_1 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-trailing-underscore",
+      "sql": "SELECT CAST('[0x1p1_,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p1_ to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-dot-underscore",
+      "sql": "SELECT CAST('[0x1._0p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1._0p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "VECF64-double-sign",
+      "sql": "SELECT CAST('[--0x1p0,2]' AS VECF64(2)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting --0x1p0 to DOUBLE"
+      }
+    },
+    {
+      "label": "begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "update-valid",
+      "sql": "UPDATE v SET f='[0x1p2,0x1p1]',d='[0x1p2,0x1p1]' WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p2 to FLOAT"
+      }
+    },
+    {
+      "label": "select-valid",
+      "sql": "SELECT f,d FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]",
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "update-invalid",
+      "sql": "UPDATE v SET f='[0x1p_2,0x1p1]' WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 20101,
+        "state": "HY000",
+        "message": "internal error: error while casting 0x1p_2 to FLOAT"
+      }
+    },
+    {
+      "label": "select-after-invalid",
+      "sql": "SELECT f,d FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]",
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "rollback",
+      "sql": "ROLLBACK",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "select-after-rollback",
+      "sql": "SELECT f,d FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]",
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-valid",
+      "sql": "UPDATE v SET f=? WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1105,
+        "state": "HY000",
+        "message": "ERROR 20101 (HY000): internal error: error while casting 0x1p2 to FLOAT"
+      }
+    },
+    {
+      "label": "select-after-prepared",
+      "sql": "SELECT f FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-invalid",
+      "sql": "UPDATE v SET f=? WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1105,
+        "state": "HY000",
+        "message": "ERROR 20101 (HY000): internal error: error while casting 0x1p_2 to FLOAT"
+      }
+    },
+    {
+      "label": "select-after-prepared-invalid",
+      "sql": "SELECT f FROM v WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[1, 2]"
+        ]
+      ]
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "prepared-invalid",
+      "reference": {
+        "prepared": true,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p_2 to FLOAT"
+        }
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1105,
+          "state": "HY000",
+          "message": "ERROR 20101 (HY000): internal error: error while casting 0x1p_2 to FLOAT"
+        }
+      }
+    }
+  ],
+  "baseline_differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "VECF32-basic",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[4, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p2 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-negative-zero",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[-0, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting -0x0p0 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-prefix-underscore",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[2, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x_1p1 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-mantissa-underscore",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[2.25, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.2_0p1 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-exponent-underscore",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1024, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p1_0 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-upper",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[6.5, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0X1.AP+2 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-fraction",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x.8p1 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-f32-tie-even",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.000001p0 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-f32-tie-up",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1.0000002, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.000003p0 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-f32-above-tie",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1.0000001, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.00000100000001p0 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-f64-tie-even",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.00000000000008p0 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-f64-above-tie",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.000000000000080001p0 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-f32-min-subnormal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0.000000000000000000000000000000000000000000001, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p-149 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-f32-half-subnormal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p-150 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-f64-min-subnormal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p-1074 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-huge-negative-exponent",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p-99999999999999999999 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF32-huge-zero",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[-0, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting -0x0p99999999999999999999 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "VECF64-basic",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[4, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p2 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-negative-zero",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[-0, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting -0x0p0 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-prefix-underscore",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[2, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x_1p1 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-mantissa-underscore",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[2.25, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.2_0p1 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-exponent-underscore",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1024, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p1_0 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-upper",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[6.5, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0X1.AP+2 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-fraction",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x.8p1 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-f32-tie-even",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1.0000000596046448, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.000001p0 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-f32-tie-up",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1.0000001788139343, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.000003p0 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-f32-above-tie",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1.0000000596046448, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.00000100000001p0 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-f64-tie-even",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.00000000000008p0 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-f64-above-tie",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1.0000000000000002, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1.000000000000080001p0 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-f32-min-subnormal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0.000000000000000000000000000000000000000000001401298464324817, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p-149 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-f32-half-subnormal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0.0000000000000000000000000000000000000000000007006492321624085, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p-150 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-f64-min-subnormal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p-1074 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-huge-negative-exponent",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[0, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p-99999999999999999999 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "VECF64-huge-zero",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[-0, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting -0x0p99999999999999999999 to DOUBLE"
+        }
+      }
+    },
+    {
+      "label": "update-valid",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p2 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "select-valid",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "f",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          },
+          {
+            "name": "d",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[4, 2]",
+            "[4, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "f",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          },
+          {
+            "name": "d",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2]",
+            "[1, 2]"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "select-after-invalid",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "f",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          },
+          {
+            "name": "d",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[4, 2]",
+            "[4, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "f",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          },
+          {
+            "name": "d",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2]",
+            "[1, 2]"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "prepared-valid",
+      "reference": {
+        "prepared": true,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1105,
+          "state": "HY000",
+          "message": "ERROR 20101 (HY000): internal error: error while casting 0x1p2 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "select-after-prepared",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "f",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[4, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "f",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2]"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "prepared-invalid",
+      "reference": {
+        "prepared": true,
+        "error": {
+          "code": 20101,
+          "state": "HY000",
+          "message": "internal error: error while casting 0x1p_2 to FLOAT"
+        }
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1105,
+          "state": "HY000",
+          "message": "ERROR 20101 (HY000): internal error: error while casting 0x1p_2 to FLOAT"
+        }
+      }
+    },
+    {
+      "label": "select-after-prepared-invalid",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "f",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[4, 2]"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "f",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 2,
+            "wire": 15,
+            "charset": 33,
+            "length": 6,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "[1, 2]"
+          ]
+        ]
+      }
+    }
+  ],
+  "other_probe_controls": {
+    "literal": {
+      "steps": 77,
+      "changed_labels": [
+        "VECF32-hex",
+        "VECF64-hex"
+      ],
+      "saved_reference_sha256": "d35e73c677b56f79f9ed3c4bc94915c37947558f253d1a273a9ec679a5ddf312",
+      "before_differences": [
+        {
+          "label": "setup-db",
+          "reference": {
+            "prepared": false,
+            "affected": 1
+          },
+          "mors": {
+            "prepared": false,
+            "affected": 0
+          }
+        },
+        {
+          "label": "VECF32-nan",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 12,
+                "scale": 0,
+                "precision": 3,
+                "wire": 15,
+                "charset": 33,
+                "length": 9,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "[NaN, 2, 3]"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 20101,
+              "state": "HY000",
+              "message": "internal error: error while casting NaN to FLOAT"
+            }
+          }
+        },
+        {
+          "label": "VECF32-inf",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 12,
+                "scale": 0,
+                "precision": 3,
+                "wire": 15,
+                "charset": 33,
+                "length": 9,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "[+Inf, 2, 3]"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 20101,
+              "state": "HY000",
+              "message": "internal error: error while casting Inf to FLOAT"
+            }
+          }
+        },
+        {
+          "label": "VECF32-hex",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 12,
+                "scale": 0,
+                "precision": 3,
+                "wire": 15,
+                "charset": 33,
+                "length": 9,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "[4, 2, 3]"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 20101,
+              "state": "HY000",
+              "message": "internal error: error while casting 0x1p2 to FLOAT"
+            }
+          }
+        },
+        {
+          "label": "VECF64-nan",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 12,
+                "scale": 0,
+                "precision": 3,
+                "wire": 15,
+                "charset": 33,
+                "length": 9,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "[NaN, 2, 3]"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 20101,
+              "state": "HY000",
+              "message": "internal error: error while casting NaN to DOUBLE"
+            }
+          }
+        },
+        {
+          "label": "VECF64-inf",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 12,
+                "scale": 0,
+                "precision": 3,
+                "wire": 15,
+                "charset": 33,
+                "length": 9,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "[+Inf, 2, 3]"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 20101,
+              "state": "HY000",
+              "message": "internal error: error while casting Inf to DOUBLE"
+            }
+          }
+        },
+        {
+          "label": "VECF64-hex",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 12,
+                "scale": 0,
+                "precision": 3,
+                "wire": 15,
+                "charset": 33,
+                "length": 9,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "[4, 2, 3]"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 20101,
+              "state": "HY000",
+              "message": "internal error: error while casting 0x1p2 to DOUBLE"
+            }
+          }
+        },
+        {
+          "label": "prepared-update-short",
+          "reference": {
+            "prepared": true,
+            "error": {
+              "code": 20301,
+              "state": "HY000",
+              "message": "invalid input: expected vector dimension 3 != actual dimension 2."
+            }
+          },
+          "mors": {
+            "prepared": true,
+            "error": {
+              "code": 1105,
+              "state": "HY000",
+              "message": "ERROR 20301 (HY000): invalid input: expected vector dimension 3 != actual dimension 2."
+            }
+          }
+        }
+      ],
+      "after_differences": [
+        {
+          "label": "setup-db",
+          "reference": {
+            "prepared": false,
+            "affected": 1
+          },
+          "mors": {
+            "prepared": false,
+            "affected": 0
+          }
+        },
+        {
+          "label": "VECF32-nan",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 12,
+                "scale": 0,
+                "precision": 3,
+                "wire": 15,
+                "charset": 33,
+                "length": 9,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "[NaN, 2, 3]"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 20101,
+              "state": "HY000",
+              "message": "internal error: error while casting NaN to FLOAT"
+            }
+          }
+        },
+        {
+          "label": "VECF32-inf",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 12,
+                "scale": 0,
+                "precision": 3,
+                "wire": 15,
+                "charset": 33,
+                "length": 9,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "[+Inf, 2, 3]"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 20101,
+              "state": "HY000",
+              "message": "internal error: error while casting Inf to FLOAT"
+            }
+          }
+        },
+        {
+          "label": "VECF64-nan",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 12,
+                "scale": 0,
+                "precision": 3,
+                "wire": 15,
+                "charset": 33,
+                "length": 9,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "[NaN, 2, 3]"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 20101,
+              "state": "HY000",
+              "message": "internal error: error while casting NaN to DOUBLE"
+            }
+          }
+        },
+        {
+          "label": "VECF64-inf",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 12,
+                "scale": 0,
+                "precision": 3,
+                "wire": 15,
+                "charset": 33,
+                "length": 9,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "[+Inf, 2, 3]"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 20101,
+              "state": "HY000",
+              "message": "internal error: error while casting Inf to DOUBLE"
+            }
+          }
+        },
+        {
+          "label": "prepared-update-short",
+          "reference": {
+            "prepared": true,
+            "error": {
+              "code": 20301,
+              "state": "HY000",
+              "message": "invalid input: expected vector dimension 3 != actual dimension 2."
+            }
+          },
+          "mors": {
+            "prepared": true,
+            "error": {
+              "code": 1105,
+              "state": "HY000",
+              "message": "ERROR 20301 (HY000): invalid input: expected vector dimension 3 != actual dimension 2."
+            }
+          }
+        }
+      ]
+    },
+    "ops": {
+      "steps": 83,
+      "changed_labels": []
+    },
+    "metric": {
+      "steps": 34,
+      "changed_labels": []
+    },
+    "unary": {
+      "steps": 58,
+      "changed_labels": []
+    },
+    "slice": {
+      "steps": 83,
+      "changed_labels": []
+    }
+  },
+  "mo_original_regression": [
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "array",
+      "case_files": 4,
+      "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "cabb4a21acb06997c402a23859c8d7e4928120575e11d0828c359f967e0b13ad",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 6.327852624468505,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 1272,
+        "success": 795,
+        "failed": 477,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/array/array.sql",
+          "total": 200,
+          "success": 166,
+          "failed": 34,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/array/array_index.sql",
+          "total": 477,
+          "success": 274,
+          "failed": 203,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/array/array_index_1.sql",
+          "total": 468,
+          "success": 271,
+          "failed": 197,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "total": 127,
+          "success": 84,
+          "failed": 43,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:18:26 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "success_sql_multiset_added": 0,
+      "success_sql_multiset_lost": 0
+    },
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "vector",
+      "case_files": 16,
+      "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "cabb4a21acb06997c402a23859c8d7e4928120575e11d0828c359f967e0b13ad",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 5.443824333138764,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 974,
+        "success": 335,
+        "failed": 637,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/vector/vector_func.sql",
+          "total": 228,
+          "success": 138,
+          "failed": 90,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_index.sql",
+          "total": 170,
+          "success": 18,
+          "failed": 152,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_index_edge_cases.sql",
+          "total": 13,
+          "success": 1,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf.sql",
+          "total": 19,
+          "success": 1,
+          "failed": 17,
+          "ignored": 1,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_f64.sql",
+          "total": 19,
+          "success": 1,
+          "failed": 17,
+          "ignored": 1,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_membership.sql",
+          "total": 20,
+          "success": 4,
+          "failed": 16,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode.sql",
+          "total": 87,
+          "success": 6,
+          "failed": 81,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode_advanced.sql",
+          "total": 41,
+          "success": 10,
+          "failed": 31,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+          "total": 33,
+          "success": 7,
+          "failed": 26,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_retry.sql",
+          "total": 109,
+          "success": 75,
+          "failed": 34,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_session_var.sql",
+          "total": 15,
+          "success": 3,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_committed_search.sql",
+          "total": 33,
+          "success": 7,
+          "failed": 26,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+          "total": 60,
+          "success": 3,
+          "failed": 57,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+          "total": 9,
+          "success": 5,
+          "failed": 4,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+          "total": 19,
+          "success": 5,
+          "failed": 14,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_type.sql",
+          "total": 99,
+          "success": 51,
+          "failed": 48,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:18:26 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+        "2026-11-10 22:18:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-10 22:18:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-10 22:18:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-10 22:18:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+      ],
+      "success_sql_multiset_added": 0,
+      "success_sql_multiset_lost": 0
+    },
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "auto_increment",
+      "case_files": 2,
+      "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "cabb4a21acb06997c402a23859c8d7e4928120575e11d0828c359f967e0b13ad",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 4.831454999744892,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 607,
+        "success": 332,
+        "failed": 275,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "total": 321,
+          "success": 140,
+          "failed": 181,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "total": 286,
+          "success": 192,
+          "failed": 94,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:18:26 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "success_sql_multiset_added": 0,
+      "success_sql_multiset_lost": 0
+    },
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "optimistic/autocommit_1.sql",
+      "case_files": 1,
+      "case_result_sha256": "84e7918574a8a16e3980a042780a19aa87f24e2734fa04650f6cafbc10ca2593",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "cabb4a21acb06997c402a23859c8d7e4928120575e11d0828c359f967e0b13ad",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.9357682075351477,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 282,
+        "success": 202,
+        "failed": 80,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/optimistic/autocommit_1.sql",
+          "total": 282,
+          "success": 202,
+          "failed": 80,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:19:10 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "success_sql_multiset_added": 0,
+      "success_sql_multiset_lost": 0
+    },
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "dtype/varchar.test",
+      "case_files": 1,
+      "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "cabb4a21acb06997c402a23859c8d7e4928120575e11d0828c359f967e0b13ad",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.85925433319062,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 113,
+        "success": 35,
+        "failed": 78,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/dtype/varchar.test",
+          "total": 113,
+          "success": 35,
+          "failed": 78,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:19:10 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "success_sql_multiset_added": 0,
+      "success_sql_multiset_lost": 0
+    },
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "dml/show/show.test",
+      "case_files": 1,
+      "case_result_sha256": "b013d2dddba7d7af7372f5e591e2e55abc450d3d5b1ec45425d7f2a6d7f9c24c",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "cabb4a21acb06997c402a23859c8d7e4928120575e11d0828c359f967e0b13ad",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.9721669582650065,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 189,
+        "success": 73,
+        "failed": 116,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/dml/show/show.test",
+          "total": 189,
+          "success": 73,
+          "failed": 116,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:19:10 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "success_sql_multiset_added": 0,
+      "success_sql_multiset_lost": 0
+    }
+  ],
+  "limits": "Not MO replacement: finite numbers only, 4096 dimensions, prepared error code, broad SQL/transactions/permissions/ANN/migration and resource savings remain unverified or incomplete."
+}

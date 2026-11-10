@@ -3,3 +3,4 @@
 /data/
 *.prof
 .DS_Store
+__pycache__/

@@ -11,6 +11,30 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
+/* ABI 2.0: bounded JSON request and owned batch reply, not an Arrow stream.
+ * Vector/vector64 values may be empty arrays, including stored values.
+ * Typed vector projections add vector (with dimension) and boolean column kinds.
+ * Direct vector metrics add vector_metric (float/null), vector_normalized
+ * (vector/vector64/null) and an optional dimension field on that column.
+ * reply.autocommit and the system_bool column kind carry session status.
+ * Adds catalog and catalog_collation column kinds; values remain text/null.
+ * varchar remains advertised by feature bit 4 for bounded Unicode strings.
+ * reply.insert_id and signed AUTO_INCREMENT remain advertised by bit 3.
+ * vector64 JSON cells remain advertised by feature bit 2.
+ * Input is borrowed only until mors_call returns. Maximum input: 64 KiB.
+ * status=0: copy data before releasing token exactly once. Maximum reply: 4 MiB.
+ * status!=0: no buffer was allocated. Freeing a missing token returns -1.
+ */
+typedef struct {
+    uint32_t struct_size;
+    int32_t status;
+    const uint8_t *data;
+    uint64_t len;
+    uint64_t token;
+} MorsBuffer;
+MorsBuffer mors_call(const uint8_t *input, uint64_t len);
+int32_t mors_buffer_free(uint64_t token);
+
 #ifdef __cplusplus
 }
 #endif

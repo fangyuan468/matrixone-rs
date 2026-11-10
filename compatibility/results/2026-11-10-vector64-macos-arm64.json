@@ -1,0 +1,1186 @@
+{
+  "date": "2026-11-10",
+  "platform": "macOS arm64",
+  "status": "partial; upstream regression remains failed; cannot replace MO",
+  "implementation": "uncommitted worktree; executable SHA-256 identifies implementation",
+  "abi": {
+    "major": 1,
+    "minor": 2,
+    "feature_bits": 7
+  },
+  "comparisons": [
+    {
+      "before": {
+        "label": "array-f64-before",
+        "report": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "array",
+          "case_files": 4,
+          "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "b13e36c4028b4f9b2c41406adbf8a174d902dedcea22c822885832e37c4e939a",
+          "java": "see java-version.txt",
+          "fixture_user": "fixture",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "seconds": 2.902967458590865,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 1272,
+            "success": 542,
+            "failed": 730,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "files": [
+            {
+              "file": "cases/array/array.sql",
+              "total": 200,
+              "success": 27,
+              "failed": 173,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/array/array_index.sql",
+              "total": 477,
+              "success": 254,
+              "failed": 223,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/array/array_index_1.sql",
+              "total": 468,
+              "success": 251,
+              "failed": 217,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/array/array_index_knn.sql",
+              "total": 127,
+              "success": 10,
+              "failed": 117,
+              "ignored": 0,
+              "abnormal": 0
+            }
+          ],
+          "unreported_files": [],
+          "unexecuted_files": [],
+          "status": "failed",
+          "result_parser_diagnostics": [],
+          "infrastructure_errors": [
+            "2026-11-10 15:43:41 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+          ]
+        },
+        "first_mismatches": [
+          {
+            "file": "cases/array/array.sql",
+            "row": 8,
+            "sql": "create table vec_table(a int, b vecf32(3), c vecf64(3));",
+            "expected": "null",
+            "actual": "type vecf64(3) is not implemented"
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "row": 8,
+            "sql": "create table t1(a int primary key,b vecf32(3), c vecf64(5));",
+            "expected": "null",
+            "actual": "type vecf64(5) is not implemented"
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "row": 8,
+            "sql": "create table t1(a int primary key,b vecf32(3), c vecf64(5));",
+            "expected": "null",
+            "actual": "type vecf64(5) is not implemented"
+          },
+          {
+            "file": "cases/array/array_index_knn.sql",
+            "row": 1,
+            "sql": "SET probe_limit = 1;",
+            "expected": "null",
+            "actual": "SQL statement is not implemented"
+          }
+        ],
+        "artifact_sha256": {
+          "error.txt": "982785726ed1e5ea8999d1268674e12a49ab89f6e0591bfef1599fdb675c2edf",
+          "first-mismatches.json": "a2e9c6b75a910238e7197cf993a2a1f0ab9412ffa714f798d55e7cd62afb73f0",
+          "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+          "report.txt": "95b508585b1e1482a2f6baa09ae65f532d5a8635202bd6f1df2be4a1f74bd24f",
+          "server.log": "a2f267695ae2683dae62e6adc43beebcaa2af4fc56af9d43414d2d3a3aac2fd2",
+          "success.txt": "e92fe4fd68f168a1a16fb258a714581f84888663d615d012653f3b77eb6b9105",
+          "summary.json": "1ee3b7ebcd08a2a2475609f805c25ab26734207c55ee173e40524c6375620dfc",
+          "tester.log": "2e51e5c7899d1b8330a5c991cea0533692d438bbd7c7e23330a4a94ba1909882",
+          "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+        }
+      },
+      "after": {
+        "label": "array-f64-final",
+        "report": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "array",
+          "case_files": 4,
+          "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "fdb6154e66049103c10edbf1ceb37bb827ae1b8919627761828a774d4d35e771",
+          "java": "see java-version.txt",
+          "fixture_user": "fixture",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "seconds": 4.1693690828979015,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 1272,
+            "success": 599,
+            "failed": 673,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "files": [
+            {
+              "file": "cases/array/array.sql",
+              "total": 200,
+              "success": 62,
+              "failed": 138,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/array/array_index.sql",
+              "total": 477,
+              "success": 267,
+              "failed": 210,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/array/array_index_1.sql",
+              "total": 468,
+              "success": 260,
+              "failed": 208,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/array/array_index_knn.sql",
+              "total": 127,
+              "success": 10,
+              "failed": 117,
+              "ignored": 0,
+              "abnormal": 0
+            }
+          ],
+          "unreported_files": [],
+          "unexecuted_files": [],
+          "status": "failed",
+          "result_parser_diagnostics": [],
+          "infrastructure_errors": [
+            "2026-11-10 15:51:39 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+          ]
+        },
+        "first_mismatches": [
+          {
+            "file": "cases/array/array.sql",
+            "row": 9,
+            "sql": "desc vec_table;",
+            "expected": "➤ Field[12,0,0]  ¦  Type[12,0,0]  ¦  Null[12,0,0]  ¦  Key[12,0,0]  ¦  Default[12,0,0]  ¦  Extra[12,0,0]  ¦  Comment[12,0,0]  𝄀\na  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nb  ¦  VECF32(3)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\nc  ¦  VECF64(3)  ¦  YES  ¦    ¦  null  ¦    ¦",
+            "actual": "SQL statement is not implemented"
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "row": 9,
+            "sql": "insert into t1 values(1, \"[1,2,3]\" , \"[1,2,3,4,5\");",
+            "expected": "➤ internal error: malformed vector input: [1,2,3,4,5[12,0,0]",
+            "actual": "Data truncation: invalid vector literal"
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "row": 9,
+            "sql": "insert into t1 values(1, \"[1,2,3]\" , \"[1,2,3,4,5\");",
+            "expected": "➤ internal error: malformed vector input: [1,2,3,4,5[12,0,0]",
+            "actual": "Data truncation: invalid vector literal"
+          },
+          {
+            "file": "cases/array/array_index_knn.sql",
+            "row": 1,
+            "sql": "SET probe_limit = 1;",
+            "expected": "null",
+            "actual": "SQL statement is not implemented"
+          }
+        ],
+        "artifact_sha256": {
+          "error.txt": "14ddd6bf31707e854263bdb39e977d6d6f5494563d5e4827d491b0c5a3cbc981",
+          "first-mismatches.json": "26d52a1c5606cd8fd687f5e67dacd2ec418d60b05b245be38b1a8b8e59333635",
+          "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+          "report.txt": "8f2815eb5723f7d1e36ee1227c7595d3ca32f9f73ea1d4c6de7f84d46473513f",
+          "server.log": "67acb5e894d5ffb71d41a05a11bdb8e97fa9fa711719d938b0ab29c7df3a5591",
+          "success.txt": "f0c5eaaf99caa084d1d94801dc320fed6c3f71842090625d4dbde24096ce3bc9",
+          "summary.json": "0351be54d99edadc0757dc75c3ba7279ff6c9593e32896ddeb3378c57920b599",
+          "tester.log": "e2ea0c974b4db3a405b9e9bf0f1d059771d1283b3a6cfe66d6ebc07de71cc146",
+          "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+        }
+      },
+      "success_multiset_comparison": {
+        "key": "file and complete SQL text, with multiplicity; not individual source positions",
+        "added": 57,
+        "lost": 0,
+        "newly_matching_sql": [
+          {
+            "file": "cases/array/array.sql",
+            "sql": "create table vec_table(a int, b vecf32(3), c vecf64(3));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "insert into vec_table values(1, \"[1,2,3]\", \"[4,5,6]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select * from vec_table;",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "/* save_result */ select * from vec_table;",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select cast(\"[1,2,3]\" as vecf32(3));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select vector_dims(b) from vec_table;",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select l2_distance(b,\"[1,2,3]\") from vec_table;",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select * FROM vec_table ORDER BY l2_distance(b, '[3,1,2]') LIMIT 5;",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "create table t4(a int, b vecf32(5), c vecf64(5));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "insert into t4 values(1, \"[1,2,3,4,5]\", \"[1,2,3,4,5]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select * from t4;",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select * from t6;",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select * from t7;",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "/* save_result */ select * from t7;",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "insert into vec_table values(2, \"[0,2,3]\", \"[4,4,6]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "insert into vec_table values(3, \"[1,3,3]\", \"[4,1,6]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "create table vec_table1(a int, b vecf32(3), c vecf64(3));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "insert into vec_table1 values(1, \"[1,2,3]\", \"[4,5,6]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select * from vec_table1;",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "create table vec_table2(a int primary key, b vecf32(3), c vecf64(3));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "insert into vec_table2 values(1, \"[1,2,3]\", \"[4,5,6]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select * from vec_table2;",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select vector_dims(null);",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select cast(null as vecf32(3));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select cast(null as vecf64(3));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "create table t9(a int, b vecf64(3), c vecf64(5));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "INSERT INTO `t9` VALUES (1,NULL,NULL);",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "INSERT INTO `t9` VALUES (2,'[0.8166459, 0.66616553, 0.4886152]',NULL);",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "INSERT INTO `t9` VALUES (3,'[8.5606893, 6.7903588, 821.977768]','[0.46323407, 23.49801546, 563.9229458, 56.07673508, 8732.9583881]');",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "INSERT INTO `t9` VALUES (4,'[0.9260021, 0.26637346, 0.06567037]','[0.45756745, 65.2996871, 321.623636, 3.60082066, 87.58445764]');",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "create table t10(a int, b vecf32(3), c vecf64(3));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "insert into t10 values(1, \"[1,2.4,3]\", \"[4.1,5,6]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "insert into t10 values(2, \"[3,4,5]\", \"[6,7.3,8]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "insert into t10 values(3, \"[5,6,7]\", \"[8,9,10]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array.sql",
+            "sql": "select l2_distance(\"[0, 0, 0]\", \"[3, 4, 0]\"), l2_distance_sq(\"[0, 0, 0]\", \"[3, 4, 0]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "sql": "create table t1(a int primary key,b vecf32(3), c vecf64(5));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "sql": "insert into t1 values(2, \"[1,2,4]\", \"[1,2,4,4,5]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "sql": "insert into t1 values(3, \"[1,2.4,4]\", \"[1,2.4,4,4,5]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "sql": "insert into t1 values(4, \"[1,2,5]\", \"[1,2,5,4,5]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "sql": "insert into t1 values(5, \"[1,3,5]\", \"[1,3,5,4,5]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "sql": "insert into t1 values(6, \"[100,44,50]\", \"[100,44,50,60,70]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "sql": "insert into t1 values(7, \"[120,50,70]\", \"[120,50,70,80,90]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "sql": "insert into t1 values(8, \"[130,40,90]\", \"[130,40,90,100,110]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "sql": "create table tbl(a int primary key,b vecf32(3), c vecf64(5));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index.sql",
+            "sql": "SELECT id, embedding FROM tbl ORDER BY l2_distance(embedding,'[120,51,70]') ASC LIMIT 3;",
+            "count": 4
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "sql": "create table t1(a int primary key,b vecf32(3), c vecf64(5));",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "sql": "insert into t1 values(2, \"[1,2,4]\", \"[1,2,4,4,5]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "sql": "insert into t1 values(3, \"[1,2.4,4]\", \"[1,2.4,4,4,5]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "sql": "insert into t1 values(4, \"[1,2,5]\", \"[1,2,5,4,5]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "sql": "insert into t1 values(5, \"[1,3,5]\", \"[1,3,5,4,5]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "sql": "insert into t1 values(6, \"[100,44,50]\", \"[100,44,50,60,70]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "sql": "insert into t1 values(7, \"[120,50,70]\", \"[120,50,70,80,90]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "sql": "insert into t1 values(8, \"[130,40,90]\", \"[130,40,90,100,110]\");",
+            "count": 1
+          },
+          {
+            "file": "cases/array/array_index_1.sql",
+            "sql": "create table tbl(a int primary key,b vecf32(3), c vecf64(5));",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "before": {
+        "label": "vector-hidden-identity",
+        "report": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "vector",
+          "case_files": 16,
+          "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "b13e36c4028b4f9b2c41406adbf8a174d902dedcea22c822885832e37c4e939a",
+          "java": "see java-version.txt",
+          "fixture_user": "fixture",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "seconds": 1.2924325428903103,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 974,
+            "success": 147,
+            "failed": 825,
+            "ignored": 2,
+            "abnormal": 0
+          },
+          "files": [
+            {
+              "file": "cases/vector/vector_func.sql",
+              "total": 228,
+              "success": 3,
+              "failed": 225,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_index.sql",
+              "total": 170,
+              "success": 16,
+              "failed": 154,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_index_edge_cases.sql",
+              "total": 13,
+              "success": 1,
+              "failed": 12,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf.sql",
+              "total": 19,
+              "success": 1,
+              "failed": 17,
+              "ignored": 1,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_f64.sql",
+              "total": 19,
+              "success": 1,
+              "failed": 17,
+              "ignored": 1,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_membership.sql",
+              "total": 20,
+              "success": 4,
+              "failed": 16,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_mode.sql",
+              "total": 87,
+              "success": 6,
+              "failed": 81,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_mode_advanced.sql",
+              "total": 41,
+              "success": 10,
+              "failed": 31,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+              "total": 33,
+              "success": 7,
+              "failed": 26,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_retry.sql",
+              "total": 109,
+              "success": 75,
+              "failed": 34,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_session_var.sql",
+              "total": 15,
+              "success": 3,
+              "failed": 12,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivfflat_committed_search.sql",
+              "total": 33,
+              "success": 7,
+              "failed": 26,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+              "total": 60,
+              "success": 3,
+              "failed": 57,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+              "total": 9,
+              "success": 5,
+              "failed": 4,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+              "total": 19,
+              "success": 5,
+              "failed": 14,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_type.sql",
+              "total": 99,
+              "success": 0,
+              "failed": 99,
+              "ignored": 0,
+              "abnormal": 0
+            }
+          ],
+          "unreported_files": [],
+          "unexecuted_files": [],
+          "status": "failed",
+          "result_parser_diagnostics": [],
+          "infrastructure_errors": [
+            "2026-11-10 15:27:59 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+            "2026-11-10 15:28:00 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+            "2026-11-10 15:28:00 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+            "2026-11-10 15:28:00 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+            "2026-11-10 15:28:00 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+          ]
+        },
+        "first_mismatches": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "row": 1,
+            "sql": "create table vtab32(id int primary key auto_increment,`vecf32_3` vecf32(3),`vecf32_5` vecf32(5));",
+            "expected": "null",
+            "actual": "column option is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "row": 3,
+            "sql": "SET experimental_ivf_index = 1;",
+            "expected": "null",
+            "actual": "SQL statement is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "row": 11,
+            "sql": "CREATE TABLE test_vector_edge_cases (\nid INT PRIMARY KEY,\nname VARCHAR(100),\nscore FLOAT,\nembedding vecf32(16)\n);",
+            "expected": "null",
+            "actual": "type VARCHAR(100) is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "row": 13,
+            "sql": "CREATE TABLE `ca_specify_answer_dataset` (\n`id` bigint NOT NULL AUTO_INCREMENT,\n`question_vector` vecf32(1024) DEFAULT NULL,\n`question` varchar(255) DEFAULT NULL,\n`type` varchar(255) DEFAULT NULL,\n`output_result` text DEFAULT NULL,\n`status` int DEFAULT NULL COMMENT '是否在启用状态：1 是，0 否',\n`created_at` timestamp DEFAULT CURRENT_TIMESTAMP(),\n`updated_at` timestamp DEFAULT CURRENT_TIMESTAMP() ON UPDATE CURRENT_TIMESTAMP(),\nPRIMARY KEY (`id`),\nKEY `ca_specify_answer_dataset_vec_index` USING ivfflat (`question_vector`) lists = 256  op_type 'vector_l2_ops'\n);",
+            "expected": "null",
+            "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 11, Column: 49"
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "row": 13,
+            "sql": "CREATE TABLE `ca_specify_answer_dataset` (\n`id` bigint NOT NULL AUTO_INCREMENT,\n`question_vector` vecf64(1024) DEFAULT NULL,\n`question` varchar(255) DEFAULT NULL,\n`type` varchar(255) DEFAULT NULL,\n`output_result` text DEFAULT NULL,\n`status` int DEFAULT NULL COMMENT '是否在启用状态：1 是，0 否',\n`created_at` timestamp DEFAULT CURRENT_TIMESTAMP(),\n`updated_at` timestamp DEFAULT CURRENT_TIMESTAMP() ON UPDATE CURRENT_TIMESTAMP(),\nPRIMARY KEY (`id`),\nKEY `ca_specify_answer_dataset_vec_index` USING ivfflat (`question_vector`) lists = 256  op_type 'vector_l2_ops'\n);",
+            "expected": "null",
+            "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 11, Column: 49"
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "row": 12,
+            "sql": "set ivf_preload_entries = 0;",
+            "expected": "null",
+            "actual": "SQL statement is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "row": 3,
+            "sql": "CREATE TABLE `mini_vector_data` (`id` VARCHAR(64) NOT NULL, `text` TEXT DEFAULT NULL, `vec` vecf32(8) DEFAULT NULL COMMENT '8-dim embedding vector', `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (`id`));",
+            "expected": "null",
+            "actual": "type VARCHAR(64) is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "row": 15,
+            "sql": "CREATE TABLE vector_test_advanced (\nid INT PRIMARY KEY,\nname VARCHAR(100),\ncategory VARCHAR(50),\nscore FLOAT,\nactive BOOLEAN DEFAULT true,\nembedding vecf32(16)\n);",
+            "expected": "null",
+            "actual": "type VARCHAR(100) is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "row": 6,
+            "sql": "set ivf_preload_entries = 0;",
+            "expected": "null",
+            "actual": "SQL statement is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "row": 23,
+            "sql": "create index idx_phase1 using ivfflat on t_phase1(vec) lists=2 op_type 'vector_l2_ops';",
+            "expected": "null",
+            "actual": "sql parser error: Expected: ON, found: using at Line: 1, Column: 25"
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "row": 3,
+            "sql": "CREATE TABLE `mini_vector_data` (`id` VARCHAR(64) NOT NULL, `text` TEXT DEFAULT NULL, `vec` vecf32(8) DEFAULT NULL COMMENT '8-dim embedding vector', `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (`id`));",
+            "expected": "null",
+            "actual": "type VARCHAR(64) is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "row": 14,
+            "sql": "CREATE INDEX idx_ivf_committed USING ivfflat ON t_ivfflat_committed(embedding) lists=2 op_type 'vector_l2_ops';",
+            "expected": "null",
+            "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 32"
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "row": 12,
+            "sql": "CREATE INDEX idx_vec USING ivfflat ON t_ivfflat_entries_panic(embedding) lists=2 op_type 'vector_l2_ops';",
+            "expected": "null",
+            "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 22"
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "row": 12,
+            "sql": "CREATE INDEX idx_ivf_inmem USING ivfflat ON t_ivfflat_inmem(embedding) lists=2 op_type 'vector_l2_ops';",
+            "expected": "null",
+            "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 28"
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "row": 18,
+            "sql": "CREATE TABLE t1 (\nid varchar(64) NOT NULL PRIMARY KEY,\nembedding vecf32(4) DEFAULT NULL,\nKEY idx_emb USING ivfflat (embedding) lists = 2 op_type 'vector_l2_ops'\n);",
+            "expected": "null",
+            "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 4, Column: 19"
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "row": 1,
+            "sql": "create table vtab1(id int primary key auto_increment,`vecf32` vecf32(0));",
+            "expected": "➤ Data truncation: data out of range: data type vecf32,  typeLen cannot be less than 1[12,0,0]",
+            "actual": "column option is not implemented"
+          }
+        ],
+        "artifact_sha256": {
+          "error.txt": "89f1947d08fea9490d6f89b30317ad2cdac93c93bc209481b3adc999c95fd49d",
+          "first-mismatches.json": "883b4c4880b5481f69a141bf307558b96655c9fe79046b4249747d0e3ba80f79",
+          "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+          "report.txt": "2adb64523c652f0c53af6fcda647a8cf066996760e6c2b4f167ff4a6711093a7",
+          "server.log": "8f14f8f1ea2d9b900f4e4e76ad884f93490346e79a686e57081cfa5e3544e0d8",
+          "success.txt": "ff40fd71c95db104d45943b5c647b03ef36753e1e7061ded31a79ffec5edd4f0",
+          "summary.json": "efca3a643f37f5812a15cefb4d28157f797a0384ac43f288382ab022b80e00f7",
+          "tester.log": "42f596ba93f264d7c7642218ccca6ac2a9ccdbafc0b87272d843e3b00959e1d7",
+          "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+        }
+      },
+      "after": {
+        "label": "vector-f64-final",
+        "report": {
+          "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+          "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+          "scope": "vector",
+          "case_files": 16,
+          "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+          "metadata_compared": true,
+          "known_issue_blocks_ignored": true,
+          "binary_sha256": "fdb6154e66049103c10edbf1ceb37bb827ae1b8919627761828a774d4d35e771",
+          "java": "see java-version.txt",
+          "fixture_user": "fixture",
+          "driver_timezone": "UTC",
+          "socket_timeout_ms": 6000,
+          "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+          "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+          "timed_out": false,
+          "tester_exit_code": 1,
+          "seconds": 3.09230637550354,
+          "summary": {
+            "file": "SUMMARY",
+            "total": 974,
+            "success": 149,
+            "failed": 823,
+            "ignored": 2,
+            "abnormal": 0
+          },
+          "files": [
+            {
+              "file": "cases/vector/vector_func.sql",
+              "total": 228,
+              "success": 5,
+              "failed": 223,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_index.sql",
+              "total": 170,
+              "success": 16,
+              "failed": 154,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_index_edge_cases.sql",
+              "total": 13,
+              "success": 1,
+              "failed": 12,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf.sql",
+              "total": 19,
+              "success": 1,
+              "failed": 17,
+              "ignored": 1,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_f64.sql",
+              "total": 19,
+              "success": 1,
+              "failed": 17,
+              "ignored": 1,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_membership.sql",
+              "total": 20,
+              "success": 4,
+              "failed": 16,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_mode.sql",
+              "total": 87,
+              "success": 6,
+              "failed": 81,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_mode_advanced.sql",
+              "total": 41,
+              "success": 10,
+              "failed": 31,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+              "total": 33,
+              "success": 7,
+              "failed": 26,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_retry.sql",
+              "total": 109,
+              "success": 75,
+              "failed": 34,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivf_session_var.sql",
+              "total": 15,
+              "success": 3,
+              "failed": 12,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivfflat_committed_search.sql",
+              "total": 33,
+              "success": 7,
+              "failed": 26,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+              "total": 60,
+              "success": 3,
+              "failed": 57,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+              "total": 9,
+              "success": 5,
+              "failed": 4,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+              "total": 19,
+              "success": 5,
+              "failed": 14,
+              "ignored": 0,
+              "abnormal": 0
+            },
+            {
+              "file": "cases/vector/vector_type.sql",
+              "total": 99,
+              "success": 0,
+              "failed": 99,
+              "ignored": 0,
+              "abnormal": 0
+            }
+          ],
+          "unreported_files": [],
+          "unexecuted_files": [],
+          "status": "failed",
+          "result_parser_diagnostics": [],
+          "infrastructure_errors": [
+            "2026-11-10 15:51:39 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+            "2026-11-10 15:51:40 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+            "2026-11-10 15:51:40 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+            "2026-11-10 15:51:40 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+            "2026-11-10 15:51:40 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+          ]
+        },
+        "first_mismatches": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "row": 1,
+            "sql": "create table vtab32(id int primary key auto_increment,`vecf32_3` vecf32(3),`vecf32_5` vecf32(5));",
+            "expected": "null",
+            "actual": "column option is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "row": 3,
+            "sql": "SET experimental_ivf_index = 1;",
+            "expected": "null",
+            "actual": "SQL statement is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "row": 11,
+            "sql": "CREATE TABLE test_vector_edge_cases (\nid INT PRIMARY KEY,\nname VARCHAR(100),\nscore FLOAT,\nembedding vecf32(16)\n);",
+            "expected": "null",
+            "actual": "type VARCHAR(100) is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "row": 13,
+            "sql": "CREATE TABLE `ca_specify_answer_dataset` (\n`id` bigint NOT NULL AUTO_INCREMENT,\n`question_vector` vecf32(1024) DEFAULT NULL,\n`question` varchar(255) DEFAULT NULL,\n`type` varchar(255) DEFAULT NULL,\n`output_result` text DEFAULT NULL,\n`status` int DEFAULT NULL COMMENT '是否在启用状态：1 是，0 否',\n`created_at` timestamp DEFAULT CURRENT_TIMESTAMP(),\n`updated_at` timestamp DEFAULT CURRENT_TIMESTAMP() ON UPDATE CURRENT_TIMESTAMP(),\nPRIMARY KEY (`id`),\nKEY `ca_specify_answer_dataset_vec_index` USING ivfflat (`question_vector`) lists = 256  op_type 'vector_l2_ops'\n);",
+            "expected": "null",
+            "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 11, Column: 49"
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "row": 13,
+            "sql": "CREATE TABLE `ca_specify_answer_dataset` (\n`id` bigint NOT NULL AUTO_INCREMENT,\n`question_vector` vecf64(1024) DEFAULT NULL,\n`question` varchar(255) DEFAULT NULL,\n`type` varchar(255) DEFAULT NULL,\n`output_result` text DEFAULT NULL,\n`status` int DEFAULT NULL COMMENT '是否在启用状态：1 是，0 否',\n`created_at` timestamp DEFAULT CURRENT_TIMESTAMP(),\n`updated_at` timestamp DEFAULT CURRENT_TIMESTAMP() ON UPDATE CURRENT_TIMESTAMP(),\nPRIMARY KEY (`id`),\nKEY `ca_specify_answer_dataset_vec_index` USING ivfflat (`question_vector`) lists = 256  op_type 'vector_l2_ops'\n);",
+            "expected": "null",
+            "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 11, Column: 49"
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "row": 12,
+            "sql": "set ivf_preload_entries = 0;",
+            "expected": "null",
+            "actual": "SQL statement is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "row": 3,
+            "sql": "CREATE TABLE `mini_vector_data` (`id` VARCHAR(64) NOT NULL, `text` TEXT DEFAULT NULL, `vec` vecf32(8) DEFAULT NULL COMMENT '8-dim embedding vector', `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (`id`));",
+            "expected": "null",
+            "actual": "type VARCHAR(64) is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "row": 15,
+            "sql": "CREATE TABLE vector_test_advanced (\nid INT PRIMARY KEY,\nname VARCHAR(100),\ncategory VARCHAR(50),\nscore FLOAT,\nactive BOOLEAN DEFAULT true,\nembedding vecf32(16)\n);",
+            "expected": "null",
+            "actual": "type VARCHAR(100) is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "row": 6,
+            "sql": "set ivf_preload_entries = 0;",
+            "expected": "null",
+            "actual": "SQL statement is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "row": 23,
+            "sql": "create index idx_phase1 using ivfflat on t_phase1(vec) lists=2 op_type 'vector_l2_ops';",
+            "expected": "null",
+            "actual": "sql parser error: Expected: ON, found: using at Line: 1, Column: 25"
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "row": 3,
+            "sql": "CREATE TABLE `mini_vector_data` (`id` VARCHAR(64) NOT NULL, `text` TEXT DEFAULT NULL, `vec` vecf32(8) DEFAULT NULL COMMENT '8-dim embedding vector', `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (`id`));",
+            "expected": "null",
+            "actual": "type VARCHAR(64) is not implemented"
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "row": 14,
+            "sql": "CREATE INDEX idx_ivf_committed USING ivfflat ON t_ivfflat_committed(embedding) lists=2 op_type 'vector_l2_ops';",
+            "expected": "null",
+            "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 32"
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "row": 12,
+            "sql": "CREATE INDEX idx_vec USING ivfflat ON t_ivfflat_entries_panic(embedding) lists=2 op_type 'vector_l2_ops';",
+            "expected": "null",
+            "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 22"
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "row": 12,
+            "sql": "CREATE INDEX idx_ivf_inmem USING ivfflat ON t_ivfflat_inmem(embedding) lists=2 op_type 'vector_l2_ops';",
+            "expected": "null",
+            "actual": "sql parser error: Expected: ON, found: USING at Line: 1, Column: 28"
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "row": 18,
+            "sql": "CREATE TABLE t1 (\nid varchar(64) NOT NULL PRIMARY KEY,\nembedding vecf32(4) DEFAULT NULL,\nKEY idx_emb USING ivfflat (embedding) lists = 2 op_type 'vector_l2_ops'\n);",
+            "expected": "null",
+            "actual": "sql parser error: Expected: index type {BTREE | HASH}, found: ivfflat at Line: 4, Column: 19"
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "row": 1,
+            "sql": "create table vtab1(id int primary key auto_increment,`vecf32` vecf32(0));",
+            "expected": "➤ Data truncation: data out of range: data type vecf32,  typeLen cannot be less than 1[12,0,0]",
+            "actual": "column option is not implemented"
+          }
+        ],
+        "artifact_sha256": {
+          "error.txt": "75203b052145153ad1ce5ce8e5323fcaf8c77452b62cc670d18458e2259fb4bb",
+          "first-mismatches.json": "883b4c4880b5481f69a141bf307558b96655c9fe79046b4249747d0e3ba80f79",
+          "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+          "report.txt": "3cf8f8735e2a106d79779e3a83dc033034beee8e1e3d979ce96fce481872af16",
+          "server.log": "fce9ffeb8e9e143c8f500aaa7296caa6597697e50fbd5dc1c157b7f62cef2fb0",
+          "success.txt": "828efe6393364e03c302baea0c8ec782e98b7da5b13671240c23151bbcc538fa",
+          "summary.json": "3c2a37b8729c6709e7652f972d855c5af404496cc3b876bd81e9fe28a7d3283b",
+          "tester.log": "8933908b801231696b6f1c667b0f5e8cd313fd2422f8d773598f2a3589805187",
+          "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+        }
+      },
+      "success_multiset_comparison": {
+        "key": "file and complete SQL text, with multiplicity; not individual source positions",
+        "added": 2,
+        "lost": 0,
+        "newly_matching_sql": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "sql": "select vector_dims(NULL);",
+            "count": 1
+          },
+          {
+            "file": "cases/vector/vector_func.sql",
+            "sql": "select vector_dims(\"[1,2,3]\");",
+            "count": 1
+          }
+        ]
+      }
+    }
+  ],
+  "storage_reader_experiment": {
+    "old_binary_sha256": "b13e36c4028b4f9b2c41406adbf8a174d902dedcea22c822885832e37c4e939a",
+    "new_binary_sha256": "fdb6154e66049103c10edbf1ceb37bb827ae1b8919627761828a774d4d35e771",
+    "v1_read_and_v2_precision_mysql_output": "1\t5\n1\n[16777217, 0]\n",
+    "old_reader_exit_code": 1,
+    "old_reader_stderr": "1235 (0A000): unsupported storage format",
+    "rejects_downgrade_after_drop": true,
+    "status": "passed",
+    "limits": "Synthetic temporary directory; normal restart and reader-version gate only; no power-loss or disk-fault evidence."
+  },
+  "storage_reader_artifact_sha256": "20b2c2f486ffaee56e9d4ed5e6486345dfaebd34bc3662e2d86e323d29946182",
+  "verified_commands": [
+    "make check",
+    "old/new mors service + mysql CLI temporary-directory experiment"
+  ],
+  "failures_and_limits": [
+    "Initial new Rust test compile failed because ReadableDatabase trait was not imported; fixed, targeted test and make check passed.",
+    "Regression commands exit 1; unsupported tenant preflight operations remain recorded.",
+    "72-domain suite not rerun for this executable; earlier full-suite evidence remains a different baseline.",
+    "Success counters include cleanup and expected-error rules, not feature coverage.",
+    "VECF64 storage upgrades minimum reader version to 2; old alpha cannot reopen, including after dropping the table.",
+    "No new dependency; no disk-full/short-write/mid-fsync/power-loss, Linux CI, live reference-MO comparison, migration or resource-performance claims.",
+    "Bit-exact restart test initially exposed a 2 ULP JSON decoding failure; corrected with float_roundtrip. Final make check and upstream array/vector runs use corrected executable."
+  ],
+  "intermediate_regression_before_float_roundtrip_fix": [
+    {
+      "label": "array-f64-after",
+      "binary_sha256": "134519643f3118e2d4f0d7cd83fcbaea95a01b8b85e48e81962a73d05c74f8ec",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 1272,
+        "success": 599,
+        "failed": 673,
+        "ignored": 0,
+        "abnormal": 0
+      }
+    },
+    {
+      "label": "vector-f64-after",
+      "binary_sha256": "134519643f3118e2d4f0d7cd83fcbaea95a01b8b85e48e81962a73d05c74f8ec",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 974,
+        "success": 149,
+        "failed": 823,
+        "ignored": 2,
+        "abnormal": 0
+      }
+    }
+  ],
+  "precision_regression": {
+    "test": "f64_vector_elements_roundtrip_bit_exactly_across_storage",
+    "initial_status": "failed",
+    "expected": "6.988256209534627e-115",
+    "actual": "6.988256209534625e-115",
+    "ulp_difference": 2,
+    "correction": "Enable existing serde_json float_roundtrip in kernel and bridge",
+    "final_status": "passed; 1024 seeded bit-pattern candidates plus finite boundary values, parameter/SQL/storage/reopen bit equality; C request regression also passed"
+  }
+}

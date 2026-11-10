@@ -3,3 +3,25 @@ name = "mors-kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[features]
+experiments = ["dep:rusqlite", "dep:usearch"]
+
+[dependencies]
+fhex = "=2.0.2"
+redb = "=4.5.0"
+rusqlite = { version = "=0.41.1", features = ["bundled"], optional = true }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+serde = { version = "1", features = ["derive"] }
+sqlparser = { version = "=0.53.0", features = ["visitor"] }
+usearch = { version = "=2.26.6", optional = true }
+
+[[bin]]
+name = "storage-lab"
+path = "src/bin/storage_lab.rs"
+required-features = ["experiments"]
+
+[[bin]]
+name = "vector-lab"
+path = "src/bin/vector_lab.rs"
+required-features = ["experiments"]

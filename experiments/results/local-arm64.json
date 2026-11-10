@@ -1,0 +1,883 @@
+{
+  "status": "passed",
+  "started_utc": "2026-11-10T06:18:09Z",
+  "host": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "go": "go version go1.25.7 darwin/arm64",
+  "rust": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+  "revision": "8e0be69ac9ea9a18cc840944dc62d8a11e8b4353",
+  "working_tree_dirty": true,
+  "source_sha256": {
+    "Cargo.lock": "39bc9bcc10c3bdf8293a0984796106a1bad42bf508afee1c61d811d744c9feae",
+    "Cargo.toml": "ac7537a880bd17ea118ec2a2536a964d125f15ffa22fda94c49a209529880491",
+    "Makefile": "e5782a6f1f2af423f7815be98b6a1787d27c371d5df3086cf1bcb0f81b59ca89",
+    "rust-toolchain.toml": "559f488c181e0e9e77cf17c29de663977f036ec7ff2e2060585714bf53c52d62",
+    "go.mod": "1fa54277ab721556c91c5723daad4732eedc9b796bbf74cad66460eb3d3f820a",
+    "experiments/run.py": "c99bb6eb4a501a7e7d8b4d2fb60e18e22ba4d4e9c4e37948900896f2a9dceb58",
+    "api/native/experiments.h": "9a927473aa6b6ac94881dc379a34ec548c812e670ac97ce43330b5df6a0ba232",
+    "api/native/mors.h": "22cac4cd40f30175327577b30b820044675cfebf178ac21ba8495122d76ad7da",
+    "crates/bridge/Cargo.toml": "955ede34fd67a5a3d5342078a70d097052d1f016f2239c257dec0a50023d17b8",
+    "crates/kernel/Cargo.toml": "6e36220184cc0e029d295e3b7b1b17478c189eb38e512526d24b7a57d74cb41b",
+    "crates/bridge/src/experiments.rs": "c8c5638f9507cee30640c120b94937c51e22b5ea8fa4f49b636051d74f3cfa6c",
+    "crates/bridge/src/lib.rs": "936c72d6618ec97db12695dca35f56968334ae5d0858a93deef3780f21b938f6",
+    "crates/kernel/src/bin/storage_lab.rs": "e74e1ba6983af7b9375e3bb740de62f03120ad9f30e3c453caaefd849d1d7578",
+    "crates/kernel/src/bin/vector_lab.rs": "ec37e7d40e8f92c8ad7b484f3fedcc88358c36260b02331e54fc6edfd1011845",
+    "crates/kernel/src/lib.rs": "3d62e22e7d92828d147631b9cadc16b26f5b8d6780efd6574a50d51d46a1623a",
+    "internal/kernel/experiments.go": "77e0894c3cd5bbe732b468af69dafcaa25e1326443dc2b511515bc73e45ea85a",
+    "internal/kernel/experiments_test.go": "9634435707c7dbd2c7565391294aa7ea6d86bb67efec4b9217961e6c2ddc7b18",
+    "internal/kernel/native.go": "4f0f40256b776926feb9c58b71af7e274a456b99dc2ff11e7a4da244279c85f6",
+    "internal/kernel/native_test.go": "da80ccec6830d83085a3ef0ed246ecbab7a93b2188a75cf8836583065904b647"
+  },
+  "cpu": "Apple M5",
+  "ram_bytes": 34359738368,
+  "mo_frontend": {
+    "status": "Confirmed dependency graph",
+    "revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "packages": 1295,
+    "mo_packages": 288,
+    "errors": [],
+    "paths": {
+      "pkg/sql/parsers": [
+        "github.com/matrixorigin/matrixone/pkg/frontend",
+        "github.com/matrixorigin/matrixone/pkg/sql/parsers"
+      ],
+      "pkg/sql/compile": [
+        "github.com/matrixorigin/matrixone/pkg/frontend",
+        "github.com/matrixorigin/matrixone/pkg/sql/compile"
+      ],
+      "pkg/txn/client": [
+        "github.com/matrixorigin/matrixone/pkg/frontend",
+        "github.com/matrixorigin/matrixone/pkg/txn/client"
+      ],
+      "pkg/vm/engine/disttae": [
+        "github.com/matrixorigin/matrixone/pkg/frontend",
+        "github.com/matrixorigin/matrixone/pkg/vm/engine/disttae"
+      ],
+      "pkg/container/vector": [
+        "github.com/matrixorigin/matrixone/pkg/frontend",
+        "github.com/matrixorigin/matrixone/pkg/container/vector"
+      ]
+    },
+    "scope": "go list on darwin/arm64 default tags; dependency graph, not MO build or runtime profile"
+  },
+  "ffi": {
+    "race_tests": "=== RUN   TestLabSum\n--- PASS: TestLabSum (0.00s)\n=== RUN   TestLabCancelAndLifecycle\n    experiments_test.go:56: cancel_return_us=136\n    experiments_test.go:56: cancel_return_us=42\n    experiments_test.go:56: cancel_return_us=34\n    experiments_test.go:56: cancel_return_us=9\n    experiments_test.go:56: cancel_return_us=11\n    experiments_test.go:56: cancel_return_us=3\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=4\n    experiments_test.go:56: cancel_return_us=3\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=3\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=5\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=4\n    experiments_test.go:56: cancel_return_us=8\n    experiments_test.go:56: cancel_return_us=10\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=8\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=5\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=2\n    experiments_test.go:56: cancel_return_us=2\n--- PASS: TestLabCancelAndLifecycle (0.00s)\n=== RUN   TestLabCloseCancelsActiveRun\n--- PASS: TestLabCloseCancelsActiveRun (0.00s)\n=== RUN   TestNativeContract\n--- PASS: TestNativeContract (0.00s)\nPASS\nok  \tgithub.com/fangyuan468/matrixone-rs/internal/kernel\t1.383s\n",
+    "benchmark_raw": "goos: darwin\ngoarch: arm64\npkg: github.com/fangyuan468/matrixone-rs/internal/kernel\ncpu: Apple M5\nBenchmarkLabSum/FFI/batch=1-10         \t 8332803\t        27.93 ns/op\t        27.93 ns/row\t       8 B/op\t       1 allocs/op\nBenchmarkLabSum/FFI/batch=1-10         \t 9111487\t        25.81 ns/op\t        25.81 ns/row\t       8 B/op\t       1 allocs/op\nBenchmarkLabSum/FFI/batch=1-10         \t 9434625\t        25.60 ns/op\t        25.60 ns/row\t       8 B/op\t       1 allocs/op\nBenchmarkLabSum/Go/batch=1-10          \t148827016\t         1.609 ns/op\t         1.609 ns/row\t       0 B/op\t       0 allocs/op\nBenchmarkLabSum/Go/batch=1-10          \t148952329\t         1.606 ns/op\t         1.606 ns/row\t       0 B/op\t       0 allocs/op\nBenchmarkLabSum/Go/batch=1-10          \t148738779\t         1.610 ns/op\t         1.610 ns/row\t       0 B/op\t       0 allocs/op\nBenchmarkLabSum/FFI/batch=1024-10      \t 2828164\t        85.94 ns/op\t         0.08392 ns/row\t       8 B/op\t       1 allocs/op\nBenchmarkLabSum/FFI/batch=1024-10      \t 2779239\t        86.88 ns/op\t         0.08484 ns/row\t       8 B/op\t       1 allocs/op\nBenchmarkLabSum/FFI/batch=1024-10      \t 2622874\t        91.08 ns/op\t         0.08895 ns/row\t       8 B/op\t       1 allocs/op\nBenchmarkLabSum/Go/batch=1024-10       \t  821004\t       264.4 ns/op\t         0.2583 ns/row\t       0 B/op\t       0 allocs/op\nBenchmarkLabSum/Go/batch=1024-10       \t  917460\t       278.7 ns/op\t         0.2722 ns/row\t       0 B/op\t       0 allocs/op\nBenchmarkLabSum/Go/batch=1024-10       \t  846585\t       299.9 ns/op\t         0.2928 ns/row\t       0 B/op\t       0 allocs/op\nBenchmarkLabSum/FFI/batch=8192-10      \t  416784\t       621.6 ns/op\t         0.07588 ns/row\t       8 B/op\t       1 allocs/op\nBenchmarkLabSum/FFI/batch=8192-10      \t  408055\t       559.6 ns/op\t         0.06831 ns/row\t       8 B/op\t       1 allocs/op\nBenchmarkLabSum/FFI/batch=8192-10      \t  438729\t       547.0 ns/op\t         0.06677 ns/row\t       8 B/op\t       1 allocs/op\nBenchmarkLabSum/Go/batch=8192-10       \t  125312\t      1969 ns/op\t         0.2404 ns/row\t       0 B/op\t       0 allocs/op\nBenchmarkLabSum/Go/batch=8192-10       \t  125414\t      1932 ns/op\t         0.2358 ns/row\t       0 B/op\t       0 allocs/op\nBenchmarkLabSum/Go/batch=8192-10       \t  121915\t      1964 ns/op\t         0.2397 ns/row\t       0 B/op\t       0 allocs/op\nPASS\nok  \tgithub.com/fangyuan468/matrixone-rs/internal/kernel\t4.695s\n",
+    "cancellation_us": [
+      136,
+      42,
+      34,
+      9,
+      11,
+      3,
+      2,
+      4,
+      3,
+      2,
+      3,
+      2,
+      5,
+      2,
+      2,
+      4,
+      8,
+      10,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      8,
+      2,
+      2,
+      2,
+      5,
+      2,
+      2,
+      2
+    ],
+    "cancel_median_us": 2.0,
+    "cancel_max_us": 136,
+    "scope": "synthetic sum and cooperative loop, not SQL execution, Arrow, streaming or a process-wide memory budget"
+  },
+  "storage": [
+    {
+      "backend": "redb",
+      "benchmarks": [
+        {
+          "accounts": 10000,
+          "backend": "redb",
+          "cache_budget_bytes": 8388608,
+          "durability": "Immediate (COW)",
+          "point_read_us": 3620,
+          "point_reads": 20000,
+          "rollback": "passed",
+          "scan_us": 369,
+          "seed_us": 13031,
+          "snapshot": "passed",
+          "sqlite_version": "3.54.1",
+          "transfer_us": 811600,
+          "transfers": 200
+        },
+        {
+          "accounts": 10000,
+          "backend": "redb",
+          "cache_budget_bytes": 8388608,
+          "durability": "Immediate (COW)",
+          "point_read_us": 3362,
+          "point_reads": 20000,
+          "rollback": "passed",
+          "scan_us": 244,
+          "seed_us": 9994,
+          "snapshot": "passed",
+          "sqlite_version": "3.54.1",
+          "transfer_us": 1017551,
+          "transfers": 200
+        },
+        {
+          "accounts": 10000,
+          "backend": "redb",
+          "cache_budget_bytes": 8388608,
+          "durability": "Immediate (COW)",
+          "point_read_us": 3807,
+          "point_reads": 20000,
+          "rollback": "passed",
+          "scan_us": 254,
+          "seed_us": 9900,
+          "snapshot": "passed",
+          "sqlite_version": "3.54.1",
+          "transfer_us": 820189,
+          "transfers": 200
+        }
+      ],
+      "crashes": [
+        {
+          "stage": "half-write",
+          "iteration": 0,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 28019.708
+        },
+        {
+          "stage": "half-write",
+          "iteration": 1,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 27042.667
+        },
+        {
+          "stage": "half-write",
+          "iteration": 2,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 31234.583
+        },
+        {
+          "stage": "half-write",
+          "iteration": 3,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 36982.416
+        },
+        {
+          "stage": "half-write",
+          "iteration": 4,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 24808.833
+        },
+        {
+          "stage": "pre-commit",
+          "iteration": 0,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 25036.167
+        },
+        {
+          "stage": "pre-commit",
+          "iteration": 1,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 25332.625
+        },
+        {
+          "stage": "pre-commit",
+          "iteration": 2,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 26201.875
+        },
+        {
+          "stage": "pre-commit",
+          "iteration": 3,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 26173.958
+        },
+        {
+          "stage": "pre-commit",
+          "iteration": 4,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 24854.25
+        },
+        {
+          "stage": "post-commit",
+          "iteration": 0,
+          "expected_transfers": 1,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 42608.042
+        },
+        {
+          "stage": "post-commit",
+          "iteration": 1,
+          "expected_transfers": 1,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 40357.0
+        },
+        {
+          "stage": "post-commit",
+          "iteration": 2,
+          "expected_transfers": 1,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 41785.792
+        },
+        {
+          "stage": "post-commit",
+          "iteration": 3,
+          "expected_transfers": 1,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 45177.291
+        },
+        {
+          "stage": "post-commit",
+          "iteration": 4,
+          "expected_transfers": 1,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 40815.625
+        }
+      ],
+      "idle": {
+        "rss_bytes": 2834432,
+        "sample_seconds": 1.0074128340929747,
+        "cpu_time_delta_seconds": 0.0,
+        "cpu_percent_one_core": 0.0,
+        "scope": "quiescent component harness after 10000-row scan; ps CPU time resolution applies"
+      },
+      "destroyed_header": {
+        "rejected": true,
+        "exit_code": 1,
+        "error": "Error: Storage(Io(Custom { kind: InvalidData, error: \"Not a redb database: magic number mismatch\" }))"
+      },
+      "limitations": "process kill only, not power loss or mid-fsync fault; no disk-full or network tests"
+    },
+    {
+      "backend": "sqlite",
+      "benchmarks": [
+        {
+          "accounts": 10000,
+          "backend": "sqlite",
+          "cache_budget_bytes": 8388608,
+          "durability": "WAL synchronous=FULL fullfsync=ON (macOS)",
+          "point_read_us": 6316,
+          "point_reads": 20000,
+          "rollback": "passed",
+          "scan_us": 880,
+          "seed_us": 5874,
+          "snapshot": "passed",
+          "sqlite_version": "3.54.1",
+          "transfer_us": 812477,
+          "transfers": 200
+        },
+        {
+          "accounts": 10000,
+          "backend": "sqlite",
+          "cache_budget_bytes": 8388608,
+          "durability": "WAL synchronous=FULL fullfsync=ON (macOS)",
+          "point_read_us": 7927,
+          "point_reads": 20000,
+          "rollback": "passed",
+          "scan_us": 823,
+          "seed_us": 5942,
+          "snapshot": "passed",
+          "sqlite_version": "3.54.1",
+          "transfer_us": 862255,
+          "transfers": 200
+        },
+        {
+          "accounts": 10000,
+          "backend": "sqlite",
+          "cache_budget_bytes": 8388608,
+          "durability": "WAL synchronous=FULL fullfsync=ON (macOS)",
+          "point_read_us": 6258,
+          "point_reads": 20000,
+          "rollback": "passed",
+          "scan_us": 916,
+          "seed_us": 6999,
+          "snapshot": "passed",
+          "sqlite_version": "3.54.1",
+          "transfer_us": 839271,
+          "transfers": 200
+        }
+      ],
+      "crashes": [
+        {
+          "stage": "half-write",
+          "iteration": 0,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 6557.292
+        },
+        {
+          "stage": "half-write",
+          "iteration": 1,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 5679.417
+        },
+        {
+          "stage": "half-write",
+          "iteration": 2,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 4513.167
+        },
+        {
+          "stage": "half-write",
+          "iteration": 3,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 5578.917
+        },
+        {
+          "stage": "half-write",
+          "iteration": 4,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 5466.375
+        },
+        {
+          "stage": "pre-commit",
+          "iteration": 0,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 4276.042
+        },
+        {
+          "stage": "pre-commit",
+          "iteration": 1,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 3925.5
+        },
+        {
+          "stage": "pre-commit",
+          "iteration": 2,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 3827.917
+        },
+        {
+          "stage": "pre-commit",
+          "iteration": 3,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 3941.125
+        },
+        {
+          "stage": "pre-commit",
+          "iteration": 4,
+          "expected_transfers": 0,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 7065.875
+        },
+        {
+          "stage": "post-commit",
+          "iteration": 0,
+          "expected_transfers": 1,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 12854.334
+        },
+        {
+          "stage": "post-commit",
+          "iteration": 1,
+          "expected_transfers": 1,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 12891.5
+        },
+        {
+          "stage": "post-commit",
+          "iteration": 2,
+          "expected_transfers": 1,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 12416.667
+        },
+        {
+          "stage": "post-commit",
+          "iteration": 3,
+          "expected_transfers": 1,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 13245.875
+        },
+        {
+          "stage": "post-commit",
+          "iteration": 4,
+          "expected_transfers": 1,
+          "all_10000_accounts": "passed",
+          "signal": "SIGKILL",
+          "reopen_and_full_check_us": 14628.875
+        }
+      ],
+      "idle": {
+        "rss_bytes": 3342336,
+        "sample_seconds": 1.0134034166112542,
+        "cpu_time_delta_seconds": 0.0,
+        "cpu_percent_one_core": 0.0,
+        "scope": "quiescent component harness after 10000-row scan; ps CPU time resolution applies"
+      },
+      "destroyed_header": {
+        "rejected": true,
+        "exit_code": 1,
+        "error": "Error: SqliteFailure(Error { code: NotADatabase, extended_code: 26 }, Some(\"file is not a database\"))"
+      },
+      "limitations": "process kill only, not power loss or mid-fsync fault; no disk-full or network tests"
+    }
+  ],
+  "vectors": [
+    {
+      "connectivity": 16,
+      "dataset": "uniform independent synthetic [-1,1], single-threaded",
+      "dimensions": 128,
+      "dtype": "f32",
+      "engine": "USearch 2.26.6 (Rust binding / C++)",
+      "expansion_add": 128,
+      "held_out_queries": 40,
+      "k": 10,
+      "metadata_visibility_experiment": {
+        "metadata_engine": "redb MVCC",
+        "new_snapshot_update_delete": "passed",
+        "old_snapshot_after_update_delete": "passed",
+        "scope": "small in-process composition with retained version keys; not a durable vector transaction engine or index recovery protocol",
+        "uncommitted_and_aborted_index_entries": "excluded"
+      },
+      "metric": "squared L2",
+      "rows": 10000,
+      "runs": [
+        {
+          "build_ms": 1940,
+          "cases": [
+            {
+              "exact_p50_us": 528.833,
+              "exact_p95_us": 614.042,
+              "filter_selectivity": 1.0,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 105.417,
+              "filtered_p95_us": 153.542,
+              "filtered_recall_at_10": 0.7,
+              "postfilter_min_results": 10,
+              "postfilter_p50_us": 73.459,
+              "postfilter_recall_at_10": 0.7,
+              "recall_target": 0.95,
+              "recall_target_met": false,
+              "tenants": 1
+            },
+            {
+              "exact_p50_us": 102.291,
+              "exact_p95_us": 138.958,
+              "filter_selectivity": 0.1,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 390.458,
+              "filtered_p95_us": 572.834,
+              "filtered_recall_at_10": 0.9974999999999999,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 76.375,
+              "postfilter_recall_at_10": 0.08750000000000004,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 10
+            },
+            {
+              "exact_p50_us": 24.542,
+              "exact_p95_us": 33.292,
+              "filter_selectivity": 0.01,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 1347.542,
+              "filtered_p95_us": 1643.458,
+              "filtered_recall_at_10": 1.0,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 82.583,
+              "postfilter_recall_at_10": 0.019999999999999997,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 100
+            }
+          ],
+          "delete_reinsert": "passed",
+          "dimension_mismatch": "rejected",
+          "expansion_search": 64,
+          "index_memory_bytes": 16859072,
+          "reload": "passed",
+          "serialized_bytes": 6604040
+        },
+        {
+          "build_ms": 2005,
+          "cases": [
+            {
+              "exact_p50_us": 592.25,
+              "exact_p95_us": 632.625,
+              "filter_selectivity": 1.0,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 287.0,
+              "filtered_p95_us": 333.75,
+              "filtered_recall_at_10": 0.9499999999999998,
+              "postfilter_min_results": 10,
+              "postfilter_p50_us": 262.292,
+              "postfilter_recall_at_10": 0.9499999999999998,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 1
+            },
+            {
+              "exact_p50_us": 124.875,
+              "exact_p95_us": 183.333,
+              "filter_selectivity": 0.1,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 942.75,
+              "filtered_p95_us": 1400.208,
+              "filtered_recall_at_10": 1.0,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 271.084,
+              "postfilter_recall_at_10": 0.10500000000000005,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 10
+            },
+            {
+              "exact_p50_us": 24.209,
+              "exact_p95_us": 42.5,
+              "filter_selectivity": 0.01,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 1820.084,
+              "filtered_p95_us": 2445.583,
+              "filtered_recall_at_10": 1.0,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 277.584,
+              "postfilter_recall_at_10": 0.0225,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 100
+            }
+          ],
+          "delete_reinsert": "passed",
+          "dimension_mismatch": "rejected",
+          "expansion_search": 256,
+          "index_memory_bytes": 16859072,
+          "reload": "passed",
+          "serialized_bytes": 6604040
+        }
+      ],
+      "seed": 468,
+      "transaction_visibility": "Partially confirmed: version predicates with redb snapshots; durable vector/index atomicity remains Unverified"
+    },
+    {
+      "connectivity": 16,
+      "dataset": "uniform independent synthetic [-1,1], single-threaded",
+      "dimensions": 128,
+      "dtype": "f32",
+      "engine": "USearch 2.26.6 (Rust binding / C++)",
+      "expansion_add": 128,
+      "held_out_queries": 40,
+      "k": 10,
+      "metadata_visibility_experiment": {
+        "metadata_engine": "redb MVCC",
+        "new_snapshot_update_delete": "passed",
+        "old_snapshot_after_update_delete": "passed",
+        "scope": "small in-process composition with retained version keys; not a durable vector transaction engine or index recovery protocol",
+        "uncommitted_and_aborted_index_entries": "excluded"
+      },
+      "metric": "squared L2",
+      "rows": 10000,
+      "runs": [
+        {
+          "build_ms": 1874,
+          "cases": [
+            {
+              "exact_p50_us": 521.709,
+              "exact_p95_us": 543.292,
+              "filter_selectivity": 1.0,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 81.042,
+              "filtered_p95_us": 96.833,
+              "filtered_recall_at_10": 0.7,
+              "postfilter_min_results": 10,
+              "postfilter_p50_us": 72.5,
+              "postfilter_recall_at_10": 0.7,
+              "recall_target": 0.95,
+              "recall_target_met": false,
+              "tenants": 1
+            },
+            {
+              "exact_p50_us": 60.833,
+              "exact_p95_us": 73.5,
+              "filter_selectivity": 0.1,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 367.25,
+              "filtered_p95_us": 418.917,
+              "filtered_recall_at_10": 0.9974999999999999,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 73.083,
+              "postfilter_recall_at_10": 0.08750000000000004,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 10
+            },
+            {
+              "exact_p50_us": 12.292,
+              "exact_p95_us": 13.459,
+              "filter_selectivity": 0.01,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 1222.042,
+              "filtered_p95_us": 1303.625,
+              "filtered_recall_at_10": 1.0,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 72.917,
+              "postfilter_recall_at_10": 0.019999999999999997,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 100
+            }
+          ],
+          "delete_reinsert": "passed",
+          "dimension_mismatch": "rejected",
+          "expansion_search": 64,
+          "index_memory_bytes": 16859072,
+          "reload": "passed",
+          "serialized_bytes": 6604040
+        },
+        {
+          "build_ms": 1922,
+          "cases": [
+            {
+              "exact_p50_us": 552.5,
+              "exact_p95_us": 627.375,
+              "filter_selectivity": 1.0,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 300.625,
+              "filtered_p95_us": 390.0,
+              "filtered_recall_at_10": 0.9499999999999998,
+              "postfilter_min_results": 10,
+              "postfilter_p50_us": 239.125,
+              "postfilter_recall_at_10": 0.9499999999999998,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 1
+            },
+            {
+              "exact_p50_us": 111.333,
+              "exact_p95_us": 164.375,
+              "filter_selectivity": 0.1,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 804.083,
+              "filtered_p95_us": 1045.834,
+              "filtered_recall_at_10": 1.0,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 238.75,
+              "postfilter_recall_at_10": 0.10500000000000005,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 10
+            },
+            {
+              "exact_p50_us": 16.708,
+              "exact_p95_us": 26.041,
+              "filter_selectivity": 0.01,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 1598.792,
+              "filtered_p95_us": 1649.75,
+              "filtered_recall_at_10": 1.0,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 236.167,
+              "postfilter_recall_at_10": 0.0225,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 100
+            }
+          ],
+          "delete_reinsert": "passed",
+          "dimension_mismatch": "rejected",
+          "expansion_search": 256,
+          "index_memory_bytes": 16859072,
+          "reload": "passed",
+          "serialized_bytes": 6604040
+        }
+      ],
+      "seed": 468,
+      "transaction_visibility": "Partially confirmed: version predicates with redb snapshots; durable vector/index atomicity remains Unverified"
+    },
+    {
+      "connectivity": 16,
+      "dataset": "uniform independent synthetic [-1,1], single-threaded",
+      "dimensions": 128,
+      "dtype": "f32",
+      "engine": "USearch 2.26.6 (Rust binding / C++)",
+      "expansion_add": 128,
+      "held_out_queries": 40,
+      "k": 10,
+      "metadata_visibility_experiment": {
+        "metadata_engine": "redb MVCC",
+        "new_snapshot_update_delete": "passed",
+        "old_snapshot_after_update_delete": "passed",
+        "scope": "small in-process composition with retained version keys; not a durable vector transaction engine or index recovery protocol",
+        "uncommitted_and_aborted_index_entries": "excluded"
+      },
+      "metric": "squared L2",
+      "rows": 10000,
+      "runs": [
+        {
+          "build_ms": 1828,
+          "cases": [
+            {
+              "exact_p50_us": 524.875,
+              "exact_p95_us": 544.084,
+              "filter_selectivity": 1.0,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 79.417,
+              "filtered_p95_us": 91.291,
+              "filtered_recall_at_10": 0.7,
+              "postfilter_min_results": 10,
+              "postfilter_p50_us": 72.042,
+              "postfilter_recall_at_10": 0.7,
+              "recall_target": 0.95,
+              "recall_target_met": false,
+              "tenants": 1
+            },
+            {
+              "exact_p50_us": 60.208,
+              "exact_p95_us": 62.875,
+              "filter_selectivity": 0.1,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 364.042,
+              "filtered_p95_us": 432.25,
+              "filtered_recall_at_10": 0.9974999999999999,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 73.583,
+              "postfilter_recall_at_10": 0.08750000000000004,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 10
+            },
+            {
+              "exact_p50_us": 13.958,
+              "exact_p95_us": 27.792,
+              "filter_selectivity": 0.01,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 1242.958,
+              "filtered_p95_us": 1339.791,
+              "filtered_recall_at_10": 1.0,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 76.5,
+              "postfilter_recall_at_10": 0.019999999999999997,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 100
+            }
+          ],
+          "delete_reinsert": "passed",
+          "dimension_mismatch": "rejected",
+          "expansion_search": 64,
+          "index_memory_bytes": 16859072,
+          "reload": "passed",
+          "serialized_bytes": 6604040
+        },
+        {
+          "build_ms": 1800,
+          "cases": [
+            {
+              "exact_p50_us": 522.458,
+              "exact_p95_us": 542.542,
+              "filter_selectivity": 1.0,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 238.625,
+              "filtered_p95_us": 262.125,
+              "filtered_recall_at_10": 0.9499999999999998,
+              "postfilter_min_results": 10,
+              "postfilter_p50_us": 229.959,
+              "postfilter_recall_at_10": 0.9499999999999998,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 1
+            },
+            {
+              "exact_p50_us": 62.709,
+              "exact_p95_us": 71.417,
+              "filter_selectivity": 0.1,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 778.292,
+              "filtered_p95_us": 839.0,
+              "filtered_recall_at_10": 1.0,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 229.458,
+              "postfilter_recall_at_10": 0.10500000000000005,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 10
+            },
+            {
+              "exact_p50_us": 12.167,
+              "exact_p95_us": 14.292,
+              "filter_selectivity": 0.01,
+              "filtered_min_results": 10,
+              "filtered_p50_us": 1569.625,
+              "filtered_p95_us": 1598.875,
+              "filtered_recall_at_10": 1.0,
+              "postfilter_min_results": 0,
+              "postfilter_p50_us": 229.833,
+              "postfilter_recall_at_10": 0.0225,
+              "recall_target": 0.95,
+              "recall_target_met": true,
+              "tenants": 100
+            }
+          ],
+          "delete_reinsert": "passed",
+          "dimension_mismatch": "rejected",
+          "expansion_search": 256,
+          "index_memory_bytes": 16859072,
+          "reload": "passed",
+          "serialized_bytes": 6604040
+        }
+      ],
+      "seed": 468,
+      "transaction_visibility": "Partially confirmed: version predicates with redb snapshots; durable vector/index atomicity remains Unverified"
+    }
+  ]
+}
