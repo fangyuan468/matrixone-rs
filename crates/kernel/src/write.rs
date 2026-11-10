@@ -14,6 +14,7 @@ pub(crate) fn execute(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
+    role: Option<u64>,
 ) -> Result<Reply> {
     let database = context.database;
     let view = View::Write(tx, context.tenant);
@@ -74,16 +75,23 @@ pub(crate) fn execute(
                 .map_err(storage)?
                 .remove(view.key(&name).as_str())
                 .map_err(storage)?;
+            crate::ownership::remove_database(tx, context.tenant, &name, cancel)?;
             Ok(Reply::default())
         }
         Command::CreateDatabase(name, if_not_exists) => {
             // Database metadata is part of the same durable redb transaction.
             let mut dbs = tx.open_table(DATABASES).map_err(storage)?;
             let key = view.key(&name);
-            if dbs.get(key.as_str()).map_err(storage)?.is_some() && !if_not_exists {
-                return Err(Error::new(1007, "HY000", "database already exists"));
+            if dbs.get(key.as_str()).map_err(storage)?.is_some() {
+                return if if_not_exists {
+                    Ok(Reply::default())
+                } else {
+                    Err(Error::new(1007, "HY000", "database already exists"))
+                };
             }
             dbs.insert(key.as_str(), 1).map_err(storage)?;
+            drop(dbs);
+            crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
         Command::Create(create) => {
@@ -134,6 +142,8 @@ pub(crate) fn execute(
             catalog
                 .insert(key.as_str(), data.as_slice())
                 .map_err(storage)?;
+            drop(catalog);
+            crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
         Command::Drop(name, if_exists) => {
@@ -153,6 +163,8 @@ pub(crate) fn execute(
             for (key, _) in rows {
                 data.remove(key.as_str()).map_err(storage)?;
             }
+            drop(data);
+            crate::ownership::remove_table(tx, context.tenant, &name, cancel)?;
             Ok(Reply::default())
         }
         command => {

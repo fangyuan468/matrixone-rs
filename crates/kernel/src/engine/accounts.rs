@@ -199,6 +199,7 @@ impl Engine {
         check_cancel(cancel)?;
         #[cfg(test)]
         checkpoint("drop_catalog")?;
+        crate::ownership::remove_tenant(&tx, account.tenant, cancel)?;
         super::roles::delete_tenant(&tx, account.tenant, cancel)?;
         tx.open_table(ADMINS)
             .map_err(storage)?

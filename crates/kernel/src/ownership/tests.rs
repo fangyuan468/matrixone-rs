@@ -1,0 +1,151 @@
+use crate::engine::Engine;
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn sql(session: &mut crate::engine::Session, statement: &str) {
+    session.execute(statement, &[], false).unwrap();
+}
+
+#[test]
+fn fault_child() {
+    let Ok(path) = std::env::var("MORS_TEST_OWNERSHIP_PATH") else {
+        return;
+    };
+    let engine = Engine::open(Path::new(&path)).unwrap();
+    let identity = engine
+        .internal_account_user("a", "u", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    let statement = if std::env::var("MORS_TEST_OWNERSHIP_OBJECT").as_deref() == Ok("table") {
+        "CREATE TABLE mine.t(id INT)"
+    } else {
+        "CREATE DATABASE owned"
+    };
+    assert!(user.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn ownership_creation_survives_faults_and_crashes_atomically() {
+    let exe = std::env::current_exe().unwrap();
+    for object in ["database", "table"] {
+        for stage in [
+            "before_owner",
+            "after_owner",
+            "before_commit",
+            "after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-owner-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut sys = engine.session();
+                sql(
+                    &mut sys,
+                    "CREATE ACCOUNT a ADMIN_NAME admin IDENTIFIED BY 'synthetic'",
+                );
+                let tenant = engine
+                    .internal_account_admin("a", "admin")
+                    .unwrap()
+                    .unwrap()
+                    .tenant;
+                let mut admin = engine.session_for_tenant(tenant).unwrap();
+                for stmt in [
+                    "CREATE ROLE r",
+                    "GRANT CREATE DATABASE ON ACCOUNT * TO r",
+                    "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+                ] {
+                    sql(&mut admin, stmt);
+                }
+                let identity = engine
+                    .internal_account_user("a", "u", None)
+                    .unwrap()
+                    .unwrap()
+                    .session;
+                let mut user = engine.session_for_user(identity).unwrap();
+                if object == "table" {
+                    sql(&mut user, "CREATE DATABASE mine");
+                }
+                drop((sys, admin, user, engine));
+
+                let log_path = path.join("child.log");
+                let log = fs::File::create(&log_path).unwrap();
+                let mut child = Command::new(&exe)
+                    .args(["--exact", "ownership::tests::fault_child", "--nocapture"])
+                    .env("MORS_TEST_OWNERSHIP_PATH", &path)
+                    .env("MORS_TEST_OWNERSHIP_OBJECT", object)
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_OWNERSHIP_FAIL"
+                        } else {
+                            "MORS_TEST_OWNERSHIP_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(log))
+                    .spawn()
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                if mode == "crash" {
+                    loop {
+                        if fs::read_to_string(&log_path)
+                            .unwrap()
+                            .contains(&format!("ownership-checkpoint:{stage}"))
+                        {
+                            break;
+                        }
+                        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            panic!("checkpoint not reached: {object} {stage}");
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                } else {
+                    while child.try_wait().unwrap().is_none() {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            panic!("fault child timed out");
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    assert!(child.wait().unwrap().success());
+                }
+                let engine = Engine::open(&path).unwrap();
+                let identity = engine
+                    .internal_account_user("a", "u", None)
+                    .unwrap()
+                    .unwrap()
+                    .session;
+                let mut user = engine.session_for_user(identity).unwrap();
+                let result = user.execute(
+                    if object == "table" {
+                        "SELECT id FROM mine.t"
+                    } else {
+                        "USE owned"
+                    },
+                    &[],
+                    false,
+                );
+                assert_eq!(
+                    result.is_ok(),
+                    stage == "after_commit",
+                    "{object} {stage} {mode}: {result:?}"
+                );
+                drop((user, engine));
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}

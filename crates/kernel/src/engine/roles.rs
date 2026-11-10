@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 const ROLES: TableDefinition<&str, &[u8]> = TableDefinition::new("roles_v1");
 const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
-const VALIDATION_IDS: TableDefinition<u64, ()> = TableDefinition::new("role_validation_ids_tmp");
+const VALIDATION_IDS: TableDefinition<u64, u64> = TableDefinition::new("role_validation_ids_tmp");
 const MAX_RECORD: usize = 4096;
 
 #[derive(Serialize, Deserialize)]
@@ -41,7 +41,7 @@ pub struct InternalUserIdentity {
     pub verifier: [u8; 20],
 }
 
-fn denied() -> Error {
+pub(super) fn denied() -> Error {
     Error::new(20101, "HY000", "internal error: insufficient privilege")
 }
 
@@ -364,19 +364,6 @@ pub(super) fn check(view: &View<'_>, identity: &UserSessionIdentity, required: b
     }
 }
 
-pub(super) fn authorize_command(command: &crate::sql::Command) -> Result<()> {
-    use crate::sql::Command;
-    match command {
-        Command::Begin | Command::Commit | Command::Rollback | Command::SetAutocommit(_) => Ok(()),
-        Command::CreateDatabase(..) => Ok(()),
-        Command::Select(query, _) => match query.body.as_ref() {
-            sqlparser::ast::SetExpr::Select(select) if select.from.is_empty() => Ok(()),
-            _ => Err(denied()),
-        },
-        _ => Err(denied()),
-    }
-}
-
 pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
     let version = tx
         .open_table(FORMAT)
@@ -402,7 +389,7 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
     Ok(())
 }
 
-pub(super) fn validate_catalog(tx: &WriteTransaction) -> Result<()> {
+pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()> {
     let tables: Vec<_> = tx
         .list_tables()
         .map_err(storage)?
@@ -432,7 +419,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction) -> Result<()> {
         if reserved_role(name)
             || role.id == 0
             || role.id > high_water
-            || ids.insert(role.id, ()).map_err(storage)?.is_some()
+            || ids.insert(role.id, tenant).map_err(storage)?.is_some()
             || tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1)
         {
             return Err(storage("invalid role metadata"));
@@ -448,7 +435,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction) -> Result<()> {
             || reserved_role(&user.role)
             || user.id == 0
             || user.id > high_water
-            || ids.insert(user.id, ()).map_err(storage)?.is_some()
+            || ids.insert(user.id, 0).map_err(storage)?.is_some()
             || tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1)
             || admins.get(key.value()).map_err(storage)?.is_some()
             || role
@@ -458,6 +445,9 @@ pub(super) fn validate_catalog(tx: &WriteTransaction) -> Result<()> {
         {
             return Err(storage("invalid user metadata"));
         }
+    }
+    if version >= 11 {
+        crate::ownership::validate_catalog(tx, &ids)?;
     }
     drop(ids);
     tx.delete_table(VALIDATION_IDS).map_err(storage)?;

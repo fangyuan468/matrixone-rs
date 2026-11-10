@@ -1,0 +1,436 @@
+{
+  "scope_note": "Unchanged MO source cases and expected results are the primary acceptance; success includes expected-error matches. Abnormal includes blocked connections, not independent SQL defects.",
+  "cases": {
+    "owner": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "f00267c2f17c3b51d5b5b0f8c5a099a8600ec315b5780d8559f2def5b8856bac",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.811923874542117,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 12,
+          "failed": 10,
+          "ignored": 0,
+          "abnormal": 15
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 12,
+            "failed": 10,
+            "ignored": 0,
+            "abnormal": 15
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 03:43:51 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 03:43:51 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 03:43:51 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 03:43:51 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 03:43:51 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 03:43:51 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "98c747464590d4e5f4538f420c892d39e6035e1af314888e24c5b746df537091",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.36639566719532,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 16,
+          "failed": 6,
+          "ignored": 0,
+          "abnormal": 15
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 16,
+            "failed": 6,
+            "ignored": 0,
+            "abnormal": 15
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 04:17:23 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:17:23 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:17:23 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:17:23 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:17:23 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:17:23 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_added": [
+        "[cases/tenant/privilege/owner.sql]:create table db1.t1(a int);",
+        "[cases/tenant/privilege/owner.sql]:insert into db1.t1 values(1);",
+        "[cases/tenant/privilege/owner.sql]:select * from db1.t1;",
+        "[cases/tenant/privilege/owner.sql]:insert into db1.t1 values(2);"
+      ],
+      "success_lost": [],
+      "after_errors": "[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 1\n[SQL STATEMENT]: set global enable_privilege_cache = off;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: enable_privilege_cache at Line: 1, Column: 12\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 13\n[SQL STATEMENT]: truncate table db1.t1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 15\n[SQL STATEMENT]: select * from db1.t1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n2\n[ACTUAL RESULT]:\n➤ a[4,11,0]  𝄀\n1  𝄀\n2\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: grant create table on database db1 to role2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: create user user2 identified by '123456';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 32\n[SQL STATEMENT]: grant role1,role2 to user2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 35\n[SQL STATEMENT]: create table db1.t2(a int);\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 36\n[SQL STATEMENT]: set role role2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 37\n[SQL STATEMENT]: create table db1.t2(a int);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 38\n[SQL STATEMENT]: insert into db1.t2 values(1);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 39\n[SQL STATEMENT]: insert into db1.t2 values(2);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 40\n[SQL STATEMENT]: insert into db1.t2 values(3);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 41\n[SQL STATEMENT]: set role public;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 42\n[SQL STATEMENT]: create table db1.t3(a int);\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 43\n[SQL STATEMENT]: set secondary role all;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 44\n[SQL STATEMENT]: create table db1.t3(a int);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 47\n[SQL STATEMENT]: select * from db1.t2;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: grant all on table db1.t2 to role1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 53\n[SQL STATEMENT]: select * from db1.t2;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n1  𝄀\n2  𝄀\n3\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 55\n[SQL STATEMENT]: drop account default_1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 56\n[SQL STATEMENT]: set global enable_privilege_cache = on;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n"
+    },
+    "owner1": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "f00267c2f17c3b51d5b5b0f8c5a099a8600ec315b5780d8559f2def5b8856bac",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.26409141626209,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 6,
+          "failed": 4,
+          "ignored": 0,
+          "abnormal": 11
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 6,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 11
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 04:08:13 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:08:13 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:08:13 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "98c747464590d4e5f4538f420c892d39e6035e1af314888e24c5b746df537091",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.314929374493659,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 6,
+          "failed": 4,
+          "ignored": 0,
+          "abnormal": 11
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 6,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 11
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 04:17:23 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:17:23 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:17:23 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_added": [],
+      "success_lost": [],
+      "after_errors": "[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 1\n[SQL STATEMENT]: set global enable_privilege_cache = off;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: enable_privilege_cache at Line: 1, Column: 12\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 13\n[SQL STATEMENT]: grant create table on database db1 to role2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 14\n[SQL STATEMENT]: create user user2 identified by '123456';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 15\n[SQL STATEMENT]: grant role1,role2 to user2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 18\n[SQL STATEMENT]: set role role2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 19\n[SQL STATEMENT]: create table db1.t2(a int);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: set secondary role all;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 21\n[SQL STATEMENT]: create table db1.t3(a int);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 22\n[SQL STATEMENT]: set role role2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 23\n[SQL STATEMENT]: drop table db1.t3;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 24\n[SQL STATEMENT]: drop table db1.t2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: drop table db1.t3;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 28\n[SQL STATEMENT]: drop database db1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: drop account default_1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: set global enable_privilege_cache = on;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nThe mo-tester can not get valid connection to mo\n\n"
+    }
+  },
+  "jdbc_baseline": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "f00267c2f17c3b51d5b5b0f8c5a099a8600ec315b5780d8559f2def5b8856bac",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "800f60147679bc6d81bd81d9779954fe69469e27e254d89c7c6566e9d5af3a85",
+    "reference": {
+      "create-account": "OK",
+      "role-a": "OK",
+      "role-b": "OK",
+      "grant-a": "OK",
+      "grant-b": "OK",
+      "user-a": "OK",
+      "user-peer": "OK",
+      "user-b": "OK",
+      "admin-database": "OK",
+      "create-owned-database": "OK",
+      "use-owned": "ERROR 20101 HY000",
+      "create-owned-table": "OK",
+      "insert-owned": "OK",
+      "select-owned": "42",
+      "same-role-select": "42",
+      "same-role-create": "OK",
+      "other-role-select": "ERROR 20101 HY000",
+      "other-role-create": "ERROR 20101 HY000",
+      "admin-create-table": "OK",
+      "admin-insert": "OK",
+      "db-owner-read-admin-table": "ERROR 20101 HY000",
+      "if-not-exists-admin-table": "OK",
+      "read-admin-table-after-if-not-exists": "7",
+      "if-not-exists-admin-db": "OK",
+      "create-in-admin-db": "ERROR 20101 HY000",
+      "admin-drop-owned-table": "OK",
+      "admin-recreate-table": "OK",
+      "read-recreated-table": "ERROR 20101 HY000",
+      "revoke-create-db": "OK",
+      "create-table-after-revoke": "OK",
+      "create-db-after-revoke": "ERROR 20101 HY000",
+      "drop-admin-table-as-db-owner": "OK",
+      "drop-owned-database": "OK",
+      "initial-unowned-database": "OK"
+    },
+    "mors": {
+      "create-account": "OK",
+      "role-a": "OK",
+      "role-b": "OK",
+      "grant-a": "OK",
+      "grant-b": "OK",
+      "user-a": "OK",
+      "user-peer": "OK",
+      "user-b": "OK",
+      "admin-database": "OK",
+      "create-owned-database": "OK",
+      "use-owned": "ERROR 20101 HY000",
+      "create-owned-table": "ERROR 20101 HY000",
+      "insert-owned": "ERROR 20101 HY000",
+      "select-owned": "ERROR 20101 HY000",
+      "same-role-select": "ERROR 20101 HY000",
+      "same-role-create": "ERROR 20101 HY000",
+      "other-role-select": "ERROR 20101 HY000",
+      "other-role-create": "ERROR 20101 HY000",
+      "admin-create-table": "OK",
+      "admin-insert": "OK",
+      "db-owner-read-admin-table": "ERROR 20101 HY000",
+      "if-not-exists-admin-table": "ERROR 20101 HY000",
+      "read-admin-table-after-if-not-exists": "ERROR 20101 HY000",
+      "if-not-exists-admin-db": "OK",
+      "create-in-admin-db": "ERROR 20101 HY000",
+      "admin-drop-owned-table": "ERROR 1146 42S02",
+      "admin-recreate-table": "OK",
+      "read-recreated-table": "ERROR 20101 HY000",
+      "revoke-create-db": "OK",
+      "create-table-after-revoke": "ERROR 20101 HY000",
+      "create-db-after-revoke": "ERROR 20101 HY000",
+      "drop-admin-table-as-db-owner": "ERROR 20101 HY000",
+      "drop-owned-database": "ERROR 20101 HY000",
+      "initial-unowned-database": "ERROR 20101 HY000"
+    },
+    "differences": {
+      "admin-drop-owned-table": {
+        "reference": "OK",
+        "mors": "ERROR 1146 42S02"
+      },
+      "create-owned-table": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "create-table-after-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "drop-admin-table-as-db-owner": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "drop-owned-database": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "if-not-exists-admin-table": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "initial-unowned-database": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "insert-owned": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "read-admin-table-after-if-not-exists": {
+        "reference": "7",
+        "mors": "ERROR 20101 HY000"
+      },
+      "same-role-create": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "same-role-select": {
+        "reference": "42",
+        "mors": "ERROR 20101 HY000"
+      },
+      "select-owned": {
+        "reference": "42",
+        "mors": "ERROR 20101 HY000"
+      }
+    }
+  },
+  "jdbc_after": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "98c747464590d4e5f4538f420c892d39e6035e1af314888e24c5b746df537091",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "800f60147679bc6d81bd81d9779954fe69469e27e254d89c7c6566e9d5af3a85",
+    "reference": {
+      "create-account": "OK",
+      "role-a": "OK",
+      "role-b": "OK",
+      "grant-a": "OK",
+      "grant-b": "OK",
+      "user-a": "OK",
+      "user-peer": "OK",
+      "user-b": "OK",
+      "admin-database": "OK",
+      "create-owned-database": "OK",
+      "use-owned": "ERROR 20101 HY000",
+      "create-owned-table": "OK",
+      "insert-owned": "OK",
+      "select-owned": "42",
+      "same-role-select": "42",
+      "same-role-create": "OK",
+      "other-role-select": "ERROR 20101 HY000",
+      "other-role-create": "ERROR 20101 HY000",
+      "admin-create-table": "OK",
+      "admin-insert": "OK",
+      "db-owner-read-admin-table": "ERROR 20101 HY000",
+      "if-not-exists-admin-table": "OK",
+      "read-admin-table-after-if-not-exists": "7",
+      "if-not-exists-admin-db": "OK",
+      "create-in-admin-db": "ERROR 20101 HY000",
+      "admin-drop-owned-table": "OK",
+      "admin-recreate-table": "OK",
+      "read-recreated-table": "ERROR 20101 HY000",
+      "revoke-create-db": "OK",
+      "create-table-after-revoke": "OK",
+      "create-db-after-revoke": "ERROR 20101 HY000",
+      "drop-admin-table-as-db-owner": "OK",
+      "drop-owned-database": "OK",
+      "initial-unowned-database": "OK"
+    },
+    "mors": {
+      "create-account": "OK",
+      "role-a": "OK",
+      "role-b": "OK",
+      "grant-a": "OK",
+      "grant-b": "OK",
+      "user-a": "OK",
+      "user-peer": "OK",
+      "user-b": "OK",
+      "admin-database": "OK",
+      "create-owned-database": "OK",
+      "use-owned": "OK",
+      "create-owned-table": "OK",
+      "insert-owned": "OK",
+      "select-owned": "42",
+      "same-role-select": "42",
+      "same-role-create": "OK",
+      "other-role-select": "ERROR 20101 HY000",
+      "other-role-create": "ERROR 20101 HY000",
+      "admin-create-table": "OK",
+      "admin-insert": "OK",
+      "db-owner-read-admin-table": "ERROR 20101 HY000",
+      "if-not-exists-admin-table": "OK",
+      "read-admin-table-after-if-not-exists": "ERROR 20101 HY000",
+      "if-not-exists-admin-db": "OK",
+      "create-in-admin-db": "ERROR 20101 HY000",
+      "admin-drop-owned-table": "OK",
+      "admin-recreate-table": "OK",
+      "read-recreated-table": "ERROR 20101 HY000",
+      "revoke-create-db": "OK",
+      "create-table-after-revoke": "OK",
+      "create-db-after-revoke": "ERROR 20101 HY000",
+      "drop-admin-table-as-db-owner": "OK",
+      "drop-owned-database": "OK",
+      "initial-unowned-database": "ERROR 20101 HY000"
+    },
+    "differences": {
+      "initial-unowned-database": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "read-admin-table-after-if-not-exists": {
+        "reference": "7",
+        "mors": "ERROR 20101 HY000"
+      },
+      "use-owned": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      }
+    }
+  }
+}

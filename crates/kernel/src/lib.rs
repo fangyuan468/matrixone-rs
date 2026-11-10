@@ -4,6 +4,7 @@ mod bind;
 mod catalog_query;
 pub mod engine;
 mod expr;
+mod ownership;
 mod query;
 mod schema;
 mod sequences;

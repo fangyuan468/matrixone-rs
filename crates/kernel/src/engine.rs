@@ -66,7 +66,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=10) {
+            if !matches!(version, 1..=11) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -78,7 +78,7 @@ impl Engine {
             accounts::validate_directory(&tx, version)?;
         }
         if version >= 10 {
-            roles::validate_catalog(&tx)?;
+            roles::validate_catalog(&tx, version)?;
         }
         tx.open_table(CATALOG).map_err(storage)?;
         tx.open_table(ROWS).map_err(storage)?;
@@ -302,12 +302,6 @@ impl Session {
             });
         }
         let command = crate::sql::compile(sql, params, prepare)?;
-        if self.principal.is_some() {
-            roles::authorize_command(&command)?;
-            if prepare && matches!(command, crate::sql::Command::CreateDatabase(..)) {
-                self.with_view(|view| roles::check(&view, self.principal.as_ref().unwrap(), true))?;
-            }
-        }
         if !prepare
             && !self.autocommit
             && !matches!(
@@ -358,13 +352,27 @@ impl Session {
                 Ok(Reply::default())
             }
             crate::sql::Command::Use(name) => {
-                self.with_view(|view| view.database_exists(&name))?;
+                self.with_view(|view| {
+                    if let Some(principal) = &self.principal {
+                        crate::ownership::authorize(
+                            &view,
+                            self.tenant,
+                            principal.role_id,
+                            &crate::sql::Command::Use(name.clone()),
+                            &self.database,
+                        )?;
+                    }
+                    view.database_exists(&name)
+                })?;
                 if !prepare {
                     self.database = name;
                 }
                 Ok(Reply::default())
             }
             crate::sql::Command::Show(databases) => {
+                if self.principal.is_some() {
+                    return Err(roles::denied());
+                }
                 let names = self.with_view(|v| {
                     if databases {
                         v.databases()
@@ -390,6 +398,9 @@ impl Session {
                 })
             }
             crate::sql::Command::ExplainTable(name) => {
+                if self.principal.is_some() {
+                    return Err(roles::denied());
+                }
                 if prepare {
                     return Err(crate::types::bad(
                         "prepared DESC/DESCRIBE/EXPLAIN TABLE is not supported",
@@ -400,13 +411,28 @@ impl Session {
                 })
             }
             crate::sql::Command::Describe(name, full) => self.with_view(|view| {
+                if self.principal.is_some() {
+                    return Err(roles::denied());
+                }
                 crate::catalog_query::describe(&view, &name, &self.database, full, prepare)
             }),
             crate::sql::Command::ShowCreate(name) => self.with_view(|view| {
+                if self.principal.is_some() {
+                    return Err(roles::denied());
+                }
                 crate::catalog_query::show_create(&view, &name, &self.database, prepare)
             }),
             crate::sql::Command::Select(query, parameters) => self
                 .with_view(|view| {
+                    if let Some(principal) = &self.principal {
+                        crate::ownership::authorize(
+                            &view,
+                            self.tenant,
+                            principal.role_id,
+                            &crate::sql::Command::Select(query.clone(), parameters),
+                            &self.database,
+                        )?;
+                    }
                     crate::query::select(&query, &view, context, &self.cancel, prepare)
                 })
                 .map(|mut r| {
@@ -415,6 +441,22 @@ impl Session {
                 }),
             command => {
                 if prepare {
+                    if let Some(principal) = &self.principal {
+                        self.with_view(|view| {
+                            roles::check(
+                                &view,
+                                principal,
+                                matches!(command, crate::sql::Command::CreateDatabase(..)),
+                            )?;
+                            crate::ownership::authorize(
+                                &view,
+                                self.tenant,
+                                principal.role_id,
+                                &command,
+                                &self.database,
+                            )
+                        })?;
+                    }
                     return Ok(Reply {
                         parameters: command.parameters(),
                         in_transaction: self.transaction.is_some(),
@@ -428,7 +470,19 @@ impl Session {
                 }
                 if let Some(tx) = &self.transaction {
                     if let Some(principal) = &self.principal {
-                        roles::check(&View::Write(tx, self.tenant), principal, true)?;
+                        let view = View::Write(tx, self.tenant);
+                        roles::check(
+                            &view,
+                            principal,
+                            matches!(command, crate::sql::Command::CreateDatabase(..)),
+                        )?;
+                        crate::ownership::authorize(
+                            &view,
+                            self.tenant,
+                            principal.role_id,
+                            &command,
+                            &self.database,
+                        )?;
                     }
                     crate::write::execute(
                         command,
@@ -436,23 +490,51 @@ impl Session {
                         context,
                         &self.cancel,
                         &self.engine.sequences,
+                        self.principal.as_ref().map(|p| p.role_id),
                     )
                 } else {
                     let (tx, _permit) = self.engine.write()?;
                     let view = View::Write(&tx, self.tenant);
                     view.check_tenant()?;
                     if let Some(principal) = &self.principal {
-                        roles::check(&view, principal, true)?;
+                        roles::check(
+                            &view,
+                            principal,
+                            matches!(command, crate::sql::Command::CreateDatabase(..)),
+                        )?;
+                        crate::ownership::authorize(
+                            &view,
+                            self.tenant,
+                            principal.role_id,
+                            &command,
+                            &self.database,
+                        )?;
                     }
+                    #[cfg(test)]
+                    let owned_create = self.principal.is_some()
+                        && matches!(
+                            command,
+                            crate::sql::Command::CreateDatabase(..)
+                                | crate::sql::Command::Create(_)
+                        );
                     let reply = crate::write::execute(
                         command,
                         &tx,
                         context,
                         &self.cancel,
                         &self.engine.sequences,
+                        self.principal.as_ref().map(|p| p.role_id),
                     )?;
+                    #[cfg(test)]
+                    if owned_create {
+                        crate::ownership::checkpoint("before_commit")?;
+                    }
                     tx.commit()
                         .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
+                    #[cfg(test)]
+                    if owned_create {
+                        crate::ownership::checkpoint("after_commit")?;
+                    }
                     Ok(reply)
                 }
             }

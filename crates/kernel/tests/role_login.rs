@@ -173,7 +173,7 @@ fn default_role_login_and_revocation_preserve_tenant_boundaries() {
             .unwrap()
             .unwrap()
             .value(),
-        10
+        11
     );
     drop((tx, db));
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
