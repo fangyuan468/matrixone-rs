@@ -161,11 +161,65 @@ fn fault_child() {
         Ok("create_public_user") => "CREATE USER u IDENTIFIED BY 'synthetic'",
         Ok("grant") => "GRANT r,s TO u",
         Ok("revoke") => "REVOKE r,s FROM u",
+        Ok("grant_batch") => "GRANT r,s TO u,v,v",
+        Ok("revoke_batch") => "REVOKE r,s FROM u,v,v",
         Ok("password_user") => "ALTER USER u IDENTIFIED BY 'synthetic-new'",
         Ok("password_admin") => "ALTER USER admin IDENTIFIED BY 'synthetic-new'",
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn batch_memberships_survive_failure_and_crash_atomically() {
+    for object in ["grant_batch", "revoke_batch"] {
+        for stage in [
+            "membership_record",
+            "membership_before_commit",
+            "membership_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-membership-batch-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut sys = engine.session();
+                sql(&mut sys, "CREATE ROLE r,s");
+                sql(
+                    &mut sys,
+                    "CREATE USER u IDENTIFIED BY 'synthetic', v IDENTIFIED BY 'synthetic'",
+                );
+                if object == "revoke_batch" {
+                    sql(&mut sys, "GRANT r,s TO u,v");
+                }
+                drop((sys, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object == "grant_batch" {
+                    committed
+                } else {
+                    !committed
+                };
+                for user in ["u", "v"] {
+                    for role in ["r", "s"] {
+                        let authorized = matches!(
+                            engine.internal_account_user("sys", user, Some(role)),
+                            Ok(Some(_))
+                        );
+                        assert_eq!(
+                            authorized, expected,
+                            "{object} {stage} {mode} {user} {role}"
+                        );
+                    }
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]

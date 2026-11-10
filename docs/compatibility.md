@@ -51,7 +51,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 | 事务与隔离、锁、取消 | `pkg/vm/engine/tae/`；`optimistic`、`pessimistic_transaction`、`disttae` | 本地单写者自动提交、隐式事务与部分事务 DDL 子集 Verified；MO 隔离/锁 Gap | 自动提交关闭时 SELECT 也占用唯一写者，事务内删库有 16 MiB/10 万行总扫描预算；自动提交开启时显式事务 DDL 拒绝；并发历史、死锁和未知提交结果仍待验证；P1/P2/P6 |
 | 连接、聚合、子查询、CTE、窗口 | `join`、`subquery`、`cte`、`recursive_cte`、`window`、`union`、`time_window` | Planned | 结果多重集、NULL、相关查询、内存压力与 spill；P3 |
 | 优化器、统计、EXPLAIN、计划缓存 | `optimizer`、`analyze`、`hint`、`plan_cache` | Planned | 语义等价、失效、真实计划、关键业务性能；P3 |
-| 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | 账号、初始管理员、系统及非系统普通用户默认角色、库/表所有权和有限删除有子集；完整能力 Gap，原始账号及连接用例整体失败 | public 与直接角色成员仅有子集；角色继承/切换、通用对象授权、账号状态、主动断连、所有对象与旁路隔离、完整撤权及重绑定待实现；P2，[ADR 0029](adr/0029-public-and-role-membership.md) |
+| 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | 账号、初始管理员、系统及非系统普通用户默认角色、库/表所有权和有限删除有子集；完整能力 Gap，原始账号及连接用例整体失败 | public 与批量用户直接角色成员仅有子集（[ADR 0032](adr/0032-batch-role-membership.md)）；角色继承/切换、通用对象授权、账号状态、主动断连、所有对象与旁路隔离、完整撤权及重绑定待实现；P2，[ADR 0029](adr/0029-public-and-role-membership.md) |
 | 数组、向量类型/函数及检索 | `pkg/vectorindex/`；`array`、`vector` | VECF32/VECF64、CAST、算术/比较、向量 abs/sqrt、切片、距离、范数、余弦、负内积与归一化子集已实现；完整向量/ANN Gap | array 795/1272、vector 352/974 语句匹配，整体失败；标量重载、余弦批处理及部分输入/错误仍有差异；P4 完整 SQL/融合验收 |
 | 全文与融合查询 | `pkg/fulltext/`；`fulltext` | Planned | 分词/评分/DDL、事务新写入、标量过滤与关联；P4 |
 | JSON、地理与扩展函数 | `function`、`geo`、`dtype` | Planned | 函数、返回类型和异常；函数清单需逐项提取；P2/P5 |

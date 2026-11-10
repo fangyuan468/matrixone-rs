@@ -5,6 +5,76 @@ use mors_kernel::engine::Engine;
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 #[test]
+fn batch_role_membership_validates_all_targets_and_is_durable() {
+    let mut fixture = Fixture::new();
+    let mut sys = fixture.session();
+    sql(&mut sys, "CREATE ROLE r,s");
+    sql(
+        &mut sys,
+        "CREATE USER u IDENTIFIED BY 'synthetic', v IDENTIFIED BY 'synthetic'",
+    );
+    let many_roles = vec!["r"; 65].join(",");
+    let many_users = vec!["u"; 65].join(",");
+    let over_budget = format!("GRANT {many_roles} TO {many_users}");
+    assert_eq!(
+        sys.execute(&over_budget, &[], false).unwrap_err().code,
+        1037
+    );
+    assert!(sys.execute("GRANT r,s TO u,missing", &[], false).is_err());
+    assert!(sys.execute("GRANT r,missing TO u,v", &[], false).is_err());
+    let engine = fixture.engine.as_ref().unwrap();
+    for user in ["u", "v"] {
+        for role in ["r", "s"] {
+            assert!(
+                engine
+                    .internal_account_user("sys", user, Some(role))
+                    .is_err()
+            );
+        }
+    }
+    sql(&mut sys, "GRANT r,s TO u,v,v");
+    assert!(
+        sys.execute("REVOKE r,s FROM u,missing", &[], false)
+            .is_err()
+    );
+    for user in ["u", "v"] {
+        for role in ["r", "s"] {
+            assert!(
+                engine
+                    .internal_account_user("sys", user, Some(role))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+    drop(sys);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    for user in ["u", "v"] {
+        for role in ["r", "s"] {
+            assert!(
+                engine
+                    .internal_account_user("sys", user, Some(role))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+    let mut sys = engine.session();
+    sql(&mut sys, "REVOKE r,s FROM u,v,v");
+    for user in ["u", "v"] {
+        for role in ["r", "s"] {
+            assert!(
+                engine
+                    .internal_account_user("sys", user, Some(role))
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[test]
 fn public_and_membership_are_scoped_revocable_and_durable() {
     let mut fixture = Fixture::new();
     let mut system = fixture.session();

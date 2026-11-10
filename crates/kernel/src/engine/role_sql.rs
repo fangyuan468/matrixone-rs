@@ -179,18 +179,16 @@ pub(super) fn execute(
             .engine
             .set_create_database(session.tenant, &role, grant)?;
     } else if (grant || revoke) && tokens.len() >= 4 {
-        let target = tokens.len() - 1;
-        if !keyword(tokens.get(target - 1), if grant { "to" } else { "from" }) {
-            return Err(Error::unsupported(
-                "role grant statement is not implemented",
-            ));
-        }
-        let roles = names(&tokens[1..target - 1])
+        let separator = tokens
+            .iter()
+            .position(|token| keyword(Some(token), if grant { "to" } else { "from" }))
+            .ok_or_else(|| Error::unsupported("role grant statement is not implemented"))?;
+        let roles = names(&tokens[1..separator])
             .map_err(|_| Error::unsupported("role or privilege statement is not implemented"))?;
-        let user = name(tokens.get(target))?;
+        let users = names(&tokens[separator + 1..])?;
         session
             .engine
-            .set_user_roles(session.tenant, &user, &roles, grant)?;
+            .set_user_roles(session.tenant, &users, &roles, grant, &session.cancel)?;
     } else {
         return Err(Error::unsupported(
             "role or privilege statement is not implemented",

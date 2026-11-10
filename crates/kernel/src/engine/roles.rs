@@ -486,11 +486,19 @@ impl Engine {
     pub(super) fn set_user_roles(
         self: &Arc<Self>,
         tenant: u64,
-        user_name: &str,
+        user_names: &[String],
         names: &[String],
         granted: bool,
+        cancel: &AtomicBool,
     ) -> Result<()> {
-        if !valid_name(user_name)
+        if user_names
+            .len()
+            .checked_mul(names.len())
+            .is_none_or(|n| n > 4096)
+        {
+            return Err(Error::resource("role grants exceed transaction budget"));
+        }
+        if user_names.iter().any(|name| !valid_name(name))
             || names
                 .iter()
                 .any(|name| !valid_name(name) || reserved_role(name))
@@ -499,14 +507,17 @@ impl Engine {
         }
         let (tx, _permit) = self.write()?;
         initialize(&tx, tenant)?;
-        let user: User = {
+        let user_ids = {
             let users = tx.open_table(USERS).map_err(storage)?;
-            let key = tenant_key(tenant, user_name);
-            let value = users
-                .get(key.as_str())
-                .map_err(storage)?
-                .ok_or_else(|| Error::new(20101, "HY000", "internal error: user does not exist"))?;
-            decode(value.value())?
+            let mut ids = Vec::with_capacity(user_names.len());
+            for name in user_names {
+                let key = tenant_key(tenant, name);
+                let value = users.get(key.as_str()).map_err(storage)?.ok_or_else(|| {
+                    Error::new(20101, "HY000", "internal error: user does not exist")
+                })?;
+                ids.push(decode::<User>(value.value())?.id);
+            }
+            ids
         };
         let role_ids = {
             let roles = tx.open_table(ROLES).map_err(storage)?;
@@ -523,11 +534,14 @@ impl Engine {
         upgrade_memberships(&tx)?;
         {
             let mut memberships = tx.open_table(MEMBERSHIPS).map_err(storage)?;
-            for role_id in role_ids {
-                let key = membership_key(tenant, user.id, role_id);
-                memberships.insert(key.as_str(), granted).map_err(storage)?;
-                #[cfg(test)]
-                lifecycle_checkpoint("membership_record")?;
+            for user_id in user_ids {
+                for role_id in &role_ids {
+                    check_cancel(cancel)?;
+                    let key = membership_key(tenant, user_id, *role_id);
+                    memberships.insert(key.as_str(), granted).map_err(storage)?;
+                    #[cfg(test)]
+                    lifecycle_checkpoint("membership_record")?;
+                }
             }
         }
         #[cfg(test)]
