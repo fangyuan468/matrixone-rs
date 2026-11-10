@@ -15,6 +15,21 @@
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
 
+## 内部账号目录阶段复测
+
+2026-11-11，二进制 SHA-256 `7bfc0d8a03b05908a89c6e85340c7ac1725dddab23182eee32da7bbbeb19a301`。以下用固定的 MO 原始 case/result 与官方测试器；内部目录尚未接入客户端，因此这不是账号兼容验收通过。
+
+| 原始范围 | 通过 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 |
+|---|---:|---:|---:|---:|---:|
+| `tenant/privilege/create_account_case_sensitive.sql` | 0 | 9 | 0 | 0 | 1 |
+| `database/config_1.sql` | 0 | 1 | 0 | 52 | 1 |
+| `security/password.sql` | 0 | 10 | 0 | 140 | 1 |
+| `optimistic/autocommit_1.sql` | 202 | 80 | 0 | 0 | 1 |
+
+四条命令均返回 1，成功文件与上一认证握手阶段逐字节相同；无超时、文件级未报告或解析诊断。`config_1.sql` 账号创建失败和 `password.sql` 新用户连接失败后测试器停止后续连接，异常中包含连接/租户阻塞，不应算成 192 条独立 SQL 缺陷，也没有证据将全部异常归于同一原因。文件级未执行数为 0 不表示所有异常语句已执行。其余用例、向量范围和完整 72 领域本阶段未运行。
+
+存储附加验证包含 4 个提交前注入失败点、5 个提交前后 SIGKILL 点、12 类目录损坏、同名并发创建、重启和真实 v7 旧二进制拒绝 v8；不能据此推断磁盘满、fsync/断电、迁移或客户端认证已验证。逐项摘要见[结果](../compatibility/results/2026-11-11-account-directory-macos-arm64.json)，完整日志位于本机 `target/mo-regression/account-directory-final2-*-20261111`。
+
 ## 认证握手阶段复测
 
 2026-11-11，正式二进制 SHA-256 `2c14a684908042ce9604291f34004a5b62952378009b92541942cefb4112eb61`。固定 MO 原始 case/result 和官方测试器，执行结果如下；结果中的通过包含原始预期错误，不等于能力覆盖率：

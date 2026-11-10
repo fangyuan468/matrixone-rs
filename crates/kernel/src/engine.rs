@@ -11,6 +11,9 @@ use std::{
     },
 };
 
+mod accounts;
+pub use accounts::InternalAccountIdentity;
+
 pub struct Engine {
     db: Database,
     sequences: Sequences,
@@ -54,13 +57,16 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=7) {
+            if !matches!(version, 1..=8) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
         }
-        if version == 7 {
+        if version >= 7 {
             validate_tenant_format(&tx)?;
+        }
+        if version >= 8 {
+            accounts::validate_directory(&tx)?;
         }
         tx.open_table(CATALOG).map_err(storage)?;
         tx.open_table(ROWS).map_err(storage)?;

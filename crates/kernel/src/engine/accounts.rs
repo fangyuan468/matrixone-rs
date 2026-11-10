@@ -1,0 +1,376 @@
+//! Trusted internal account records. These APIs do not authenticate clients.
+use super::*;
+use redb::{ReadableTableMetadata, TableDefinition};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts_v1");
+const ADMINS: TableDefinition<&str, &[u8]> = TableDefinition::new("account_admins_v1");
+// Accommodates 300 UTF-8 characters plus JSON framing, while rejecting a
+// corrupt record before serde allocates an unbounded admin string.
+const MAX_ACCOUNT_RECORD: usize = 2048;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Account {
+    tenant: u64,
+    admin: String,
+}
+
+/// For trusted in-process authentication code only. Never log the verifier.
+pub struct InternalAccountIdentity {
+    pub tenant: u64,
+    pub verifier: [u8; 20],
+}
+
+impl Engine {
+    /// Persists an internal account and its initial namespace atomically.
+    /// The verifier must be a mysql_native_password double-SHA1 digest, computed
+    /// by a trusted caller. This does not implement account SQL or authentication.
+    pub fn create_internal_account(
+        self: &Arc<Self>,
+        name: &str,
+        admin: &str,
+        verifier: [u8; 20],
+    ) -> Result<u64> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(storage("engine stopped; reopen after storage failure"));
+        }
+        if !valid_account(name) || !valid_admin(admin) {
+            return Err(Error::new(
+                1105,
+                "HY000",
+                "invalid internal account identity",
+            ));
+        }
+        let result = self.create_internal_account_inner(name, admin, &verifier);
+        if result.as_ref().is_err_and(|error| error.fatal) {
+            self.stopped.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    fn create_internal_account_inner(
+        self: &Arc<Self>,
+        name: &str,
+        admin: &str,
+        verifier: &[u8; 20],
+    ) -> Result<u64> {
+        let (tx, _permit) = self.write()?;
+        let mut accounts = tx.open_table(ACCOUNTS).map_err(storage)?;
+        if accounts.get(name).map_err(storage)?.is_some() {
+            return Err(Error::new(1007, "HY000", "internal account already exists"));
+        }
+
+        let id;
+        {
+            let mut format = tx.open_table(FORMAT).map_err(storage)?;
+            let mut tenants = tx.open_table(TENANTS).map_err(storage)?;
+            let mut next = format
+                .get("last_account_id")
+                .map_err(storage)?
+                .map(|value| value.value())
+                .unwrap_or(0);
+            loop {
+                next = next
+                    .checked_add(1)
+                    .ok_or_else(|| Error::resource("account tenant IDs exhausted"))?;
+                if tenants.get(next).map_err(storage)?.is_none() {
+                    break;
+                }
+            }
+            id = next;
+            tenants.insert(id, 1).map_err(storage)?;
+            format.insert("last_account_id", id).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map(|value| value.value())
+                .unwrap_or(1);
+            format.insert("version", version.max(8)).map_err(storage)?;
+        }
+        tx.open_table(DATABASES)
+            .map_err(storage)?
+            .insert(tenant_key(id, "default").as_str(), 1)
+            .map_err(storage)?;
+        #[cfg(test)]
+        checkpoint("namespace")?;
+
+        let record = serde_json::to_vec(&Account {
+            tenant: id,
+            admin: admin.to_owned(),
+        })
+        .map_err(storage)?;
+        accounts.insert(name, record.as_slice()).map_err(storage)?;
+        drop(accounts);
+        #[cfg(test)]
+        checkpoint("account")?;
+        tx.open_table(ADMINS)
+            .map_err(storage)?
+            .insert(tenant_key(id, admin).as_str(), verifier.as_slice())
+            .map_err(storage)?;
+        #[cfg(test)]
+        checkpoint("admin")?;
+        #[cfg(test)]
+        checkpoint("before_commit")?;
+        tx.commit()
+            .map_err(|error| storage(format!("account commit outcome unknown: {error}")))?;
+        #[cfg(test)]
+        checkpoint("after_commit")?;
+        Ok(id)
+    }
+
+    /// Looks up the initial admin only; no password or role is checked here.
+    pub fn internal_account_admin(
+        &self,
+        name: &str,
+        admin: &str,
+    ) -> Result<Option<InternalAccountIdentity>> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(storage("engine stopped; reopen after storage failure"));
+        }
+        let tx = self.db.begin_read().map_err(storage)?;
+        let format = tx.open_table(FORMAT).map_err(storage)?;
+        if format
+            .get("version")
+            .map_err(storage)?
+            .map(|v| v.value())
+            .unwrap_or(1)
+            < 8
+        {
+            return Ok(None);
+        }
+        let accounts = tx.open_table(ACCOUNTS).map_err(storage)?;
+        let Some(value) = accounts.get(name).map_err(storage)? else {
+            return Ok(None);
+        };
+        let account = decode_account(value.value())?;
+        if account.admin != admin {
+            return Ok(None);
+        }
+        let admins = tx.open_table(ADMINS).map_err(storage)?;
+        let key = tenant_key(account.tenant, admin);
+        let digest = admins
+            .get(key.as_str())
+            .map_err(storage)?
+            .ok_or_else(|| storage("missing internal account admin"))?;
+        let verifier = digest
+            .value()
+            .try_into()
+            .map_err(|_| storage("invalid internal account verifier"))?;
+        Ok(Some(InternalAccountIdentity {
+            tenant: account.tenant,
+            verifier,
+        }))
+    }
+}
+
+fn valid_account(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 300
+        && !name.eq_ignore_ascii_case("sys")
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn valid_admin(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= 300
+        && name.trim() == name
+        && !name
+            .chars()
+            .any(|ch| ch.is_control() || ch == ':' || ch == '#')
+}
+
+fn decode_account(bytes: &[u8]) -> Result<Account> {
+    if bytes.len() > MAX_ACCOUNT_RECORD {
+        return Err(storage("internal account record exceeds size limit"));
+    }
+    serde_json::from_slice(bytes).map_err(storage)
+}
+
+pub(super) fn validate_directory(tx: &WriteTransaction) -> Result<()> {
+    let tables: Vec<_> = tx
+        .list_tables()
+        .map_err(storage)?
+        .map(|table| table.name().to_owned())
+        .collect();
+    if !tables.iter().any(|name| name == ACCOUNTS.name())
+        || !tables.iter().any(|name| name == ADMINS.name())
+    {
+        return Err(storage("missing internal account metadata"));
+    }
+    let accounts = tx.open_table(ACCOUNTS).map_err(storage)?;
+    let admins = tx.open_table(ADMINS).map_err(storage)?;
+    let tenants = tx.open_table(TENANTS).map_err(storage)?;
+    let format = tx.open_table(FORMAT).map_err(storage)?;
+    let high_water = format
+        .get("last_account_id")
+        .map_err(storage)?
+        .map(|value| value.value())
+        .ok_or_else(|| storage("missing account ID high-water mark"))?;
+    let mut ids = HashSet::new();
+    for item in accounts.iter().map_err(storage)? {
+        let (name, data) = item.map_err(storage)?;
+        let account = decode_account(data.value())?;
+        if !valid_account(name.value())
+            || !valid_admin(&account.admin)
+            || account.tenant == 0
+            || account.tenant > high_water
+            || !ids.insert(account.tenant)
+            || tenants
+                .get(account.tenant)
+                .map_err(storage)?
+                .map(|v| v.value())
+                != Some(1)
+        {
+            return Err(storage("invalid internal account metadata"));
+        }
+        let key = tenant_key(account.tenant, &account.admin);
+        if admins
+            .get(key.as_str())
+            .map_err(storage)?
+            .map(|v| v.value().len())
+            != Some(20)
+        {
+            return Err(storage("invalid internal account admin"));
+        }
+    }
+    if ids.is_empty() || admins.len().map_err(storage)? != ids.len() as u64 {
+        return Err(storage("invalid internal account admin count"));
+    }
+    Ok(())
+}
+
+// Test-only injection is deliberately absent from released service binaries.
+#[cfg(test)]
+fn checkpoint(stage: &str) -> Result<()> {
+    use std::io::Write;
+    if std::env::var("MORS_TEST_ACCOUNT_FAIL").as_deref() == Ok(stage) {
+        return Err(storage("injected account initialization failure"));
+    }
+    if std::env::var("MORS_TEST_ACCOUNT_CRASH").as_deref() == Ok(stage) {
+        println!("account-checkpoint:{stage}");
+        std::io::stdout().flush().unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        process::{Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn fault_child() {
+        let Ok(path) = std::env::var("MORS_TEST_ACCOUNT_PATH") else {
+            return;
+        };
+        let engine = Engine::open(Path::new(&path)).unwrap();
+        let result = engine.create_internal_account("test", "admin", [7; 20]);
+        if std::env::var("MORS_TEST_ACCOUNT_FAIL").is_ok() {
+            assert!(result.is_err());
+            assert!(engine.stopped.load(Ordering::Acquire));
+        } else {
+            panic!("crash checkpoint unexpectedly returned");
+        }
+    }
+
+    #[test]
+    fn failure_and_crash_leave_complete_account_or_none() {
+        let exe = std::env::current_exe().unwrap();
+        for (mode, stages) in [
+            (
+                "fail",
+                &["namespace", "account", "admin", "before_commit"][..],
+            ),
+            (
+                "crash",
+                &[
+                    "namespace",
+                    "account",
+                    "admin",
+                    "before_commit",
+                    "after_commit",
+                ][..],
+            ),
+        ] {
+            for stage in stages {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-account-fault-{}-{mode}-{stage}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let log_path = path.join("child.log");
+                let log = fs::File::create(&log_path).unwrap();
+                let mut child = Command::new(&exe)
+                    .args([
+                        "--exact",
+                        "engine::accounts::tests::fault_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_TEST_ACCOUNT_PATH", &path)
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_ACCOUNT_FAIL"
+                        } else {
+                            "MORS_TEST_ACCOUNT_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(log))
+                    .spawn()
+                    .unwrap();
+                if mode == "fail" {
+                    assert!(child.wait().unwrap().success());
+                } else {
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    loop {
+                        if fs::read_to_string(&log_path)
+                            .unwrap()
+                            .contains(&format!("account-checkpoint:{stage}"))
+                        {
+                            break;
+                        }
+                        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            panic!("child did not reach {stage}");
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                }
+                let engine = Engine::open(&path).unwrap();
+                let found = engine.internal_account_admin("test", "admin").unwrap();
+                let committed = mode == "crash" && *stage == "after_commit";
+                assert_eq!(found.is_some(), committed);
+                if let Some(identity) = found {
+                    assert_eq!(identity.tenant, 1);
+                    assert_eq!(identity.verifier, [7; 20]);
+                    assert!(engine.session_for_tenant(1).is_ok());
+                } else {
+                    assert!(engine.session_for_tenant(1).is_err());
+                    assert_eq!(
+                        engine
+                            .create_internal_account("test", "admin", [7; 20])
+                            .unwrap(),
+                        1
+                    );
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}

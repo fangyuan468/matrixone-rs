@@ -1,0 +1,362 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::{Cell, Engine};
+use redb::{Database, ReadableDatabase, TableDefinition};
+
+const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts_v1");
+const ADMINS: TableDefinition<&str, &[u8]> = TableDefinition::new("account_admins_v1");
+const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
+
+#[test]
+fn account_directory_persists_isolated_namespaces_and_skips_existing_ids() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    assert!(
+        engine
+            .internal_account_admin("first", "admin")
+            .unwrap()
+            .is_none()
+    );
+    engine.create_tenant_namespace(1).unwrap();
+    engine.create_tenant_namespace(u64::MAX).unwrap();
+    let first = engine
+        .create_internal_account("first", "管理员", [7; 20])
+        .unwrap();
+    let second = engine
+        .create_internal_account("second", "admin", [8; 20])
+        .unwrap();
+    assert_eq!((first, second), (2, 3));
+    assert_eq!(
+        engine
+            .create_internal_account("first", "other", [9; 20])
+            .unwrap_err()
+            .code,
+        1007
+    );
+    assert!(
+        engine
+            .internal_account_admin("first", "other")
+            .unwrap()
+            .is_none()
+    );
+    let identity = engine
+        .internal_account_admin("first", "管理员")
+        .unwrap()
+        .unwrap();
+    assert_eq!(identity.tenant, first);
+    assert_eq!(identity.verifier, [7; 20]);
+
+    let mut a = engine.session_for_tenant(first).unwrap();
+    let mut b = engine.session_for_tenant(second).unwrap();
+    for (session, value) in [(&mut a, 11), (&mut b, 22)] {
+        sql(session, "CREATE TABLE item(id INT PRIMARY KEY, n INT)");
+        sql(session, &format!("INSERT INTO item VALUES(1,{value})"));
+    }
+    sql(&mut a, "BEGIN");
+    sql(&mut a, "UPDATE item SET n=12 WHERE id=1");
+    assert_eq!(
+        engine
+            .create_internal_account("third", "admin", [9; 20])
+            .unwrap_err()
+            .code,
+        1205
+    );
+    assert!(
+        engine
+            .internal_account_admin("third", "admin")
+            .unwrap()
+            .is_none()
+    );
+    sql(&mut a, "ROLLBACK");
+    drop(a);
+    drop(b);
+    fixture.engine.take();
+
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    for (name, admin, tenant, digest, value) in [
+        ("first", "管理员", first, [7; 20], 11),
+        ("second", "admin", second, [8; 20], 22),
+    ] {
+        let identity = engine.internal_account_admin(name, admin).unwrap().unwrap();
+        assert_eq!(identity.tenant, tenant);
+        assert_eq!(identity.verifier, digest);
+        assert_eq!(
+            sql(
+                &mut engine.session_for_tenant(tenant).unwrap(),
+                "SELECT n FROM item"
+            )
+            .rows,
+            vec![vec![Cell::Int(value)]]
+        );
+    }
+    assert_eq!(
+        engine
+            .create_internal_account("third", "admin", [9; 20])
+            .unwrap(),
+        4
+    );
+}
+
+#[test]
+fn invalid_names_are_rejected_without_format_upgrade() {
+    let mut fixture = Fixture::new();
+    sql(
+        &mut fixture.session(),
+        "CREATE TABLE existing(id INT PRIMARY KEY)",
+    );
+    let engine = fixture.engine.as_ref().unwrap();
+    for (name, admin) in [
+        ("", "admin"),
+        ("sys", "admin"),
+        ("bad:name", "admin"),
+        ("ok", ""),
+        ("ok", "a:b"),
+        ("ok", " a"),
+    ] {
+        assert!(
+            engine
+                .create_internal_account(name, admin, [7; 20])
+                .is_err()
+        );
+    }
+    fixture.engine.take();
+    let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_read().unwrap();
+    assert_eq!(
+        tx.open_table(FORMAT)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value(),
+        1
+    );
+}
+
+#[test]
+fn concurrent_creation_never_creates_duplicate_accounts() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+    let mut workers = Vec::new();
+    for _ in 0..2 {
+        let engine = engine.clone();
+        let barrier = barrier.clone();
+        workers.push(std::thread::spawn(move || {
+            barrier.wait();
+            loop {
+                match engine.create_internal_account("same", "admin", [7; 20]) {
+                    Err(error) if error.code == 1205 => std::thread::yield_now(),
+                    result => return result,
+                }
+            }
+        }));
+    }
+    barrier.wait();
+    let results: Vec<_> = workers
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter_map(|result| result.as_ref().err())
+            .next()
+            .unwrap()
+            .code,
+        1007
+    );
+    assert_eq!(
+        engine
+            .internal_account_admin("same", "admin")
+            .unwrap()
+            .unwrap()
+            .tenant,
+        1
+    );
+    assert!(engine.session_for_tenant(2).is_err());
+}
+
+#[test]
+fn exhausted_account_ids_do_not_stop_existing_accounts() {
+    let mut fixture = Fixture::new();
+    fixture
+        .engine
+        .as_ref()
+        .unwrap()
+        .create_internal_account("test", "admin", [7; 20])
+        .unwrap();
+    fixture.engine.take();
+    {
+        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        tx.open_table(FORMAT)
+            .unwrap()
+            .insert("last_account_id", u64::MAX)
+            .unwrap();
+        tx.commit().unwrap();
+    }
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    assert_eq!(
+        engine
+            .create_internal_account("full", "admin", [8; 20])
+            .unwrap_err()
+            .code,
+        1037
+    );
+    let mut session = engine.session_for_tenant(1).unwrap();
+    sql(
+        &mut session,
+        "CREATE TABLE still_usable(id INT PRIMARY KEY)",
+    );
+}
+
+#[test]
+fn corrupt_directory_is_rejected_without_silent_repair() {
+    for fault in [
+        "missing_accounts",
+        "missing_admins",
+        "missing_account",
+        "bad_record",
+        "oversized_record",
+        "bad_tenant",
+        "duplicate_tenant",
+        "missing_admin",
+        "bad_verifier",
+        "orphan_admin",
+        "missing_high_water",
+        "low_high_water",
+    ] {
+        let mut fixture = Fixture::new();
+        fixture
+            .engine
+            .as_ref()
+            .unwrap()
+            .create_internal_account("test", "admin", [7; 20])
+            .unwrap();
+        fixture.engine.take();
+        {
+            let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+            let tx = db.begin_write().unwrap();
+            match fault {
+                "missing_accounts" => {
+                    tx.delete_table(ACCOUNTS).unwrap();
+                }
+                "missing_admins" => {
+                    tx.delete_table(ADMINS).unwrap();
+                }
+                "missing_account" => {
+                    tx.open_table(ACCOUNTS).unwrap().remove("test").unwrap();
+                }
+                "bad_record" => {
+                    tx.open_table(ACCOUNTS)
+                        .unwrap()
+                        .insert("test", &b"not json"[..])
+                        .unwrap();
+                }
+                "oversized_record" => {
+                    let value = format!("{{\"tenant\":1,\"admin\":\"{}\"}}", "x".repeat(4096));
+                    tx.open_table(ACCOUNTS)
+                        .unwrap()
+                        .insert("test", value.as_bytes())
+                        .unwrap();
+                }
+                "bad_tenant" => {
+                    tx.open_table(ACCOUNTS)
+                        .unwrap()
+                        .insert("test", &b"{\"tenant\":2,\"admin\":\"admin\"}"[..])
+                        .unwrap();
+                }
+                "duplicate_tenant" => {
+                    tx.open_table(ACCOUNTS)
+                        .unwrap()
+                        .insert("other", &b"{\"tenant\":1,\"admin\":\"admin\"}"[..])
+                        .unwrap();
+                }
+                "missing_admin" => {
+                    tx.open_table(ADMINS)
+                        .unwrap()
+                        .remove("\x010000000000000001/admin")
+                        .unwrap();
+                }
+                "bad_verifier" => {
+                    tx.open_table(ADMINS)
+                        .unwrap()
+                        .insert("\x010000000000000001/admin", &b"short"[..])
+                        .unwrap();
+                }
+                "orphan_admin" => {
+                    tx.open_table(ADMINS)
+                        .unwrap()
+                        .insert("\x010000000000000001/orphan", &[0; 20][..])
+                        .unwrap();
+                }
+                "missing_high_water" => {
+                    tx.open_table(FORMAT)
+                        .unwrap()
+                        .remove("last_account_id")
+                        .unwrap();
+                }
+                "low_high_water" => {
+                    tx.open_table(FORMAT)
+                        .unwrap()
+                        .insert("last_account_id", 0)
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            tx.commit().unwrap();
+        }
+        assert!(Engine::open(&fixture.path).is_err(), "accepted {fault}");
+        assert!(
+            Engine::open(&fixture.path).is_err(),
+            "silently repaired {fault}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires MORS_OLD_BINARY pointing at a v7 reader"]
+fn previous_reader_refuses_v8() {
+    let old_binary = std::env::var("MORS_OLD_BINARY").unwrap();
+    let mut fixture = Fixture::new();
+    fixture
+        .engine
+        .as_ref()
+        .unwrap()
+        .create_internal_account("test", "admin", [7; 20])
+        .unwrap();
+    fixture.engine.take();
+    let mut child = std::process::Command::new(old_binary)
+        .args(["serve", "--data"])
+        .arg(&fixture.path)
+        .args(["--listen", "127.0.0.1:0"])
+        .env("MORS_PASSWORD", "synthetic-only")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("old reader did not reject v8");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
+    assert!(
+        Engine::open(&fixture.path)
+            .unwrap()
+            .internal_account_admin("test", "admin")
+            .unwrap()
+            .is_some()
+    );
+}

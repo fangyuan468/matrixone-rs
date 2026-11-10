@@ -16,7 +16,8 @@
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 218 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 550 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 556 |
+| [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 376 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 358 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 30 |
 | [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 290 |
@@ -30,6 +31,7 @@
 | [crates/kernel/src/vector_metrics.rs](../crates/kernel/src/vector_metrics.rs) | 192 |
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 202 |
 | [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 384 |
+| [crates/kernel/tests/account_directory.rs](../crates/kernel/tests/account_directory.rs) | 362 |
 | [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 249 |
 | [crates/kernel/tests/catalog_queries.rs](../crates/kernel/tests/catalog_queries.rs) | 186 |
 | [crates/kernel/tests/common/mod.rs](../crates/kernel/tests/common/mod.rs) | 44 |
@@ -91,6 +93,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 84 个代码文件，14029 行。
+合计 86 个代码文件，14773 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
