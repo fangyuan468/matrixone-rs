@@ -12,6 +12,7 @@ use std::{
     },
 };
 
+mod account_sql;
 mod accounts;
 mod session_prepare;
 pub use accounts::InternalAccountIdentity;
@@ -252,6 +253,9 @@ impl Session {
     }
     fn execute_inner(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
         check_cancel(&self.cancel)?;
+        if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {
+            return Ok(reply);
+        }
         if !prepare
             && params.is_empty()
             && let Some(reply) = session_prepare::execute(self, sql)?

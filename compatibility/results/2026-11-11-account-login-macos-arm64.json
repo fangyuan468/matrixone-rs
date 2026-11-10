@@ -1,0 +1,338 @@
+{
+  "platform": "macos-arm64",
+  "stage": "account creation and admin login subset",
+  "note": "Original MO case/result and official tester; connection/tenant blocks may cause abnormal statements. File-level unexecuted does not count these statements.",
+  "regression": {
+    "account": {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "tenant/privilege/create_account_case_sensitive.sql",
+      "case_files": 1,
+      "case_result_sha256": "0b75ad6422a5d2e835d9420659233b5a01ca6411917b9e02144448a50eac0576",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "31b827af877c3afd5e6ca1deacfd4f2c1b69a0196622f4334b987b2743926a67",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.3391089579090476,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 9,
+        "success": 3,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/tenant/privilege/create_account_case_sensitive.sql",
+          "total": 9,
+          "success": 3,
+          "failed": 6,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-11 02:21:32 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "command_exit_code": 1,
+      "success_file_sha256": "4f1ea7f72827262b0d3ae0ac5ed82f6598bbbe829b3a4c7ec6f66b63e5d802f8",
+      "baseline": {
+        "binary_sha256": "f8381bec60bb415e1978cd430e91d2d1e27a3f07a9a337060fcb804b4ed11b8f",
+        "matched_occurrences": 0,
+        "new_matched_occurrences": 3,
+        "no_longer_matched_occurrences": 0,
+        "comparison": "multiset of file plus complete SQL, not case line identity"
+      }
+    },
+    "config": {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "database/config_1.sql",
+      "case_files": 1,
+      "case_result_sha256": "1a92732d1b5e26fe2ff47c6b6912d8fb2c454500212fcdc328a8267d8a82b11b",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "31b827af877c3afd5e6ca1deacfd4f2c1b69a0196622f4334b987b2743926a67",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 10.3437759578228,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 53,
+        "success": 1,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 46
+      },
+      "files": [
+        {
+          "file": "cases/database/config_1.sql",
+          "total": 53,
+          "success": 1,
+          "failed": 6,
+          "ignored": 0,
+          "abnormal": 46
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-11 02:21:32 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+        "2026-11-11 02:21:32 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+      ],
+      "command_exit_code": 1,
+      "success_file_sha256": "c2de610d9d6ee4a969ba6fa0122de433e35a9ae81743336afcd697ca5e23819d",
+      "baseline": {
+        "binary_sha256": "f8381bec60bb415e1978cd430e91d2d1e27a3f07a9a337060fcb804b4ed11b8f",
+        "matched_occurrences": 0,
+        "new_matched_occurrences": 1,
+        "no_longer_matched_occurrences": 0,
+        "comparison": "multiset of file plus complete SQL, not case line identity"
+      }
+    },
+    "alter-user": {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "tenant/privilege/alter_user_password.sql",
+      "case_files": 1,
+      "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "31b827af877c3afd5e6ca1deacfd4f2c1b69a0196622f4334b987b2743926a67",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 10.499838917516172,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 70,
+        "success": 1,
+        "failed": 24,
+        "ignored": 0,
+        "abnormal": 45
+      },
+      "files": [
+        {
+          "file": "cases/tenant/privilege/alter_user_password.sql",
+          "total": 70,
+          "success": 1,
+          "failed": 24,
+          "ignored": 0,
+          "abnormal": 45
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-11 02:22:01 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+        "2026-11-11 02:22:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 02:22:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+      ],
+      "command_exit_code": 1,
+      "success_file_sha256": "4b420dbc23386022dd4e33a1c8151648d7b3b22d3b747f7a69816ec774e93c5f"
+    },
+    "prepare": {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "prepare/prepare.test",
+      "case_files": 1,
+      "case_result_sha256": "d285a3eb4267e958b37eba3330e73e35b4625f9d8d9552e2449211312a2d05b6",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "31b827af877c3afd5e6ca1deacfd4f2c1b69a0196622f4334b987b2743926a67",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 1.1264009587466717,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 508,
+        "success": 317,
+        "failed": 191,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/prepare/prepare.test",
+          "total": 508,
+          "success": 317,
+          "failed": 191,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-11 02:22:01 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+        "2026-11-11 02:22:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 02:22:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 02:22:02 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 02:22:02 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 02:22:02 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+      ],
+      "command_exit_code": 1,
+      "success_file_sha256": "746ee5c0c34a8d26a3aaa2f80d01c07b8cc6fba46c88d03bbea2841a31c7f867",
+      "baseline": {
+        "binary_sha256": "f8381bec60bb415e1978cd430e91d2d1e27a3f07a9a337060fcb804b4ed11b8f",
+        "matched_occurrences": 232,
+        "new_matched_occurrences": 85,
+        "no_longer_matched_occurrences": 0,
+        "comparison": "multiset of file plus complete SQL, not case line identity"
+      }
+    },
+    "password": {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "security/password.sql",
+      "case_files": 1,
+      "case_result_sha256": "46e61bfc4ea4fcff1e4d00c025939b3b6e64342f0c0f591d8d968844b433bc05",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "31b827af877c3afd5e6ca1deacfd4f2c1b69a0196622f4334b987b2743926a67",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 10.389935958199203,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 150,
+        "success": 0,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 140
+      },
+      "files": [
+        {
+          "file": "cases/security/password.sql",
+          "total": 150,
+          "success": 0,
+          "failed": 10,
+          "ignored": 0,
+          "abnormal": 140
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-11 02:22:27 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "command_exit_code": 1,
+      "success_file_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "baseline": {
+        "binary_sha256": "f8381bec60bb415e1978cd430e91d2d1e27a3f07a9a337060fcb804b4ed11b8f",
+        "matched_occurrences": 0,
+        "new_matched_occurrences": 0,
+        "no_longer_matched_occurrences": 0,
+        "comparison": "multiset of file plus complete SQL, not case line identity"
+      }
+    },
+    "autocommit": {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "optimistic/autocommit_1.sql",
+      "case_files": 1,
+      "case_result_sha256": "84e7918574a8a16e3980a042780a19aa87f24e2734fa04650f6cafbc10ca2593",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "31b827af877c3afd5e6ca1deacfd4f2c1b69a0196622f4334b987b2743926a67",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.6002762503921986,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 282,
+        "success": 203,
+        "failed": 79,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/optimistic/autocommit_1.sql",
+          "total": 282,
+          "success": 203,
+          "failed": 79,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-11 02:22:27 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "command_exit_code": 1,
+      "success_file_sha256": "980fb99e0b1350bb7cb39cfb01322f9bc26291da1d4c8ab8cc0064f221b32254",
+      "baseline": {
+        "binary_sha256": "f8381bec60bb415e1978cd430e91d2d1e27a3f07a9a337060fcb804b4ed11b8f",
+        "matched_occurrences": 203,
+        "new_matched_occurrences": 0,
+        "no_longer_matched_occurrences": 0,
+        "comparison": "multiset of file plus complete SQL, not case line identity"
+      }
+    }
+  },
+  "abi_cross_link": {
+    "platform": "macos-arm64",
+    "previous_go_revision": "961dca1",
+    "old_rust_abi": "3.1",
+    "old_rust_static_archive_sha256": "c6a1277971e82a57fbfc7bb091216c37b72096195c959fe05f99d1d0f988e77d",
+    "new_rust_abi": "3.2",
+    "new_rust_static_archive_sha256": "d9f3d2db6e2a77cef6e0cbfe25f599438867310fd15dec683f3518f45817562e",
+    "old_go_new_rust": "system session SELECT 1 passed",
+    "new_go_old_rust": "system session SELECT 1 passed; account lookup rejected by minor gate",
+    "scope": "isolated synthetic database only; not a general mixed-version compatibility guarantee",
+    "initial_attempt": "generated Go probe had a newline escaping compilation error; corrected before both successful runs"
+  }
+}

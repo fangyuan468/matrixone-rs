@@ -33,6 +33,16 @@ impl Engine {
         admin: &str,
         verifier: [u8; 20],
     ) -> Result<u64> {
+        self.create_account(name, admin, verifier, false)
+    }
+
+    pub(super) fn create_account(
+        self: &Arc<Self>,
+        name: &str,
+        admin: &str,
+        verifier: [u8; 20],
+        if_not_exists: bool,
+    ) -> Result<u64> {
         if self.stopped.load(Ordering::Acquire) {
             return Err(storage("engine stopped; reopen after storage failure"));
         }
@@ -43,7 +53,7 @@ impl Engine {
                 "invalid internal account identity",
             ));
         }
-        let result = self.create_internal_account_inner(name, admin, &verifier);
+        let result = self.create_internal_account_inner(name, admin, &verifier, if_not_exists);
         if result.as_ref().is_err_and(|error| error.fatal) {
             self.stopped.store(true, Ordering::Release);
         }
@@ -55,10 +65,14 @@ impl Engine {
         name: &str,
         admin: &str,
         verifier: &[u8; 20],
+        if_not_exists: bool,
     ) -> Result<u64> {
         let (tx, _permit) = self.write()?;
         let mut accounts = tx.open_table(ACCOUNTS).map_err(storage)?;
-        if accounts.get(name).map_err(storage)?.is_some() {
+        if let Some(existing) = accounts.get(name).map_err(storage)? {
+            if if_not_exists {
+                return Ok(decode_account(existing.value())?.tenant);
+            }
             return Err(Error::new(1007, "HY000", "internal account already exists"));
         }
 

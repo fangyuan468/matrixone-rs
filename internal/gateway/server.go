@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +23,9 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 	}
 	if user == "" || password == "" {
 		return errors.New("user and password are required")
+	}
+	if strings.ContainsAny(user, ":#") {
+		return errors.New("bootstrap user cannot contain account separators")
 	}
 	var verifier [20]byte
 	copy(verifier[:], mysql.NativePasswordHash([]byte(password)))
@@ -66,16 +70,16 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 				}
 			}()
 			defer func() { _ = conn.Close(); mu.Lock(); delete(conns, conn); mu.Unlock() }()
-			session, err := engine.NewSession()
-			if err != nil {
-				return
-			}
-			defer session.Close()
 			// Bound aggregate input per command, including fragmented packets.
 			bounded := &boundedConn{Conn: conn, remaining: commandWireBudget}
-			h := &handler{session: session, ctx: ctx, bounded: bounded}
+			h := &handler{ctx: ctx, bounded: bounded}
+			defer func() {
+				if h.session != nil {
+					_ = h.session.Close()
+				}
+			}()
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-			wire, err := conf.NewCustomizedConn(bounded, handshakeAuth{user, verifier, h}, h)
+			wire, err := conf.NewCustomizedConn(bounded, &handshakeAuth{user: user, verifier: verifier, engine: engine, h: h}, h)
 			if err != nil {
 				return
 			}
@@ -102,17 +106,41 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 type handshakeAuth struct {
 	user     string
 	verifier [20]byte
+	engine   *kernel.Engine
+	tenant   uint64
 	h        *handler
 }
 
-func (a handshakeAuth) GetCredential(user string) (server.Credential, bool, error) {
-	if user != a.user {
+func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, error) {
+	if user == a.user {
+		return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{a.verifier}}, true, nil
+	}
+	separator := ":"
+	if !strings.Contains(user, separator) {
+		separator = "#"
+	}
+	parts := strings.Split(user, separator)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return server.Credential{}, false, nil
 	}
-	return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{a.verifier}}, true, nil
+	identity, err := a.engine.LookupAccountAdmin(strings.ToLower(parts[0]), parts[1])
+	if err != nil || identity == nil {
+		return server.Credential{}, false, err
+	}
+	a.tenant = identity.Tenant
+	return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{identity.Verifier}}, true, nil
 }
 
-func (a handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
+func (a *handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
+	var err error
+	if a.tenant == 0 {
+		a.h.session, err = a.engine.NewSession()
+	} else {
+		a.h.session, err = a.engine.NewTenantSession(a.tenant)
+	}
+	if err != nil {
+		return err
+	}
 	a.h.authenticated = true
 	if a.h.pendingDB != "" {
 		return a.h.UseDB(a.h.pendingDB)
@@ -120,7 +148,7 @@ func (a handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
 	return nil
 }
 
-func (a handshakeAuth) OnAuthFailure(_ *server.Conn, _ error) {}
+func (a *handshakeAuth) OnAuthFailure(_ *server.Conn, _ error) {}
 
 type handler struct {
 	authenticated bool

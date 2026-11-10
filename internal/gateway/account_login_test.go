@@ -1,0 +1,159 @@
+package gateway
+
+import (
+	"context"
+	"database/sql"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/fangyuan468/matrixone-rs/internal/kernel"
+	driver "github.com/go-sql-driver/mysql"
+)
+
+func TestAccountAdminLoginAndIsolation(t *testing.T) {
+	path := t.TempDir()
+	start := func() (string, func()) {
+		t.Helper()
+		engine, err := kernel.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only") }()
+		var once sync.Once
+		stop := func() {
+			once.Do(func() {
+				cancel()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Error(err)
+					}
+				case <-time.After(6 * time.Second):
+					t.Error("server did not stop")
+				}
+				if err := engine.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		t.Cleanup(stop)
+		return listener.Addr().String(), stop
+	}
+	connect := func(address, user, password, database string) *sql.DB {
+		t.Helper()
+		config := driver.NewConfig()
+		config.Net, config.Addr = "tcp", address
+		config.User, config.Passwd, config.DBName = user, password, database
+		config.Timeout, config.ReadTimeout, config.WriteTimeout = 2*time.Second, 5*time.Second, 5*time.Second
+		connector, err := driver.NewConnector(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db := sql.OpenDB(connector)
+		db.SetMaxOpenConns(1)
+		return db
+	}
+	addr, stop := start()
+	system := connect(addr, "fixture", "fixture-only", "default")
+	execSQL(t, system, "CREATE ACCOUNT Alpha ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-a'")
+	execSQL(t, system, "CREATE ACCOUNT `Mixed` ADMIN_NAME '管理员' IDENTIFIED BY 'synthetic-b' OPEN")
+	execSQL(t, system, "CREATE ACCOUNT escape ADMIN_NAME 'admin' IDENTIFIED BY 'pass\\'word'")
+	execSQL(t, system, "CREATE ACCOUNT IF NOT EXISTS alpha ADMIN_NAME 'different' IDENTIFIED BY 'synthetic-c'")
+	for _, statement := range []string{
+		"CREATE ACCOUNT alpha ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-a'",
+		"CREATE ACCOUNT suspended ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic' SUSPEND",
+		"CREATE ACCOUNT commented ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic' COMMENT 'unsupported'",
+		"CREATE ACCOUNT hidden ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic' /*! SUSPEND */",
+		"CREATE ACCOUNT multiple ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic'; SELECT 1",
+		"CREATE ACCOUNT empty ADMIN_NAME 'admin' IDENTIFIED BY ''",
+	} {
+		if _, err := system.Exec(statement); err == nil {
+			t.Fatalf("unexpected success: %s", statement)
+		}
+	}
+	for _, tc := range []struct{ user, password string }{
+		{"alpha:admin", "wrong"}, {"alpha:different", "synthetic-c"},
+		{"missing:admin", "synthetic-a"}, {"alpha:admin:accountadmin", "synthetic-a"},
+		{"suspended:admin", "synthetic"},
+		{"hidden:admin", "synthetic"}, {"multiple:admin", "synthetic"},
+	} {
+		db := connect(addr, tc.user, tc.password, "default")
+		if err := db.Ping(); err == nil {
+			t.Fatalf("unexpected login for %s", tc.user)
+		}
+		db.Close()
+	}
+	escaped := connect(addr, "escape:admin", "pass'word", "default")
+	if err := escaped.Ping(); err != nil {
+		t.Fatalf("escaped password login: %v", err)
+	}
+	escaped.Close()
+	execSQL(t, system, "BEGIN")
+	if _, err := system.Exec("CREATE ACCOUNT transactional ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic'"); err == nil {
+		t.Fatal("account creation inside a transaction was silently accepted")
+	}
+	execSQL(t, system, "ROLLBACK")
+	a := connect(addr, "ALPHA:admin", "synthetic-a", "default")
+	b := connect(addr, "mixed#管理员", "synthetic-b", "default")
+	for _, item := range []struct {
+		db       *sql.DB
+		value    string
+		expected int
+	}{{system, "10", 10}, {a, "20", 20}, {b, "30", 30}} {
+		execSQL(t, item.db, "CREATE TABLE sample(id INT PRIMARY KEY, n INT)")
+		execSQL(t, item.db, "INSERT INTO sample VALUES (1, "+item.value+")")
+		var value int
+		if err := item.db.QueryRow("SELECT n FROM sample WHERE id=1").Scan(&value); err != nil || value != item.expected {
+			t.Fatalf("isolated row: %d %v", value, err)
+		}
+	}
+	if _, err := a.Exec("CREATE ACCOUNT illicit ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic'"); err == nil {
+		t.Fatal("tenant admin created a system account")
+	}
+	execSQL(t, a, "CREATE DATABASE private_a")
+	if _, err := b.Exec("USE private_a"); err == nil {
+		t.Fatal("other account used private database")
+	}
+	a.Close()
+	b.Close()
+	system.Close()
+	stop()
+
+	addr, stop = start()
+	defer stop()
+	a = connect(addr, "alpha:admin", "synthetic-a", "private_a")
+	defer a.Close()
+	var current string
+	if err := a.QueryRow("SELECT DATABASE()").Scan(&current); err != nil || current != "private_a" {
+		t.Fatalf("authenticated initial database after restart: %q %v", current, err)
+	}
+	execSQL(t, a, "USE default")
+	var value int
+	if err := a.QueryRow("SELECT n FROM sample WHERE id=1").Scan(&value); err != nil || value != 20 {
+		t.Fatalf("account data after restart: %d %v", value, err)
+	}
+}
+
+func TestBootstrapIdentityCannotCollideWithTenant(t *testing.T) {
+	engine, err := kernel.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := Serve(context.Background(), listener, engine, "tenant:admin", "synthetic"); err == nil {
+		t.Fatal("ambiguous bootstrap identity accepted")
+	}
+}

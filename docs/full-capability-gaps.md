@@ -19,10 +19,8 @@
 设为 false，后续连接直接返回空。因此这类后续结果首先标记为**连接/租户阻塞，原因待解除后复测**，
 还需逐个区分其余 abnormal 原因，不能宣称上述全部数字都是账号导致。
 
-**Confirmed：** Go `internal/gateway/server.go` 只为协议连接配置一个身份；[摘要握手基础](adr/0019-native-hash-protocol.md)尚未连接内部账号目录。Rust 新增内部租户
-命名空间和数据库、目录及行键隔离，Go 可通过受信任的 ABI 打开已有空间；内部账号、初始管理员摘要和空间可在同一事务持久化，但尚未绑定认证身份，也没有账号 SQL 或权限。
-不能以伪造登录或成功占位来解除阻塞。账号生命周期、认证、租户隔离、授权、断连/撤销和持久性应作为
-贯穿真实连接的纵向能力交付，未支持的操作继续明确报错。
+**Confirmed：** 目前已支持有限的 `CREATE ACCOUNT` 和初始管理员真实登录；目录、管理员摘要和空间同事务持久化，登录后进入对应空间，见 [ADR 0020](adr/0020-account-login-slice.md)。这解除了部分初始管理员连接阻塞，但 `CREATE USER`、角色、权限、改密和账号删除等仍缺失。`database/config_1.sql` 与 `alter_user_password.sql` 的后续异常中仍包含身份连接阻塞，不能当作独立 SQL 缺陷，也不能断言所有异常只有这一原因；实测分类见[最新原始回归](mo-regression.md#账号创建与初始管理员登录阶段复测)。
+账号生命周期、授权、断连/撤销和持久性仍须贯穿真实连接交付，未支持的操作继续明确报错。
 
 ## 领域与依赖
 
@@ -32,7 +30,7 @@
 
 | 能力 / 次序 | 对外影响与现状 | 代表性 MO 原始用例 | 阻塞与借鉴 |
 |---|---|---|---|
-| 租户、账号、登录 | 只有一个进程配置身份；`CREATE/DROP/ALTER ACCOUNT`、租户登录和目录隔离缺失，跨租户用例连接中断 | `database/config_1.sql`、`system_variable/lower_case_table_names.sql`、`tenant/privilege/create_account_case_sensitive.sql` | **前置**：先完成持久身份、认证和隔离，再做用户/角色；参考 R1/R2/R3。 |
+| 租户、账号、登录 | 已支持账号创建和初始管理员登录子集及空间隔离；`DROP/ALTER ACCOUNT`、状态、完整身份和授权缺失，普通用户连接仍阻断后续用例 | `database/config_1.sql`、`system_variable/lower_case_table_names.sql`、`tenant/privilege/create_account_case_sensitive.sql` | **前置**：补齐账号生命周期、用户/角色和撤销语义；参考 R1/R2/R3，当前取舍见 ADR 0020。 |
 | 用户、角色、权限 | 用户、角色、授权/撤销与管理语义缺失；不能安全暴露多身份 | `tenant/privilege/role.test`、`tenant/privilege/owner.sql`、`tenant/privilege/alter_user_password.sql` | **前置**：按资源、会话与缓存统一验证授权，覆盖跨账号和撤销；R1/R2。 |
 | 协议与客户端 | MySQL 握手、二进制预处理、结果元数据和初始化只有子集；SQL `PREPARE`/用户变量已有会话子集，完整语句、能力协商/TLS 未完成 | `prepare/prepare.test`、`prepare/prepare_transaction.sql`、`dml/show/show.test` | 登录与结果正确性是**前置**；其他客户端能力可并行。认证评估 R2；SQL 子集复用现有解析与参数绑定，取舍见 [ADR 0018](adr/0018-session-sql-prepare.md)。 |
 | 类型、转换和 DDL | 字符/数值/时间/JSON/向量等只有部分类型，ALTER、默认值、排序规则等会影响建表和读取 | `dtype/char.test`、`dtype/decimal_256.test`、`ddl/alter_table_change_column.sql` | 类型和目录是查询/迁移**前置**，可分类型并行；R4 的列式类型可复用，但转换/错误须按 MO 验证。 |
@@ -49,7 +47,7 @@
 ## 来源、复用与取舍
 
 - **R1 MO：** [`pkg/frontend/authenticate.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/authenticate.go) 的 `GetTenantInfo`、`TenantInfo` 和权限检查，以及 [`pkg/frontend/session.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/session.go) 的身份绑定，是登录输入和权限行为的参考；不复制与原 CN/TN 耦合的前端、系统表和服务拓扑。
-- **R2 MySQL 服务认证：** 上游 [go-mysql v1.16.0 `server/authentication_handler.go`](https://github.com/go-mysql-org/go-mysql/blob/v1.16.0/server/authentication_handler.go) 的成功钩子已用于修复认证前切库，见 [ADR 0015](adr/0015-authenticated-initial-database.md)；其 `Conn.salt` 不公开、默认 `Credential` 只接受原始密码。现复用原服务端的受维护局部分支，支持摘要和随机挑战，取舍、实验及同步成本见 [ADR 0019](adr/0019-native-hash-protocol.md)，但账号目录还未接入。候选 [Vitess v0.22.4 `go/mysql/auth_server.go`](https://github.com/vitessio/vitess/blob/v0.22.4/go/mysql/auth_server.go) 的静态摘要认证短响应会 panic、超长有效响应可被接受；[真实握手实验](../experiments/README.md#7-使用密码摘要进行-mysql-认证的最小实验)验证接口边界校验长度可避开此问题，直接更换网关仍须验证预处理、资源和生命周期。
+- **R2 MySQL 服务认证：** 上游 [go-mysql v1.16.0 `server/authentication_handler.go`](https://github.com/go-mysql-org/go-mysql/blob/v1.16.0/server/authentication_handler.go) 的成功钩子已用于修复认证前切库，见 [ADR 0015](adr/0015-authenticated-initial-database.md)；其 `Conn.salt` 不公开、默认 `Credential` 只接受原始密码。现复用原服务端的受维护局部分支，支持摘要和随机挑战，取舍、实验及同步成本见 [ADR 0019](adr/0019-native-hash-protocol.md)；初始管理员目录接入见 [ADR 0020](adr/0020-account-login-slice.md)。候选 [Vitess v0.22.4 `go/mysql/auth_server.go`](https://github.com/vitessio/vitess/blob/v0.22.4/go/mysql/auth_server.go) 的静态摘要认证短响应会 panic、超长有效响应可被接受；[真实握手实验](../experiments/README.md#7-使用密码摘要进行-mysql-认证的最小实验)验证接口边界校验长度可避开此问题，直接更换网关仍须验证预处理、资源和生命周期。
 - **R2 接口约束：** 上游 go-mysql 的[初始连接](https://github.com/go-mysql-org/go-mysql/blob/v1.16.0/server/conn.go)和[认证切换](https://github.com/go-mysql-org/go-mysql/blob/v1.16.0/server/resp.go)用 `math/rand` 的 [`RandomBuf`](https://github.com/go-mysql-org/go-mysql/blob/v1.16.0/mysql/util.go) 生成挑战；当前局部分支已改为 `crypto/rand`，这不能单独证明认证安全。另外，[go-sql-driver/mysql v1.10.1](https://github.com/go-sql-driver/mysql/blob/v1.10.1/auth.go) 拒绝第二次认证插件切换；不能通过无条件再发一次切换包绕过私有 salt，当前路径已验证一次切换。
 - **R3 租户键：** [CockroachDB `pkg/keys/sql.go`](https://github.com/cockroachdb/cockroach/blob/master/pkg/keys/sql.go) 的 SQL codec/租户前缀值得借鉴：身份必须进入所有对象访问的存储边界；具体是否使用键前缀、独立存储或其他方式须实验并覆盖已有格式升级。无需引入其分布式集群来支持本地模式。
 - **R4 查询：** [Apache DataFusion `datafusion/core/src/physical_planner.rs`](https://github.com/apache/datafusion/blob/main/datafusion/core/src/physical_planner.rs) 与 [`physical-plan/src/windows/window_agg_exec.rs`](https://github.com/apache/datafusion/blob/main/datafusion/physical-plan/src/windows/window_agg_exec.rs) 提供成熟执行计划/窗口算子；优先评估嵌入而非重写。其默认 SQL 方言、资源、授权、事务和取消不自动等同 MO，必须先实验并补齐适配。

@@ -67,6 +67,11 @@ enum Request {
         engine: u64,
         tenant: u64,
     },
+    AccountAdminLookup {
+        engine: u64,
+        account: String,
+        admin: String,
+    },
     SessionClose {
         handle: u64,
     },
@@ -156,6 +161,25 @@ fn invoke(request: Request) -> Result<Value> {
         }
         Request::SessionOpen { engine } => open_session(engine, None),
         Request::TenantSessionOpen { engine, tenant } => open_session(engine, Some(tenant)),
+        Request::AccountAdminLookup {
+            engine,
+            account,
+            admin,
+        } => {
+            let instance = registry()?
+                .engines
+                .get(&engine)
+                .cloned()
+                .ok_or_else(invalid)?;
+            let identity = instance.internal_account_admin(&account, &admin)?;
+            if !registry()?.engines.contains_key(&engine) {
+                return Err(invalid());
+            }
+            Ok(match identity {
+                Some(identity) => json!({"tenant": identity.tenant, "verifier": identity.verifier}),
+                None => Value::Null,
+            })
+        }
         Request::SessionClose { handle } => {
             let connection = registry()?.sessions.remove(&handle).ok_or_else(invalid)?;
             connection.closed.store(true, Ordering::Release);

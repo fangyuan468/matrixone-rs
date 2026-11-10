@@ -18,6 +18,9 @@
 cmd/mors/main.go                 version / serve、配置与信号关闭
 internal/gateway/
   server.go                     MySQL 接入、认证后切库、会话生命周期、超时与准入
+  mysqlproto/                   go-mysql 服务端局部分支、摘要认证与安全随机挑战
+  auth_native_test.go           摘要握手、畸形响应和认证切换验收
+  account_login_test.go         初始管理员真实登录、租户隔离及重启验收
   packet_budget.go              无压缩帧头、命令和预处理长参数预算
   packet_budget_test.go         真实客户端/畸形包及分片、流水线边界测试
   long_data_budget_test.go      真实客户端长参数、失败与资源释放验收
@@ -36,6 +39,7 @@ internal/kernel/
   native.go / native_test.go    ABI/版本协商
   database.go                   唯一 cgo 适配、句柄、请求、取消与释放
   database_test.go              并发关闭、取消、父子生命周期、无效请求
+  account_test.go               账号摘要跨语言一致性、查询与并发关闭
   tenant_test.go                内部租户会话跨 Go/C/Rust 隔离、回滚与重启
   recovery_test.go              SQL/native 子进程强杀恢复、损坏头拒绝
   experiments*.go               可选批量 FFI/取消实验
@@ -48,6 +52,7 @@ crates/kernel/src/
   lib.rs                        模块与已验收子集能力位
   engine.rs                     引擎/会话、事务与内部租户生命周期、用例编排
   engine/accounts.rs            内部账号目录、初始化原子提交、校验与故障注入
+  engine/account_sql.rs         有限账号 SQL 识别、管理员校验与摘要生成
   catalog_query.rs              从事务目录视图生成 DESC/SHOW 元数据和建表文本
   sql.rs                        单一 parser、参数绑定、支持范围校验
   bind.rs                       名称/表达式类型与函数形状校验

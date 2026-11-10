@@ -1,0 +1,138 @@
+use super::{Cell, Error, MAX_REQUEST, Reply, Result, Session};
+use crate::types::bad;
+use sha1::{Digest, Sha1};
+use sqlparser::{
+    dialect::MySqlDialect,
+    tokenizer::{Token, Tokenizer, Whitespace},
+};
+
+// Account DDL is a deliberately narrow subset. Reject unknown options rather
+// than creating an account with different security or lifecycle semantics.
+pub(super) fn execute(
+    session: &mut Session,
+    sql: &str,
+    params: &[Cell],
+    prepare: bool,
+) -> Result<Option<Reply>> {
+    if !sql
+        .trim_start()
+        .get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case("create"))
+    {
+        return Ok(None);
+    }
+    if sql.len() > MAX_REQUEST {
+        return Err(Error::resource("SQL exceeds 64 KiB"));
+    }
+    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+        return Ok(None);
+    };
+    let has_comment = raw.iter().any(|token| {
+        matches!(
+            token,
+            Token::Whitespace(
+                Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
+            )
+        )
+    });
+    let tokens: Vec<_> = raw
+        .into_iter()
+        .filter(|t| !matches!(t, Token::Whitespace(_)))
+        .collect();
+    if !keyword(tokens.first(), "create") || !keyword(tokens.get(1), "account") {
+        return Ok(None);
+    }
+    if has_comment {
+        return Err(Error::unsupported(
+            "comments in CREATE ACCOUNT are not implemented",
+        ));
+    }
+    if prepare || !params.is_empty() {
+        return Err(Error::unsupported(
+            "preparing CREATE ACCOUNT is not implemented",
+        ));
+    }
+    if session.tenant != 0 {
+        return Err(Error::new(
+            1105,
+            "HY000",
+            "account creation requires the system administrator",
+        ));
+    }
+    if session.transaction.is_some() || !session.autocommit {
+        return Err(Error::unsupported(
+            "CREATE ACCOUNT in a transaction is not implemented",
+        ));
+    }
+    let mut i = 2;
+    let if_not_exists = if keyword(tokens.get(i), "if")
+        && keyword(tokens.get(i + 1), "not")
+        && keyword(tokens.get(i + 2), "exists")
+    {
+        i += 3;
+        true
+    } else {
+        false
+    };
+    let account = match tokens.get(i) {
+        Some(Token::Word(w)) if matches!(w.quote_style, None | Some('`')) => {
+            w.value.to_ascii_lowercase()
+        }
+        _ => return Err(bad("expected account name")),
+    };
+    i += 1;
+    if !keyword(tokens.get(i), "admin_name") {
+        return Err(bad("expected ADMIN_NAME"));
+    }
+    i += 1;
+    if tokens.get(i) == Some(&Token::Eq) {
+        i += 1;
+    }
+    let admin = match tokens.get(i) {
+        Some(Token::Word(w)) if matches!(w.quote_style, None | Some('`')) => {
+            w.value.to_ascii_lowercase()
+        }
+        Some(Token::SingleQuotedString(s) | Token::DoubleQuotedString(s)) => s.trim().to_owned(),
+        _ => return Err(bad("expected administrator name")),
+    };
+    i += 1;
+    if !keyword(tokens.get(i), "identified") || !keyword(tokens.get(i + 1), "by") {
+        return Err(Error::unsupported(
+            "only IDENTIFIED BY password is implemented",
+        ));
+    }
+    i += 2;
+    let password = match tokens.get(i) {
+        Some(Token::SingleQuotedString(s) | Token::DoubleQuotedString(s)) if !s.is_empty() => s,
+        _ => return Err(bad("expected nonempty account password")),
+    };
+    i += 1;
+    if keyword(tokens.get(i), "open") {
+        i += 1;
+    }
+    if tokens.get(i) == Some(&Token::SemiColon) {
+        i += 1;
+    }
+    if i != tokens.len() {
+        return Err(Error::unsupported(
+            "CREATE ACCOUNT option is not implemented",
+        ));
+    }
+    let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
+    match session
+        .engine
+        .create_account(&account, &admin, verifier, if_not_exists)
+    {
+        Ok(_) => Ok(Some(Reply::default())),
+        Err(err) if err.code == 1007 => Err(Error::new(
+            1105,
+            "HY000",
+            format!("internal error: the tenant {account} exists"),
+        )),
+        Err(err) => Err(err),
+    }
+}
+
+fn keyword(token: Option<&Token>, expected: &str) -> bool {
+    matches!(token, Some(Token::Word(word)) if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected))
+}

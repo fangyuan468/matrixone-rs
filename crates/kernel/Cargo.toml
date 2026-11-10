@@ -13,6 +13,7 @@ redb = "=4.5.0"
 rusqlite = { version = "=0.41.1", features = ["bundled"], optional = true }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serde = { version = "1", features = ["derive"] }
+sha1 = "=0.10.6"
 sqlparser = { version = "=0.53.0", features = ["visitor"] }
 usearch = { version = "=2.26.6", optional = true }
 

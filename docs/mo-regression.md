@@ -1,6 +1,6 @@
 # MO 原始用例回归与缺口
 
-2026-11-10，macOS arm64。**Confirmed：已接入并实际运行原始用例，尚不能替代 MO。**
+2026-11-10 至 2026-11-11，macOS arm64。**Confirmed：已接入并实际运行原始用例，尚不能替代 MO。**
 已实现 JDBC 初始化变量、DROP DATABASE、无主键表、VECF64、自增、VARCHAR 及目录查询子集，按相同输入复测修复效果。各节统计对应不同二进制，不能混为最新全套结果。
 
 ## 固定输入与执行
@@ -8,12 +8,29 @@
 - MO：`f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，来自 `upstream/matrixone.toml`；775 个 SQL、234 个 test，共 1009 个文件。
 - 官方 mo-tester：`309a0ca650e0c55e90292767fd61e4976818d66d`；Java 17.0.19；JDBC Connector/J 8.0.15。
 - 工具、用例/结果、编译后的测试器和服务二进制均记录 SHA-256；以实际二进制摘要识别，不能用测试时的旧 Git HEAD 冒充未提交实现版本。
-- Go 单身份 `fixture` + 合成密码；独立 loopback 随机端口、临时数据/资源目录，不连接正在使用的 MO，也不改动上游文件。
+- Go 启动身份 `fixture` + 合成密码；独立 loopback 随机端口、临时数据/资源目录，不连接正在使用的 MO，也不改动上游文件。后续阶段可由原始用例创建账号初始管理员。
 - 工具负责会话、等待、排序/正则、预期错误、忽略及结果比较。保留默认 metadata 比较并服从上游指令，不切分号、不修改 SQL 或预期结果。`ignore` 仅采用上游 issue 标记，忽略数单列。
 - 默认 2 个领域并发，每个 JVM 最多 256 MiB、2 个 active processors；每个领域有独立引擎/JVM。这个隔离方式用于发现缺口，不证明跨领域组合或完整服务兼容。
 
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
+
+## 账号创建与初始管理员登录阶段复测
+
+2026-11-11，正式二进制 SHA-256 `31b827af877c3afd5e6ca1deacfd4f2c1b69a0196622f4334b987b2743926a67`，经最终 `make check` 重建后摘要未变。使用固定 MO 原始 case/result 和官方测试器；通过包含预期错误：
+
+| 原始范围 | 通过 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 |
+|---|---:|---:|---:|---:|---:|
+| `tenant/privilege/create_account_case_sensitive.sql` | 3 | 6 | 0 | 0 | 1 |
+| `database/config_1.sql` | 1 | 6 | 0 | 46 | 2 |
+| `tenant/privilege/alter_user_password.sql` | 1 | 24 | 0 | 45 | 3 |
+| `prepare/prepare.test` | 317 | 191 | 0 | 0 | 6 |
+| `security/password.sql` | 0 | 10 | 0 | 140 | 1 |
+| `optimistic/autocommit_1.sql` | 203 | 79 | 0 | 0 | 1 |
+
+六条回归命令均返回 1；均无超时、文件级未报告、文件级未执行及解析诊断。预备/清理错误包含尚未实现的 `DROP ACCOUNT` 与 `mo_ctl`，不应忽略。相对上一阶段，按文件及完整 SQL 成功多重集比较，账号新增 3 次、配置新增 1 次、PREPARE 新增 85 次，密码和自动提交无新增，五组均无丢失；改密没有同范围基线，不推断增量。该比较不是逐行 case 身份，也不能证明其他行为没有回退。
+
+PREPARE 原有 125 异常降为 0，但不一致从 151 增至 191，说明原先受连接阻塞的内容继续暴露缺口。配置与改密用例开始使用初始管理员后，仍会因普通用户/角色等缺失而出现连接阻塞；不能将其后的异常逐条当作独立 SQL 缺陷，也不能未经分析把全部异常归因于连接。文件级未执行为零不表示异常语句已执行。其他范围、向量和全套未重跑；原始输入和预期未改。完整本机日志为 `target/mo-regression/account-login-v2-*-20261111`，固定输入及逐项摘要见[可移植结果](../compatibility/results/2026-11-11-account-login-macos-arm64.json)。
 
 ## 原生密码摘要协议阶段复测
 

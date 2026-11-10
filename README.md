@@ -58,7 +58,7 @@ make check
 当前输出：
 
 ```json
-{"kernel_version":"0.0.1","abi_major":3,"abi_minor":1,"feature_bits":31,"stage":"local-alpha"}
+{"kernel_version":"0.0.1","abi_major":3,"abi_minor":2,"feature_bits":31,"stage":"local-alpha"}
 ```
 
 启动独立本地服务（不要使用 MO 数据目录或占用现有 6001 端口）：
@@ -77,14 +77,14 @@ SELECT id,l2_distance(embedding,'[0,0]') AS distance
 FROM items WHERE tenant=1 ORDER BY distance LIMIT 2;
 ```
 
-这是单一受限身份、loopback-only 服务；没有 TLS/RBAC、完整类型/系统表、ANN 索引或复杂查询。其他语法显式拒绝。
+这是 loopback-only 服务；支持启动身份以及有限 `CREATE ACCOUNT` 创建的初始管理员登录，启动用户名不能包含 `:` 或 `#`。没有普通用户/角色/RBAC、TLS、完整账号生命周期、完整类型/系统表、ANN 索引或复杂查询。其他语法显式拒绝，具体边界见 [ADR 0020](docs/adr/0020-account-login-slice.md)。
 支持 VECF32/VECF64(1..4096)、向量 CAST、四则运算/比较、向量 abs/sqrt、subvector 切片、L2/L2²、维度、范数、负内积、余弦、求和和归一化的精确扫描子集；abs/sqrt 的标量重载、其他类型组合、余弦批处理与部分错误行为仍有差异。
 向量文本支持已验证的十进制及有限十六进制浮点写法，并区分元素/维度错误；MO 接受的 NaN/Inf 仍不支持，预处理执行的部分错误码也有差异。
 支持 INT/BIGINT AUTO_INCREMENT、空值/零值/省略生成、起始值及 LAST_INSERT_ID()；按 MO 返回最后生成值。
 支持 VARCHAR(1..65535)，省略长度默认 65535；按 Unicode 标量计数、保留尾空格，超长严格拒绝。隐式数字转换、完整排序规则和字符串函数仍未对齐。
 已支持现有表类型的 DESC、无过滤 SHOW [FULL] COLUMNS 和 SHOW CREATE TABLE；指定样例的结果字段已和隔离的 MO 4.2.8 对照，标识符原始大小写及其他元数据仍有差异，SHOW CREATE 不用于备份自增水位。
 保持默认会话状态选项的 Connector/J 8.0.15 已验证连接、查询及 `setAutoCommit`/提交/回滚，探针另外设置 UTC 和 `useServerPrepStmts=true`；原始用例回放使用 `useLocalSessionState=true`。关闭自动提交后查询也会占用唯一写者，其他写事务返回 1205，完整并发与事务隔离尚未对齐。
-自有格式为 alpha：读取 v1–v6；首次 VECF64 表至少提升至 v2、自增表至 v3、VARCHAR 表至 v4，写入实际长度与列声明不同的类型化向量时同事务提升至 v5，首次创建 FLOAT 表同事务提升至 v6。旧 alpha 拒绝超出自身支持的新格式，版本不降级；v6 数据不能用旧版打开。Go 与 Rust 必须使用相同 ABI 主版本 3。
+自有格式为 alpha：读取 v1–v8；首次 VECF64 表至少提升至 v2、自增表至 v3、VARCHAR 表至 v4，写入实际长度与列声明不同的类型化向量时同事务提升至 v5，首次创建 FLOAT 表提升至 v6，首次创建非系统空间提升至 v7，首次创建账号（包括 SQL）提升至 v8。旧 alpha 拒绝超出自身支持的新格式，版本不降级；v8 数据不能用较旧读取器打开。Go 与 Rust 必须使用相同 ABI 主版本 3。
 自增目录包含 mors.redb 与独立 sequences.redb，必须一起保留；没有在线备份/复制工具，不支持单独恢复旧序号快照。不能复用 MO 文件，无 MO 数据迁移或通用升级工具。
 仅含 VARCHAR 而从未启用自增的目录不创建 sequences.redb。
 

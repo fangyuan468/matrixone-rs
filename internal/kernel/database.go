@@ -124,6 +124,43 @@ func (e *Engine) NewSession() (*Session, error) {
 	return e.newSession("session_open", 0)
 }
 
+// AccountAdmin contains a sensitive verifier for trusted authentication code.
+type AccountAdmin struct {
+	Tenant   uint64
+	Verifier [20]byte
+}
+
+func (e *Engine) LookupAccountAdmin(account, admin string) (*AccountAdmin, error) {
+	info, err := Info()
+	if err != nil {
+		return nil, err
+	}
+	if info.ABIMinor < 2 {
+		return nil, errors.New("account lookup requires native ABI 3.2")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.handle == 0 {
+		return nil, errors.New("engine is closed")
+	}
+	var value *struct {
+		Tenant   uint64  `json:"tenant"`
+		Verifier []uint8 `json:"verifier"`
+	}
+	if err := call(map[string]any{"op": "account_admin_lookup", "engine": e.handle, "account": account, "admin": admin}, &value); err != nil {
+		return nil, err
+	}
+	if value == nil {
+		return nil, nil
+	}
+	if value.Tenant == 0 || len(value.Verifier) != 20 {
+		return nil, errors.New("invalid account identity from native kernel")
+	}
+	identity := &AccountAdmin{Tenant: value.Tenant}
+	copy(identity.Verifier[:], value.Verifier)
+	return identity, nil
+}
+
 // NewTenantSession is for trusted application code after authentication. A
 // tenant ID supplied by a SQL client is not an authenticated identity.
 func (e *Engine) NewTenantSession(tenant uint64) (*Session, error) {
