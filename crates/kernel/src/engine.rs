@@ -68,7 +68,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=15) {
+            if !matches!(version, 1..=16) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -377,10 +377,17 @@ impl Session {
                 Ok(Reply::default())
             }
             crate::sql::Command::Show(databases) => {
-                if self.principal.is_some() {
-                    return Err(roles::denied());
-                }
                 let names = self.with_view(|v| {
+                    if let Some(principal) = &self.principal {
+                        roles::authorize(
+                            &v,
+                            principal,
+                            &crate::sql::Command::Show(databases),
+                            &self.database,
+                            self.secondary_roles,
+                            &self.cancel,
+                        )?;
+                    }
                     if databases {
                         v.databases()
                     } else {
@@ -392,7 +399,7 @@ impl Session {
                         if databases {
                             "Database".into()
                         } else {
-                            "Tables".into()
+                            format!("Tables_in_{}", self.database)
                         },
                         &Kind::Text,
                     )],

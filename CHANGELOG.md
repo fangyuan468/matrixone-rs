@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — CONNECT 与目录展示授权子集
+
+#### Added / Changed
+
+- 支持管理员对多个普通角色原子授撤账号级 `CONNECT`、`SHOW DATABASES` 和库级 `SHOW TABLES`，支持继承与副角色；`public` 主角色或全部副角色具备内建 CONNECT，`SHOW TABLES` 返回 MO 风格列名。角色/库/租户删除清理相关授权。首次上述授撤升级 redb 格式至 v16，旧读取器拒绝；无新依赖或 ABI，参考与限制见 [ADR 0037](docs/adr/0037-connect-and-show-grants.md)。
+
+#### Validation / Limitations
+
+- `make check`、`make experiments`、`make inventory` 通过；实际 v15 二进制拒绝 v16、损坏记录拒绝、重启、跨租户删除、批量 CONNECT 授撤写入及提交边界的错误注入和进程强杀通过。真实断电、满盘、大规模压力未测；默认忽略的其他历史读取器及 Go 浮点 oracle 未单独重跑。首次编译缺少闭包类型标注、启动校验重复打开 format 表和 Clippy 可折叠分支均已修正并复测。
+- 未改原始 `role.test` 42/136/0/0、默认角色 77/50/0/0、`owner.sql` 28/9/0/0、`owner1.sql` 18/3/0/0、`role5_inherit.sql` 32/86/0/0、`role6_createuser.sql` 20/3/0/0、`alter_user_password.sql` 11/14/0/45（匹配/不一致/忽略/异常），均失败且命令返回 1；预备/清理错误依次 0/45/11/6/2/3/2。末项异常含系统启动用户改密后的连接阻塞，见[回归记录](docs/mo-regression.md#连接与目录展示授权阶段复测)。
+- 隔离 MO/JDBC 65 步无未执行、1 项初始数据库连接差异；查询只比较首行，镜像与固定源码是否同版 Unverified。完整目录、public 自定义授权、转授、多权限列表、系统启动用户改密和其他权限仍缺失；迁移回退及同负载资源验收未完成，不能替换现有 MO。
+
 ### 2026-11-11 — 会话副角色子集
 
 #### Added / Changed

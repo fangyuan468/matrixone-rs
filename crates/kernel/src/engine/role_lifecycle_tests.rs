@@ -169,11 +169,71 @@ fn fault_child() {
         Ok("database_grant") => "GRANT CREATE TABLE ON DATABASE d TO r,s",
         Ok("database_revoke") => "REVOKE CREATE TABLE ON DATABASE d FROM r,s",
         Ok("database_role_drop") => "DROP ROLE r,s",
+        Ok("display_grant") => "GRANT CONNECT ON ACCOUNT * TO r,s",
+        Ok("display_revoke") => "REVOKE CONNECT ON ACCOUNT * FROM r,s",
         Ok("password_user") => "ALTER USER u IDENTIFIED BY 'synthetic-new'",
         Ok("password_admin") => "ALTER USER admin IDENTIFIED BY 'synthetic-new'",
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn display_grants_survive_failures_and_crashes_atomically() {
+    for object in ["display_grant", "display_revoke"] {
+        for stage in [
+            "database_grant_record",
+            "database_grant_before_commit",
+            "database_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-display-grant-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s",
+                    "CREATE USER u IDENTIFIED BY 'synthetic', v IDENTIFIED BY 'synthetic'",
+                    "GRANT r TO u",
+                    "GRANT s TO v",
+                    "CREATE DATABASE d",
+                    "GRANT CREATE TABLE ON DATABASE d TO r,s",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object == "display_revoke" {
+                    sql(&mut admin, "GRANT CONNECT ON ACCOUNT * TO r,s");
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object == "display_grant" {
+                    committed
+                } else {
+                    !committed
+                };
+                for (user, role) in [("u", "r"), ("v", "s")] {
+                    let identity = engine
+                        .internal_account_user("sys", user, Some(role))
+                        .unwrap()
+                        .unwrap();
+                    let mut session = engine.session_for_user(identity.session).unwrap();
+                    assert_eq!(
+                        session.execute("USE d", &[], false).is_ok(),
+                        expected,
+                        "{object} {stage} {mode} {role}"
+                    );
+                    sql(&mut session, &format!("CREATE TABLE d.{role} (a INT)"));
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]

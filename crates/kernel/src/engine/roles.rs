@@ -486,11 +486,12 @@ impl Engine {
         commit(tx)
     }
 
-    pub(super) fn set_create_table(
+    pub(super) fn set_scoped_privilege(
         self: &Arc<Self>,
         tenant: u64,
         scope: &str,
         names: &[String],
+        privilege: crate::database_privileges::Privilege,
         granted: bool,
         cancel: &AtomicBool,
     ) -> Result<()> {
@@ -505,7 +506,7 @@ impl Engine {
         }
         let (tx, _permit) = self.write()?;
         initialize(&tx, tenant)?;
-        if scope != "*" && scope != "*.*" {
+        if !privilege.is_account() && scope != "*" && scope != "*.*" {
             match View::Write(&tx, tenant).database_exists(scope) {
                 Ok(()) => (),
                 Err(error) if error.code == 1049 => return Err(denied()),
@@ -527,10 +528,14 @@ impl Engine {
             ids
         };
         inheritance::initialize(&tx)?;
-        crate::database_privileges::initialize(&tx)?;
+        if privilege == crate::database_privileges::Privilege::CreateTable {
+            crate::database_privileges::initialize(&tx)?;
+        } else {
+            crate::database_privileges::initialize_display(&tx)?;
+        }
         for id in role_ids {
             check_cancel(cancel)?;
-            crate::database_privileges::set(&tx, tenant, scope, id, granted)?;
+            crate::database_privileges::set(&tx, tenant, scope, id, privilege, granted)?;
             #[cfg(test)]
             lifecycle_checkpoint("database_grant_record")?;
         }
@@ -1154,6 +1159,15 @@ pub(super) fn authorize(
         Err(error) if error.code == 20101 && !error.fatal && secondary_roles => (),
         Err(error) => return Err(error),
     }
+    // MO grants every user public; ALL activates it alongside named roles.
+    if identity.role_id != PUBLIC_ROLE_ID {
+        let public = select(view, identity, "public", cancel)?;
+        match inheritance::authorize(view, &public, command, database, cancel) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.code == 20101 && !error.fatal => (),
+            Err(error) => return Err(error),
+        }
+    }
     for role in direct_roles(view, identity, cancel)? {
         if role.role_id == identity.role_id {
             continue;
@@ -1326,7 +1340,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         inheritance::validate(tx, &role_ids, &roles)?;
     }
     if version >= 15 {
-        crate::database_privileges::validate(tx, &role_ids)?;
+        crate::database_privileges::validate(tx, &role_ids, version)?;
     }
     if version >= 11 {
         crate::ownership::validate_catalog(tx, &role_ids, version)?;

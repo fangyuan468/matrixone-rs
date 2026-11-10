@@ -82,6 +82,7 @@ pub(crate) fn authorize(
         | Command::SetAutocommit(_)
         | Command::CreateDatabase(..) => return Ok(()),
         Command::Use(name) | Command::DropDatabase(name, _) => name.clone(),
+        Command::Show(false) => database.to_owned(),
         Command::Create(create) => db_of(&table(&create.name)?),
         Command::Drop(name, _) => {
             let table = table(name)?;

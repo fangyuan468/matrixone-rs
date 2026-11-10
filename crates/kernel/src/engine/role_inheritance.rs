@@ -227,35 +227,56 @@ pub(super) fn authorize(
     database: &str,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let authorize_role = |role| -> Result<()> {
-        match crate::ownership::authorize(view, identity.tenant, role, command, database) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.code == 20101 && !error.fatal => (),
-            Err(error) => return Err(error),
-        }
-        if let crate::sql::Command::Create(create) = command {
-            let table = crate::schema::table_name(&create.name, database)?;
-            let scope = table.split('.').next().unwrap();
-            if crate::database_privileges::allows(view, identity.tenant, scope, role)? {
-                return Ok(());
+    let authorize_role = |role, inherited: bool| -> Result<()> {
+        // Ownership for USE and DROP DATABASE applies to active/direct roles;
+        // inherited CONNECT is still an independent account privilege.
+        if !inherited
+            || !matches!(
+                command,
+                crate::sql::Command::Use(_) | crate::sql::Command::DropDatabase(..)
+            )
+        {
+            match crate::ownership::authorize(view, identity.tenant, role, command, database) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.code == 20101 && !error.fatal => (),
+                Err(error) => return Err(error),
             }
+        }
+        use crate::database_privileges::Privilege;
+        let privilege = match command {
+            crate::sql::Command::Create(create) => {
+                let table = crate::schema::table_name(&create.name, database)?;
+                Some((
+                    Privilege::CreateTable,
+                    table.split('.').next().unwrap().to_owned(),
+                ))
+            }
+            crate::sql::Command::Use(_) => Some((Privilege::Connect, String::new())),
+            crate::sql::Command::Show(true) => Some((Privilege::ShowDatabases, String::new())),
+            crate::sql::Command::Show(false) => Some((Privilege::ShowTables, database.to_owned())),
+            _ => None,
+        };
+        if let Some((privilege, scope)) = privilege
+            && ((role == PUBLIC_ROLE_ID && privilege == Privilege::Connect)
+                || crate::database_privileges::allows(
+                    view,
+                    identity.tenant,
+                    &scope,
+                    role,
+                    privilege,
+                )?)
+        {
+            return Ok(());
         }
         Err(denied())
     };
-    match authorize_role(identity.role_id) {
+    match authorize_role(identity.role_id, false) {
         Ok(()) => return Ok(()),
         Err(error) if error.code == 20101 && !error.fatal => {}
         Err(error) => return Err(error),
     }
-    // MO's observed USE and DROP DATABASE checks are tied to the active role.
-    if matches!(
-        command,
-        crate::sql::Command::Use(_) | crate::sql::Command::DropDatabase(..)
-    ) {
-        return Err(denied());
-    }
     for (role, _) in inherited(view, identity, cancel)? {
-        match authorize_role(role) {
+        match authorize_role(role, true) {
             Ok(()) => return Ok(()),
             Err(error) if error.code == 20101 && !error.fatal => {}
             Err(error) => return Err(error),

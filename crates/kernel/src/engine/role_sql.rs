@@ -1,4 +1,4 @@
-use super::{Cell, Error, MAX_REQUEST, Reply, Result, Session};
+use super::{Cell, Error, MAX_REQUEST, Reply, Result, Session, roles};
 use crate::types::bad;
 use sha1::{Digest, Sha1};
 use sqlparser::{
@@ -179,8 +179,8 @@ pub(super) fn execute(
             .engine
             .set_create_database(session.tenant, &role, grant)?;
     } else if (grant || revoke)
-        && keyword(tokens.get(1), "create")
-        && keyword(tokens.get(2), "table")
+        && ((keyword(tokens.get(1), "create") && keyword(tokens.get(2), "table"))
+            || (keyword(tokens.get(1), "show") && keyword(tokens.get(2), "tables")))
         && keyword(tokens.get(3), "on")
         && keyword(tokens.get(4), "database")
     {
@@ -199,9 +199,49 @@ pub(super) fn execute(
             ));
         }
         let roles = names(tokens.get(separator + 1..).unwrap_or_default())?;
-        session
-            .engine
-            .set_create_table(session.tenant, &scope, &roles, grant, &session.cancel)?;
+        let privilege = if keyword(tokens.get(1), "create") {
+            crate::database_privileges::Privilege::CreateTable
+        } else {
+            crate::database_privileges::Privilege::ShowTables
+        };
+        session.engine.set_scoped_privilege(
+            session.tenant,
+            &scope,
+            &roles,
+            privilege,
+            grant,
+            &session.cancel,
+        )?;
+    } else if (grant || revoke)
+        && (keyword(tokens.get(1), "connect")
+            || (keyword(tokens.get(1), "show") && keyword(tokens.get(2), "databases")))
+    {
+        let connect = keyword(tokens.get(1), "connect");
+        let on = if connect { 2 } else { 3 };
+        if !keyword(tokens.get(on), "on")
+            || !keyword(tokens.get(on + 1), "account")
+            || tokens.get(on + 2) != Some(&Token::Mul)
+            || !keyword(tokens.get(on + 3), if grant { "to" } else { "from" })
+        {
+            return Err(roles::denied());
+        }
+        let roles = names(tokens.get(on + 4..).unwrap_or_default())?;
+        if !grant && connect && roles.iter().any(|name| name == "public") {
+            return Err(roles::denied());
+        }
+        let privilege = if connect {
+            crate::database_privileges::Privilege::Connect
+        } else {
+            crate::database_privileges::Privilege::ShowDatabases
+        };
+        session.engine.set_scoped_privilege(
+            session.tenant,
+            "*",
+            &roles,
+            privilege,
+            grant,
+            &session.cancel,
+        )?;
     } else if (grant || revoke) && tokens.len() >= 4 {
         let separator = tokens
             .iter()
