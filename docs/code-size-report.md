@@ -18,15 +18,15 @@
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 266 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
 | [crates/kernel/src/database_privileges.rs](../crates/kernel/src/database_privileges.rs) | 229 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 716 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 738 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 211 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 740 |
 | [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 339 |
 | [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 667 |
 | [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 250 |
-| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 1386 |
+| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 1529 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 272 |
-| [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 75 |
+| [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 99 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 401 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 32 |
 | [crates/kernel/src/ownership.rs](../crates/kernel/src/ownership.rs) | 293 |
@@ -57,7 +57,7 @@
 | [crates/kernel/tests/role_login.rs](../crates/kernel/tests/role_login.rs) | 280 |
 | [crates/kernel/tests/role_membership.rs](../crates/kernel/tests/role_membership.rs) | 311 |
 | [crates/kernel/tests/scalar_float.rs](../crates/kernel/tests/scalar_float.rs) | 208 |
-| [crates/kernel/tests/session_roles.rs](../crates/kernel/tests/session_roles.rs) | 72 |
+| [crates/kernel/tests/session_roles.rs](../crates/kernel/tests/session_roles.rs) | 160 |
 | [crates/kernel/tests/sql_prepare.rs](../crates/kernel/tests/sql_prepare.rs) | 240 |
 | [crates/kernel/tests/system_roles.rs](../crates/kernel/tests/system_roles.rs) | 178 |
 | [crates/kernel/tests/tenant_namespaces.rs](../crates/kernel/tests/tenant_namespaces.rs) | 290 |
@@ -133,6 +133,7 @@
 | [scripts/RoleProbe.java](../scripts/RoleProbe.java) | 89 |
 | [scripts/RoleSwitchProbe.java](../scripts/RoleSwitchProbe.java) | 50 |
 | [scripts/ScalarFloatProbe.java](../scripts/ScalarFloatProbe.java) | 97 |
+| [scripts/SecondaryRoleProbe.java](../scripts/SecondaryRoleProbe.java) | 90 |
 | [scripts/SystemRoleProbe.java](../scripts/SystemRoleProbe.java) | 57 |
 | [scripts/TesterMetadataCheck.java](../scripts/TesterMetadataCheck.java) | 26 |
 | [scripts/VectorHexProbe.java](../scripts/VectorHexProbe.java) | 68 |
@@ -151,7 +152,7 @@
 | [scripts/prepare_mo_tester.py](../scripts/prepare_mo_tester.py) | 35 |
 | [scripts/role_probe.py](../scripts/role_probe.py) | 93 |
 | [scripts/scalar_float_probe.py](../scripts/scalar_float_probe.py) | 155 |
-| [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 71 |
+| [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 72 |
 | [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 62 |
 | [scripts/vector_hex_oracle.go](../scripts/vector_hex_oracle.go) | 91 |
 | [scripts/vector_hex_probe.py](../scripts/vector_hex_probe.py) | 94 |
@@ -161,6 +162,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 154 个代码文件，27313 行。
+合计 155 个代码文件，27681 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

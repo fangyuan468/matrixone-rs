@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 会话副角色子集
+
+#### Added / Changed
+
+- 普通用户支持非事务 `SET SECONDARY ROLE ALL/NONE`：ALL 激活直接成员及其继承权限，并选择主角色；NONE 保留主角色、关闭副角色；成功执行 `SET ROLE` 关闭副角色。对象由当前主角色持有，角色授撤在新的事务快照中生效，会话之间独立。无新依赖、存储格式或 ABI；参考、固定源码与镜像差异及创建次序近似见 [ADR 0036](docs/adr/0036-secondary-roles.md)。
+
+#### Validation / Limitations
+
+- `make check`、`make experiments`、`make inventory` 通过；定向测试覆盖副角色选择、授权撤销、会话隔离、切换关闭副角色及对象所有权。
+- 未改原始 `owner.sql` 28/9/0/0、`owner1.sql` 18/3/0/0、`role.test` 30/148/0/0、默认角色 74/53/0/0、`role5_inherit.sql` 29/89/0/0、`role6_createuser.sql` 18/5/0/0、`alter_user_password.sql` 11/14/0/45（匹配/不一致/忽略/异常），均失败且命令返回 1；预备/清理错误依次 11/6/0/45/2/3/2。最后一项异常含系统启动用户改密后的连接阻塞，见[回归记录](docs/mo-regression.md#会话副角色阶段复测)。
+- 隔离 MO/JDBC 67 步无未执行、14 项差异；镜像与固定源码的主角色选择行为不一致，同版性 Unverified。默认忽略的旧读取器、Go 浮点 oracle 未单独重跑；管理员/事务/预处理角色切换及通用授权仍有缺口。迁移回退、同负载资源验收未完成，不能替换现有 MO。
+
 ### 2026-11-11 — 库级建表授权子集
 
 #### Added / Changed

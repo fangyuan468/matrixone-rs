@@ -926,10 +926,124 @@ fn check_read(
     )
 }
 
+/// Direct roles in creation order; role IDs are allocated monotonically.
+/// Resolve from the same snapshot as the operation so grants and revocations
+/// never leave a cached secondary role active.
+pub(super) fn direct_roles(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    cancel: &AtomicBool,
+) -> Result<Vec<UserSessionIdentity>> {
+    fn collect(
+        users: &impl ReadableTable<&'static str, &'static [u8]>,
+        roles: &impl ReadableTable<&'static str, &'static [u8]>,
+        memberships: Option<&impl ReadableTable<&'static str, bool>>,
+        version: u64,
+        identity: &UserSessionIdentity,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<UserSessionIdentity>> {
+        let key = tenant_key(identity.tenant, &identity.user);
+        let user: User = decode(
+            users
+                .get(key.as_str())
+                .map_err(storage)?
+                .ok_or_else(denied)?
+                .value(),
+        )?;
+        if user.id != identity.user_id {
+            return Err(denied());
+        }
+        let (start, end) = if identity.tenant == 0 {
+            ("0".to_owned(), "{".to_owned())
+        } else {
+            (
+                tenant_key(identity.tenant, ""),
+                format!("\x01{:016x}0", identity.tenant),
+            )
+        };
+        let mut result = Vec::new();
+        for entry in roles.range(start.as_str()..end.as_str()).map_err(storage)? {
+            check_cancel(cancel)?;
+            let (key, value) = entry.map_err(storage)?;
+            let (tenant, name) = parse_key(key.value(), version)?;
+            if tenant != identity.tenant {
+                continue;
+            }
+            let role: Role = decode(value.value())?;
+            let default = user.role_id == role.id && user.role == name;
+            let membership = match memberships {
+                Some(table) => {
+                    let key = membership_key(tenant, user.id, role.id);
+                    table.get(key.as_str()).map_err(storage)?.map(|v| v.value())
+                }
+                None => None,
+            };
+            if membership.unwrap_or(default) {
+                if result.len() >= 4096 {
+                    return Err(Error::resource("secondary role traversal exceeds budget"));
+                }
+                let mut candidate = identity.clone();
+                candidate.role = name.to_owned();
+                candidate.role_id = role.id;
+                result.push(candidate);
+            }
+        }
+        result.sort_unstable_by_key(|role| role.role_id);
+        Ok(result)
+    }
+    match view {
+        View::Read(tx, _) => {
+            let version = tx
+                .open_table(FORMAT)
+                .map_err(storage)?
+                .get("version")
+                .map_err(storage)?
+                .map(|v| v.value())
+                .unwrap_or(1);
+            let memberships = if version >= 13 {
+                Some(tx.open_table(MEMBERSHIPS).map_err(storage)?)
+            } else {
+                None
+            };
+            collect(
+                &tx.open_table(USERS).map_err(storage)?,
+                &tx.open_table(ROLES).map_err(storage)?,
+                memberships.as_ref(),
+                version,
+                identity,
+                cancel,
+            )
+        }
+        View::Write(tx, _) => {
+            let version = tx
+                .open_table(FORMAT)
+                .map_err(storage)?
+                .get("version")
+                .map_err(storage)?
+                .map(|v| v.value())
+                .unwrap_or(1);
+            let memberships = if version >= 13 {
+                Some(tx.open_table(MEMBERSHIPS).map_err(storage)?)
+            } else {
+                None
+            };
+            collect(
+                &tx.open_table(USERS).map_err(storage)?,
+                &tx.open_table(ROLES).map_err(storage)?,
+                memberships.as_ref(),
+                version,
+                identity,
+                cancel,
+            )
+        }
+    }
+}
+
 pub(super) fn check(
     view: &View<'_>,
     identity: &UserSessionIdentity,
     required: bool,
+    secondary_roles: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
     match view {
@@ -965,7 +1079,20 @@ pub(super) fn check(
         }
     }?;
     if required {
-        inheritance::may_create(view, identity, cancel)?;
+        match inheritance::may_create(view, identity, cancel) {
+            Ok(()) => (),
+            Err(error) if error.code == 20101 && !error.fatal && secondary_roles => {
+                for role in direct_roles(view, identity, cancel)? {
+                    match inheritance::may_create(view, &role, cancel) {
+                        Ok(()) => return Ok(()),
+                        Err(error) if error.code == 20101 && !error.fatal => (),
+                        Err(error) => return Err(error),
+                    }
+                }
+                return Err(denied());
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }
@@ -1010,7 +1137,7 @@ pub(super) fn select(
     let mut selected = identity.clone();
     selected.role = role_name.to_owned();
     selected.role_id = role_id;
-    check(view, &selected, false, cancel)?;
+    check(view, &selected, false, false, cancel)?;
     Ok(selected)
 }
 
@@ -1019,9 +1146,25 @@ pub(super) fn authorize(
     identity: &UserSessionIdentity,
     command: &crate::sql::Command,
     database: &str,
+    secondary_roles: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    inheritance::authorize(view, identity, command, database, cancel)
+    match inheritance::authorize(view, identity, command, database, cancel) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.code == 20101 && !error.fatal && secondary_roles => (),
+        Err(error) => return Err(error),
+    }
+    for role in direct_roles(view, identity, cancel)? {
+        if role.role_id == identity.role_id {
+            continue;
+        }
+        match inheritance::authorize(view, &role, command, database, cancel) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.code == 20101 && !error.fatal => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(denied())
 }
 
 pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {

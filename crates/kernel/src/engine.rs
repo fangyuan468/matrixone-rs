@@ -37,6 +37,7 @@ pub struct Session {
     engine: Arc<Engine>,
     tenant: u64,
     principal: Option<UserSessionIdentity>,
+    secondary_roles: bool,
     pub(crate) database: String,
     transaction: Option<WriteTransaction>,
     permit: Option<Permit>,
@@ -104,6 +105,7 @@ impl Engine {
             engine: self.clone(),
             tenant,
             principal: None,
+            secondary_roles: false,
             database: "default".into(),
             transaction: None,
             permit: None,
@@ -363,6 +365,7 @@ impl Session {
                             principal,
                             &crate::sql::Command::Use(name.clone()),
                             &self.database,
+                            self.secondary_roles,
                             &self.cancel,
                         )?;
                     }
@@ -434,6 +437,7 @@ impl Session {
                             principal,
                             &crate::sql::Command::Select(query.clone(), parameters),
                             &self.database,
+                            self.secondary_roles,
                             &self.cancel,
                         )?;
                     }
@@ -451,6 +455,7 @@ impl Session {
                                 &view,
                                 principal,
                                 matches!(command, crate::sql::Command::CreateDatabase(..)),
+                                self.secondary_roles,
                                 &self.cancel,
                             )?;
                             roles::authorize(
@@ -458,6 +463,7 @@ impl Session {
                                 principal,
                                 &command,
                                 &self.database,
+                                self.secondary_roles,
                                 &self.cancel,
                             )
                         })?;
@@ -480,9 +486,17 @@ impl Session {
                             &view,
                             principal,
                             matches!(command, crate::sql::Command::CreateDatabase(..)),
+                            self.secondary_roles,
                             &self.cancel,
                         )?;
-                        roles::authorize(&view, principal, &command, &self.database, &self.cancel)?;
+                        roles::authorize(
+                            &view,
+                            principal,
+                            &command,
+                            &self.database,
+                            self.secondary_roles,
+                            &self.cancel,
+                        )?;
                     }
                     crate::write::execute(
                         command,
@@ -501,9 +515,17 @@ impl Session {
                             &view,
                             principal,
                             matches!(command, crate::sql::Command::CreateDatabase(..)),
+                            self.secondary_roles,
                             &self.cancel,
                         )?;
-                        roles::authorize(&view, principal, &command, &self.database, &self.cancel)?;
+                        roles::authorize(
+                            &view,
+                            principal,
+                            &command,
+                            &self.database,
+                            self.secondary_roles,
+                            &self.cancel,
+                        )?;
                     }
                     #[cfg(test)]
                     let owned_ddl = self.principal.is_some()
@@ -552,7 +574,7 @@ impl Session {
                 let view = View::Write(tx, self.tenant);
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
-                    roles::check(&view, principal, false, &self.cancel)?;
+                    roles::check(&view, principal, false, false, &self.cancel)?;
                 }
                 f(view)
             }
@@ -561,7 +583,7 @@ impl Session {
                 let view = View::Read(&tx, self.tenant);
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
-                    roles::check(&view, principal, false, &self.cancel)?;
+                    roles::check(&view, principal, false, false, &self.cancel)?;
                 }
                 f(view)
             }

@@ -1,5 +1,23 @@
 # MO 原始用例回归与缺口
 
+## 会话副角色阶段复测
+
+2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，最终二进制 SHA-256 `11ddf67cb24821efb2e7992bebb95ba800542a766c346a37071473a9c902ce80`。匹配包含预期错误。
+
+| 原始范围 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+|---|---:|---:|---|
+| `tenant/privilege/owner.sql` | 28/9/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | 18/3/0/0 | 6 | 失败 |
+| `tenant/privilege/role.test` | 30/148/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 74/53/0/0 | 45 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | 29/89/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | 18/5/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | 11/14/0/45 | 2 | 失败 |
+
+七条原回归命令均返回 1，无超时、文件级未报告、文件级未执行或解析诊断；预备/清理错误为未实现的 `mo_ctl`。最后一个文件的 45 条异常含系统启动用户改密失败后的连接阻塞，不能逐条当作 SQL 缺陷；文件级未执行为零不代表异常语句实际执行。其他范围和全套未重跑。最初汇总脚本错误地读取 summary 中不存在的计数字段，运行到第一项后 `KeyError` 退出；该项原始测试输出完整，修正汇总脚本后执行其余范围。
+
+按文件和完整 SQL 成功多重集，与上一阶段相比依次新增 2/2/0/0/5/0/0、丢失均为 0；这不是逐行覆盖或其他行为无回退的证明。`owner1.sql` 剩余三项是两条缓存开关与一条权限错误文案不一致。隔离 MO/JDBC 补充实验 67 步无未执行、14 项差异；镜像与固定源码的主角色选择不同，是否同版 Unverified，取舍见 [ADR 0036](adr/0036-secondary-roles.md)。[机器记录](../experiments/results/2026-11-11-secondary-roles-macos-arm64.json)包含前后摘要和实验，本机日志在 `target/mo-regression/secondary-final-*-20261111`。
+
 ## 库级建表授权阶段复测
 
 2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，最终二进制 SHA-256 `fbd0f3c7fc2c81a7290edc0246995ff29176409f4367794eaa2ebb74d27a9717`。匹配包含预期错误。
