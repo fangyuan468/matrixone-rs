@@ -1,0 +1,158 @@
+{
+  "platform": "macos-arm64",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "reference_image_matches_pinned_source": "unverified",
+  "pinned_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "candidate_binary_sha256": "b73f9da32b876fbb8af70f41cef62cdc4d5a0620a641380e90d3a9f2940b00e7",
+  "probe_source_sha256": "be38b586973bf90006248bcdf91233bdfa0ca31a829ab770b97ad9d67709d649",
+  "jdbc_connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "sqlite_version": "3.53.3",
+  "comparison": "Supplementary JDBC and SQLite experiments; unchanged MO cases/results are the acceptance baseline.",
+  "results": [
+    {
+      "query": "select 1 in (1,2)",
+      "reference": "1",
+      "candidate": "1",
+      "sqlite": "1"
+    },
+    {
+      "query": "select 3 in (1,2)",
+      "reference": "0",
+      "candidate": "0",
+      "sqlite": "0"
+    },
+    {
+      "query": "select 1 in (1,null)",
+      "reference": "1",
+      "candidate": "1",
+      "sqlite": "1"
+    },
+    {
+      "query": "select 2 in (1,null)",
+      "reference": "NULL",
+      "candidate": "NULL",
+      "sqlite": "NULL"
+    },
+    {
+      "query": "select null in (1,2)",
+      "reference": "NULL",
+      "candidate": "NULL",
+      "sqlite": "NULL"
+    },
+    {
+      "query": "select 1 not in (1,null)",
+      "reference": "0",
+      "candidate": "0",
+      "sqlite": "0"
+    },
+    {
+      "query": "select 2 not in (1,null)",
+      "reference": "NULL",
+      "candidate": "NULL",
+      "sqlite": "NULL"
+    },
+    {
+      "query": "select 3 not in (1,2)",
+      "reference": "1",
+      "candidate": "1",
+      "sqlite": "1"
+    },
+    {
+      "query": "select (1,2) in ((1,null),(1,2))",
+      "reference": "1",
+      "candidate": "1",
+      "sqlite": "1"
+    },
+    {
+      "query": "select (1,2) in ((1,null))",
+      "reference": "NULL",
+      "candidate": "NULL",
+      "sqlite": "NULL"
+    },
+    {
+      "query": "select (1,2) not in ((1,null),(2,2))",
+      "reference": "NULL",
+      "candidate": "NULL",
+      "sqlite": "NULL"
+    },
+    {
+      "query": "select (1,null) in ((2,2))",
+      "reference": "0",
+      "candidate": "0",
+      "sqlite": "0"
+    },
+    {
+      "query": "select 1 in (1.0, 2)",
+      "reference": "1",
+      "candidate": "1",
+      "sqlite": "1"
+    },
+    {
+      "query": "select 'a' in ('a','b')",
+      "reference": "1",
+      "candidate": "1",
+      "sqlite": "1"
+    },
+    {
+      "query": "select 'a' in ('A','b')",
+      "reference": "0",
+      "candidate": "0",
+      "sqlite": "0"
+    },
+    {
+      "query": "select 1 in ('1','2')",
+      "reference": "1",
+      "candidate": "ERROR 1235",
+      "sqlite": "0"
+    },
+    {
+      "query": "select 1 in (1,'not-a-number')",
+      "reference": "ERROR 20203",
+      "candidate": "ERROR 1235",
+      "sqlite": "1"
+    },
+    {
+      "query": "select 2 in (1,'not-a-number')",
+      "reference": "ERROR 20203",
+      "candidate": "ERROR 1235",
+      "sqlite": "0"
+    },
+    {
+      "query": "select null in (1,'not-a-number')",
+      "reference": "NULL",
+      "candidate": "NULL",
+      "sqlite": "NULL"
+    },
+    {
+      "query": "select 1 in (1,null,'not-a-number')",
+      "reference": "ERROR 20203",
+      "candidate": "ERROR 1235",
+      "sqlite": "1"
+    },
+    {
+      "query": "select v in (0.1,0.3) from in_float_probe",
+      "reference": "1",
+      "candidate": "1",
+      "sqlite": "1"
+    },
+    {
+      "query": "select 0.1 in (v) from in_float_probe",
+      "reference": "1",
+      "candidate": "1",
+      "sqlite": "1"
+    },
+    {
+      "query": "select v in (0.10000000001,2.0) from in_float_probe",
+      "reference": "1",
+      "candidate": "1",
+      "sqlite": "0"
+    },
+    {
+      "query": "select v = 0.10000000001 from in_float_probe",
+      "reference": "1",
+      "candidate": "1",
+      "sqlite": "0"
+    }
+  ]
+}

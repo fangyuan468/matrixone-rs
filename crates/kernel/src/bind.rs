@@ -72,6 +72,28 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
     Ok(())
 }
 
+pub(crate) fn row_values(expr: &Expr) -> &[Expr] {
+    match expr {
+        Expr::Tuple(values) => values,
+        _ => std::slice::from_ref(expr),
+    }
+}
+
+fn null_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(Value::Null) => true,
+        Expr::Nested(inner) => null_literal(inner),
+        _ => false,
+    }
+}
+
+fn comparable(left: &Kind, right: &Kind) -> bool {
+    let number =
+        |kind: &Kind| matches!(kind, Kind::Int | Kind::Int32 | Kind::Float | Kind::Float32);
+    let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Varchar(_));
+    (number(left) && number(right)) || (text(left) && text(right))
+}
+
 pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind> {
     if let Some(value) = crate::variables::read(expr, true) {
         return Ok(match value? {
@@ -106,6 +128,32 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
         }
         Expr::IsNull(e) | Expr::IsNotNull(e) => {
             validate_expr(e, schema)?;
+            Ok(Kind::Int)
+        }
+        Expr::InList { expr, list, .. } => {
+            if list.is_empty() {
+                return Err(bad("IN requires a nonempty list"));
+            }
+            let left = row_values(expr);
+            let kinds = left
+                .iter()
+                .map(|value| validate_expr(value, schema))
+                .collect::<Result<Vec<_>>>()?;
+            for item in list {
+                let right = row_values(item);
+                if left.len() != right.len() {
+                    return Err(bad("IN row values have different lengths"));
+                }
+                for ((left, kind), right) in left.iter().zip(&kinds).zip(right) {
+                    let right_kind = validate_expr(right, schema)?;
+                    if !null_literal(left) && !null_literal(right) && !comparable(kind, &right_kind)
+                    {
+                        return Err(Error::unsupported(
+                            "IN comparison between these types is not implemented",
+                        ));
+                    }
+                }
+            }
             Ok(Kind::Int)
         }
         Expr::UnaryOp {

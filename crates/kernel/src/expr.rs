@@ -49,6 +49,38 @@ fn floating_literal(expr: &Expr) -> bool {
         _ => false,
     }
 }
+
+fn compare_expr(
+    left: &Expr,
+    right: &Expr,
+    mut a: Cell,
+    mut b: Cell,
+    schema: Option<&Schema>,
+) -> Result<Ordering> {
+    if schema.is_some()
+        && floating_literal(right)
+        && let Cell::Float(value) = &mut b
+        && crate::bind::validate_expr(left, schema)? == Kind::Float32
+    {
+        let rounded = *value as f32;
+        if !rounded.is_finite() {
+            return Err(Error::unsupported("FLOAT comparison literal out of range"));
+        }
+        *value = f64::from(rounded);
+    } else if schema.is_some()
+        && floating_literal(left)
+        && let Cell::Float(value) = &mut a
+        && crate::bind::validate_expr(right, schema)? == Kind::Float32
+    {
+        let rounded = *value as f32;
+        if !rounded.is_finite() {
+            return Err(Error::unsupported("FLOAT comparison literal out of range"));
+        }
+        *value = f64::from(rounded);
+    }
+    compare(&a, &b)
+}
+
 pub(crate) fn eval(
     expr: &Expr,
     schema: Option<&Schema>,
@@ -90,6 +122,40 @@ pub(crate) fn eval(
         } => crate::vector::cast(recurse(expr)?, &vector_kind(data_type)?),
         Expr::IsNull(e) => Ok(Cell::Int(i64::from(recurse(e)? == Cell::Null))),
         Expr::IsNotNull(e) => Ok(Cell::Int(i64::from(recurse(e)? != Cell::Null))),
+        Expr::InList {
+            expr,
+            list,
+            negated,
+        } => {
+            let left = crate::bind::row_values(expr);
+            let values = left.iter().map(&recurse).collect::<Result<Vec<_>>>()?;
+            let mut unknown = false;
+            for item in list {
+                let right = crate::bind::row_values(item);
+                if left.len() != right.len() {
+                    return Err(bad("IN row values have different lengths"));
+                }
+                let mut row_unknown = false;
+                let mut equal = true;
+                for ((left, value), right) in left.iter().zip(&values).zip(right) {
+                    let other = recurse(right)?;
+                    if *value == Cell::Null || other == Cell::Null {
+                        row_unknown = true;
+                    } else if !compare_expr(left, right, value.clone(), other, schema)?.is_eq() {
+                        equal = false;
+                    }
+                }
+                if equal && !row_unknown {
+                    return Ok(Cell::Int(i64::from(!negated)));
+                }
+                unknown |= equal && row_unknown;
+            }
+            if unknown {
+                Ok(Cell::Null)
+            } else {
+                Ok(Cell::Int(i64::from(*negated)))
+            }
+        }
         Expr::UnaryOp {
             op: UnaryOperator::Minus,
             expr: e,
@@ -216,30 +282,7 @@ pub(crate) fn eval(
                     )),
                 };
             }
-            let mut a = a;
-            let mut b = b;
-            if schema.is_some()
-                && floating_literal(right)
-                && let Cell::Float(value) = &mut b
-                && crate::bind::validate_expr(left, schema)? == Kind::Float32
-            {
-                let rounded = *value as f32;
-                if !rounded.is_finite() {
-                    return Err(Error::unsupported("FLOAT comparison literal out of range"));
-                }
-                *value = f64::from(rounded);
-            } else if schema.is_some()
-                && floating_literal(left)
-                && let Cell::Float(value) = &mut a
-                && crate::bind::validate_expr(right, schema)? == Kind::Float32
-            {
-                let rounded = *value as f32;
-                if !rounded.is_finite() {
-                    return Err(Error::unsupported("FLOAT comparison literal out of range"));
-                }
-                *value = f64::from(rounded);
-            }
-            let cmp = compare(&a, &b)?;
+            let cmp = compare_expr(left, right, a, b, schema)?;
             Ok(Cell::Int(i64::from(match op {
                 BinaryOperator::Eq => cmp.is_eq(),
                 BinaryOperator::NotEq => !cmp.is_eq(),

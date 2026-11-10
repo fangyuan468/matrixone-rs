@@ -15,13 +15,13 @@
 | [crates/kernel/src/bin/account_open_lab.rs](../crates/kernel/src/bin/account_open_lab.rs) | 72 |
 | [crates/kernel/src/bin/storage_lab.rs](../crates/kernel/src/bin/storage_lab.rs) | 299 |
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
-| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 218 |
+| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 266 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
 | [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 608 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 208 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 695 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 272 |
-| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 358 |
+| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 401 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 30 |
 | [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 290 |
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 304 |
@@ -39,6 +39,7 @@
 | [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 249 |
 | [crates/kernel/tests/catalog_queries.rs](../crates/kernel/tests/catalog_queries.rs) | 186 |
 | [crates/kernel/tests/common/mod.rs](../crates/kernel/tests/common/mod.rs) | 44 |
+| [crates/kernel/tests/in_list.rs](../crates/kernel/tests/in_list.rs) | 102 |
 | [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 899 |
 | [crates/kernel/tests/scalar_float.rs](../crates/kernel/tests/scalar_float.rs) | 208 |
 | [crates/kernel/tests/sql_prepare.rs](../crates/kernel/tests/sql_prepare.rs) | 240 |
@@ -100,6 +101,7 @@
 | [scripts/AdminRoleProbe.java](../scripts/AdminRoleProbe.java) | 41 |
 | [scripts/AutocommitProbe.java](../scripts/AutocommitProbe.java) | 181 |
 | [scripts/CheckConnect.java](../scripts/CheckConnect.java) | 9 |
+| [scripts/InListProbe.java](../scripts/InListProbe.java) | 38 |
 | [scripts/ScalarFloatProbe.java](../scripts/ScalarFloatProbe.java) | 97 |
 | [scripts/TesterMetadataCheck.java](../scripts/TesterMetadataCheck.java) | 26 |
 | [scripts/VectorHexProbe.java](../scripts/VectorHexProbe.java) | 68 |
@@ -111,6 +113,7 @@
 | [scripts/admin_role_probe.py](../scripts/admin_role_probe.py) | 77 |
 | [scripts/autocommit_probe.py](../scripts/autocommit_probe.py) | 179 |
 | [scripts/code_inventory.py](../scripts/code_inventory.py) | 73 |
+| [scripts/in_list_probe.py](../scripts/in_list_probe.py) | 73 |
 | [scripts/mo_regression.py](../scripts/mo_regression.py) | 242 |
 | [scripts/mo_regression_suite.py](../scripts/mo_regression_suite.py) | 81 |
 | [scripts/prepare_mo_tester.py](../scripts/prepare_mo_tester.py) | 35 |
@@ -124,6 +127,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 117 个代码文件，20189 行。
+合计 120 个代码文件，20493 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

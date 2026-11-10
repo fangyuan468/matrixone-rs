@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 标量与行值 IN 列表子集
+
+#### Added / Changed
+
+- SQL 表达式支持有限的标量及行值 `IN/NOT IN`，按三值逻辑处理 NULL；查询、过滤、UPDATE/DELETE 和预处理复用相同校验及求值，空表和短路前先检查列表类型与行长度。复用现有解析器、单值比较及 FLOAT 比较规则；无新生产依赖、ABI、能力位或磁盘格式。设计和参考见 [ADR 0024](docs/adr/0024-in-list.md)。
+
+#### Validation / Limitations
+
+- `make inventory`、`make check`（含 Rust、Go race、clippy、vet）通过；默认忽略的 v7/v8/v9 旧读取器及 Go 浮点 oracle 本阶段未单独运行，租户夹具由 Go 集成测试运行。隔离 MO 4.2.8、mors 与 SQLite 的 24 条表达式实验可复现；mors 有 4 条混合类型结果/错误码不同，镜像与固定源码是否同版未确认，见[实验记录](experiments/results/2026-11-11-in-list-macos-arm64.json)。
+- 四个 MO 原始范围的回归命令均返回 1：行值 22/145/0/0、IN 优化器 15/25/0/0、运算符 22/98/0/0、PREPARE 320/188/0/0（匹配/不一致/上游忽略/异常），预备/清理错误依次为 0/0/0/5。行值原始文件的 10 条 IN 查询全部匹配；成功 SQL 多重集新增 10/6/0/0、丢失 0/0/0/0 次。优化器用例的数据准备仍因 `INSERT ... SELECT`/`generate_series` 失败，不能将空表匹配当作能力通过；其余范围与全套未重跑，详见[回归记录](docs/mo-regression.md#in-列表阶段复测)。
+- 混合数字/字符串的转换及错误码、其他类型与 collation、子查询、索引和大列表性能未完成。普通用户/角色和授权仍阻塞官方连接，向量 ANN、迁移/回退及相同持久性负载的 CPU/内存对照也未完成；现有 MO 容器和数据未改动，当前不能替换。
+
 ### 2026-11-11 — 参数化账号创建子集
 
 #### Added / Changed

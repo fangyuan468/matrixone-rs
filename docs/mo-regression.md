@@ -15,6 +15,21 @@
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
 
+## IN 列表阶段复测
+
+2026-11-11，正式二进制 SHA-256 `b73f9da32b876fbb8af70f41cef62cdc4d5a0620a641380e90d3a9f2940b00e7`；固定 MO 原始 case/result 和官方测试器，匹配包含预期错误：
+
+| 原始范围 | 匹配 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 | 状态 |
+|---|---:|---:|---:|---:|---:|---|
+| `operator/row_constructor.sql` | 22 | 145 | 0 | 0 | 0 | 失败 |
+| `optimizer/in_domain.test` | 15 | 25 | 0 | 0 | 0 | 失败 |
+| `operator/operator.test` | 22 | 98 | 0 | 0 | 0 | 失败 |
+| `prepare/prepare.test` | 320 | 188 | 0 | 0 | 5 | 失败 |
+
+四条回归命令均返回 1，无超时、文件级未报告、文件级未执行和解析诊断。`row_constructor.sql` 的十条行值 `IN/NOT IN` 匹配原始预期，其余行值比较及其他能力未完成。`in_domain.test` 首个不一致为未实现 `INSERT ... SELECT` 和 `generate_series` 的数据准备，部分查询在空表上运行；不能将空结果匹配当作完整查询验证。PREPARE 的五个预备/清理错误为未实现的 `mo_ctl`。
+
+与上一二进制同输入比较，按文件及完整 SQL 的成功多重集依次新增 10/6/0/0 次、丢失 0 次；这不是逐行 case 身份，也不证明其他行为无回退。连接/租户阻塞是独立前置问题，本阶段没有修复或重新统计它。其他范围、向量与全套未重跑；原始输入和预期未修改。完整日志位于 `target/mo-regression/in-list-{baseline,v1}-*-20261111`，PREPARE 基线为 `target/mo-regression/account-prepare-prepare-20261111`；固定输入和前后摘要见[可移植结果](../compatibility/results/2026-11-11-in-list-macos-arm64.json)。
+
 ## 参数化账号创建阶段复测
 
 2026-11-11，正式二进制 SHA-256 `1547ffa756d7b5dddf3a385a45a55de3e458a06cf2601153130776263798bc2e`；固定 MO 原始 case/result 和官方测试器，表中通过包含预期错误：
