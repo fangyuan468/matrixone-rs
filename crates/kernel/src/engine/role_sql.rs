@@ -91,15 +91,22 @@ pub(super) fn execute(
         session
             .engine
             .create_roles(session.tenant, &names, if_not_exists)?;
-    } else if create_user
-        && tokens.len() == 9
-        && keyword(tokens.get(3), "identified")
-        && keyword(tokens.get(4), "by")
-        && keyword(tokens.get(6), "default")
-        && keyword(tokens.get(7), "role")
-    {
-        let user = name(tokens.get(2))?;
-        let password = match tokens.get(5) {
+    } else if create_user {
+        let if_not_exists = keyword(tokens.get(2), "if")
+            && keyword(tokens.get(3), "not")
+            && keyword(tokens.get(4), "exists");
+        let index = if if_not_exists { 5 } else { 2 };
+        if !keyword(tokens.get(index + 1), "identified")
+            || !keyword(tokens.get(index + 2), "by")
+            || !(tokens.len() == index + 4
+                || (tokens.len() == index + 7
+                    && keyword(tokens.get(index + 4), "default")
+                    && keyword(tokens.get(index + 5), "role")))
+        {
+            return Err(Error::unsupported("user statement is not implemented"));
+        }
+        let user = name(tokens.get(index))?;
+        let password = match tokens.get(index + 3) {
             Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value))
                 if !value.is_empty() =>
             {
@@ -107,11 +114,19 @@ pub(super) fn execute(
             }
             _ => return Err(bad("expected nonempty user password")),
         };
-        let role = name(tokens.get(8))?;
+        let role = if tokens.len() == index + 4 {
+            "public".to_owned()
+        } else {
+            name(tokens.get(index + 6))?
+        };
         let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
-        session
-            .engine
-            .create_user(session.tenant, &user, &role, verifier)?;
+        session.engine.create_user_if_absent(
+            session.tenant,
+            &user,
+            &role,
+            verifier,
+            if_not_exists,
+        )?;
     } else if (grant || revoke)
         && tokens.len() == 8
         && keyword(tokens.get(1), "create")
@@ -125,6 +140,19 @@ pub(super) fn execute(
         session
             .engine
             .set_create_database(session.tenant, &role, grant)?;
+    } else if (grant || revoke) && tokens.len() >= 4 {
+        let target = tokens.len() - 1;
+        if !keyword(tokens.get(target - 1), if grant { "to" } else { "from" }) {
+            return Err(Error::unsupported(
+                "role grant statement is not implemented",
+            ));
+        }
+        let roles = names(&tokens[1..target - 1])
+            .map_err(|_| Error::unsupported("role or privilege statement is not implemented"))?;
+        let user = name(tokens.get(target))?;
+        session
+            .engine
+            .set_user_roles(session.tenant, &user, &roles, grant)?;
     } else {
         return Err(Error::unsupported(
             "role or privilege statement is not implemented",

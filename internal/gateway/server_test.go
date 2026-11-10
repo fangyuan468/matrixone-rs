@@ -18,6 +18,10 @@ import (
 
 // All credentials and rows in this file are synthetic fixtures.
 func startTestServer(t *testing.T, path string) (*sql.DB, func()) {
+	return startTestServerWithLimit(t, path, DefaultMaxConnections)
+}
+
+func startTestServerWithLimit(t *testing.T, path string, limit int) (*sql.DB, func()) {
 	t.Helper()
 	engine, err := kernel.Open(path)
 	if err != nil {
@@ -29,7 +33,7 @@ func startTestServer(t *testing.T, path string) (*sql.DB, func()) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only") }()
+	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only", limit) }()
 	config := driver.NewConfig()
 	config.User, config.Passwd = "fixture", "fixture-only"
 	config.Net, config.Addr, config.DBName = "tcp", listener.Addr().String(), "default"
@@ -153,7 +157,7 @@ func TestAuthenticationAndIdleShutdown(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only") }()
+	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only", DefaultMaxConnections) }()
 	defer cancel()
 	for _, tc := range []struct {
 		name, user, password, database string

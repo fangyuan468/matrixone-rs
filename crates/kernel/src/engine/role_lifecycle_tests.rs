@@ -10,6 +10,129 @@ fn sql(session: &mut Session, statement: &str) {
     session.execute(statement, &[], false).unwrap();
 }
 
+fn run_injected(path: &Path, object: &str, stage: &str, mode: &str) {
+    let log_path = path.join("membership-child.log");
+    let log = fs::File::create(&log_path).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "engine::roles::lifecycle_tests::fault_child",
+            "--nocapture",
+        ])
+        .env("MORS_TEST_ROLE_LIFECYCLE_PATH", path)
+        .env("MORS_TEST_ROLE_OBJECT", object)
+        .env(
+            if mode == "fail" {
+                "MORS_TEST_ROLE_FAIL"
+            } else {
+                "MORS_TEST_ROLE_CRASH"
+            },
+            stage,
+        )
+        .stdout(Stdio::from(log))
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    if mode == "crash" {
+        loop {
+            if fs::read_to_string(&log_path)
+                .unwrap()
+                .contains(&format!("role-checkpoint:{stage}"))
+            {
+                break;
+            }
+            if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("checkpoint not reached: {object} {stage}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+    } else {
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("fault child timed out: {object} {stage}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            child.wait().unwrap().success(),
+            "{}",
+            fs::read_to_string(log_path).unwrap()
+        );
+    }
+}
+
+#[test]
+fn membership_and_public_upgrade_are_atomic_across_failures_and_crashes() {
+    for object in ["grant", "revoke", "create_public_user", "role", "user"] {
+        let stages: &[&str] = match object {
+            "grant" | "revoke" => &[
+                "membership_record",
+                "membership_before_commit",
+                "membership_after_commit",
+            ],
+            "create_public_user" => &["user_before_commit", "user_after_commit"],
+            _ => &[
+                "drop_memberships",
+                "drop_before_commit",
+                "drop_after_commit",
+            ],
+        };
+        for stage in stages {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-membership-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut sys = engine.session();
+                sql(&mut sys, "CREATE ROLE r,s");
+                if object != "create_public_user" {
+                    sql(&mut sys, "CREATE USER u IDENTIFIED BY 'synthetic'");
+                    if object != "grant" {
+                        sql(&mut sys, "GRANT r,s TO u");
+                    }
+                }
+                drop((sys, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                if object == "create_public_user" {
+                    assert_eq!(
+                        engine
+                            .internal_account_user("sys", "u", None)
+                            .unwrap()
+                            .is_some(),
+                        committed
+                    );
+                } else {
+                    for role in ["r", "s"] {
+                        let authorized = matches!(
+                            engine.internal_account_user("sys", "u", Some(role)),
+                            Ok(Some(_))
+                        );
+                        let expected = match object {
+                            "grant" => committed,
+                            "revoke" | "user" => !committed,
+                            "role" => !committed || role == "s",
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(authorized, expected, "{object} {stage} {mode} {role}");
+                    }
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}
+
 #[test]
 fn fault_child() {
     let Ok(path) = std::env::var("MORS_TEST_ROLE_LIFECYCLE_PATH") else {
@@ -21,6 +144,9 @@ fn fault_child() {
         Ok("role") => "DROP ROLE r",
         Ok("roles") => "DROP ROLE r,s",
         Ok("create_roles") => "CREATE ROLE x,y",
+        Ok("create_public_user") => "CREATE USER u IDENTIFIED BY 'synthetic'",
+        Ok("grant") => "GRANT r,s TO u",
+        Ok("revoke") => "REVOKE r,s FROM u",
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());

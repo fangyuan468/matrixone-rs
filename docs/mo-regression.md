@@ -1,5 +1,20 @@
 # MO 原始用例回归与缺口
 
+## public 与直接角色成员阶段复测
+
+2026-11-11，macOS arm64，固定 MO 源码与官方测试器同下；未修改原始 case/result，最终二进制 SHA-256 `e02bf7ef38d9ff263c0ddc919ce0640cd3808226186d65634e6a2149f414d533`。匹配包括预期错误：
+
+| 原始范围 | 匹配 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 | 状态 |
+|---|---:|---:|---:|---:|---:|---|
+| `tenant/privilege/role.test` | 14 | 164 | 0 | 0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 73 | 54 | 0 | 0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | 19 | 18 | 0 | 0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | 10 | 11 | 0 | 0 | 6 | 失败 |
+
+四条命令均返回 1；无超时、文件级未报告、文件级未执行或结果解析诊断，预备/清理错误为未实现的 `mo_ctl`。`owner.sql`、`owner1.sql` 和默认角色文件的异常分别由 15/11/4 降为零，但之前被连接阻挡的 SQL 开始比较，暴露了更多真实不一致；不能将这视为整组通过。剩余差异包括批量用户 DDL、角色继承与切换、通用授权及 TRUNCATE 等。按文件及完整 SQL 的成功多重集，依次新增 0/3/3/4、丢失均为 0；这不是逐行身份，也不能证明其他行为无回退。
+
+[机器记录](../experiments/results/2026-11-11-role-membership-macos-arm64.json)保留前后摘要及逐项不一致；完整本机日志在 `target/mo-regression/membership-final2-*-20261111`。独立 MO 4.2.8/JDBC 的 41 步补充实验有 1 个实际差异、2 个依赖步骤未执行，见 [ADR 0029](adr/0029-public-and-role-membership.md)；参考镜像与固定源码是否同版 Unverified。其他范围及全套未重跑。
+
 ## 批量角色 DDL 阶段复测
 
 2026-11-11，macOS arm64，固定 MO 源码与官方测试器同下，原始 case/result 未修改；二进制 SHA-256 `021ea6ae633098f3556945977d46fbfae98cc850cb26f25cfdfe5d9e44af457f`。匹配包含预期错误：

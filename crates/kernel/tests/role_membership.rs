@@ -1,0 +1,241 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::Engine;
+use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+
+#[test]
+fn public_and_membership_are_scoped_revocable_and_durable() {
+    let mut fixture = Fixture::new();
+    let mut system = fixture.session();
+    for account in ["a", "b"] {
+        sql(
+            &mut system,
+            &format!("CREATE ACCOUNT {account} ADMIN_NAME admin IDENTIFIED BY 'synthetic'"),
+        );
+    }
+    let engine = fixture.engine.as_ref().unwrap();
+    let a = engine
+        .internal_account_admin("a", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let b = engine
+        .internal_account_admin("b", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    let mut admin = engine.session_for_tenant(a).unwrap();
+    let mut other = engine.session_for_tenant(b).unwrap();
+    for session in [&mut admin, &mut other] {
+        sql(session, "CREATE ROLE r,s");
+        sql(session, "GRANT CREATE DATABASE ON ACCOUNT * TO r");
+        sql(session, "CREATE USER u IDENTIFIED BY 'synthetic'");
+    }
+    let first = engine
+        .internal_account_user("a", "u", None)
+        .unwrap()
+        .unwrap();
+    sql(
+        &mut admin,
+        "CREATE USER IF NOT EXISTS u IDENTIFIED BY 'different'",
+    );
+    assert_eq!(
+        first.verifier,
+        engine
+            .internal_account_user("a", "u", None)
+            .unwrap()
+            .unwrap()
+            .verifier
+    );
+    let mut public = engine.session_for_user(first.session).unwrap();
+    assert_eq!(
+        public
+            .execute("CREATE DATABASE denied", &[], false)
+            .unwrap_err()
+            .code,
+        20101
+    );
+    assert!(engine.internal_account_user("a", "u", Some("r")).is_err());
+    assert!(admin.execute("GRANT r,missing TO u", &[], false).is_err());
+    assert!(engine.internal_account_user("a", "u", Some("r")).is_err());
+    sql(&mut admin, "GRANT r,s TO u");
+    assert!(engine.internal_account_user("b", "u", Some("r")).is_err());
+    let identity = engine
+        .internal_account_user("a", "u", Some("r"))
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut member = engine.session_for_user(identity.clone()).unwrap();
+    sql(&mut member, "CREATE DATABASE mine");
+    sql(&mut admin, "REVOKE r FROM u");
+    assert_eq!(
+        member
+            .execute("CREATE DATABASE denied_after_revoke", &[], false)
+            .unwrap_err()
+            .code,
+        20101
+    );
+    assert!(engine.internal_account_user("a", "u", Some("r")).is_err());
+    sql(&mut admin, "GRANT r TO u");
+    sql(&mut member, "CREATE DATABASE after_regrant");
+    sql(
+        &mut admin,
+        "CREATE USER v IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+    );
+    sql(&mut admin, "REVOKE r FROM v");
+    assert!(engine.internal_account_user("a", "v", Some("r")).is_err());
+    let revoked = engine
+        .internal_account_user("a", "v", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut default = engine.session_for_user(revoked).unwrap();
+    assert_eq!(
+        default
+            .execute("CREATE DATABASE revoked_default", &[], false)
+            .unwrap_err()
+            .code,
+        20101
+    );
+    assert!(
+        engine
+            .internal_account_user("a", "v", Some("public"))
+            .unwrap()
+            .is_some()
+    );
+    sql(&mut admin, "GRANT r TO v");
+    sql(&mut default, "CREATE DATABASE default_regranted");
+    drop((public, member, default, admin, other, system));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session_for_tenant(a).unwrap();
+    assert!(
+        engine
+            .internal_account_user("a", "u", Some("r"))
+            .unwrap()
+            .is_some()
+    );
+    sql(&mut admin, "DROP ROLE r");
+    sql(&mut admin, "CREATE ROLE r");
+    assert!(engine.internal_account_user("a", "u", Some("r")).is_err());
+    assert!(engine.session_for_user(identity).is_err());
+    sql(&mut admin, "GRANT r TO v");
+    assert!(
+        engine
+            .internal_account_user("a", "v", Some("r"))
+            .unwrap()
+            .is_some()
+    );
+    assert!(engine.internal_account_user("a", "v", None).is_err());
+    sql(&mut admin, "DROP USER u");
+    sql(&mut admin, "CREATE USER u IDENTIFIED BY 'synthetic'");
+    assert!(engine.internal_account_user("a", "u", Some("s")).is_err());
+    let mut system = fixture.session();
+    sql(&mut system, "DROP ACCOUNT a");
+    drop((admin, system));
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_read().unwrap();
+    let table = tx
+        .open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
+        .unwrap();
+    for entry in table.iter().unwrap() {
+        let (key, _) = entry.unwrap();
+        assert!(!key.value().starts_with(&format!("\u{1}{a:016x}/")));
+    }
+    drop((table, tx, db));
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+}
+
+#[test]
+fn orphan_membership_is_rejected_on_open() {
+    let mut fixture = Fixture::new();
+    let mut sys = fixture.session();
+    sql(&mut sys, "CREATE ROLE r");
+    sql(&mut sys, "CREATE USER u IDENTIFIED BY 'synthetic'");
+    sql(&mut sys, "GRANT r TO u");
+    drop(sys);
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    tx.open_table(TableDefinition::<&str, bool>::new("role_memberships_v1"))
+        .unwrap()
+        .insert("0000000000009999/0000000000000001", true)
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    assert!(Engine::open(&fixture.path).is_err());
+}
+
+#[test]
+fn legacy_exhausted_ids_cannot_collide_with_public() {
+    let mut fixture = Fixture::new();
+    let mut sys = fixture.session();
+    sql(&mut sys, "CREATE ROLE r");
+    sql(
+        &mut sys,
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+    );
+    drop(sys);
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    tx.open_table(TableDefinition::<&str, u64>::new("format"))
+        .unwrap()
+        .insert("last_principal_id", u64::MAX)
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    assert!(
+        engine
+            .internal_account_user("sys", "u", None)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        engine
+            .internal_account_user("sys", "u", Some("public"))
+            .is_err()
+    );
+    let mut sys = fixture.session();
+    assert!(
+        sys.execute("CREATE USER x IDENTIFIED BY 'synthetic'", &[], false)
+            .is_err()
+    );
+}
+
+#[test]
+#[ignore = "requires MORS_OLD_BINARY pointing at a v12 reader"]
+fn previous_reader_refuses_v13() {
+    let mut fixture = Fixture::new();
+    let mut sys = fixture.session();
+    sql(&mut sys, "CREATE USER u IDENTIFIED BY 'synthetic'");
+    drop(sys);
+    fixture.engine.take();
+    let mut child = std::process::Command::new(std::env::var("MORS_OLD_BINARY").unwrap())
+        .args(["serve", "--data"])
+        .arg(&fixture.path)
+        .args(["--listen", "127.0.0.1:0"])
+        .env("MORS_PASSWORD", "synthetic")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("old reader did not reject v13");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported storage format"));
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+}

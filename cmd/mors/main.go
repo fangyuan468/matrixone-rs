@@ -31,17 +31,21 @@ func run() error {
 		return json.NewEncoder(os.Stdout).Encode(info)
 	}
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
-		return errors.New("usage: mors version | mors serve --data DIR [--listen 127.0.0.1:16001] [--user local]; set MORS_PASSWORD")
+		return errors.New("usage: mors version | mors serve --data DIR [--listen 127.0.0.1:16001] [--user local] [--max-connections 32]; set MORS_PASSWORD")
 	}
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	data := flags.String("data", "", "required, independent data directory")
 	listen := flags.String("listen", "127.0.0.1:16001", "loopback TCP address")
 	user := flags.String("user", "local", "single local principal")
+	maxConnections := flags.Int("max-connections", gateway.DefaultMaxConnections, "maximum concurrent connections (1–64)")
 	if err := flags.Parse(os.Args[2:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || *data == "" {
 		return errors.New("--data is required; positional arguments are not supported")
+	}
+	if *maxConnections < 1 || *maxConnections > gateway.MaxConnections {
+		return fmt.Errorf("--max-connections must be between 1 and %d", gateway.MaxConnections)
 	}
 	password := os.Getenv("MORS_PASSWORD")
 	if password == "" || *user == "" {
@@ -67,5 +71,5 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	fmt.Fprintf(os.Stderr, "mo-rust local-alpha listening on %s; MO replacement acceptance is incomplete\n", listener.Addr())
-	return gateway.Serve(ctx, listener, engine, *user, password)
+	return gateway.Serve(ctx, listener, engine, *user, password, *maxConnections)
 }

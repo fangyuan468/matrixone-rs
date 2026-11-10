@@ -15,8 +15,12 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 )
 
+// MaxConnections matches the bridge's process-wide native session limit.
+const MaxConnections = 64
+const DefaultMaxConnections = 32
+
 // Serve is deliberately local-only until TLS and multi-tenant authorization are implemented.
-func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, user, password string) error {
+func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, user, password string, maxConnections int) error {
 	addr, ok := listener.Addr().(*net.TCPAddr)
 	if !ok || !addr.IP.IsLoopback() {
 		return errors.New("local-alpha requires a loopback TCP listener")
@@ -26,6 +30,9 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 	}
 	if strings.ContainsAny(user, ":#") {
 		return errors.New("bootstrap user cannot contain account separators")
+	}
+	if maxConnections < 1 || maxConnections > MaxConnections {
+		return fmt.Errorf("max connections must be between 1 and %d", MaxConnections)
 	}
 	var verifier [20]byte
 	copy(verifier[:], mysql.NativePasswordHash([]byte(password)))
@@ -56,7 +63,7 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 			return err
 		}
 		mu.Lock()
-		if len(conns) >= 8 || ctx.Err() != nil {
+		if len(conns) >= maxConnections || ctx.Err() != nil {
 			mu.Unlock()
 			_ = conn.Close()
 			continue
@@ -143,8 +150,11 @@ func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, err
 		role = parts[2]
 	}
 	identity, err := a.engine.LookupAccountUser(account, parts[1], role)
-	if err != nil || identity == nil {
-		return server.Credential{}, false, err
+	if err != nil {
+		return server.Credential{}, false, protocolError(err)
+	}
+	if identity == nil {
+		return server.Credential{}, false, nil
 	}
 	a.identity = &identity.Session
 	return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{identity.Verifier}}, true, nil

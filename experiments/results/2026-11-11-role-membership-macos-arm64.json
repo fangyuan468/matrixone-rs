@@ -1,0 +1,818 @@
+{
+  "scope_note": "Unchanged MO cases/results are the primary acceptance. Success includes expected errors; abnormal can include connection-blocked, unexecuted statements. File-level unexecuted=0 does not prove every statement ran. JDBC is supplementary; NOT_EXECUTED is not a failure.",
+  "cases": {
+    "role": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role.test",
+        "case_files": 1,
+        "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "021ea6ae633098f3556945977d46fbfae98cc850cb26f25cfdfe5d9e44af457f",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.690703459084034,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 178,
+          "success": 14,
+          "failed": 164,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role.test",
+            "total": 178,
+            "success": 14,
+            "failed": 164,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role.test",
+        "case_files": 1,
+        "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "e02bf7ef38d9ff263c0ddc919ce0640cd3808226186d65634e6a2149f414d533",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.8815144160762429,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 178,
+          "success": 14,
+          "failed": 164,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role.test",
+            "total": 178,
+            "success": 14,
+            "failed": 164,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_added": [],
+      "success_lost": [],
+      "after_errors": "[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 1\n[SQL STATEMENT]: set global enable_privilege_cache = off;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: enable_privilege_cache at Line: 1, Column: 12\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 3\n[SQL STATEMENT]: create user role_u1 identified by '111', role_u2 identified by '111', role_u3 identified by '111';\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nuser statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 4\n[SQL STATEMENT]: grant role_r1 to role_u1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: user does not exist\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 5\n[SQL STATEMENT]: grant role_r1,role_r2,role_r3 to role_u1,role_u2,role_u2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole grant statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 6\n[SQL STATEMENT]: grant role_r1 to role_r2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: user does not exist\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 7\n[SQL STATEMENT]: grant role_r2 to role_r3;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: user does not exist\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 8\n[SQL STATEMENT]: grant role_r3 to role_r1;\n[EXPECT RESULT]:\n➤ cannot grant role role_r3 to role_r1[12,0,0]\n[ACTUAL RESULT]:\ninternal error: user does not exist\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 9\n[SQL STATEMENT]: revoke role_r2 from role_r3;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: user does not exist\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 10\n[SQL STATEMENT]: revoke role_r1 from role_r2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: user does not exist\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 11\n[SQL STATEMENT]: grant show databases on account * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 12\n[SQL STATEMENT]: grant show databases on database * to role_r1;\n[EXPECT RESULT]:\n➤ internal error: the privilege \"show databases\" can only be granted to the object type \"account\"[12,0,0]\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 13\n[SQL STATEMENT]: grant show tables on database * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 15\n[SQL STATEMENT]: grant create table on database * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: grant select,insert,delete,update on table t.a to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 21\n[SQL STATEMENT]: revoke select,insert,delete,update on table t.a from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 25\n[SQL STATEMENT]: grant create account on account * to role_r1;\n[EXPECT RESULT]:\n➤ internal error: the privilege create account can not be granted[12,0,0]\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 26\n[SQL STATEMENT]: grant drop account on account * to role_r1;\n[EXPECT RESULT]:\n➤ internal error: the privilege drop account can not be granted[12,0,0]\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: grant alter account on account * to role_r1;\n[EXPECT RESULT]:\n➤ internal error: the privilege alter account can not be granted[12,0,0]\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 28\n[SQL STATEMENT]: grant create user on account * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 29\n[SQL STATEMENT]: grant drop user on account * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: grant alter user on account * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: grant create role on account * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 32\n[SQL STATEMENT]: grant drop role on account * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 33\n[SQL STATEMENT]: grant alter role on account * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 35\n[SQL STATEMENT]: grant drop database on account * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 36\n[SQL STATEMENT]: grant show databases on account * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 37\n[SQL STATEMENT]: grant connect on account * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 39\n[SQL STATEMENT]: grant all on account * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 40\n[SQL STATEMENT]: grant ownership on account * to role_r1;\n[EXPECT RESULT]:\n➤ internal error: the object type \"account\" do not support the privilege \"ownership\"[12,0,0]\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 41\n[SQL STATEMENT]: grant show tables on database * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 42\n[SQL STATEMENT]: grant show tables on database *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 43\n[SQL STATEMENT]: grant show tables on database d to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 44\n[SQL STATEMENT]: grant create table on database * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 45\n[SQL STATEMENT]: grant create table on database *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 46\n[SQL STATEMENT]: grant create table on database d to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 47\n[SQL STATEMENT]: grant create view on database * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 48\n[SQL STATEMENT]: grant create view on database *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 49\n[SQL STATEMENT]: grant create view on database d to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: grant drop table on database * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 51\n[SQL STATEMENT]: grant drop table on database *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 52\n[SQL STATEMENT]: grant drop table on database d to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 53\n[SQL STATEMENT]: grant drop view on database * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 54\n[SQL STATEMENT]: grant drop view on database *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 55\n[SQL STATEMENT]: grant drop view on database d to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 56\n[SQL STATEMENT]: grant alter table on database * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 57\n[SQL STATEMENT]: grant alter table on database *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 58\n[SQL STATEMENT]: grant alter table on database d to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 59\n[SQL STATEMENT]: grant alter view on database * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 60\n[SQL STATEMENT]: grant alter view on database *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 61\n[SQL STATEMENT]: grant alter view on database d to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 62\n[SQL STATEMENT]: grant all on database * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 63\n[SQL STATEMENT]: grant all on database *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 64\n[SQL STATEMENT]: grant all on database d to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 65\n[SQL STATEMENT]: grant ownership on database * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 66\n[SQL STATEMENT]: grant select on table * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 67\n[SQL STATEMENT]: grant select on table *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 68\n[SQL STATEMENT]: grant select on table d.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 69\n[SQL STATEMENT]: grant select on table d.t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 70\n[SQL STATEMENT]: grant select on table t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 71\n[SQL STATEMENT]: grant insert on table * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 72\n[SQL STATEMENT]: grant insert on table *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 73\n[SQL STATEMENT]: grant insert on table d.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 74\n[SQL STATEMENT]: grant insert on table d.t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 75\n[SQL STATEMENT]: grant insert on table t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 76\n[SQL STATEMENT]: grant update on table * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 77\n[SQL STATEMENT]: grant update on table *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 78\n[SQL STATEMENT]: grant update on table d.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 79\n[SQL STATEMENT]: grant update on table d.t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 80\n[SQL STATEMENT]: grant update on table t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 86\n[SQL STATEMENT]: grant delete on table * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 87\n[SQL STATEMENT]: grant delete on table *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 88\n[SQL STATEMENT]: grant delete on table d.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 89\n[SQL STATEMENT]: grant delete on table d.t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 90\n[SQL STATEMENT]: grant delete on table t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 96\n[SQL STATEMENT]: grant index on table * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 97\n[SQL STATEMENT]: grant index on table *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 98\n[SQL STATEMENT]: grant index on table d.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 99\n[SQL STATEMENT]: grant index on table d.t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 100\n[SQL STATEMENT]: grant index on table t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 101\n[SQL STATEMENT]: grant all on table * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 102\n[SQL STATEMENT]: grant all on table *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 103\n[SQL STATEMENT]: grant all on table d.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 104\n[SQL STATEMENT]: grant all on table d.t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 105\n[SQL STATEMENT]: grant all on table t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 106\n[SQL STATEMENT]: grant ownership on table * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 107\n[SQL STATEMENT]: grant execute on table * to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 108\n[SQL STATEMENT]: grant execute on table *.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 109\n[SQL STATEMENT]: grant execute on table d.* to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 110\n[SQL STATEMENT]: grant execute on table d.t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 111\n[SQL STATEMENT]: grant execute on table t to role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 112\n[SQL STATEMENT]: revoke create account on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 113\n[SQL STATEMENT]: revoke drop account on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 114\n[SQL STATEMENT]: revoke alter account on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 115\n[SQL STATEMENT]: revoke create user on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 116\n[SQL STATEMENT]: revoke drop user on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 117\n[SQL STATEMENT]: revoke alter user on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 118\n[SQL STATEMENT]: revoke create role on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 119\n[SQL STATEMENT]: revoke drop role on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 120\n[SQL STATEMENT]: revoke alter role on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 122\n[SQL STATEMENT]: revoke drop database on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 123\n[SQL STATEMENT]: revoke show databases on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 124\n[SQL STATEMENT]: revoke connect on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 125\n[SQL STATEMENT]: revoke all on account * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 127\n[SQL STATEMENT]: revoke show tables on database * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 128\n[SQL STATEMENT]: revoke show tables on database *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 129\n[SQL STATEMENT]: revoke show tables on database d from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 130\n[SQL STATEMENT]: revoke create table on database * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 131\n[SQL STATEMENT]: revoke create table on database *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 132\n[SQL STATEMENT]: revoke create table on database d from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 133\n[SQL STATEMENT]: revoke create view on database * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 134\n[SQL STATEMENT]: revoke create view on database *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 135\n[SQL STATEMENT]: revoke create view on database d from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 136\n[SQL STATEMENT]: revoke drop table on database * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 137\n[SQL STATEMENT]: revoke drop table on database *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 138\n[SQL STATEMENT]: revoke drop table on database d from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 139\n[SQL STATEMENT]: revoke drop view on database * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 140\n[SQL STATEMENT]: revoke drop view on database *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 141\n[SQL STATEMENT]: revoke drop view on database d from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 142\n[SQL STATEMENT]: revoke alter table on database * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 143\n[SQL STATEMENT]: revoke alter table on database *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 144\n[SQL STATEMENT]: revoke alter table on database d from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 145\n[SQL STATEMENT]: revoke alter view on database * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 146\n[SQL STATEMENT]: revoke alter view on database *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 147\n[SQL STATEMENT]: revoke alter view on database d from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 148\n[SQL STATEMENT]: revoke all on database * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 149\n[SQL STATEMENT]: revoke all on database *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 150\n[SQL STATEMENT]: revoke all on database d from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 152\n[SQL STATEMENT]: revoke select on table * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 153\n[SQL STATEMENT]: revoke select on table *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 154\n[SQL STATEMENT]: revoke select on table d.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 155\n[SQL STATEMENT]: revoke select on table d.t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 156\n[SQL STATEMENT]: revoke select on table t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 157\n[SQL STATEMENT]: revoke insert on table * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 158\n[SQL STATEMENT]: revoke insert on table *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 159\n[SQL STATEMENT]: revoke insert on table d.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 160\n[SQL STATEMENT]: revoke insert on table d.t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 161\n[SQL STATEMENT]: revoke insert on table t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 162\n[SQL STATEMENT]: revoke update on table * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 163\n[SQL STATEMENT]: revoke update on table *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 164\n[SQL STATEMENT]: revoke update on table d.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 165\n[SQL STATEMENT]: revoke update on table d.t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 166\n[SQL STATEMENT]: revoke update on table t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 167\n[SQL STATEMENT]: revoke delete on table * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 168\n[SQL STATEMENT]: revoke delete on table *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 169\n[SQL STATEMENT]: revoke delete on table d.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 170\n[SQL STATEMENT]: revoke delete on table d.t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 171\n[SQL STATEMENT]: revoke delete on table t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 172\n[SQL STATEMENT]: revoke index on table * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 173\n[SQL STATEMENT]: revoke index on table *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 174\n[SQL STATEMENT]: revoke index on table d.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 175\n[SQL STATEMENT]: revoke index on table d.t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 176\n[SQL STATEMENT]: revoke index on table t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 177\n[SQL STATEMENT]: revoke all on table * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 178\n[SQL STATEMENT]: revoke all on table *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 179\n[SQL STATEMENT]: revoke all on table d.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 180\n[SQL STATEMENT]: revoke all on table d.t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 181\n[SQL STATEMENT]: revoke all on table t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 183\n[SQL STATEMENT]: revoke execute on table * from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 184\n[SQL STATEMENT]: revoke execute on table *.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 185\n[SQL STATEMENT]: revoke execute on table d.* from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 186\n[SQL STATEMENT]: revoke execute on table d.t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 187\n[SQL STATEMENT]: revoke execute on table t from role_r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 190\n[SQL STATEMENT]: drop user role_u1,role_u2,role_u3;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nbatch user DROP is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/role.test\n[ROW    NUMBER]: 193\n[SQL STATEMENT]: set global enable_privilege_cache = on;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: enable_privilege_cache at Line: 1, Column: 12\n\n"
+    },
+    "default": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_default_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "021ea6ae633098f3556945977d46fbfae98cc850cb26f25cfdfe5d9e44af457f",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.750636166892946,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 127,
+          "success": 70,
+          "failed": 53,
+          "ignored": 0,
+          "abnormal": 4
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_default_role.sql",
+            "total": 127,
+            "success": 70,
+            "failed": 53,
+            "ignored": 0,
+            "abnormal": 4
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_default_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "e02bf7ef38d9ff263c0ddc919ce0640cd3808226186d65634e6a2149f414d533",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.9007229171693325,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 127,
+          "success": 73,
+          "failed": 54,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_default_role.sql",
+            "total": 127,
+            "success": 73,
+            "failed": 54,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_added": [
+        "[cases/tenant/privilege/create_user_default_role.sql]:create user if not exists user1 identified by '123';",
+        "[cases/tenant/privilege/create_user_default_role.sql]:grant role1 to user1;",
+        "[cases/tenant/privilege/create_user_default_role.sql]:drop account `test_create_user`;"
+      ],
+      "success_lost": [],
+      "after_errors": "[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 1\n[SQL STATEMENT]: set global enable_privilege_cache = off;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: enable_privilege_cache at Line: 1, Column: 12\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 8\n[SQL STATEMENT]: show tables;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 9\n[SQL STATEMENT]: use mo_catalog;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 10\n[SQL STATEMENT]: create database t;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 13\n[SQL STATEMENT]: grant show databases on account * to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 14\n[SQL STATEMENT]: grant show tables on database * to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 18\n[SQL STATEMENT]: use mo_catalog;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 19\n[SQL STATEMENT]: show tables;\n[EXPECT RESULT]:\n➤ No database selected[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: create database t;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 23\n[SQL STATEMENT]: grant connect on account * to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 26\n[SQL STATEMENT]: use mo_catalog;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: show tables;\n[EXPECT RESULT]:\n➤ Tables_in_mo_catalog[12,0,0]  𝄀\nmo_account  𝄀\nmo_branch_metadata  𝄀\nmo_cache  𝄀\nmo_ccpr_dbs  𝄀\nmo_ccpr_log  𝄀\nmo_ccpr_tables  𝄀\nmo_cdc_task  𝄀\nmo_cdc_watermark  𝄀\nmo_columns  𝄀\nmo_configurations  𝄀\nmo_data_key  𝄀\nmo_database  𝄀\nmo_feature_limit  𝄀\nmo_feature_registry  𝄀\nmo_foreign_keys  𝄀\nmo_index_update  𝄀\nmo_indexes  𝄀\nmo_iscp_log  𝄀\nmo_locks  𝄀\nmo_merge_settings  𝄀\nmo_mysql_compatibility_mode  𝄀\nmo_partition_metadata  𝄀\nmo_partition_tables  𝄀\nmo_pitr  𝄀\nmo_pubs  𝄀\nmo_role  𝄀\nmo_role_grant  𝄀\nmo_role_privs  𝄀\nmo_role_rule  𝄀\nmo_sessions  𝄀\nmo_shards  𝄀\nmo_shards_metadata  𝄀\nmo_snapshots  𝄀\nmo_stages  𝄀\nmo_stored_procedure  𝄀\nmo_subs  𝄀\nmo_table_partitions  𝄀\nmo_table_stats_alpha  𝄀\nmo_tables  𝄀\nmo_transactions  𝄀\nmo_upgrade  𝄀\nmo_upgrade_tenant  𝄀\nmo_user  𝄀\nmo_user_defined_function  𝄀\nmo_user_grant  𝄀\nmo_variables  𝄀\nmo_version\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 28\n[SQL STATEMENT]: create database t;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 40\n[SQL STATEMENT]: grant create table on database * to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 48\n[SQL STATEMENT]: grant insert on table t.* to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 56\n[SQL STATEMENT]: grant select on table t.* to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 65\n[SQL STATEMENT]: grant update on table t.* to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 75\n[SQL STATEMENT]: grant delete on table t.* to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 85\n[SQL STATEMENT]: grant drop table on database t to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 89\n[SQL STATEMENT]: drop table A;\n[EXPECT RESULT]:\n➤ no such table t.a[12,0,0]\n[ACTUAL RESULT]:\ntable t.a does not exist\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 96\n[SQL STATEMENT]: grant select,insert,update,delete on table s.* to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 109\n[SQL STATEMENT]: grant drop table on database s to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 113\n[SQL STATEMENT]: drop table B;\n[EXPECT RESULT]:\n➤ no such table s.b[12,0,0]\n[ACTUAL RESULT]:\ntable s.b does not exist\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 125\n[SQL STATEMENT]: grant create table,drop table on database v to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 139\n[SQL STATEMENT]: grant select on table v.A to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 143\n[SQL STATEMENT]: select * from A,B;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nmultiple FROM tables are not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 144\n[SQL STATEMENT]: select * from A,B where A.a = B.b;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nmultiple FROM tables are not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 147\n[SQL STATEMENT]: grant select on table v.B to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 151\n[SQL STATEMENT]: select * from A,B;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nmultiple FROM tables are not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 152\n[SQL STATEMENT]: select * from A,B where A.a = B.b;\n[EXPECT RESULT]:\n➤ a[12,0,0]  ¦  b[12,0,0]\n[ACTUAL RESULT]:\nmultiple FROM tables are not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 153\n[SQL STATEMENT]: update C,D set c = d+1 where c = d;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: SET, found: , at Line: 1, Column: 9\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 156\n[SQL STATEMENT]: grant update on table v.C to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 160\n[SQL STATEMENT]: update C,D set c = d+1 where c = d;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: SET, found: , at Line: 1, Column: 9\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 163\n[SQL STATEMENT]: grant update on table v.D to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 167\n[SQL STATEMENT]: update C,D set c = d+1 where c = d;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: SET, found: , at Line: 1, Column: 9\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 172\n[SQL STATEMENT]: delete E,F from E,F where E.e = F.f;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nmulti-table DELETE is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 175\n[SQL STATEMENT]: grant update on table v.E to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 176\n[SQL STATEMENT]: grant delete on table v.F to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 180\n[SQL STATEMENT]: delete E,F from E,F where E.e = F.f;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nmulti-table DELETE is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 183\n[SQL STATEMENT]: grant delete on table v.E to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 187\n[SQL STATEMENT]: delete E,F from E,F where E.e = F.f;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nmulti-table DELETE is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 192\n[SQL STATEMENT]: insert into G select A.a from A,B where A.a = B.b;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nonly INSERT VALUES is implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 195\n[SQL STATEMENT]: grant insert on table v.G to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 199\n[SQL STATEMENT]: insert into G select A.a from A,B where A.a = B.b;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nonly INSERT VALUES is implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 203\n[SQL STATEMENT]: drop database if exists t;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 204\n[SQL STATEMENT]: drop database if exists s;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 208\n[SQL STATEMENT]: grant drop database on account * to r1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 211\n[SQL STATEMENT]: drop database if exists t;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 212\n[SQL STATEMENT]: drop database if exists s;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 213\n[SQL STATEMENT]: drop database if exists v;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 223\n[SQL STATEMENT]: grant CONNECT,create user,alter user, drop user on account * to role1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 227\n[SQL STATEMENT]: create user user2 identified by '123' default role role1;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 228\n[SQL STATEMENT]: create user user2 identified by '123' default role role1;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/create_user_default_role.sql\n[ROW    NUMBER]: 231\n[SQL STATEMENT]: set global enable_privilege_cache = on;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: enable_privilege_cache at Line: 1, Column: 12\n\n"
+    },
+    "owner": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "021ea6ae633098f3556945977d46fbfae98cc850cb26f25cfdfe5d9e44af457f",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.50314062461257,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 16,
+          "failed": 6,
+          "ignored": 0,
+          "abnormal": 15
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 16,
+            "failed": 6,
+            "ignored": 0,
+            "abnormal": 15
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "e02bf7ef38d9ff263c0ddc919ce0640cd3808226186d65634e6a2149f414d533",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.6262039579451084,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 19,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 19,
+            "failed": 18,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_added": [
+        "[cases/tenant/privilege/owner.sql]:drop account default_1;",
+        "[cases/tenant/privilege/owner.sql]:create user user2 identified by '123456';",
+        "[cases/tenant/privilege/owner.sql]:grant role1,role2 to user2;"
+      ],
+      "success_lost": [],
+      "after_errors": "[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 1\n[SQL STATEMENT]: set global enable_privilege_cache = off;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: enable_privilege_cache at Line: 1, Column: 12\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 13\n[SQL STATEMENT]: truncate table db1.t1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 15\n[SQL STATEMENT]: select * from db1.t1;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n2\n[ACTUAL RESULT]:\n➤ a[4,11,0]  𝄀\n1  𝄀\n2\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 30\n[SQL STATEMENT]: grant create table on database db1 to role2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 35\n[SQL STATEMENT]: create table db1.t2(a int);\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 36\n[SQL STATEMENT]: set role role2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 37\n[SQL STATEMENT]: create table db1.t2(a int);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 38\n[SQL STATEMENT]: insert into db1.t2 values(1);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 39\n[SQL STATEMENT]: insert into db1.t2 values(2);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 40\n[SQL STATEMENT]: insert into db1.t2 values(3);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 41\n[SQL STATEMENT]: set role public;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 42\n[SQL STATEMENT]: create table db1.t3(a int);\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 43\n[SQL STATEMENT]: set secondary role all;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: role at Line: 1, Column: 15\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 44\n[SQL STATEMENT]: create table db1.t3(a int);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 47\n[SQL STATEMENT]: select * from db1.t2;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 50\n[SQL STATEMENT]: grant all on table db1.t2 to role1;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 53\n[SQL STATEMENT]: select * from db1.t2;\n[EXPECT RESULT]:\n➤ a[12,0,0]  𝄀\n1  𝄀\n2  𝄀\n3\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner.sql\n[ROW    NUMBER]: 56\n[SQL STATEMENT]: set global enable_privilege_cache = on;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: enable_privilege_cache at Line: 1, Column: 12\n\n"
+    },
+    "owner1": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "021ea6ae633098f3556945977d46fbfae98cc850cb26f25cfdfe5d9e44af457f",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.457535250112414,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 6,
+          "failed": 4,
+          "ignored": 0,
+          "abnormal": 11
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 6,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 11
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 04:43:29 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "e02bf7ef38d9ff263c0ddc919ce0640cd3808226186d65634e6a2149f414d533",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.5396841252222657,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 10,
+          "failed": 11,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 10,
+            "failed": 11,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:05:16 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_added": [
+        "[cases/tenant/privilege/owner1.sql]:create user user2 identified by '123456';",
+        "[cases/tenant/privilege/owner1.sql]:grant role1,role2 to user2;",
+        "[cases/tenant/privilege/owner1.sql]:drop database db1;",
+        "[cases/tenant/privilege/owner1.sql]:drop account default_1;"
+      ],
+      "success_lost": [],
+      "after_errors": "[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 1\n[SQL STATEMENT]: set global enable_privilege_cache = off;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: enable_privilege_cache at Line: 1, Column: 12\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 13\n[SQL STATEMENT]: grant create table on database db1 to role2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nrole or privilege statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 18\n[SQL STATEMENT]: set role role2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 19\n[SQL STATEMENT]: create table db1.t2(a int);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 20\n[SQL STATEMENT]: set secondary role all;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: role at Line: 1, Column: 15\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 21\n[SQL STATEMENT]: create table db1.t3(a int);\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 22\n[SQL STATEMENT]: set role role2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nSQL statement is not implemented\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 23\n[SQL STATEMENT]: drop table db1.t3;\n[EXPECT RESULT]:\n➤ internal error: do not have privilege to execute the statement[12,0,0]\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 24\n[SQL STATEMENT]: drop table db1.t2;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ninternal error: insufficient privilege\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 27\n[SQL STATEMENT]: drop table db1.t3;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\ntable db1.t3 does not exist\n\n[ERROR]\n[SCRIPT   FILE]: cases/tenant/privilege/owner1.sql\n[ROW    NUMBER]: 31\n[SQL STATEMENT]: set global enable_privilege_cache = on;\n[EXPECT RESULT]:\nnull\n[ACTUAL RESULT]:\nsql parser error: Expected: equals sign or TO, found: enable_privilege_cache at Line: 1, Column: 12\n\n"
+    }
+  },
+  "jdbc_baseline": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "021ea6ae633098f3556945977d46fbfae98cc850cb26f25cfdfe5d9e44af457f",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "492b0ec7897b1bd8feeddca966d2b89f081b85e8d5c7820fb5bd4d4a50c27e3e",
+    "reference": {
+      "create-account": "OK",
+      "account-login": "OK",
+      "create-roles": "OK",
+      "grant-create-db-r": "OK",
+      "grant-create-db-x": "OK",
+      "create-implicit-user": "OK",
+      "create-if-not-exists": "OK",
+      "login-implicit": "OK",
+      "login-public": "OK",
+      "login-before-grant": "ERROR 20101 HY000",
+      "public-create-db": "ERROR 20101 HY000",
+      "grant-role": "OK",
+      "login-granted-role": "OK",
+      "member-create-db": "OK",
+      "default-after-grant": "ERROR 20101 HY000",
+      "revoke-role": "OK",
+      "existing-after-revoke": "ERROR 20101 HY000",
+      "login-after-revoke": "ERROR 20101 HY000",
+      "regrant-role": "OK",
+      "existing-after-regrant": "OK",
+      "drop-role": "OK",
+      "recreate-role": "OK",
+      "login-after-role-recreate": "ERROR 20101 HY000",
+      "grant-recreated-role": "OK",
+      "login-after-recreated-grant": "OK",
+      "recreated-role-create-db": "ERROR 20101 HY000",
+      "create-explicit-user": "OK",
+      "login-explicit-default": "OK",
+      "explicit-user-login-public": "OK",
+      "explicit-default-create-db": "OK",
+      "explicit-public-create-db": "ERROR 20101 HY000",
+      "revoke-default-role": "OK",
+      "existing-default-after-revoke": "ERROR 20101 HY000",
+      "login-default-after-revoke": "OK",
+      "query-default-after-revoke": "member_x",
+      "create-default-after-revoke": "ERROR 20101 HY000",
+      "login-explicit-default-after-revoke": "ERROR 20101 HY000",
+      "login-public-after-default-revoke": "OK",
+      "regrant-default-role": "OK",
+      "existing-default-after-regrant": "OK",
+      "drop-account": "OK"
+    },
+    "mors": {
+      "create-account": "OK",
+      "account-login": "OK",
+      "create-roles": "OK",
+      "grant-create-db-r": "OK",
+      "grant-create-db-x": "OK",
+      "create-implicit-user": "ERROR 1235 0A000",
+      "create-if-not-exists": "ERROR 1235 0A000",
+      "login-implicit": "ERROR 1449 HY000",
+      "login-public": "ERROR 1449 HY000",
+      "login-before-grant": "ERROR 1449 HY000",
+      "public-create-db": "NOT_EXECUTED",
+      "grant-role": "ERROR 1235 0A000",
+      "login-granted-role": "ERROR 1449 HY000",
+      "member-create-db": "NOT_EXECUTED",
+      "default-after-grant": "NOT_EXECUTED",
+      "revoke-role": "ERROR 1235 0A000",
+      "existing-after-revoke": "NOT_EXECUTED",
+      "login-after-revoke": "ERROR 1449 HY000",
+      "regrant-role": "ERROR 1235 0A000",
+      "existing-after-regrant": "NOT_EXECUTED",
+      "drop-role": "OK",
+      "recreate-role": "OK",
+      "login-after-role-recreate": "ERROR 1449 HY000",
+      "grant-recreated-role": "ERROR 1235 0A000",
+      "login-after-recreated-grant": "ERROR 1449 HY000",
+      "recreated-role-create-db": "NOT_EXECUTED",
+      "create-explicit-user": "OK",
+      "login-explicit-default": "OK",
+      "explicit-user-login-public": "ERROR 1449 HY000",
+      "explicit-default-create-db": "OK",
+      "explicit-public-create-db": "NOT_EXECUTED",
+      "revoke-default-role": "ERROR 1235 0A000",
+      "existing-default-after-revoke": "OK",
+      "login-default-after-revoke": "OK",
+      "query-default-after-revoke": "ERROR 1235 0A000",
+      "create-default-after-revoke": "OK",
+      "login-explicit-default-after-revoke": "OK",
+      "login-public-after-default-revoke": "ERROR 1449 HY000",
+      "regrant-default-role": "ERROR 1235 0A000",
+      "existing-default-after-regrant": "OK",
+      "drop-account": "OK"
+    },
+    "differences": {
+      "create-default-after-revoke": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "create-if-not-exists": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "create-implicit-user": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "default-after-grant": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "NOT_EXECUTED"
+      },
+      "existing-after-regrant": {
+        "reference": "OK",
+        "mors": "NOT_EXECUTED"
+      },
+      "existing-after-revoke": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "NOT_EXECUTED"
+      },
+      "existing-default-after-revoke": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "explicit-public-create-db": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "NOT_EXECUTED"
+      },
+      "explicit-user-login-public": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "grant-recreated-role": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "grant-role": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "login-after-recreated-grant": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-after-revoke": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-after-role-recreate": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-before-grant": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-explicit-default-after-revoke": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "login-granted-role": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-implicit": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-public": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-public-after-default-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "member-create-db": {
+        "reference": "OK",
+        "mors": "NOT_EXECUTED"
+      },
+      "public-create-db": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "NOT_EXECUTED"
+      },
+      "query-default-after-revoke": {
+        "reference": "member_x",
+        "mors": "ERROR 1235 0A000"
+      },
+      "recreated-role-create-db": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "NOT_EXECUTED"
+      },
+      "regrant-default-role": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "regrant-role": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "revoke-default-role": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "revoke-role": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      }
+    }
+  },
+  "jdbc_after": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "e02bf7ef38d9ff263c0ddc919ce0640cd3808226186d65634e6a2149f414d533",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "492b0ec7897b1bd8feeddca966d2b89f081b85e8d5c7820fb5bd4d4a50c27e3e",
+    "reference": {
+      "create-account": "OK",
+      "account-login": "OK",
+      "create-roles": "OK",
+      "grant-create-db-r": "OK",
+      "grant-create-db-x": "OK",
+      "create-implicit-user": "OK",
+      "create-if-not-exists": "OK",
+      "login-implicit": "OK",
+      "login-public": "OK",
+      "login-before-grant": "ERROR 20101 HY000",
+      "public-create-db": "ERROR 20101 HY000",
+      "grant-role": "OK",
+      "login-granted-role": "OK",
+      "member-create-db": "OK",
+      "default-after-grant": "ERROR 20101 HY000",
+      "revoke-role": "OK",
+      "existing-after-revoke": "ERROR 20101 HY000",
+      "login-after-revoke": "ERROR 20101 HY000",
+      "regrant-role": "OK",
+      "existing-after-regrant": "OK",
+      "drop-role": "OK",
+      "recreate-role": "OK",
+      "login-after-role-recreate": "ERROR 20101 HY000",
+      "grant-recreated-role": "OK",
+      "login-after-recreated-grant": "OK",
+      "recreated-role-create-db": "ERROR 20101 HY000",
+      "create-explicit-user": "OK",
+      "login-explicit-default": "OK",
+      "explicit-user-login-public": "OK",
+      "explicit-default-create-db": "OK",
+      "explicit-public-create-db": "ERROR 20101 HY000",
+      "revoke-default-role": "OK",
+      "existing-default-after-revoke": "ERROR 20101 HY000",
+      "login-default-after-revoke": "OK",
+      "query-default-after-revoke": "member_x",
+      "create-default-after-revoke": "ERROR 20101 HY000",
+      "login-explicit-default-after-revoke": "ERROR 20101 HY000",
+      "login-public-after-default-revoke": "OK",
+      "regrant-default-role": "OK",
+      "existing-default-after-regrant": "OK",
+      "drop-account": "OK"
+    },
+    "mors": {
+      "create-account": "OK",
+      "account-login": "OK",
+      "create-roles": "OK",
+      "grant-create-db-r": "OK",
+      "grant-create-db-x": "OK",
+      "create-implicit-user": "OK",
+      "create-if-not-exists": "OK",
+      "login-implicit": "OK",
+      "login-public": "OK",
+      "login-before-grant": "ERROR 20101 HY000",
+      "public-create-db": "ERROR 20101 HY000",
+      "grant-role": "OK",
+      "login-granted-role": "OK",
+      "member-create-db": "OK",
+      "default-after-grant": "ERROR 20101 HY000",
+      "revoke-role": "OK",
+      "existing-after-revoke": "ERROR 20101 HY000",
+      "login-after-revoke": "ERROR 20101 HY000",
+      "regrant-role": "OK",
+      "existing-after-regrant": "OK",
+      "drop-role": "OK",
+      "recreate-role": "OK",
+      "login-after-role-recreate": "ERROR 20101 HY000",
+      "grant-recreated-role": "OK",
+      "login-after-recreated-grant": "OK",
+      "recreated-role-create-db": "ERROR 20101 HY000",
+      "create-explicit-user": "OK",
+      "login-explicit-default": "OK",
+      "explicit-user-login-public": "OK",
+      "explicit-default-create-db": "OK",
+      "explicit-public-create-db": "ERROR 20101 HY000",
+      "revoke-default-role": "OK",
+      "existing-default-after-revoke": "ERROR 20101 HY000",
+      "login-default-after-revoke": "ERROR 20101 HY000",
+      "query-default-after-revoke": "NOT_EXECUTED",
+      "create-default-after-revoke": "NOT_EXECUTED",
+      "login-explicit-default-after-revoke": "ERROR 20101 HY000",
+      "login-public-after-default-revoke": "OK",
+      "regrant-default-role": "OK",
+      "existing-default-after-regrant": "OK",
+      "drop-account": "OK"
+    },
+    "differences": {
+      "create-default-after-revoke": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "NOT_EXECUTED"
+      },
+      "login-default-after-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "query-default-after-revoke": {
+        "reference": "member_x",
+        "mors": "NOT_EXECUTED"
+      }
+    }
+  },
+  "additional_evidence": {
+    "connection_limit": "A real Go/MySQL client opened eight live sessions; the ninth failed with invalid connection under the prior fixed limit. After increasing the configurable bound, nine sessions passed; a two-session bound denied excess and recovered a slot on close.",
+    "recovery": "Rust fault injection and process-kill coverage spans public-user creation, direct grant and revoke, and role/user deletion; initial system-tenant key range failure was reproduced and fixed before final verification.",
+    "old_reader": "The real v12 binary target/mors-v12-before-membership refused a v13 store in the ignored previous_reader_refuses_v13 test, run explicitly.",
+    "limitations": "No full-suite replay, power-loss, disk-full, concurrent production load or MO migration/rollback proof."
+  }
+}

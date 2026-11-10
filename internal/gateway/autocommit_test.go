@@ -23,7 +23,7 @@ func TestAutocommitWireStatusAndDisconnect(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only") }()
+	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only", DefaultMaxConnections) }()
 	defer func() {
 		cancel()
 		select {

@@ -26,7 +26,7 @@ func longDataServer(t *testing.T) string {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only") }()
+	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only", DefaultMaxConnections) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {

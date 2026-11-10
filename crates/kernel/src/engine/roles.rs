@@ -6,9 +6,13 @@ use serde::{Deserialize, Serialize};
 const ROLES: TableDefinition<&str, &[u8]> = TableDefinition::new("roles_v1");
 const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
 const RETIRED_ROLES: TableDefinition<u64, u64> = TableDefinition::new("retired_role_ids_v1");
+const MEMBERSHIPS: TableDefinition<&str, bool> = TableDefinition::new("role_memberships_v1");
 const VALIDATION_IDS: TableDefinition<u64, u64> = TableDefinition::new("role_validation_ids_tmp");
 const VALIDATION_ROLES: TableDefinition<u64, u64> =
     TableDefinition::new("role_validation_roles_tmp");
+const VALIDATION_USERS: TableDefinition<u64, u64> =
+    TableDefinition::new("role_validation_users_tmp");
+const PUBLIC_ROLE_ID: u64 = u64::MAX;
 const MAX_RECORD: usize = 4096;
 
 #[derive(Serialize, Deserialize)]
@@ -124,6 +128,7 @@ fn next_id(tx: &WriteTransaction) -> Result<u64> {
         .ok_or_else(|| storage("missing principal ID high-water mark"))?
         .value()
         .checked_add(1)
+        .filter(|id| *id != PUBLIC_ROLE_ID)
         .ok_or_else(|| Error::resource("principal IDs exhausted"))?;
     format.insert("last_principal_id", id).map_err(storage)?;
     Ok(id)
@@ -132,6 +137,70 @@ fn next_id(tx: &WriteTransaction) -> Result<u64> {
 fn commit(tx: WriteTransaction) -> Result<()> {
     tx.commit()
         .map_err(|e| storage(format!("role catalog commit outcome unknown: {e}")))
+}
+
+fn upgrade_memberships(tx: &WriteTransaction) -> Result<()> {
+    let high_water = tx
+        .open_table(FORMAT)
+        .map_err(storage)?
+        .get("last_principal_id")
+        .map_err(storage)?
+        .ok_or_else(|| storage("missing principal ID high-water mark"))?
+        .value();
+    if high_water == PUBLIC_ROLE_ID {
+        return Err(Error::resource("principal IDs exhausted"));
+    }
+    crate::ownership::initialize(tx)?;
+    tx.open_table(RETIRED_ROLES).map_err(storage)?;
+    tx.open_table(MEMBERSHIPS).map_err(storage)?;
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map(|v| v.value())
+        .unwrap_or(1);
+    format.insert("version", version.max(13)).map_err(storage)?;
+    Ok(())
+}
+
+fn membership_key(tenant: u64, user: u64, role: u64) -> String {
+    tenant_key(tenant, &format!("{user:016x}/{role:016x}"))
+}
+
+fn membership_value(
+    table: &impl ReadableTable<&'static str, bool>,
+    identity: &UserSessionIdentity,
+) -> Result<Option<bool>> {
+    let key = membership_key(identity.tenant, identity.user_id, identity.role_id);
+    Ok(table.get(key.as_str()).map_err(storage)?.map(|v| v.value()))
+}
+
+fn remove_memberships(
+    tx: &WriteTransaction,
+    tenant: u64,
+    user: Option<u64>,
+    role: Option<u64>,
+) -> Result<()> {
+    let start = if tenant == 0 {
+        "0".to_owned()
+    } else {
+        tenant_key(tenant, "")
+    };
+    let end = if tenant == 0 {
+        "g".to_owned()
+    } else {
+        format!("\x01{tenant:016x}0")
+    };
+    let user_prefix = user.map(|id| tenant_key(tenant, &format!("{id:016x}/")));
+    let role_suffix = role.map(|id| format!("/{id:016x}"));
+    tx.open_table(MEMBERSHIPS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |key, _| {
+            !(user_prefix.as_ref().is_none_or(|p| key.starts_with(p))
+                && role_suffix.as_ref().is_none_or(|s| key.ends_with(s)))
+        })
+        .map_err(storage)?;
+    Ok(())
 }
 
 impl Engine {
@@ -209,6 +278,7 @@ impl Engine {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn create_user(
         self: &Arc<Self>,
         tenant: u64,
@@ -216,7 +286,21 @@ impl Engine {
         role_name: &str,
         verifier: [u8; 20],
     ) -> Result<()> {
-        if !valid_name(name) || !valid_name(role_name) || reserved_role(role_name) {
+        self.create_user_if_absent(tenant, name, role_name, verifier, false)
+    }
+
+    pub(super) fn create_user_if_absent(
+        self: &Arc<Self>,
+        tenant: u64,
+        name: &str,
+        role_name: &str,
+        verifier: [u8; 20],
+        if_not_exists: bool,
+    ) -> Result<()> {
+        if !valid_name(name)
+            || !valid_name(role_name)
+            || (reserved_role(role_name) && role_name != "public")
+        {
             return Err(Error::unsupported("user or role name is not supported"));
         }
         let (tx, _permit) = self.write()?;
@@ -235,6 +319,9 @@ impl Engine {
                 .map_err(storage)?
                 .is_some()
         {
+            if if_not_exists {
+                return Ok(());
+            }
             return Err(Error::new(1105, "HY000", "user already exists"));
         }
         if tx
@@ -250,19 +337,22 @@ impl Engine {
                 "internal error: there is a role with the same name as the user",
             ));
         }
-        let role_key = tenant_key(tenant, role_name);
-        let role: Role = {
+        let role_id = if role_name == "public" {
+            upgrade_memberships(&tx)?;
+            PUBLIC_ROLE_ID
+        } else {
+            let role_key = tenant_key(tenant, role_name);
             let roles = tx.open_table(ROLES).map_err(storage)?;
             let value = roles
                 .get(role_key.as_str())
                 .map_err(storage)?
                 .ok_or_else(|| Error::new(1105, "HY000", "role does not exist"))?;
-            decode(value.value())?
+            decode::<Role>(value.value())?.id
         };
         let user = User {
             id: next_id(&tx)?,
             role: role_name.to_owned(),
-            role_id: role.id,
+            role_id,
             verifier,
         };
         let bytes = serde_json::to_vec(&user).map_err(storage)?;
@@ -271,10 +361,10 @@ impl Engine {
             .insert(key.as_str(), bytes.as_slice())
             .map_err(storage)?;
         #[cfg(test)]
-        checkpoint("user_before_commit");
+        lifecycle_checkpoint("user_before_commit")?;
         commit(tx)?;
         #[cfg(test)]
-        checkpoint("user_after_commit");
+        lifecycle_checkpoint("user_after_commit")?;
         Ok(())
     }
 
@@ -306,6 +396,61 @@ impl Engine {
                 .map_err(storage)?;
         }
         commit(tx)
+    }
+
+    pub(super) fn set_user_roles(
+        self: &Arc<Self>,
+        tenant: u64,
+        user_name: &str,
+        names: &[String],
+        granted: bool,
+    ) -> Result<()> {
+        if !valid_name(user_name)
+            || names
+                .iter()
+                .any(|name| !valid_name(name) || reserved_role(name))
+        {
+            return Err(Error::unsupported("role or user name is not supported"));
+        }
+        let (tx, _permit) = self.write()?;
+        initialize(&tx, tenant)?;
+        let user: User = {
+            let users = tx.open_table(USERS).map_err(storage)?;
+            let key = tenant_key(tenant, user_name);
+            let value = users
+                .get(key.as_str())
+                .map_err(storage)?
+                .ok_or_else(|| Error::new(20101, "HY000", "internal error: user does not exist"))?;
+            decode(value.value())?
+        };
+        let role_ids = {
+            let roles = tx.open_table(ROLES).map_err(storage)?;
+            let mut ids = Vec::with_capacity(names.len());
+            for name in names {
+                let key = tenant_key(tenant, name);
+                let value = roles.get(key.as_str()).map_err(storage)?.ok_or_else(|| {
+                    Error::new(20101, "HY000", "internal error: role does not exist")
+                })?;
+                ids.push(decode::<Role>(value.value())?.id);
+            }
+            ids
+        };
+        upgrade_memberships(&tx)?;
+        {
+            let mut memberships = tx.open_table(MEMBERSHIPS).map_err(storage)?;
+            for role_id in role_ids {
+                let key = membership_key(tenant, user.id, role_id);
+                memberships.insert(key.as_str(), granted).map_err(storage)?;
+                #[cfg(test)]
+                lifecycle_checkpoint("membership_record")?;
+            }
+        }
+        #[cfg(test)]
+        lifecycle_checkpoint("membership_before_commit")?;
+        commit(tx)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("membership_after_commit")?;
+        Ok(())
     }
 
     pub(super) fn drop_user_or_role(
@@ -370,6 +515,11 @@ impl Engine {
             lifecycle_checkpoint("drop_record")?;
             if is_role {
                 let role: Role = decode(&value)?;
+                if version >= 13 {
+                    remove_memberships(&tx, tenant, None, Some(role.id))?;
+                    #[cfg(test)]
+                    lifecycle_checkpoint("drop_memberships")?;
+                }
                 crate::ownership::initialize(&tx)?;
                 crate::ownership::remove_role(&tx, role.id)?;
                 tx.open_table(RETIRED_ROLES)
@@ -380,6 +530,11 @@ impl Engine {
                     .map_err(storage)?
                     .insert("version", version.max(12))
                     .map_err(storage)?;
+            } else if version >= 13 {
+                let user: User = decode(&value)?;
+                remove_memberships(&tx, tenant, Some(user.id), None)?;
+                #[cfg(test)]
+                lifecycle_checkpoint("drop_memberships")?;
             }
         }
         if !changed {
@@ -439,17 +594,29 @@ impl Engine {
             return Ok(None);
         };
         let record: User = decode(value.value())?;
-        if requested_role.is_some_and(|role| role != record.role) {
-            return Ok(None);
-        }
+        let selected_role = requested_role.unwrap_or(&record.role);
+        let role_id = if selected_role == "public" {
+            PUBLIC_ROLE_ID
+        } else if requested_role.is_none() {
+            record.role_id
+        } else {
+            let roles = tx.open_table(ROLES).map_err(storage)?;
+            let role_key = tenant_key(tenant, selected_role);
+            let value = roles.get(role_key.as_str()).map_err(storage)?;
+            match value {
+                Some(value) => decode::<Role>(value.value())?.id,
+                None if selected_role == record.role => record.role_id,
+                None => return Ok(None),
+            }
+        };
         let identity = UserSessionIdentity {
             tenant,
             user: user.to_owned(),
             user_id: record.id,
-            role: record.role,
-            role_id: record.role_id,
+            role: selected_role.to_owned(),
+            role_id,
         };
-        check_read(&tx, &identity, false)?;
+        check_read(&tx, &identity, false, requested_role.is_none())?;
         Ok(Some(InternalUserIdentity {
             session: identity,
             verifier: record.verifier,
@@ -465,7 +632,10 @@ impl Engine {
         }
         let tx = self.db.begin_read().map_err(storage)?;
         View::Read(&tx, identity.tenant).check_tenant()?;
-        check_read(&tx, &identity, false)?;
+        // The trusted authentication path has already checked an explicitly
+        // requested role. A revoked default may still establish a connection,
+        // but every statement checks membership again.
+        check_read(&tx, &identity, false, true)?;
         let mut session = self.new_session(identity.tenant);
         session.principal = Some(identity);
         Ok(session)
@@ -477,9 +647,10 @@ fn check_tables(
     roles: &impl ReadableTable<&'static str, &'static [u8]>,
     identity: &UserSessionIdentity,
     require_create_database: bool,
+    membership: Option<bool>,
+    allow_revoked_default: bool,
 ) -> Result<()> {
     let user_key = tenant_key(identity.tenant, &identity.user);
-    let role_key = tenant_key(identity.tenant, &identity.role);
     let user: User = decode(
         users
             .get(user_key.as_str())
@@ -487,6 +658,17 @@ fn check_tables(
             .ok_or_else(denied)?
             .value(),
     )?;
+    if user.id != identity.user_id {
+        return Err(denied());
+    }
+    if identity.role == "public" {
+        return if identity.role_id == PUBLIC_ROLE_ID && !require_create_database {
+            Ok(())
+        } else {
+            Err(denied())
+        };
+    }
+    let role_key = tenant_key(identity.tenant, &identity.role);
     let role: Role = decode(
         roles
             .get(role_key.as_str())
@@ -494,10 +676,9 @@ fn check_tables(
             .ok_or_else(denied)?
             .value(),
     )?;
-    if user.id != identity.user_id
-        || user.role != identity.role
-        || user.role_id != identity.role_id
-        || role.id != identity.role_id
+    let default_role = user.role == identity.role && user.role_id == identity.role_id;
+    if role.id != identity.role_id
+        || (!membership.unwrap_or(default_role) && !(allow_revoked_default && default_role))
         || (require_create_database && !role.create_database)
     {
         return Err(denied());
@@ -505,24 +686,73 @@ fn check_tables(
     Ok(())
 }
 
-fn check_read(tx: &ReadTransaction, identity: &UserSessionIdentity, required: bool) -> Result<()> {
+fn check_read(
+    tx: &ReadTransaction,
+    identity: &UserSessionIdentity,
+    required: bool,
+    allow_revoked_default: bool,
+) -> Result<()> {
+    let format = tx.open_table(FORMAT).map_err(storage)?;
+    if identity.role == "public"
+        && format
+            .get("last_principal_id")
+            .map_err(storage)?
+            .is_some_and(|value| value.value() == PUBLIC_ROLE_ID)
+    {
+        return Err(denied());
+    }
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map(|v| v.value())
+        .unwrap_or(1);
+    let membership = if version >= 13 {
+        membership_value(&tx.open_table(MEMBERSHIPS).map_err(storage)?, identity)?
+    } else {
+        None
+    };
     check_tables(
         &tx.open_table(USERS).map_err(storage)?,
         &tx.open_table(ROLES).map_err(storage)?,
         identity,
         required,
+        membership,
+        allow_revoked_default,
     )
 }
 
 pub(super) fn check(view: &View<'_>, identity: &UserSessionIdentity, required: bool) -> Result<()> {
     match view {
-        View::Read(tx, _) => check_read(tx, identity, required),
-        View::Write(tx, _) => check_tables(
-            &tx.open_table(USERS).map_err(storage)?,
-            &tx.open_table(ROLES).map_err(storage)?,
-            identity,
-            required,
-        ),
+        View::Read(tx, _) => check_read(tx, identity, required, false),
+        View::Write(tx, _) => {
+            let format = tx.open_table(FORMAT).map_err(storage)?;
+            if identity.role == "public"
+                && format
+                    .get("last_principal_id")
+                    .map_err(storage)?
+                    .is_some_and(|value| value.value() == PUBLIC_ROLE_ID)
+            {
+                return Err(denied());
+            }
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map(|v| v.value())
+                .unwrap_or(1);
+            let membership = if version >= 13 {
+                membership_value(&tx.open_table(MEMBERSHIPS).map_err(storage)?, identity)?
+            } else {
+                None
+            };
+            check_tables(
+                &tx.open_table(USERS).map_err(storage)?,
+                &tx.open_table(ROLES).map_err(storage)?,
+                identity,
+                required,
+                membership,
+                false,
+            )
+        }
     }
 }
 
@@ -541,6 +771,15 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
     let end = format!("\x01{tenant:016x}0");
     for table in [ROLES, USERS] {
         tx.open_table(table)
+            .map_err(storage)?
+            .retain_in(start.as_str()..end.as_str(), |_, _| {
+                cancel.load(Ordering::Acquire)
+            })
+            .map_err(storage)?;
+        check_cancel(cancel)?;
+    }
+    if version >= 13 {
+        tx.open_table(MEMBERSHIPS)
             .map_err(storage)?
             .retain_in(start.as_str()..end.as_str(), |_, _| {
                 cancel.load(Ordering::Acquire)
@@ -570,7 +809,9 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         || !tables.iter().any(|n| n == USERS.name())
         || tables.iter().any(|n| n == VALIDATION_IDS.name())
         || tables.iter().any(|n| n == VALIDATION_ROLES.name())
+        || tables.iter().any(|n| n == VALIDATION_USERS.name())
         || (version >= 12 && !tables.iter().any(|n| n == RETIRED_ROLES.name()))
+        || (version >= 13 && !tables.iter().any(|n| n == MEMBERSHIPS.name()))
     {
         return Err(storage("missing role catalog metadata"));
     }
@@ -586,6 +827,10 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         .value();
     let mut ids = tx.open_table(VALIDATION_IDS).map_err(storage)?;
     let mut role_ids = tx.open_table(VALIDATION_ROLES).map_err(storage)?;
+    let mut user_ids = tx.open_table(VALIDATION_USERS).map_err(storage)?;
+    if version >= 13 && high_water == PUBLIC_ROLE_ID {
+        return Err(storage("invalid public role ID reservation"));
+    }
     for entry in roles.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
         let (tenant, name) = parse_key(key.value(), version)?;
@@ -621,17 +866,20 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         let user: User = decode(value.value())?;
         let role_key = tenant_key(tenant, &user.role);
         let role = roles.get(role_key.as_str()).map_err(storage)?;
+        let public = version >= 13 && user.role == "public" && user.role_id == PUBLIC_ROLE_ID;
         if !valid_name(&user.role)
-            || reserved_role(&user.role)
+            || (reserved_role(&user.role) && !public)
             || user.id == 0
             || user.id > high_water
             || ids.insert(user.id, 0).map_err(storage)?.is_some()
+            || user_ids.insert(user.id, tenant).map_err(storage)?.is_some()
             || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
             || admins.get(key.value()).map_err(storage)?.is_some()
-            || (role
-                .map(|v| decode::<Role>(v.value()).map(|r| r.id))
-                .transpose()?
-                != Some(user.role_id)
+            || (!public
+                && role
+                    .map(|v| decode::<Role>(v.value()).map(|r| r.id))
+                    .transpose()?
+                    != Some(user.role_id)
                 && (version < 12
                     || tx
                         .open_table(RETIRED_ROLES)
@@ -644,6 +892,18 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
             return Err(storage("invalid user metadata"));
         }
     }
+    if version >= 13 {
+        let memberships = tx.open_table(MEMBERSHIPS).map_err(storage)?;
+        for entry in memberships.iter().map_err(storage)? {
+            let (key, _) = entry.map_err(storage)?;
+            let (tenant, user, role) = parse_membership_key(key.value())?;
+            if user_ids.get(user).map_err(storage)?.map(|v| v.value()) != Some(tenant)
+                || role_ids.get(role).map_err(storage)?.map(|v| v.value()) != Some(tenant)
+            {
+                return Err(storage("invalid role membership metadata"));
+            }
+        }
+    }
     if version >= 11 {
         crate::ownership::validate_catalog(tx, &role_ids, version)?;
     }
@@ -651,7 +911,33 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     tx.delete_table(VALIDATION_ROLES).map_err(storage)?;
     drop(ids);
     tx.delete_table(VALIDATION_IDS).map_err(storage)?;
+    drop(user_ids);
+    tx.delete_table(VALIDATION_USERS).map_err(storage)?;
     Ok(())
+}
+
+fn parse_membership_key(key: &str) -> Result<(u64, u64, u64)> {
+    let (tenant, ids) = if let Some(rest) = key.strip_prefix('\x01') {
+        if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+            return Err(storage("invalid role membership key"));
+        }
+        let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
+        if tenant == 0 || format!("{tenant:016x}") != rest[..16] {
+            return Err(storage("invalid role membership key"));
+        }
+        (tenant, &rest[17..])
+    } else {
+        (0, key)
+    };
+    if ids.len() != 33 || !ids.is_ascii() || ids.as_bytes()[16] != b'/' {
+        return Err(storage("invalid role membership key"));
+    }
+    let user = u64::from_str_radix(&ids[..16], 16).map_err(storage)?;
+    let role = u64::from_str_radix(&ids[17..], 16).map_err(storage)?;
+    if user == 0 || role == 0 || format!("{user:016x}/{role:016x}") != ids {
+        return Err(storage("invalid role membership key"));
+    }
+    Ok((tenant, user, role))
 }
 
 fn parse_key(key: &str, version: u64) -> Result<(u64, &str)> {

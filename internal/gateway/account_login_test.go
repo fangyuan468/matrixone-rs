@@ -26,7 +26,7 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only") }()
+		go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only", DefaultMaxConnections) }()
 		var once sync.Once
 		stop := func() {
 			once.Do(func() {
@@ -231,7 +231,7 @@ func TestBootstrapIdentityCannotCollideWithTenant(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if err := Serve(context.Background(), listener, engine, "tenant:admin", "synthetic"); err == nil {
+	if err := Serve(context.Background(), listener, engine, "tenant:admin", "synthetic", DefaultMaxConnections); err == nil {
 		t.Fatal("ambiguous bootstrap identity accepted")
 	}
 }

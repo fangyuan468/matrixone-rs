@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ func TestRoleLoginAndLiveRevocation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only") }()
+	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only", DefaultMaxConnections) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -75,6 +76,11 @@ func TestRoleLoginAndLiveRevocation(t *testing.T) {
 		if err := connect(tc.user, tc.password, "").Ping(); err == nil {
 			t.Fatalf("unexpected login: %s", tc.user)
 		}
+	}
+	err = connect("a:member:r2", "synthetic-user", "").Ping()
+	var mysqlErr *driver.MySQLError
+	if !errors.As(err, &mysqlErr) || mysqlErr.Number != 20101 {
+		t.Fatalf("ungranted role login returned %v", err)
 	}
 	member := connect("a:member:r1", "synthetic-user", "")
 	for _, query := range []string{

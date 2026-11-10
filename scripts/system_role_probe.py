@@ -26,14 +26,15 @@ def main():
     parser.add_argument("--reference-image", required=True, help="existing local image; never pulled")
     parser.add_argument("--binary", type=Path, default=ROOT / "bin/mors")
     parser.add_argument("--tester", type=Path, default=ROOT / "target/mo-tester")
-    parser.add_argument("--probe", choices=["system", "batch"], default="system")
+    parser.add_argument("--probe", choices=["system", "batch", "membership"], default="system")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     jdbc = (args.tester / "lib/mysql-connector-java-8.0.15.jar").resolve(strict=True)
     source = args.mo_source.resolve(strict=True)
     args.output.mkdir(parents=True, exist_ok=False)
-    class_name = "SystemRoleProbe" if args.probe == "system" else "BatchRoleProbe"
+    class_name = {"system": "SystemRoleProbe", "batch": "BatchRoleProbe",
+                  "membership": "MembershipProbe"}[args.probe]
     probe_source = ROOT / f"scripts/{class_name}.java"
     with tempfile.TemporaryDirectory(prefix="mors-system-role-classes-") as classes:
         classpath = os.pathsep.join([classes, str(jdbc)])

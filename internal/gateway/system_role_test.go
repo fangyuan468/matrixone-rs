@@ -22,7 +22,7 @@ func TestSystemRoleSessionCannotEscalateOrRevive(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, listener, engine, "fixture", "synthetic-admin") }()
+	go func() { done <- Serve(ctx, listener, engine, "fixture", "synthetic-admin", DefaultMaxConnections) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
