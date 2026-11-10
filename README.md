@@ -84,7 +84,7 @@ FROM items WHERE tenant=1 ORDER BY distance LIMIT 2;
 支持 VARCHAR(1..65535)，省略长度默认 65535；按 Unicode 标量计数、保留尾空格，超长严格拒绝。隐式数字转换、完整排序规则和字符串函数仍未对齐。
 已支持现有表类型的 DESC、无过滤 SHOW [FULL] COLUMNS 和 SHOW CREATE TABLE；指定样例的结果字段已和隔离的 MO 4.2.8 对照，标识符原始大小写及其他元数据仍有差异，SHOW CREATE 不用于备份自增水位。
 保持默认会话状态选项的 Connector/J 8.0.15 已验证连接、查询及 `setAutoCommit`/提交/回滚，探针另外设置 UTC 和 `useServerPrepStmts=true`；原始用例回放使用 `useLocalSessionState=true`。关闭自动提交后查询也会占用唯一写者，其他写事务返回 1205，完整并发与事务隔离尚未对齐。
-自有格式为 alpha：读取 v1–v5；首次 VECF64 表至少提升至 v2、自增表至 v3、VARCHAR 表至 v4，写入实际长度与列声明不同的类型化向量时同事务提升至 v5。旧 alpha 拒绝超出自身支持的新格式，版本不降级；v5 数据不能用旧版打开。Go 与 Rust 必须使用相同 ABI 主版本 2。
+自有格式为 alpha：读取 v1–v6；首次 VECF64 表至少提升至 v2、自增表至 v3、VARCHAR 表至 v4，写入实际长度与列声明不同的类型化向量时同事务提升至 v5，首次创建 FLOAT 表同事务提升至 v6。旧 alpha 拒绝超出自身支持的新格式，版本不降级；v6 数据不能用旧版打开。Go 与 Rust 必须使用相同 ABI 主版本 3。
 自增目录包含 mors.redb 与独立 sequences.redb，必须一起保留；没有在线备份/复制工具，不支持单独恢复旧序号快照。不能复用 MO 文件，无 MO 数据迁移或通用升级工具。
 仅含 VARCHAR 而从未启用自增的目录不创建 sequences.redb。
 

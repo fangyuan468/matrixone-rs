@@ -1,6 +1,6 @@
 # Go / Rust 原生接口契约
 
-当前 ABI **2.0**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
+当前 ABI **3.0**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
 Rust 内核不依赖 C 指针、Go 对象或 MySQL wire 类型。
 
 ## 已实现
@@ -15,7 +15,7 @@ int32_t mors_buffer_free(uint64_t token);
 
 前三个只读接口保留 1.0 行为；版本字符串静态、不可释放。
 能力位 `31`：bit 0 为已验证本地 SQL 子集，bit 1 为精确 f32 向量查询子集，bit 2 为精确 f64 向量查询子集，bit 3 为 signed INT/BIGINT 自增子集，bit 4 为本地 VARCHAR 子集，**不代表 MO 对齐**。
-Go 校验 major=2 和必需能力位 31，不凭版本字符串推断功能；major=1 的 Go 和内核不可与当前另一侧混用。
+Go 校验 major=3 和必需能力位 31，不凭版本字符串推断功能；不同主版本的 Go 和内核不可混用。
 
 mors_call 同步借用最多 64 KiB UTF-8 JSON，不保存 Go 指针；拒绝未知操作与额外字段。
 MorsBuffer 为 struct_size:u32 / status:i32 / data:pointer / len:u64 / token:u64，由 C 头文件和 repr(C) 保证布局。
@@ -29,7 +29,8 @@ status=0 时 data/len 指向 Rust 持有的不可变响应，最多 4 MiB；响�
 1.6 新增 `reply.autocommit` 和直接布尔系统变量投影的 `system_bool` 列类型；Go 使用内核返回的事务和自动提交状态生成协议标志，按列类型编码文本及二进制结果。C 布局、值标签、能力位和磁盘格式不变。旧 Go 不识别新 kind，1.6 起 Go 拒绝低于 1.6 的内核；事务及报文边界见 [ADR 0007](adr/0007-session-autocommit.md)。
 1.7 为直接投影新增 `vector_metric`（float/null）和 `vector_normalized`（vector/vector64/null）语义列类型，后者附 `dimension`；Go 分别生成 DOUBLE 与 VARCHAR 的参考字段。C 布局、值标签、能力位和磁盘格式不变，Go 拒绝低于 1.7 的内核。精度、NULL 和批处理差异见 [ADR 0008](adr/0008-vector-metrics.md)。
 1.8 新增 `vector`（vector/vector64/null，带 dimension）和 `boolean`（int 0/1 或 null）列类型；普通向量列、CAST 和运算投影从旧的通用 text 改为类型化字段，直接向量比较使用 boolean。Go 按内核列类型编码文本与二进制结果，拒绝低于 1.8 的内核；旧 Go 不识别新增类型。C 布局、值标签、能力位和磁盘格式不变；决策见 [ADR 0009](adr/0009-vector-operators.md)。
-2.0 的 vector/vector64 值允许空 JSON 数组，供 `subvector` 和存储结果使用；旧 Go 会拒绝空数组，因此提升主版本并由 Go 版本检查拒绝混用。临时包实际交叉链接验证了 P0 Go/2.0 Rust 与当前 Go/1.2 Rust 均拒绝，1.8 archive 的实际交叉链接未验证。Go 拒绝将 JSON `null` 视为空数组；C 结构、所有权和能力位不变。可变长度值的存储 v5 读取门禁见 [ADR 0011](adr/0011-vector-slice.md)。
+2.0 的 vector/vector64 值允许空 JSON 数组，供 `subvector` 和存储结果使用；旧 Go 会拒绝空数组，因此提升主版本并由 Go 版本检查拒绝混用。临时包实际交叉链接验证了 P0 Go/2.0 Rust 与当时 Go/1.2 Rust 均拒绝，1.8 archive 的实际交叉链接未验证。Go 拒绝将 JSON `null` 视为空数组；C 结构、所有权和能力位不变。可变长度值的存储 v5 读取门禁见 [ADR 0011](adr/0011-vector-slice.md)。
+3.0 新增 `float32` 列类型，值为精确扩展至 f64 的 float/null；Go 按 MySQL FLOAT 字段分别编码文本和四字节二进制。DOUBLE 字段 metadata 修正为参考实例的长度 53、flags 0、scale 0。旧 Go 不认识新列类型，因此升级主版本；隔离临时包实际交叉链接验证了 2.0 Go/3.0 Rust 和 3.0 Go/2.0 Rust 双向拒绝。C 结构、所有权和值标签不变，能力位不宣称完整 FLOAT 兼容。读取门禁和差分范围见 [ADR 0013](adr/0013-scalar-float.md)。
 bridge/kernel 的 serde_json 均启用 float_roundtrip，避免有损 JSON 解析；跨 C 边界测试包含曾出现 ULP 偏移的小数。
 
 | 操作 | 输入 | 结果 / 生命周期 |

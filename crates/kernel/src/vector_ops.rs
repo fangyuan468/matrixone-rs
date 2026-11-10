@@ -14,6 +14,7 @@ fn type_name(kind: &Kind, expr: &Expr) -> &'static str {
             "DECIMAL64"
         }
         Kind::Float => "DOUBLE",
+        Kind::Float32 => "FLOAT",
         Kind::Vector(_) => "VECF32",
         Kind::Vector64(_) => "VECF64",
         Kind::Text | Kind::Varchar(_) if matches!(expr, Expr::Value(Value::Null)) => "ANY",
@@ -31,7 +32,7 @@ pub(crate) fn arithmetic_kind(
     if !is_vector(left) && !is_vector(right) {
         return Ok(None);
     }
-    let scalar_left = matches!(left, Kind::Int | Kind::Int32 | Kind::Float);
+    let scalar_left = matches!(left, Kind::Int | Kind::Int32 | Kind::Float | Kind::Float32);
     let rejected = (scalar_left && matches!(op, BinaryOperator::Minus | BinaryOperator::Divide))
         || (*op == BinaryOperator::Divide
             && matches!((left, right), (Kind::Vector(_), Kind::Vector64(_))));

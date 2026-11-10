@@ -5,6 +5,22 @@
 
 ## [Unreleased]
 
+### 2026-11-10 — FLOAT 与向量混合查询子集
+
+#### Added / Changed
+
+- Rust 内核支持 `FLOAT` 列、binary32 存储精度、NULL、负零、比较、加减乘和现有向量标量运算；按已验证参考路径处理数值溢出以及字符串数字前缀和钳位。Go 为文本与预处理结果生成 FLOAT 元数据及不同 wire 编码，修正 DOUBLE 的结果字段。没有新增依赖。
+- 创建 FLOAT 表时在同一 redb 事务把最低读取版本提升到 v6，不降级；v1–v5 仍可读取，旧版无法读取 v6。原生接口增加 `float32` 列类型，ABI 主版本由 2 升至 3，Go 与 Rust 必须一起更新；C 布局、值标签和所有权规则不变。
+- 新增 Rust/Go、真实 JDBC、格式及 ABI 门禁和 SQL 强杀恢复验证；更新 [ADR](docs/adr/0013-scalar-float.md)、[能力矩阵](docs/compatibility.md)、[原始用例记录](docs/mo-regression.md)、[差分证据](compatibility/results/2026-11-10-scalar-float-macos-arm64.json)和代码清单。
+
+#### Validation / Limitations
+
+- `make check` 通过，包含 Rust fmt/Clippy/测试、Go race/vet、真实驱动及提交前后强杀恢复；旧版二进制拒绝 v6、新版重启保留数据，ABI 2 Go/3 Rust 和 3 Go/2 Rust 实际交叉链接双向拒绝。将临时旧 Go 源文件改为非 `.go` 后重跑，避免其被 `go test ./...` 当作项目包。
+- 独立 MO 4.2.8/JDBC 43 步从 3 步完全一致增至 37 步；剩余建库影响行数及 INT 字段 metadata。参考镜像与固定源码是否同版 Unverified。六组 MO 原始用例中 vector 335→352/974，按文件和完整 SQL 多重集新增 17、丢失 0；array 795/1272、auto_increment 332/607、autocommit 202/282、varchar 35/113、show 73/189 不变。
+- 六组既有向量探针的本地 smoke 通过，与已保存参考结果比较时，切片探针因 DOUBLE metadata 修正从 77/83 增至 78/83，其余五组输出不变；本次没有重新启动参考实例执行这些旧探针。
+- 六条 `scripts/mo_regression.py` 仍均返回 1，不一致依次为 array 477、vector 620、自增 275、autocommit 80、varchar 78、show 116；忽略 0/2/0/0/0/0，测试器预备/清理错误 1/5/1/1/1/1，未重跑 72 领域。首次窄 Rust 测试误以为显式事务支持 DDL、Go 测试误判驱动的 float32 扫描结果、ABI 探针参数顺序和回归命令 `--quiet` 参数错误，修正后重跑通过相应检查。
+- 最终二进制 SHA-256：`1adb6f81f767b2df4f694e968bee9a451430f55b9cf0f8c60c84791557ba6537`。`FLOAT(n)`/`REAL`、NaN/Inf、完整隐式转换及错误、标量除法、ANN、完整 SQL/事务/权限、数据迁移/回退、Linux/远端 CI 和 CPU/内存收益仍未对齐或未验证，不能替换 MO 容器。
+
 ### 2026-11-10 — 向量十六进制浮点文本
 
 #### Added / Changed

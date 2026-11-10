@@ -7,13 +7,42 @@
 
 - MO：`f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，来自 `upstream/matrixone.toml`；775 个 SQL、234 个 test，共 1009 个文件。
 - 官方 mo-tester：`309a0ca650e0c55e90292767fd61e4976818d66d`；Java 17.0.19；JDBC Connector/J 8.0.15。
-- 工具、用例/结果、编译后的测试器和服务二进制均记录 SHA-256；当前实现未提交，以实际二进制摘要识别，不能用旧 Git HEAD 冒充实现版本。
+- 工具、用例/结果、编译后的测试器和服务二进制均记录 SHA-256；以实际二进制摘要识别，不能用测试时的旧 Git HEAD 冒充未提交实现版本。
 - Go 单身份 `fixture` + 合成密码；独立 loopback 随机端口、临时数据/资源目录，不连接正在使用的 MO，也不改动上游文件。
 - 工具负责会话、等待、排序/正则、预期错误、忽略及结果比较。保留默认 metadata 比较并服从上游指令，不切分号、不修改 SQL 或预期结果。`ignore` 仅采用上游 issue 标记，忽略数单列。
 - 默认 2 个领域并发，每个 JVM 最多 256 MiB、2 个 active processors；每个领域有独立引擎/JVM。这个隔离方式用于发现缺口，不证明跨领域组合或完整服务兼容。
 
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
+
+## FLOAT 与向量场景增量复测
+
+二进制由 `cabb4a21acb06997c402a23859c8d7e4928120575e11d0828c359f967e0b13ad`
+更新为 `1adb6f81f767b2df4f694e968bee9a451430f55b9cf0f8c60c84791557ba6537`。
+固定原始 case/result、测试器与比较选项，按文件及完整 SQL 多重集比较：
+
+| 原始范围 | 总语句 | 通过：前 → 后 | 后续不一致 | 忽略 | 新增 / 丢失 |
+|---|---:|---:|---:|---:|---:|
+| array | 1272 | 795 → 795 | 477 | 0 | 0 / 0 |
+| vector | 974 | 335 → 352 | 620 | 2 | 17 / 0 |
+| auto_increment | 607 | 332 → 332 | 275 | 0 | 0 / 0 |
+| optimistic/autocommit_1.sql | 282 | 202 → 202 | 80 | 0 | 0 / 0 |
+| dtype/varchar.test | 113 | 35 → 35 | 78 | 0 | 0 / 0 |
+| dml/show/show.test | 189 | 73 → 73 | 116 | 0 | 0 / 0 |
+
+新增向量场景包含 `score FLOAT` 建表、批量写入、标量过滤和精确距离排序；
+不能因此声称 IVF 等 ANN 索引已经实现。六条 `scripts/mo_regression.py` 均返回 1，
+预备/清理错误依次 1/5/1/1/1/1，含 `DROP ACCOUNT` 和 `mo_ctl`；无超时或异常，
+未重跑 72 个领域，成功数也包含预期错误/清理，不能换算成功能覆盖率。
+
+独立 MO 4.2.8 与 mors 的 43 步 JDBC 差分中，完全一致从 3 步增至 37 步；
+其余是建库影响行数和 INT 结果字段，参考镜像与固定源码是否同版 Unverified。
+六组既有向量探针的本地 smoke 均通过；对照保存的参考数据，切片探针因
+DOUBLE metadata 修正从 77/83 增至 78/83，其余五组输出未变。
+新旧二进制读取版本门禁和 2.0/3.0 Go/Rust 实际交叉链接均验证拒绝混用。
+原始结果、脚本摘要及六组回归见 [可移植证据](../compatibility/results/2026-11-10-scalar-float-macos-arm64.json)，
+本机完整日志位于 `target/mo-regression/float4-*`；复测入口为 `scripts/scalar_float_probe.py`，
+需通过参数提供旧版二进制及 ABI 文件后才能复测跨版本门禁。
 
 ## 向量十六进制文本增量复测
 
@@ -437,7 +466,7 @@ SHOW CREATE 不含表级自增起始值/水位，不是可恢复备份；MO `Con
 | 自动回归门禁 | 零结果、漏文件、全忽略、异常、超时、不一致汇总和重复文件不能误报通过；6 个 Python 回归测试 |
 
 内建 `default` 仍不可删除；无主键表不代表完整 AUTO_INCREMENT、复合主键、二级索引或 MO fake-PK 系统接口兼容。
-持久性验证包含进程故障、格式拒绝及 v1–v5 读取门禁，未覆盖短写、满盘、mid-fsync、断电或通用跨版本迁移，不能提升为生产耐久性声明。
+持久性验证包含进程故障、格式拒绝及 v1–v6 读取门禁，未覆盖短写、满盘、mid-fsync、断电或通用跨版本迁移，不能提升为生产耐久性声明。
 
 ## 从真实差异确定后续顺序
 

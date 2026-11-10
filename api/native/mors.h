@@ -11,7 +11,8 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
-/* ABI 2.0: bounded JSON request and owned batch reply, not an Arrow stream.
+/* ABI 3.0: bounded JSON request and owned batch reply, not an Arrow stream.
+ * FLOAT projections use the float32 column kind and float/null cells.
  * Vector/vector64 values may be empty arrays, including stored values.
  * Typed vector projections add vector (with dimension) and boolean column kinds.
  * Direct vector metrics add vector_metric (float/null), vector_normalized

@@ -41,7 +41,7 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
         .collect::<Result<Vec<_>>>()?;
     if kinds
         .iter()
-        .any(|kind| matches!(kind, Kind::Int | Kind::Int32 | Kind::Float))
+        .any(|kind| matches!(kind, Kind::Int | Kind::Int32 | Kind::Float | Kind::Float32))
     {
         let labels = values
             .iter()
@@ -54,6 +54,7 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
                         Kind::Int => "BIGINT",
                         Kind::Int32 => "INT",
                         Kind::Float => "DOUBLE",
+                        Kind::Float32 => "FLOAT",
                         Kind::Vector(_) => "VECF32",
                         Kind::Vector64(_) => "VECF64",
                         Kind::Text | Kind::Varchar(_) => "VARCHAR",
@@ -133,7 +134,11 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                     if *op == BinaryOperator::Divide {
                         return Err(Error::unsupported("scalar division is not implemented"));
                     }
-                    Ok(if l == Kind::Float || r == Kind::Float {
+                    Ok(if l == Kind::Float32 && r == Kind::Float32 {
+                        Kind::Float32
+                    } else if matches!(l, Kind::Float | Kind::Float32)
+                        || matches!(r, Kind::Float | Kind::Float32)
+                    {
                         Kind::Float
                     } else {
                         Kind::Int

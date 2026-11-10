@@ -23,6 +23,7 @@ internal/gateway/
   catalog_test.go               真实驱动目录查询与预处理结果验收
   autocommit_test.go            真实驱动自动提交、状态与会话隔离验收
   varchar_test.go               VARCHAR 文本/二进制元数据、Unicode 约束及恢复验收
+  scalar_float_test.go          FLOAT 字段、二进制/文本结果及真实驱动验收
   vector_metrics_test.go        指标与归一化的文本/二进制字段和真实驱动验收
   vector_ops_test.go            向量及布尔字段、参数、空结果的真实驱动验收
   vector_unary_test.go          向量 abs/sqrt、NULL 与负零的真实驱动验收
@@ -61,6 +62,7 @@ crates/kernel/tests/local_sql.rs Rust SQL/事务/向量/边界验收
 crates/kernel/tests/catalog_queries.rs 目录查询、失败边界、重新建表和重启验收
 crates/kernel/tests/autocommit.rs 自动提交、事务 DDL、断连及删库预算验收
 crates/kernel/tests/varchar.rs   VARCHAR 写入/事务、读取版本和身份损坏验收
+crates/kernel/tests/scalar_float.rs FLOAT 精度、混合计算、写入/恢复与读取版本门禁
 crates/kernel/tests/vector_metrics.rs 指标/归一化、精度、事务及重启验收
 crates/kernel/tests/vector_ops.rs 算术/比较、参数、错误原子性及回滚重启验收
 crates/kernel/tests/vector_unary.rs abs/sqrt 精度、负零、NULL 与结果字段验收
@@ -79,6 +81,7 @@ scripts/vector_unary_probe.py    向量 abs/sqrt、类型推导差分和本地 s
 scripts/vector_slice_probe.py    切片差分、旧读取器拒绝与新读取器重启验收
 scripts/vector_literal_probe.py  向量文本及错误的隔离服务差分和本地 smoke
 scripts/vector_hex_probe.py      十六进制向量字面量、事务和参数的隔离服务差分
+scripts/scalar_float_probe.py    FLOAT JDBC 差分、旧读取器与双向 ABI 门禁
 scripts/vector_hex_oracle.go     固定种子生成数值边界并输出 Go 浮点参考结果
 scripts/VectorMetricProbe.java   向量数值、错误与实际 JDBC/wire 元数据探针
 scripts/VectorOpsProbe.java      逐元素/标量运算与比较 JDBC 差分样例
@@ -86,6 +89,7 @@ scripts/VectorUnaryProbe.java    abs/sqrt、混合精度与嵌套表达式 JDBC 
 scripts/VectorSliceProbe.java    向量切片、列写入及重启读取 JDBC 样例
 scripts/VectorLiteralProbe.java  向量文本、列写入及预处理错误 JDBC 样例
 scripts/VectorHexProbe.java      十六进制向量文本、写入、回滚和 JDBC 参数样例
+scripts/ScalarFloatProbe.java    FLOAT 写入、计算、事务和 JDBC 字段样例
 scripts/AutocommitProbe.java     JDBC 文本、预处理、事务和跨连接可见性探针
 scripts/CheckConnect.java        临时参考容器 SQL 就绪探针
 scripts/TesterMetadataCheck.java 列数不同必须返回不相等，保留元数据比较

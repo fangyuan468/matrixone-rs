@@ -130,6 +130,7 @@ LSM/B-tree、具体列式编码、对象存储格式、压缩与 compaction 策�
 当前本地路径已接入 redb 事务组件，schema/行和主键定位同事务，详见 ADR 0003；自增序号使用独立 redb 自主提交以跨业务回滚保留，详见 [ADR 0004](adr/0004-local-auto-increment.md)。列式段/后台合并尚未实现。
 VARCHAR 类型与目录同事务提高最低读取版本至 v4，版本只升不降；无自增 v4 不需要序号文件，已有自增身份仍必须匹配，见 [ADR 0005](adr/0005-varchar-and-reader-gates.md)。
 写入长度与声明不同的类型化向量时，同一事务提升最低读取版本至 v5；回滚不升级，旧读取器拒绝，见 [ADR 0011](adr/0011-vector-slice.md)。
+创建 FLOAT 列时，同一事务提升最低读取版本至 v6；旧读取器拒绝该目录，新读取器保留 v1–v5 支持，见 [ADR 0013](adr/0013-scalar-float.md)。
 第三方 KV 的事务不等同于完整 MO 数据库能力。
 
 必须保持以下不变量：

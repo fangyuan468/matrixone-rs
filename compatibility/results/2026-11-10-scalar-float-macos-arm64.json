@@ -1,0 +1,3058 @@
+{
+  "date": "2026-11-10",
+  "platform": "macos-arm64",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_digest": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "source_image_relation": "Unverified",
+  "reference_conditions": "disposable local image, no mounts, synthetic rows, loopback random port, 2GiB and 1 CPU, Connector/J 8.0.15",
+  "baseline_commit": "2b4fed4",
+  "files_sha256": {
+    "scripts/scalar_float_probe.py": "d08e848b75dfc618897d2741fbf0a6efec706ec8ca02b20dd93b322546ea5d1b",
+    "scripts/ScalarFloatProbe.java": "3637426f341ed54fabab51449278c87cd102abd62d46b21a4e03d57884af2671",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/vector_slice_probe.py": "2fde616262e13d80b9ad1c0710fe17631d0464ca85fa56c332e90a50af255446",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+    "scripts/mo_regression.py": "15e94bb468783d9240bd905fa2ad5652359d0fb67f3b11ae1141a95b4fb5f2a8",
+    "crates/kernel/src/bind.rs": "28b78d47086f56639b21c6900b611680113dc6ec23baaa84ecaf69292ddd8ee5",
+    "crates/kernel/src/catalog_query.rs": "c1b4b70000f96eeb7ccaa3d5ef38cef95798dd1fa07d4eecd9344cef4a3f363b",
+    "crates/kernel/src/engine.rs": "f8c9a4e55e6bcf67b4a091c4e9efca02ae463b009887a8f9e3f0e8e84a953c7b",
+    "crates/kernel/src/expr.rs": "283af3ee022ad5faff005e01b18a47911d3588ff20f58c77cd42e62baadffe12",
+    "crates/kernel/src/schema.rs": "9d224c015a3f818860507a1264131cb4c0f73926a4bd40e895f8ee02b89feb37",
+    "crates/kernel/src/types.rs": "0c4d098b26b1b244e0188eb41afd3306109fdef49fe528e78589e41d20c3d143",
+    "crates/kernel/src/vector_ops.rs": "8c6579209ed1bb94479dd535ccbba300922b8e4cafd8db7ce8e6cc106c10cff8",
+    "crates/kernel/src/write.rs": "3211b7224c0f3524bf0a394b01dbf7dfe22219d0c8135570109dc0f985ca2549",
+    "crates/kernel/tests/scalar_float.rs": "ee4bc2606d5fc261828f18088f91b86046721033983332fb9f05b23c8e33c49e",
+    "crates/bridge/src/lib.rs": "c1bbb7c0356f62e1e3f60c6565c476c3e4c7072c79640b25d2d28b2f5649bb84",
+    "internal/gateway/result.go": "d8c875d79c02179952c7ba1fb3e6842720f1383ab57dbed5a6e8b116c7ef9eec",
+    "internal/gateway/scalar_float_test.go": "660feb119847d9bd13d8792e34679badca6df6b2a3d927ca48bd21c8494c31d1",
+    "internal/kernel/native.go": "a49b2897ba66003efb4278a2fd7f2551b7d8006b1deef02b72477563ce67dbd5",
+    "internal/kernel/recovery_test.go": "51302be8df67002166faf5c801b32020db041464cecd3bb12ce6ad958b69ba7c",
+    "api/native/mors.h": "963170c9c5491bbdb5ecf08fd9847eab768c42b90c1448c6113d0600a121e6d7",
+    "Cargo.lock": "2cc1813e00380e384f564baab594a215c41bc2cb6bf75b9ebf853ad24f18d24f",
+    "go.sum": "7230eac4c0c6388111bc1ae8844c91ca537378e8f0910dae1bd4815969595107"
+  },
+  "versions": {
+    "go": "go version go1.25.7 darwin/arm64",
+    "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
+  },
+  "probe_summary": {
+    "binary_sha256": "1adb6f81f767b2df4f694e968bee9a451430f55b9cf0f8c60c84791557ba6537",
+    "steps": 43,
+    "smoke": "passed",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "baseline_sha256": "cabb4a21acb06997c402a23859c8d7e4928120575e11d0828c359f967e0b13ad",
+    "reader_gate": "old v5 reader rejected v6; current reader reopened FLOAT data",
+    "abi_gate": "ABI 2 Go/3 Rust and ABI 3 Go/2 Rust both rejected",
+    "different_steps": 6,
+    "baseline_different_steps": 40
+  },
+  "reference": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_float_fixture",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_float_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-float",
+      "sql": "CREATE TABLE f(id INT PRIMARY KEY, x FLOAT, d DOUBLE, v VECF32(2))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "describe",
+      "sql": "DESC f",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Field",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Type",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Null",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Key",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Default",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Extra",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Comment",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "id",
+          "INT(32)",
+          "NO",
+          "PRI",
+          null,
+          "",
+          ""
+        ],
+        [
+          "x",
+          "FLOAT(0)",
+          "YES",
+          "",
+          null,
+          "",
+          ""
+        ],
+        [
+          "d",
+          "DOUBLE(0)",
+          "YES",
+          "",
+          null,
+          "",
+          ""
+        ],
+        [
+          "v",
+          "VECF32(2)",
+          "YES",
+          "",
+          null,
+          "",
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "show-create",
+      "sql": "SHOW CREATE TABLE f",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Table",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Create Table",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "f",
+          "CREATE TABLE `f` (\n  `id` int NOT NULL,\n  `x` float DEFAULT NULL,\n  `d` double DEFAULT NULL,\n  `v` vecf32(2) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n)"
+        ]
+      ]
+    },
+    {
+      "label": "insert-basic",
+      "sql": "INSERT INTO f VALUES(1,0.1,0.1,'[1,2]'),(2,16777217,16777217,'[2,3]'),(3,-0.0,-0.0,NULL),(4,NULL,NULL,NULL)",
+      "prepared": false,
+      "affected": 4
+    },
+    {
+      "label": "select",
+      "sql": "SELECT x,d FROM f ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.1",
+          "0.1"
+        ],
+        [
+          "1.6777216E7",
+          "1.6777217E7"
+        ],
+        [
+          "-0.0",
+          "-0.0"
+        ],
+        [
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "select-prepared",
+      "sql": "SELECT x,d FROM f ORDER BY id",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.10000000149011612",
+          "0.1"
+        ],
+        [
+          "1.6777216E7",
+          "1.6777217E7"
+        ],
+        [
+          "-0.0",
+          "-0.0"
+        ],
+        [
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "select-empty",
+      "sql": "SELECT x,d FROM f WHERE id=999",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "float-eq",
+      "sql": "SELECT id FROM f WHERE x=0.1 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "float-double-column",
+      "sql": "SELECT x FROM f WHERE x=d ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-0.0"
+        ]
+      ]
+    },
+    {
+      "label": "float-int-precision",
+      "sql": "SELECT x FROM f WHERE x=16777217 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "float-prepared-precision",
+      "sql": "SELECT x FROM f WHERE x=? ORDER BY id",
+      "prepared": true,
+      "rows": [
+        [
+          "1.6777216E7"
+        ]
+      ]
+    },
+    {
+      "label": "float-ge-int",
+      "sql": "SELECT id FROM f WHERE x>=1 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "float-ge-decimal",
+      "sql": "SELECT id FROM f WHERE x>=1.0 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "float-order",
+      "sql": "SELECT id FROM f ORDER BY x",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "4"
+        ],
+        [
+          "3"
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "float-plus",
+      "sql": "SELECT x+1.0 AS result FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.1000000014901161"
+        ]
+      ]
+    },
+    {
+      "label": "float-plus-int",
+      "sql": "SELECT x+1 AS result FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.1000000014901161"
+        ]
+      ]
+    },
+    {
+      "label": "float-plus-float",
+      "sql": "SELECT x+x AS result FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.2"
+        ]
+      ]
+    },
+    {
+      "label": "float-plus-double",
+      "sql": "SELECT x+d AS result FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.20000000149011612"
+        ]
+      ]
+    },
+    {
+      "label": "float-vector",
+      "sql": "SELECT v*x AS result FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.1, 0.2]"
+        ]
+      ]
+    },
+    {
+      "label": "float-zero",
+      "sql": "SELECT id FROM f WHERE x=0.0 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "3"
+        ]
+      ]
+    },
+    {
+      "label": "begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "update-precise",
+      "sql": "UPDATE f SET x=1.00000006 WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "select-precise",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.0000001"
+        ]
+      ]
+    },
+    {
+      "label": "update-overflow",
+      "sql": "UPDATE f SET x=3.5e38 WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type float32, value '3.5e+38'"
+      }
+    },
+    {
+      "label": "after-overflow",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.0000001"
+        ]
+      ]
+    },
+    {
+      "label": "update-invalid",
+      "sql": "UPDATE f SET x='bad' WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "after-invalid",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.0"
+        ]
+      ]
+    },
+    {
+      "label": "rollback",
+      "sql": "ROLLBACK",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "after-rollback",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.1"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-double",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "after-prepared-double",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.0000001"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-string",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "after-prepared-string",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.25"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-invalid",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "after-prepared-invalid",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.0"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-prefix",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "after-prepared-prefix",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "12.5"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-overflow-string",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "after-prepared-overflow-string",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "3.4028235E38"
+        ]
+      ]
+    },
+    {
+      "label": "small",
+      "sql": "UPDATE f SET x=1e-50 WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "after-small",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.0"
+        ]
+      ]
+    }
+  ],
+  "mors": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_float_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_float_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-float",
+      "sql": "CREATE TABLE f(id INT PRIMARY KEY, x FLOAT, d DOUBLE, v VECF32(2))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "describe",
+      "sql": "DESC f",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Field",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Type",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Null",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Key",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Default",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Extra",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Comment",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "id",
+          "INT(32)",
+          "NO",
+          "PRI",
+          null,
+          "",
+          ""
+        ],
+        [
+          "x",
+          "FLOAT(0)",
+          "YES",
+          "",
+          null,
+          "",
+          ""
+        ],
+        [
+          "d",
+          "DOUBLE(0)",
+          "YES",
+          "",
+          null,
+          "",
+          ""
+        ],
+        [
+          "v",
+          "VECF32(2)",
+          "YES",
+          "",
+          null,
+          "",
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "show-create",
+      "sql": "SHOW CREATE TABLE f",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Table",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Create Table",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "f",
+          "CREATE TABLE `f` (\n  `id` int NOT NULL,\n  `x` float DEFAULT NULL,\n  `d` double DEFAULT NULL,\n  `v` vecf32(2) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n)"
+        ]
+      ]
+    },
+    {
+      "label": "insert-basic",
+      "sql": "INSERT INTO f VALUES(1,0.1,0.1,'[1,2]'),(2,16777217,16777217,'[2,3]'),(3,-0.0,-0.0,NULL),(4,NULL,NULL,NULL)",
+      "prepared": false,
+      "affected": 4
+    },
+    {
+      "label": "select",
+      "sql": "SELECT x,d FROM f ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.1",
+          "0.1"
+        ],
+        [
+          "1.6777216E7",
+          "1.6777217E7"
+        ],
+        [
+          "-0.0",
+          "-0.0"
+        ],
+        [
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "select-prepared",
+      "sql": "SELECT x,d FROM f ORDER BY id",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.10000000149011612",
+          "0.1"
+        ],
+        [
+          "1.6777216E7",
+          "1.6777217E7"
+        ],
+        [
+          "-0.0",
+          "-0.0"
+        ],
+        [
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "select-empty",
+      "sql": "SELECT x,d FROM f WHERE id=999",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "float-eq",
+      "sql": "SELECT id FROM f WHERE x=0.1 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 11,
+          "wire": 3,
+          "charset": 63,
+          "length": 11,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "float-double-column",
+      "sql": "SELECT x FROM f WHERE x=d ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-0.0"
+        ]
+      ]
+    },
+    {
+      "label": "float-int-precision",
+      "sql": "SELECT x FROM f WHERE x=16777217 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "float-prepared-precision",
+      "sql": "SELECT x FROM f WHERE x=? ORDER BY id",
+      "prepared": true,
+      "rows": [
+        [
+          "1.6777216E7"
+        ]
+      ]
+    },
+    {
+      "label": "float-ge-int",
+      "sql": "SELECT id FROM f WHERE x>=1 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 11,
+          "wire": 3,
+          "charset": 63,
+          "length": 11,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "float-ge-decimal",
+      "sql": "SELECT id FROM f WHERE x>=1.0 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 11,
+          "wire": 3,
+          "charset": 63,
+          "length": 11,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "float-order",
+      "sql": "SELECT id FROM f ORDER BY x",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 11,
+          "wire": 3,
+          "charset": 63,
+          "length": 11,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "4"
+        ],
+        [
+          "3"
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "float-plus",
+      "sql": "SELECT x+1.0 AS result FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.1000000014901161"
+        ]
+      ]
+    },
+    {
+      "label": "float-plus-int",
+      "sql": "SELECT x+1 AS result FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.1000000014901161"
+        ]
+      ]
+    },
+    {
+      "label": "float-plus-float",
+      "sql": "SELECT x+x AS result FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.2"
+        ]
+      ]
+    },
+    {
+      "label": "float-plus-double",
+      "sql": "SELECT x+d AS result FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.20000000149011612"
+        ]
+      ]
+    },
+    {
+      "label": "float-vector",
+      "sql": "SELECT v*x AS result FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 2,
+          "wire": 15,
+          "charset": 33,
+          "length": 6,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "[0.1, 0.2]"
+        ]
+      ]
+    },
+    {
+      "label": "float-zero",
+      "sql": "SELECT id FROM f WHERE x=0.0 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 11,
+          "wire": 3,
+          "charset": 63,
+          "length": 11,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "3"
+        ]
+      ]
+    },
+    {
+      "label": "begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "update-precise",
+      "sql": "UPDATE f SET x=1.00000006 WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "select-precise",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.0000001"
+        ]
+      ]
+    },
+    {
+      "label": "update-overflow",
+      "sql": "UPDATE f SET x=3.5e38 WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type float32, value '3.5e+38'"
+      }
+    },
+    {
+      "label": "after-overflow",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.0000001"
+        ]
+      ]
+    },
+    {
+      "label": "update-invalid",
+      "sql": "UPDATE f SET x='bad' WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "after-invalid",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.0"
+        ]
+      ]
+    },
+    {
+      "label": "rollback",
+      "sql": "ROLLBACK",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "after-rollback",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.1"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-double",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "after-prepared-double",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.0000001"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-string",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "after-prepared-string",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.25"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-invalid",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "after-prepared-invalid",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.0"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-prefix",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "after-prepared-prefix",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "12.5"
+        ]
+      ]
+    },
+    {
+      "label": "prepared-overflow-string",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "after-prepared-overflow-string",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "3.4028235E38"
+        ]
+      ]
+    },
+    {
+      "label": "small",
+      "sql": "UPDATE f SET x=1e-50 WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "after-small",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.0"
+        ]
+      ]
+    }
+  ],
+  "baseline": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_float_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_float_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-float",
+      "sql": "CREATE TABLE f(id INT PRIMARY KEY, x FLOAT, d DOUBLE, v VECF32(2))",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type FLOAT is not implemented"
+      }
+    },
+    {
+      "label": "describe",
+      "sql": "DESC f",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "show-create",
+      "sql": "SHOW CREATE TABLE f",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "insert-basic",
+      "sql": "INSERT INTO f VALUES(1,0.1,0.1,'[1,2]'),(2,16777217,16777217,'[2,3]'),(3,-0.0,-0.0,NULL),(4,NULL,NULL,NULL)",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "select",
+      "sql": "SELECT x,d FROM f ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "select-prepared",
+      "sql": "SELECT x,d FROM f ORDER BY id",
+      "prepared": true,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "select-empty",
+      "sql": "SELECT x,d FROM f WHERE id=999",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-eq",
+      "sql": "SELECT id FROM f WHERE x=0.1 ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-double-column",
+      "sql": "SELECT x FROM f WHERE x=d ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-int-precision",
+      "sql": "SELECT x FROM f WHERE x=16777217 ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-prepared-precision",
+      "sql": "SELECT x FROM f WHERE x=? ORDER BY id",
+      "prepared": true,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-ge-int",
+      "sql": "SELECT id FROM f WHERE x>=1 ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-ge-decimal",
+      "sql": "SELECT id FROM f WHERE x>=1.0 ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-order",
+      "sql": "SELECT id FROM f ORDER BY x",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-plus",
+      "sql": "SELECT x+1.0 AS result FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-plus-int",
+      "sql": "SELECT x+1 AS result FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-plus-float",
+      "sql": "SELECT x+x AS result FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-plus-double",
+      "sql": "SELECT x+d AS result FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-vector",
+      "sql": "SELECT v*x AS result FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "float-zero",
+      "sql": "SELECT id FROM f WHERE x=0.0 ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "update-precise",
+      "sql": "UPDATE f SET x=1.00000006 WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "select-precise",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "update-overflow",
+      "sql": "UPDATE f SET x=3.5e38 WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "after-overflow",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "update-invalid",
+      "sql": "UPDATE f SET x='bad' WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "after-invalid",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "rollback",
+      "sql": "ROLLBACK",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "after-rollback",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "prepared-double",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1105,
+        "state": "HY000",
+        "message": "ERROR 1146 (42S02): table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "after-prepared-double",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "prepared-string",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1105,
+        "state": "HY000",
+        "message": "ERROR 1146 (42S02): table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "after-prepared-string",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "prepared-invalid",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1105,
+        "state": "HY000",
+        "message": "ERROR 1146 (42S02): table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "after-prepared-invalid",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "prepared-prefix",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1105,
+        "state": "HY000",
+        "message": "ERROR 1146 (42S02): table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "after-prepared-prefix",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "prepared-overflow-string",
+      "sql": "UPDATE f SET x=? WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1105,
+        "state": "HY000",
+        "message": "ERROR 1146 (42S02): table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "after-prepared-overflow-string",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "small",
+      "sql": "UPDATE f SET x=1e-50 WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    },
+    {
+      "label": "after-small",
+      "sql": "SELECT x FROM f WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1146,
+        "state": "42S02",
+        "message": "table mors_float_fixture.f does not exist"
+      }
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "float-eq",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 11,
+            "wire": 3,
+            "charset": 63,
+            "length": 11,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "float-ge-int",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 11,
+            "wire": 3,
+            "charset": 63,
+            "length": 11,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "float-ge-decimal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 11,
+            "wire": 3,
+            "charset": 63,
+            "length": 11,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "float-order",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ],
+          [
+            "3"
+          ],
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 11,
+            "wire": 3,
+            "charset": 63,
+            "length": 11,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ],
+          [
+            "3"
+          ],
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "float-zero",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 11,
+            "wire": 3,
+            "charset": 63,
+            "length": 11,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      }
+    }
+  ],
+  "upstream_regressions": [
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "array",
+      "case_files": 4,
+      "case_result_sha256": "b35a2ef693f5547d5fff6633fa13368cd74cb0cd3e9c95bec25d2874f748fc0a",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "1adb6f81f767b2df4f694e968bee9a451430f55b9cf0f8c60c84791557ba6537",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 5.575731500051916,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 1272,
+        "success": 795,
+        "failed": 477,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/array/array.sql",
+          "total": 200,
+          "success": 166,
+          "failed": 34,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/array/array_index.sql",
+          "total": 477,
+          "success": 274,
+          "failed": 203,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/array/array_index_1.sql",
+          "total": 468,
+          "success": 271,
+          "failed": 197,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/array/array_index_knn.sql",
+          "total": 127,
+          "success": 84,
+          "failed": 43,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:52:36 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "success_sql_multiset_added": 0,
+      "success_sql_multiset_lost": 0,
+      "added_sql": [],
+      "lost_sql": []
+    },
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "vector",
+      "case_files": 16,
+      "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "1adb6f81f767b2df4f694e968bee9a451430f55b9cf0f8c60c84791557ba6537",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 4.439854832366109,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 974,
+        "success": 352,
+        "failed": 620,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/vector/vector_func.sql",
+          "total": 228,
+          "success": 138,
+          "failed": 90,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_index.sql",
+          "total": 170,
+          "success": 24,
+          "failed": 146,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_index_edge_cases.sql",
+          "total": 13,
+          "success": 4,
+          "failed": 9,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf.sql",
+          "total": 19,
+          "success": 1,
+          "failed": 17,
+          "ignored": 1,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_f64.sql",
+          "total": 19,
+          "success": 1,
+          "failed": 17,
+          "ignored": 1,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_membership.sql",
+          "total": 20,
+          "success": 8,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode.sql",
+          "total": 87,
+          "success": 10,
+          "failed": 77,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode_advanced.sql",
+          "total": 41,
+          "success": 10,
+          "failed": 31,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+          "total": 33,
+          "success": 7,
+          "failed": 26,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_retry.sql",
+          "total": 109,
+          "success": 75,
+          "failed": 34,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivf_session_var.sql",
+          "total": 15,
+          "success": 3,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_committed_search.sql",
+          "total": 33,
+          "success": 7,
+          "failed": 26,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+          "total": 60,
+          "success": 3,
+          "failed": 57,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+          "total": 9,
+          "success": 5,
+          "failed": 4,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+          "total": 19,
+          "success": 5,
+          "failed": 14,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/vector/vector_type.sql",
+          "total": 99,
+          "success": 51,
+          "failed": 48,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:52:36 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+        "2026-11-10 22:52:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-10 22:52:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-10 22:52:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-10 22:52:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+      ],
+      "success_sql_multiset_added": 17,
+      "success_sql_multiset_lost": 0,
+      "added_sql": [
+        {
+          "file": "cases/vector/vector_index.sql",
+          "sql": "create table test_distance_issue ( id bigint NOT NULL AUTO_INCREMENT, name varchar(100) DEFAULT NULL, score float DEFAULT NULL, embedding vecf32(16) DEFAULT NULL, PRIMARY KEY (id) );",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_index.sql",
+          "sql": "INSERT INTO test_distance_issue (id, name, score, embedding) VALUES (1, 'Vector A', 5.0, '[0.3745401203632355,0.9507142901420593,0.7319939136505127,0.5986585021018982,0.15601864457130432,0.15599451959133148,0.058083612471818924,0.8661761283874512,0.6011149883270264,0.7080726027488708,0.02058449387550354,0.9699098467826843,0.8324426412582397,0.2123391181230545,0.1818249672651291,0.18340450525283813]'), (2, 'Vector B', 4.5, '[0.30424225330352783,0.5247564315795898,0.4319450259208679,0.29122912883758545,0.6118528842926025,0.13949386775493622,0.29214465618133545,0.3663618564605713,0.4560699760913849,0.7851759791374207,0.19967378675937653,0.5142344236373901,0.5924145579338074,0.0464504137635231,0.6075448393821716,0.17052412033081055]'), (3, 'Vector C', 4.0, '[0.0650515928864479,0.9488855600357056,0.9656320214271545,0.8083973526954651,0.30461376905441284,0.09767211228609085,0.6842330098152161,0.44015249609947205,0.12203823775053024,0.49517691135406494,0.03438851982355118,0.9093204140663147,0.25877997279167175,0.6625222563743591,0.31171107292175293,0.5200680494308472]'), (4, 'Vector D', 3.5, '[0.5467102527618408,0.18485446274280548,0.9695846438407898,0.7751328349113464,0.9394989609718323,0.8948273658752441,0.5978999733924866,0.9218742251396179,0.0884925052523613,0.19598285853862762,0.0452272891998291,0.32533031702041626,0.38867729902267456,0.2713490426540375,0.8287374973297119,0.35675331950187683]'), (5, 'Vector E', 3.0, '[0.28093451261520386,0.5426960587501526,0.14092423021793365,0.8021969795227051,0.07455064356327057,0.9868869185447693,0.7722447514533997,0.1987156867980957,0.005522117018699646,0.8154614567756653,0.7068573236465454,0.7290071845054626,0.7712703347206116,0.07404465228319168,0.3584657311439514,0.11586906015872955]');",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_index.sql",
+          "sql": "SELECT id, name, score FROM test_distance_issue WHERE score >= 4.0 ORDER BY l2_distance(embedding, '[0.863103449344635,0.6232981085777283,0.3308980166912079,0.06355834752321243,0.3109823167324066,0.32518333196640015,0.7296061515808105,0.6375574469566345,0.8872127532958984,0.472214937210083,0.11959424614906311,0.7132447957992554,0.7607850432395935,0.5612772107124329,0.7709671854972839,0.49379560351371765]') LIMIT 1;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_index.sql",
+          "sql": "SELECT id, name, score FROM test_distance_issue WHERE score >= 4.0 AND score < 5.0 ORDER BY l2_distance(embedding, '[0.863103449344635,0.6232981085777283,0.3308980166912079,0.06355834752321243,0.3109823167324066,0.32518333196640015,0.7296061515808105,0.6375574469566345,0.8872127532958984,0.472214937210083,0.11959424614906311,0.7132447957992554,0.7607850432395935,0.5612772107124329,0.7709671854972839,0.49379560351371765]') LIMIT 1;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_index.sql",
+          "sql": "SELECT id, name, score FROM test_distance_issue WHERE score > 3.0 AND score <= 4.5 ORDER BY l2_distance(embedding, '[0.863103449344635,0.6232981085777283,0.3308980166912079,0.06355834752321243,0.3109823167324066,0.32518333196640015,0.7296061515808105,0.6375574469566345,0.8872127532958984,0.472214937210083,0.11959424614906311,0.7132447957992554,0.7607850432395935,0.5612772107124329,0.7709671854972839,0.49379560351371765]') LIMIT 1;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_index.sql",
+          "sql": "drop table test_distance_issue;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_index_edge_cases.sql",
+          "sql": "CREATE TABLE test_vector_edge_cases ( id INT PRIMARY KEY, name VARCHAR(100), score FLOAT, embedding vecf32(16) );",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_index_edge_cases.sql",
+          "sql": "INSERT INTO test_vector_edge_cases (id, name, score, embedding) VALUES (1, 'Vector A', 5.0, '[0.3745401203632355,0.9507142901420593,0.7319939136505127,0.5986585021018982,0.15601864457130432,0.15599451959133148,0.058083612471818924,0.8661761283874512,0.6011149883270264,0.7080726027488708,0.02058449387550354,0.9699098467826843,0.8324426412582397,0.2123391181230545,0.1818249672651291,0.18340450525283813]'), (2, 'Vector B', 4.5, '[0.30461377859115601,0.09767211228609085,0.6842330098152161,0.4401524066925049,0.12203823030948639,0.49517691344022751,0.034388521313667297,0.909320890903473,0.258780837059021,0.662522285222173,0.31171107292175293,0.520068585872650146,0.46147936582565308,0.7815650105476379,0.11827442795038223,0.6399210095405579]'), (3, 'Vector C', 4.0, '[0.14335328340530396,0.9446688890457153,0.5218483209609985,0.41466194391250610,0.2645556330680847,0.7742336988449097,0.45615032315254211,0.5684339451789856,0.018789799883961678,0.6176354885101318,0.6120957136154175,0.6169339418411255,0.9437480568885803,0.6818202733993530,0.359507900573616,0.43703195452690125]'), (4, 'Vector D', 3.5, '[0.6976311802864075,0.06022547104209661,0.6667667031288147,0.670637905597687,0.2103825509548187,0.1289262980222702,0.3151593506336212,0.5239129662513733,0.5902447104454041,0.9516831226348877,0.0366089977324009,0.6233859658241272,0.3803848624229431,0.6927639842033386,0.34391663223505020,0.598843395709991]'), (5, 'Vector E', 3.0, '[0.2830425500869751,0.4904943168163300,0.8964447379112244,0.4557966589927673,0.6322378516197205,0.3488651216030121,0.9568869471549988,0.0186033826321363,0.7373419404029846,0.5926780104637146,0.15602891519665718,0.15564851462841034,0.05808360874652863,0.8661761283874512,0.601114988327026,0.7080726027488708]');",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_index_edge_cases.sql",
+          "sql": "drop table test_vector_edge_cases;",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_ivf_membership.sql",
+          "sql": "create table ivf_cbitmap ( id int primary key, category varchar(50), score float, embedding vecf32(8) );",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_ivf_membership.sql",
+          "sql": "insert into ivf_cbitmap values (1,  'cat1', 5.0, '[0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1]'), (2,  'cat1', 4.5, '[0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2]'), (3,  'cat2', 4.0, '[0.3,0.3,0.3,0.3,0.3,0.3,0.3,0.3]'), (4,  'cat2', 3.5, '[0.4,0.4,0.4,0.4,0.4,0.4,0.4,0.4]'), (5,  'cat3', 3.0, '[0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5]'), (6,  'cat3', 2.5, '[0.6,0.6,0.6,0.6,0.6,0.6,0.6,0.6]'), (7,  'cat1', 2.0, '[0.7,0.7,0.7,0.7,0.7,0.7,0.7,0.7]'), (8,  'cat2', 1.5, '[0.8,0.8,0.8,0.8,0.8,0.8,0.8,0.8]'), (9,  'cat3', 1.0, '[0.9,0.9,0.9,0.9,0.9,0.9,0.9,0.9]'), (10, 'cat1', 0.5, '[1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0]');",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_ivf_membership.sql",
+          "sql": "create table ivf_croaring ( id bigint primary key, category varchar(50), score float, embedding vecf32(8) );",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_ivf_membership.sql",
+          "sql": "insert into ivf_croaring values (10000000,  'cat1', 5.0, '[0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1]'), (20000000,  'cat1', 4.5, '[0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2]'), (30000000,  'cat2', 4.0, '[0.3,0.3,0.3,0.3,0.3,0.3,0.3,0.3]'), (40000000,  'cat2', 3.5, '[0.4,0.4,0.4,0.4,0.4,0.4,0.4,0.4]'), (50000000,  'cat3', 3.0, '[0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5]'), (60000000,  'cat3', 2.5, '[0.6,0.6,0.6,0.6,0.6,0.6,0.6,0.6]'), (70000000,  'cat1', 2.0, '[0.7,0.7,0.7,0.7,0.7,0.7,0.7,0.7]'), (80000000,  'cat2', 1.5, '[0.8,0.8,0.8,0.8,0.8,0.8,0.8,0.8]'), (90000000,  'cat3', 1.0, '[0.9,0.9,0.9,0.9,0.9,0.9,0.9,0.9]'), (100000000, 'cat1', 0.5, '[1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0]');",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode.sql",
+          "sql": "CREATE TABLE vec_with_regular_idx ( id INT PRIMARY KEY, category VARCHAR(50), status INT, score FLOAT, vec vecf32(8) );",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode.sql",
+          "sql": "INSERT INTO vec_with_regular_idx VALUES (1, 'A', 1, 5.0, '[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]'), (2, 'A', 1, 4.5, '[0.5,0.1,0.8,0.2,0.3,0.9,0.4,0.6]'), (3, 'B', 1, 4.0, '[0.9,0.7,0.1,0.3,0.8,0.2,0.5,0.4]'), (4, 'B', 2, 3.5, '[-0.3,0.6,0.2,-0.5,0.8,0.1,0.4,-0.2]'), (5, 'C', 1, 3.0, '[0.2,-0.4,0.7,0.3,-0.1,0.6,0.5,0.8]'), (6, 'C', 2, 2.5, '[-0.6,0.3,0.1,0.9,-0.2,0.5,0.7,0.4]'), (7, 'A', 2, 2.0, '[0.8,-0.3,0.5,0.1,-0.6,0.4,0.2,0.9]'), (8, 'B', 1, 1.5, '[0.4,0.8,-0.2,0.6,0.1,-0.5,0.3,0.7]');",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode.sql",
+          "sql": "CREATE TABLE vec_with_multi_idx ( id INT PRIMARY KEY, category VARCHAR(50), status INT, priority INT, score FLOAT, vec vecf32(8) );",
+          "count": 1
+        },
+        {
+          "file": "cases/vector/vector_ivf_mode.sql",
+          "sql": "INSERT INTO vec_with_multi_idx VALUES (1, 'A', 1, 1, 5.0, '[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]'), (2, 'A', 1, 2, 4.5, '[0.5,0.1,0.8,0.2,0.3,0.9,0.4,0.6]'), (3, 'B', 1, 1, 4.0, '[0.9,0.7,0.1,0.3,0.8,0.2,0.5,0.4]'), (4, 'B', 2, 1, 3.5, '[-0.3,0.6,0.2,-0.5,0.8,0.1,0.4,-0.2]'), (5, 'C', 1, 2, 3.0, '[0.2,-0.4,0.7,0.3,-0.1,0.6,0.5,0.8]'), (6, 'C', 2, 1, 2.5, '[-0.6,0.3,0.1,0.9,-0.2,0.5,0.7,0.4]'), (7, 'A', 2, 2, 2.0, '[0.8,-0.3,0.5,0.1,-0.6,0.4,0.2,0.9]'), (8, 'B', 1, 1, 1.5, '[0.4,0.8,-0.2,0.6,0.1,-0.5,0.3,0.7]'), (9, 'A', 1, 1, 1.0, '[-0.7,0.4,0.6,-0.1,0.3,0.8,-0.4,0.5]'), (10, 'B', 2, 2, 0.5, '[0.3,-0.5,0.4,0.7,-0.3,0.2,0.6,-0.1]');",
+          "count": 1
+        }
+      ],
+      "lost_sql": []
+    },
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "auto_increment",
+      "case_files": 2,
+      "case_result_sha256": "bde9ed98eb465f953bb55c0cabf270bf312e10cbc50d25207a927bc10f4b2663",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "1adb6f81f767b2df4f694e968bee9a451430f55b9cf0f8c60c84791557ba6537",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 3.5658497903496027,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 607,
+        "success": 332,
+        "failed": 275,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/auto_increment/auto_increment.sql",
+          "total": 321,
+          "success": 140,
+          "failed": 181,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        {
+          "file": "cases/auto_increment/auto_increment_columns.sql",
+          "total": 286,
+          "success": 192,
+          "failed": 94,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:52:43 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "success_sql_multiset_added": 0,
+      "success_sql_multiset_lost": 0,
+      "added_sql": [],
+      "lost_sql": []
+    },
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "optimistic/autocommit_1.sql",
+      "case_files": 1,
+      "case_result_sha256": "84e7918574a8a16e3980a042780a19aa87f24e2734fa04650f6cafbc10ca2593",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "1adb6f81f767b2df4f694e968bee9a451430f55b9cf0f8c60c84791557ba6537",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 1.195140415802598,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 282,
+        "success": 202,
+        "failed": 80,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/optimistic/autocommit_1.sql",
+          "total": 282,
+          "success": 202,
+          "failed": 80,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:52:43 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "success_sql_multiset_added": 0,
+      "success_sql_multiset_lost": 0,
+      "added_sql": [],
+      "lost_sql": []
+    },
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "dtype/varchar.test",
+      "case_files": 1,
+      "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "1adb6f81f767b2df4f694e968bee9a451430f55b9cf0f8c60c84791557ba6537",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.7028550831601024,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 113,
+        "success": 35,
+        "failed": 78,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/dtype/varchar.test",
+          "total": 113,
+          "success": 35,
+          "failed": 78,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:52:47 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "success_sql_multiset_added": 0,
+      "success_sql_multiset_lost": 0,
+      "added_sql": [],
+      "lost_sql": []
+    },
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "dml/show/show.test",
+      "case_files": 1,
+      "case_result_sha256": "b013d2dddba7d7af7372f5e591e2e55abc450d3d5b1ec45425d7f2a6d7f9c24c",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "1adb6f81f767b2df4f694e968bee9a451430f55b9cf0f8c60c84791557ba6537",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.871417292393744,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 189,
+        "success": 73,
+        "failed": 116,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/dml/show/show.test",
+          "total": 189,
+          "success": 73,
+          "failed": 116,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-10 22:52:48 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+      ],
+      "success_sql_multiset_added": 0,
+      "success_sql_multiset_lost": 0,
+      "added_sql": [],
+      "lost_sql": []
+    }
+  ],
+  "limits": "Not MO replacement: FLOAT(n), REAL, non-finite values and broad implicit casts are incomplete. ANN, SQL, transactions, permissions, migration, resource savings, Linux and remote CI remain incomplete or unverified.",
+  "other_probe_controls": {
+    "ops": {
+      "steps": 83,
+      "changed_labels": [],
+      "before_differences": 1,
+      "after_differences": 1,
+      "changed_values": []
+    },
+    "metric": {
+      "steps": 34,
+      "changed_labels": [],
+      "before_differences": 8,
+      "after_differences": 8,
+      "changed_values": []
+    },
+    "unary": {
+      "steps": 58,
+      "changed_labels": [],
+      "before_differences": 13,
+      "after_differences": 13,
+      "changed_values": []
+    },
+    "slice": {
+      "steps": 83,
+      "changed_labels": [
+        "distance-empty"
+      ],
+      "before_differences": 6,
+      "after_differences": 5,
+      "changed_values": [
+        {
+          "label": "distance-empty",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 8,
+                "scale": 31,
+                "precision": 22,
+                "wire": 5,
+                "charset": 63,
+                "length": 22,
+                "flags": -32640
+              }
+            ],
+            "rows": [
+              [
+                "0.0"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "result",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "0.0"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    "literal": {
+      "steps": 77,
+      "changed_labels": [],
+      "before_differences": 6,
+      "after_differences": 6,
+      "changed_values": []
+    },
+    "hex": {
+      "steps": 67,
+      "changed_labels": [],
+      "before_differences": 2,
+      "after_differences": 2,
+      "changed_values": []
+    }
+  }
+}

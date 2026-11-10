@@ -76,6 +76,7 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
             DataType::BigInt(None) => Kind::Int,
             DataType::Int(None) | DataType::Integer(None) => Kind::Int32,
             DataType::Double | DataType::DoublePrecision => Kind::Float,
+            DataType::Float(None) => Kind::Float32,
             DataType::Text => Kind::Text,
             DataType::Varchar(length) => {
                 let length = match length {
@@ -218,6 +219,9 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
             }
         }
         (Kind::Float, Cell::Int(v)) if v.unsigned_abs() <= (1 << 53) => Ok(Cell::Float(v as f64)),
+        (Kind::Float32, Cell::Float(v)) => float32(v),
+        (Kind::Float32, Cell::Int(v)) => Ok(Cell::Float(f64::from(v as f32))),
+        (Kind::Float32, Cell::Text(v)) => float32_text(&v),
         (kind @ (Kind::Vector(_) | Kind::Vector64(_)), value) => crate::vector::coerce(value, kind),
         _ => Err(Error::new(
             1264,
@@ -225,6 +229,68 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
             format!("value is out of range or has wrong type for {}", field.name),
         )),
     }
+}
+
+fn float32(value: f64) -> Result<Cell> {
+    let narrow = value as f32;
+    if !narrow.is_finite() {
+        let (mantissa, exponent) = format!("{value:e}")
+            .split_once('e')
+            .map(|(m, e)| (m.to_string(), e.parse::<i32>().unwrap()))
+            .expect("scientific notation contains an exponent");
+        return Err(Error::new(
+            1690,
+            "22001",
+            format!("data out of range: data type float32, value '{mantissa}e{exponent:+}'"),
+        ));
+    }
+    Ok(Cell::Float(f64::from(narrow)))
+}
+
+// MO's numeric assignment accepts an initial decimal number in text, clamps
+// overflow, and maps an absent numeric prefix to zero in the tested paths.
+fn float32_text(value: &str) -> Result<Cell> {
+    let text = value.trim_start();
+    let lower = text.to_ascii_lowercase();
+    let unsigned = lower.trim_start_matches(['+', '-']);
+    if unsigned.starts_with("nan") || unsigned.starts_with("inf") || unsigned.starts_with("0x") {
+        return Err(Error::unsupported("non-decimal or non-finite FLOAT text"));
+    }
+    let bytes = text.as_bytes();
+    let mut i = usize::from(bytes.first().is_some_and(|c| matches!(c, b'+' | b'-')));
+    let mut digits = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        digits += 1;
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            digits += 1;
+            i += 1;
+        }
+    }
+    if digits == 0 {
+        return Ok(Cell::Float(0.0));
+    }
+    if bytes.get(i).is_some_and(|c| matches!(c, b'e' | b'E')) {
+        let mut end = i + 1;
+        if bytes.get(end).is_some_and(|c| matches!(c, b'+' | b'-')) {
+            end += 1;
+        }
+        let start = end;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end > start {
+            i = end;
+        }
+    }
+    let number = text[..i]
+        .parse::<f64>()
+        .map_err(|_| Error::unsupported("invalid FLOAT text"))?;
+    let max = f64::from(f32::MAX);
+    Ok(Cell::Float(f64::from(number.clamp(-max, max) as f32)))
 }
 
 pub(crate) fn has_variable_vector(row: &Row, schema: &Schema) -> bool {

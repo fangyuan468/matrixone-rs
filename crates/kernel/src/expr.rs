@@ -19,7 +19,15 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
         (Cell::Null, _) => Ok(Ordering::Less),
         (_, Cell::Null) => Ok(Ordering::Greater),
         (Cell::Int(a), Cell::Int(b)) => Ok(a.cmp(b)),
-        (Cell::Float(a), Cell::Float(b)) => Ok(a.total_cmp(b)),
+        (Cell::Float(a), Cell::Float(b)) => a
+            .partial_cmp(b)
+            .ok_or_else(|| bad("non-finite float comparison")),
+        (Cell::Float(a), Cell::Int(b)) if b.unsigned_abs() <= (1 << 53) => a
+            .partial_cmp(&(*b as f64))
+            .ok_or_else(|| bad("non-finite float comparison")),
+        (Cell::Int(a), Cell::Float(b)) if a.unsigned_abs() <= (1 << 53) => (*a as f64)
+            .partial_cmp(b)
+            .ok_or_else(|| bad("non-finite float comparison")),
         (Cell::Text(a), Cell::Text(b)) => Ok(a.cmp(b)),
         (Cell::Vector(_) | Cell::Vector64(_), _) | (_, Cell::Vector(_) | Cell::Vector64(_)) => {
             crate::vector_ops::compare(a, b)
@@ -27,6 +35,18 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
         _ => Err(Error::unsupported(
             "comparison between different types is not implemented",
         )),
+    }
+}
+
+fn floating_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(Value::Number(value, _)) => value.contains(['.', 'e', 'E']),
+        Expr::Nested(inner)
+        | Expr::UnaryOp {
+            op: UnaryOperator::Plus | UnaryOperator::Minus,
+            expr: inner,
+        } => floating_literal(inner),
+        _ => false,
     }
 }
 pub(crate) fn eval(
@@ -143,6 +163,22 @@ pub(crate) fn eval(
                 {
                     return crate::vector_ops::arithmetic(a, b, op);
                 }
+                let single_precision = matches!((&a, &b), (Cell::Float(_), Cell::Float(_)))
+                    && schema.is_some()
+                    && crate::bind::validate_expr(left, schema)? == Kind::Float32
+                    && crate::bind::validate_expr(right, schema)? == Kind::Float32;
+                let number = |v: f64| {
+                    let v = if single_precision {
+                        f64::from(v as f32)
+                    } else {
+                        v
+                    };
+                    if v.is_finite() {
+                        Ok(Cell::Float(v))
+                    } else {
+                        Err(bad("float overflow"))
+                    }
+                };
                 return match (a, b) {
                     (Cell::Int(a), Cell::Int(b)) => match op {
                         BinaryOperator::Plus => a.checked_add(b),
@@ -157,16 +193,51 @@ pub(crate) fn eval(
                             BinaryOperator::Minus => a - b,
                             _ => a * b,
                         };
-                        if v.is_finite() {
-                            Ok(Cell::Float(v))
-                        } else {
-                            Err(bad("float overflow"))
-                        }
+                        number(v)
+                    }
+                    (Cell::Float(a), Cell::Int(b)) if b.unsigned_abs() <= (1 << 53) => {
+                        let b = b as f64;
+                        number(match op {
+                            BinaryOperator::Plus => a + b,
+                            BinaryOperator::Minus => a - b,
+                            _ => a * b,
+                        })
+                    }
+                    (Cell::Int(a), Cell::Float(b)) if a.unsigned_abs() <= (1 << 53) => {
+                        let a = a as f64;
+                        number(match op {
+                            BinaryOperator::Plus => a + b,
+                            BinaryOperator::Minus => a - b,
+                            _ => a * b,
+                        })
                     }
                     _ => Err(Error::unsupported(
                         "mixed-type arithmetic is not implemented",
                     )),
                 };
+            }
+            let mut a = a;
+            let mut b = b;
+            if schema.is_some()
+                && floating_literal(right)
+                && let Cell::Float(value) = &mut b
+                && crate::bind::validate_expr(left, schema)? == Kind::Float32
+            {
+                let rounded = *value as f32;
+                if !rounded.is_finite() {
+                    return Err(Error::unsupported("FLOAT comparison literal out of range"));
+                }
+                *value = f64::from(rounded);
+            } else if schema.is_some()
+                && floating_literal(left)
+                && let Cell::Float(value) = &mut a
+                && crate::bind::validate_expr(right, schema)? == Kind::Float32
+            {
+                let rounded = *value as f32;
+                if !rounded.is_finite() {
+                    return Err(Error::unsupported("FLOAT comparison literal out of range"));
+                }
+                *value = f64::from(rounded);
             }
             let cmp = compare(&a, &b)?;
             Ok(Cell::Int(i64::from(match op {

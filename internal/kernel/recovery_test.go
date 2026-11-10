@@ -42,7 +42,10 @@ func TestSQLCrashWorker(t *testing.T) {
 	execute("INSERT INTO labels VALUES(1,'中🙂文'),(2,NULL)")
 	execute("CREATE TABLE slices(id INT PRIMARY KEY, v VECF32(2))")
 	execute("INSERT INTO slices VALUES(1,'[1,2]')")
+	execute("CREATE TABLE floats(id INT PRIMARY KEY, x FLOAT)")
+	execute("INSERT INTO floats VALUES(1,0.1)")
 	execute("BEGIN")
+	execute("UPDATE floats SET x=1.5 WHERE id=1")
 	execute("UPDATE slices SET v=subvector(v,3) WHERE id=1")
 	execute("UPDATE labels SET name='已更新' WHERE id=1")
 	execute("INSERT INTO generated VALUES()")
@@ -104,6 +107,14 @@ func TestSQLProcessCrashRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer session.Close()
+			floats, err := session.Execute(context.Background(), "SELECT x FROM floats WHERE id=1")
+			wantFloat := "0.10000000149011612"
+			if stage == "committed" {
+				wantFloat = "1.5"
+			}
+			if err != nil || len(floats.Rows) != 1 || floats.Columns[0].Kind != "float32" || string(floats.Rows[0][0].Value) != wantFloat {
+				t.Fatalf("FLOAT after %s: %+v %v", stage, floats, err)
+			}
 			slices, err := session.Execute(context.Background(), "SELECT v FROM slices WHERE id=1")
 			wantSlice := `[1.0,2.0]`
 			if stage == "committed" {

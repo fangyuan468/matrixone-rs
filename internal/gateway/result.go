@@ -34,13 +34,13 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 		case "int32":
 			field.Type = mysql.MYSQL_TYPE_LONG
 			field.ColumnLength = 11
-		case "float":
-			field.Type = mysql.MYSQL_TYPE_DOUBLE
-			field.ColumnLength = 22
-			field.Decimal = 31
-		case "vector_metric":
+		case "float", "vector_metric":
 			field.Type = mysql.MYSQL_TYPE_DOUBLE
 			field.ColumnLength = 53
+			field.Flag = 0
+		case "float32":
+			field.Type = mysql.MYSQL_TYPE_FLOAT
+			field.ColumnLength = 23
 			field.Flag = 0
 		case "vector_normalized", "vector":
 			if col.Dimension == 0 || col.Dimension > 65535 {
@@ -153,8 +153,19 @@ func encodeCell(cell kernel.Cell, kind string, binaryRow bool) ([]byte, error) {
 		if err := json.Unmarshal(cell.Value, &n); err != nil {
 			return nil, err
 		}
-		if (kind != "float" && kind != "vector_metric") || math.IsNaN(n) || math.IsInf(n, 0) {
+		if (kind != "float" && kind != "float32" && kind != "vector_metric") || math.IsNaN(n) || math.IsInf(n, 0) {
 			return nil, fmt.Errorf("invalid native floating result")
+		}
+		if kind == "float32" {
+			narrow := float32(n)
+			if math.IsInf(float64(narrow), 0) || float64(narrow) != n {
+				return nil, fmt.Errorf("invalid native float32 result")
+			}
+			if binaryRow {
+				return binary.LittleEndian.AppendUint32(nil, math.Float32bits(narrow)), nil
+			}
+			text = strconv.AppendFloat(nil, n, 'g', -1, 32)
+			break
 		}
 		if binaryRow {
 			return binary.LittleEndian.AppendUint64(nil, math.Float64bits(n)), nil

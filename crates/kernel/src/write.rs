@@ -108,6 +108,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::Float32 => 6,
                     Kind::Varchar(_) => 4,
                     Kind::Vector64(_) => 2,
                     _ => 1,
