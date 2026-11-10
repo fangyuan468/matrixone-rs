@@ -1,5 +1,22 @@
 # MO 原始用例回归与缺口
 
+## 批量用户 DDL 阶段复测
+
+2026-11-11，macOS arm64，固定 MO 源码与官方测试器同下；原始 case/result 未修改，最终二进制 SHA-256 `08072a0051e3685c72b66d78c2d3c1163e5466d268fe48451ab7eb394730dabb`；匹配包含预期错误。
+
+| 原始范围 | 匹配 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 | 状态 |
+|---|---:|---:|---:|---:|---:|---|
+| `tenant/privilege/role.test` | 17 | 161 | 0 | 0 | 0 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | 14 | 4 | 0 | 5 | 1 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 3 | 14 | 0 | 0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 73 | 54 | 0 | 0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | 19 | 18 | 0 | 0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | 10 | 11 | 0 | 0 | 6 | 失败 |
+
+六条命令均返回 1，无超时、文件级未报告、文件级未执行或结果解析诊断；预备/清理错误为 `mo_ctl` 未实现。`role.test` 之前为 14/164/0/0，批量用户创建、单用户直接角色授权与批量删除进入匹配；角色继承和通用授权仍大量失败。`role6_createuser.sql` 由 8/10/0/5 改为 14/4/0/5；改密不支持导致后续用户连接失败，5 条异常应作为连接阻塞分析，不能逐条算 SQL 缺陷。大小写用例仍大量不一致，不能据此声明名称语义对齐。
+
+按文件及完整 SQL 的成功多重集，六组依次新增 3/6/2/0/0/0、丢失均为 0；这不是逐行身份，也不能证明其他行为无回退。文件级未执行为零不代表异常语句执行过。[机器记录](../experiments/results/2026-11-11-batch-user-macos-arm64.json)保留逐项不一致、输入和前后摘要；本机完整日志在 `target/mo-regression/batch-user-final-*-20261111`。独立 MO/JDBC 对照仅为补充，见 [ADR 0030](adr/0030-batch-user-ddl.md)；其他范围及全套未重跑。
+
 ## public 与直接角色成员阶段复测
 
 2026-11-11，macOS arm64，固定 MO 源码与官方测试器同下；未修改原始 case/result，最终二进制 SHA-256 `e02bf7ef38d9ff263c0ddc919ce0640cd3808226186d65634e6a2149f414d533`。匹配包括预期错误：

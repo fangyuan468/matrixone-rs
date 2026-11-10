@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 批量用户 DDL 子集
+
+#### Added / Changed
+
+- 支持单条 `CREATE USER [IF NOT EXISTS]` 创建多个带密码用户和语句级默认角色，以及批量 `DROP USER [IF EXISTS]`。角色检查、用户/ID 写入、必要的 v13 升级和成员清理复用现有事务，任一条目失败整批回滚；未新增依赖、ABI、能力位或格式。MO、MySQL 参考与取舍见 [ADR 0030](docs/adr/0030-batch-user-ddl.md)。
+
+#### Validation / Limitations
+
+- `make check`、`make inventory` 通过；首轮 `make check` 因 Clippy 重复分支告警失败，消除告警后重新通过。批量创建及删除第一条、提交前后共 6 个边界分别注入错误和强杀，重启验证用户与成员关系。默认忽略的旧读取器和 Go 浮点 oracle 本阶段未单独重跑；断电、满盘和大目录未验证。
+- 未改原始 `role.test` 17/161/0/0、`role6_createuser.sql` 14/4/0/5、大小写敏感用户 3/14/0/0、默认角色 73/54/0/0、`owner.sql` 19/18/0/0、`owner1.sql` 10/11/0/0（匹配/不一致/忽略/异常），均失败并返回 1；预备/清理错误依次 0/1/0/45/11/6。`role6` 的 5 个异常是改密未实现后的连接阻塞；其他范围与全套未重跑，见[回归记录](docs/mo-regression.md#批量用户-ddl-阶段复测)。
+- 隔离 MO/JDBC 22 步状态与错误码匹配，镜像与固定源码是否同版 Unverified；内建角色同名、完整用户选项、改密、角色继承/切换和通用授权仍不兼容或未验证。迁移回退与同负载 CPU/内存验收未完成，不能替换现有 MO。
+
 ### 2026-11-11 — public 与直接角色成员子集
 
 #### Added / Changed

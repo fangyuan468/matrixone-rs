@@ -144,12 +144,82 @@ fn fault_child() {
         Ok("role") => "DROP ROLE r",
         Ok("roles") => "DROP ROLE r,s",
         Ok("create_roles") => "CREATE ROLE x,y",
+        Ok("create_users") => {
+            "CREATE USER u IDENTIFIED BY 'synthetic', v IDENTIFIED BY 'synthetic'"
+        }
+        Ok("users") => "DROP USER u,v",
         Ok("create_public_user") => "CREATE USER u IDENTIFIED BY 'synthetic'",
         Ok("grant") => "GRANT r,s TO u",
         Ok("revoke") => "REVOKE r,s FROM u",
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn user_batches_survive_failure_and_crash_atomically() {
+    for object in ["create_users", "users"] {
+        let stages: &[&str] = if object == "create_users" {
+            &[
+                "user_create_record",
+                "user_before_commit",
+                "user_after_commit",
+            ]
+        } else {
+            &["drop_record", "drop_before_commit", "drop_after_commit"]
+        };
+        for stage in stages {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-user-batch-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut sys = engine.session();
+                if object == "users" {
+                    sql(&mut sys, "CREATE ROLE r");
+                    sql(
+                        &mut sys,
+                        "CREATE USER u IDENTIFIED BY 'synthetic', v IDENTIFIED BY 'synthetic'",
+                    );
+                    sql(&mut sys, "GRANT r TO u");
+                    sql(&mut sys, "GRANT r TO v");
+                }
+                drop((sys, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                for user in ["u", "v"] {
+                    let exists = engine
+                        .internal_account_user("sys", user, None)
+                        .unwrap()
+                        .is_some();
+                    assert_eq!(
+                        exists,
+                        if object == "users" {
+                            !committed
+                        } else {
+                            committed
+                        },
+                        "{object} {stage} {mode} {user}"
+                    );
+                    if object == "users" {
+                        assert_eq!(
+                            engine
+                                .internal_account_user("sys", user, Some("r"))
+                                .unwrap()
+                                .is_some(),
+                            !committed,
+                            "membership {stage} {mode} {user}"
+                        );
+                    }
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]

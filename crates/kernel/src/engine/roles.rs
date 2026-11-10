@@ -286,18 +286,18 @@ impl Engine {
         role_name: &str,
         verifier: [u8; 20],
     ) -> Result<()> {
-        self.create_user_if_absent(tenant, name, role_name, verifier, false)
+        self.create_users_if_absent(tenant, &[(name.to_owned(), verifier)], role_name, false)
     }
 
-    pub(super) fn create_user_if_absent(
+    pub(super) fn create_users_if_absent(
         self: &Arc<Self>,
         tenant: u64,
-        name: &str,
+        users: &[(String, [u8; 20])],
         role_name: &str,
-        verifier: [u8; 20],
         if_not_exists: bool,
     ) -> Result<()> {
-        if !valid_name(name)
+        if users.is_empty()
+            || users.iter().any(|(name, _)| !valid_name(name))
             || !valid_name(role_name)
             || (reserved_role(role_name) && role_name != "public")
         {
@@ -305,40 +305,7 @@ impl Engine {
         }
         let (tx, _permit) = self.write()?;
         initialize(&tx, tenant)?;
-        let key = tenant_key(tenant, name);
-        if tx
-            .open_table(accounts::ADMINS)
-            .map_err(storage)?
-            .get(key.as_str())
-            .map_err(storage)?
-            .is_some()
-            || tx
-                .open_table(USERS)
-                .map_err(storage)?
-                .get(key.as_str())
-                .map_err(storage)?
-                .is_some()
-        {
-            if if_not_exists {
-                return Ok(());
-            }
-            return Err(Error::new(1105, "HY000", "user already exists"));
-        }
-        if tx
-            .open_table(ROLES)
-            .map_err(storage)?
-            .get(key.as_str())
-            .map_err(storage)?
-            .is_some()
-        {
-            return Err(Error::new(
-                20101,
-                "HY000",
-                "internal error: there is a role with the same name as the user",
-            ));
-        }
         let role_id = if role_name == "public" {
-            upgrade_memberships(&tx)?;
             PUBLIC_ROLE_ID
         } else {
             let role_key = tenant_key(tenant, role_name);
@@ -346,20 +313,68 @@ impl Engine {
             let value = roles
                 .get(role_key.as_str())
                 .map_err(storage)?
-                .ok_or_else(|| Error::new(1105, "HY000", "role does not exist"))?;
+                .ok_or_else(|| {
+                    Error::new(
+                        20101,
+                        "HY000",
+                        format!("internal error: there is no role {role_name}"),
+                    )
+                })?;
             decode::<Role>(value.value())?.id
         };
-        let user = User {
-            id: next_id(&tx)?,
-            role: role_name.to_owned(),
-            role_id,
-            verifier,
-        };
-        let bytes = serde_json::to_vec(&user).map_err(storage)?;
-        tx.open_table(USERS)
-            .map_err(storage)?
-            .insert(key.as_str(), bytes.as_slice())
-            .map_err(storage)?;
+        let mut changed = false;
+        for (name, verifier) in users {
+            let key = tenant_key(tenant, name);
+            let user_exists = tx
+                .open_table(accounts::ADMINS)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some()
+                || tx
+                    .open_table(USERS)
+                    .map_err(storage)?
+                    .get(key.as_str())
+                    .map_err(storage)?
+                    .is_some();
+            let role_exists = tx
+                .open_table(ROLES)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some();
+            if user_exists || role_exists {
+                if if_not_exists {
+                    continue;
+                }
+                let message = if user_exists {
+                    format!("internal error: the user {name} exists")
+                } else {
+                    "internal error: there is a role with the same name as the user".to_owned()
+                };
+                return Err(Error::new(20101, "HY000", message));
+            }
+            if role_id == PUBLIC_ROLE_ID && !changed {
+                upgrade_memberships(&tx)?;
+            }
+            let user = User {
+                id: next_id(&tx)?,
+                role: role_name.to_owned(),
+                role_id,
+                verifier: *verifier,
+            };
+            let bytes = serde_json::to_vec(&user).map_err(storage)?;
+            tx.open_table(USERS)
+                .map_err(storage)?
+                .insert(key.as_str(), bytes.as_slice())
+                .map_err(storage)?;
+            changed = true;
+            #[cfg(test)]
+            lifecycle_checkpoint("user_create_record")?;
+        }
+        if !changed {
+            return Ok(());
+        }
         #[cfg(test)]
         lifecycle_checkpoint("user_before_commit")?;
         commit(tx)?;
@@ -497,13 +512,9 @@ impl Engine {
                 }
                 let kind = if is_role { "role" } else { "user" };
                 return Err(Error::new(
-                    if is_role { 20101 } else { 1105 },
+                    20101,
                     "HY000",
-                    if is_role {
-                        format!("internal error: there is no {kind} {name}")
-                    } else {
-                        format!("there is no {kind} {name}")
-                    },
+                    format!("internal error: there is no {kind} {name}"),
                 ));
             };
             tx.open_table(table)

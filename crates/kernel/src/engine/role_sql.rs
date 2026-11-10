@@ -76,9 +76,6 @@ pub(super) fn execute(
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
         let names = names(&tokens[index..])?;
-        if drop_user && names.len() != 1 {
-            return Err(Error::unsupported("batch user DROP is not implemented"));
-        }
         session
             .engine
             .drop_user_or_role(session.tenant, &names, drop_role, if_exists)?;
@@ -95,38 +92,44 @@ pub(super) fn execute(
         let if_not_exists = keyword(tokens.get(2), "if")
             && keyword(tokens.get(3), "not")
             && keyword(tokens.get(4), "exists");
-        let index = if if_not_exists { 5 } else { 2 };
-        if !keyword(tokens.get(index + 1), "identified")
-            || !keyword(tokens.get(index + 2), "by")
-            || !(tokens.len() == index + 4
-                || (tokens.len() == index + 7
-                    && keyword(tokens.get(index + 4), "default")
-                    && keyword(tokens.get(index + 5), "role")))
-        {
-            return Err(Error::unsupported("user statement is not implemented"));
-        }
-        let user = name(tokens.get(index))?;
-        let password = match tokens.get(index + 3) {
-            Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value))
-                if !value.is_empty() =>
+        let mut index = if if_not_exists { 5 } else { 2 };
+        let mut users = Vec::new();
+        loop {
+            if !keyword(tokens.get(index + 1), "identified")
+                || !keyword(tokens.get(index + 2), "by")
             {
-                value
+                return Err(Error::unsupported("user statement is not implemented"));
             }
-            _ => return Err(bad("expected nonempty user password")),
-        };
-        let role = if tokens.len() == index + 4 {
+            let user = name(tokens.get(index))?;
+            let password = match tokens.get(index + 3) {
+                Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value))
+                    if !value.is_empty() =>
+                {
+                    value
+                }
+                _ => return Err(bad("expected nonempty user password")),
+            };
+            let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
+            users.push((user, verifier));
+            index += 4;
+            if tokens.get(index) != Some(&Token::Comma) {
+                break;
+            }
+            index += 1;
+        }
+        let role = if tokens.len() == index {
             "public".to_owned()
+        } else if tokens.len() == index + 3
+            && keyword(tokens.get(index), "default")
+            && keyword(tokens.get(index + 1), "role")
+        {
+            name(tokens.get(index + 2))?
         } else {
-            name(tokens.get(index + 6))?
+            return Err(Error::unsupported("user statement is not implemented"));
         };
-        let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
-        session.engine.create_user_if_absent(
-            session.tenant,
-            &user,
-            &role,
-            verifier,
-            if_not_exists,
-        )?;
+        session
+            .engine
+            .create_users_if_absent(session.tenant, &users, &role, if_not_exists)?;
     } else if (grant || revoke)
         && tokens.len() == 8
         && keyword(tokens.get(1), "create")
