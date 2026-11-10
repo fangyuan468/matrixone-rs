@@ -1,0 +1,15 @@
+matrixone-rs
+
+Architecture and external-capability references:
+MatrixOne — https://github.com/matrixorigin/matrixone
+Reference commit: f964de9bf3494da9afed7e001f0b44ba23b6f8eb
+MatrixOne source headers identify Matrix Origin and its contributors.
+The Apache-2.0 LICENSE text is retained from the reference repository.
+
+This architecture milestone contains original Go/Rust scaffolding and design
+documents. It does not contain a port of the MatrixOne database kernel.
+Future copied or adapted source/test files must preserve applicable copyright,
+license headers and NOTICE requirements, and identify their source revision.
+
+Additional design references are linked in docs/architecture.md. Referencing a
+design does not mean a referenced engine or library is included in this build.

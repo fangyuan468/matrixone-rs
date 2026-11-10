@@ -1,0 +1,10 @@
+# Reference only: never fetch or execute upstream code during normal builds.
+repository = "https://github.com/matrixorigin/matrixone"
+user_fork = "https://github.com/fangyuan468/matrixone"
+commit = "f964de9bf3494da9afed7e001f0b44ba23b6f8eb"
+captured_on = "2026-11-10"
+purpose = "external capability inventory, behavior evidence and differential tests"
+source_license = "Apache-2.0"
+
+# Advancement requires a reviewed behavior diff, compatibility-matrix update,
+# differential test results and CHANGELOG entry. No automatic 'latest' tracking.
