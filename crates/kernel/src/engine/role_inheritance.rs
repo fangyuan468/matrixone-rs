@@ -227,7 +227,22 @@ pub(super) fn authorize(
     database: &str,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    match crate::ownership::authorize(view, identity.tenant, identity.role_id, command, database) {
+    let authorize_role = |role| -> Result<()> {
+        match crate::ownership::authorize(view, identity.tenant, role, command, database) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.code == 20101 && !error.fatal => (),
+            Err(error) => return Err(error),
+        }
+        if let crate::sql::Command::Create(create) = command {
+            let table = crate::schema::table_name(&create.name, database)?;
+            let scope = table.split('.').next().unwrap();
+            if crate::database_privileges::allows(view, identity.tenant, scope, role)? {
+                return Ok(());
+            }
+        }
+        Err(denied())
+    };
+    match authorize_role(identity.role_id) {
         Ok(()) => return Ok(()),
         Err(error) if error.code == 20101 && !error.fatal => {}
         Err(error) => return Err(error),
@@ -240,7 +255,7 @@ pub(super) fn authorize(
         return Err(denied());
     }
     for (role, _) in inherited(view, identity, cancel)? {
-        match crate::ownership::authorize(view, identity.tenant, role, command, database) {
+        match authorize_role(role) {
             Ok(()) => return Ok(()),
             Err(error) if error.code == 20101 && !error.fatal => {}
             Err(error) => return Err(error),

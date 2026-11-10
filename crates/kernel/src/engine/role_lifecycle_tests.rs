@@ -166,11 +166,78 @@ fn fault_child() {
         Ok("inheritance_grant") => "GRANT r TO s,u",
         Ok("inheritance_revoke") => "REVOKE r FROM s,u",
         Ok("inheritance_drop") => "DROP ROLE r",
+        Ok("database_grant") => "GRANT CREATE TABLE ON DATABASE d TO r,s",
+        Ok("database_revoke") => "REVOKE CREATE TABLE ON DATABASE d FROM r,s",
+        Ok("database_role_drop") => "DROP ROLE r,s",
         Ok("password_user") => "ALTER USER u IDENTIFIED BY 'synthetic-new'",
         Ok("password_admin") => "ALTER USER admin IDENTIFIED BY 'synthetic-new'",
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn database_grants_and_role_deletion_are_atomic_across_failures_and_crashes() {
+    for object in ["database_grant", "database_revoke", "database_role_drop"] {
+        let stages: &[&str] = if object == "database_role_drop" {
+            &[
+                "drop_database_grants",
+                "drop_before_commit",
+                "drop_after_commit",
+            ]
+        } else {
+            &[
+                "database_grant_record",
+                "database_grant_before_commit",
+                "database_grant_after_commit",
+            ]
+        };
+        for stage in stages {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-db-grant-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                sql(&mut admin, "CREATE ROLE r,s");
+                sql(
+                    &mut admin,
+                    "CREATE USER u IDENTIFIED BY 'synthetic', v IDENTIFIED BY 'synthetic'",
+                );
+                sql(&mut admin, "GRANT r TO u");
+                sql(&mut admin, "GRANT s TO v");
+                sql(&mut admin, "CREATE DATABASE d");
+                if object != "database_grant" {
+                    sql(&mut admin, "GRANT CREATE TABLE ON DATABASE d TO r,s");
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object == "database_grant" {
+                    committed
+                } else {
+                    !committed
+                };
+                for (user, role) in [("u", "r"), ("v", "s")] {
+                    let can_create = match engine.internal_account_user("sys", user, Some(role)) {
+                        Ok(Some(identity)) => {
+                            let mut session = engine.session_for_user(identity.session).unwrap();
+                            session
+                                .execute(&format!("CREATE TABLE d.{role} (a INT)"), &[], false)
+                                .is_ok()
+                        }
+                        _ => false,
+                    };
+                    assert_eq!(can_create, expected, "{object} {stage} {mode} {role}");
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]

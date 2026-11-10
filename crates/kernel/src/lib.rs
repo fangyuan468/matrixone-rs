@@ -2,6 +2,7 @@
 
 mod bind;
 mod catalog_query;
+mod database_privileges;
 pub mod engine;
 mod expr;
 mod ownership;

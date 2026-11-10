@@ -1,5 +1,23 @@
 # MO 原始用例回归与缺口
 
+## 库级建表授权阶段复测
+
+2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，最终二进制 SHA-256 `fbd0f3c7fc2c81a7290edc0246995ff29176409f4367794eaa2ebb74d27a9717`。匹配包含预期错误。
+
+| 原始范围 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+|---|---:|---:|---|
+| `tenant/privilege/owner.sql` | 26/11/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | 16/5/0/0 | 6 | 失败 |
+| `tenant/privilege/role.test` | 30/148/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 74/53/0/0 | 45 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | 24/94/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | 18/5/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | 11/14/0/45 | 2 | 失败 |
+
+七条命令均返回 1，无超时、文件级未报告、文件级未执行或解析诊断；预备/清理错误均为未实现的 `mo_ctl`。最后一个文件的 45 条异常含系统启动用户改密失败后的连接阻塞，不能逐条当作 SQL 缺陷；文件级未执行为零不代表异常语句实际执行。其他范围和全套未重跑。
+
+按文件和完整 SQL 成功多重集，与各自最近一次运行相比依次新增 5/4/7/1/0/0/0、丢失均为 0；这不是逐行覆盖或其他行为无回退的证明。隔离 MO/JDBC 最终 58 步无差异、无未执行；中间交叉授撤实验发现两处差异并据此修正。镜像与固定源码是否同版 Unverified。完整输入、前后摘要、成功增减与实验见[机器记录](../experiments/results/2026-11-11-database-grant-macos-arm64.json)，本机日志在 `target/mo-regression/db-grant-v2-*-20261111`。
+
 ## 会话主角色切换阶段复测
 
 2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，最终二进制 SHA-256 `40be6936da2540f2d311ae1cfe576bb13541fcfd456a89acad758a45e65a1c6a`。匹配包含预期错误。

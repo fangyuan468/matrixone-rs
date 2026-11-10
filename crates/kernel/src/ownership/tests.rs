@@ -23,10 +23,10 @@ fn fault_child() {
         .unwrap()
         .session;
     let mut user = engine.session_for_user(identity).unwrap();
-    let statement = if std::env::var("MORS_TEST_OWNERSHIP_OBJECT").as_deref() == Ok("table") {
-        "CREATE TABLE mine.t(id INT)"
-    } else {
-        "CREATE DATABASE owned"
+    let statement = match std::env::var("MORS_TEST_OWNERSHIP_OBJECT").as_deref() {
+        Ok("table") => "CREATE TABLE mine.t(id INT)",
+        Ok("drop_database") => "DROP DATABASE mine",
+        _ => "CREATE DATABASE owned",
     };
     assert!(user.execute(statement, &[], false).is_err());
 }
@@ -34,13 +34,18 @@ fn fault_child() {
 #[test]
 fn ownership_creation_survives_faults_and_crashes_atomically() {
     let exe = std::env::current_exe().unwrap();
-    for object in ["database", "table"] {
-        for stage in [
-            "before_owner",
-            "after_owner",
-            "before_commit",
-            "after_commit",
-        ] {
+    for object in ["database", "table", "drop_database"] {
+        let stages: &[&str] = if object == "drop_database" {
+            &["database_grants_removed", "before_commit", "after_commit"]
+        } else {
+            &[
+                "before_owner",
+                "after_owner",
+                "before_commit",
+                "after_commit",
+            ]
+        };
+        for &stage in stages {
             for mode in ["fail", "crash"] {
                 let path = std::env::temp_dir().join(format!(
                     "mors-owner-{}-{object}-{stage}-{mode}",
@@ -72,8 +77,16 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     .unwrap()
                     .session;
                 let mut user = engine.session_for_user(identity).unwrap();
-                if object == "table" {
+                if object == "table" || object == "drop_database" {
                     sql(&mut user, "CREATE DATABASE mine");
+                }
+                if object == "drop_database" {
+                    sql(&mut admin, "CREATE ROLE worker");
+                    sql(
+                        &mut admin,
+                        "CREATE USER w IDENTIFIED BY 'synthetic' DEFAULT ROLE worker",
+                    );
+                    sql(&mut admin, "GRANT CREATE TABLE ON DATABASE mine TO worker");
                 }
                 drop((sys, admin, user, engine));
 
@@ -129,6 +142,28 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     .unwrap()
                     .session;
                 let mut user = engine.session_for_user(identity).unwrap();
+                if object == "drop_database" {
+                    let committed = stage == "after_commit";
+                    assert_eq!(user.execute("USE mine", &[], false).is_err(), committed);
+                    if committed {
+                        sql(&mut user, "CREATE DATABASE mine");
+                    }
+                    let identity = engine
+                        .internal_account_user("a", "w", None)
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut worker = engine.session_for_user(identity).unwrap();
+                    assert_eq!(
+                        worker
+                            .execute("CREATE TABLE mine.t (id INT)", &[], false)
+                            .is_ok(),
+                        !committed
+                    );
+                    drop((worker, user, engine));
+                    fs::remove_dir_all(path).unwrap();
+                    continue;
+                }
                 let result = user.execute(
                     if object == "table" {
                         "SELECT id FROM mine.t"

@@ -67,7 +67,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=14) {
+            if !matches!(version, 1..=15) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -506,11 +506,12 @@ impl Session {
                         roles::authorize(&view, principal, &command, &self.database, &self.cancel)?;
                     }
                     #[cfg(test)]
-                    let owned_create = self.principal.is_some()
+                    let owned_ddl = self.principal.is_some()
                         && matches!(
                             command,
                             crate::sql::Command::CreateDatabase(..)
                                 | crate::sql::Command::Create(_)
+                                | crate::sql::Command::DropDatabase(..)
                         );
                     let reply = crate::write::execute(
                         command,
@@ -521,13 +522,13 @@ impl Session {
                         self.principal.as_ref().map(|p| p.role_id),
                     )?;
                     #[cfg(test)]
-                    if owned_create {
+                    if owned_ddl {
                         crate::ownership::checkpoint("before_commit")?;
                     }
                     tx.commit()
                         .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
                     #[cfg(test)]
-                    if owned_create {
+                    if owned_ddl {
                         crate::ownership::checkpoint("after_commit")?;
                     }
                     Ok(reply)

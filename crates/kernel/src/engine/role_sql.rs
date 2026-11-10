@@ -178,6 +178,30 @@ pub(super) fn execute(
         session
             .engine
             .set_create_database(session.tenant, &role, grant)?;
+    } else if (grant || revoke)
+        && keyword(tokens.get(1), "create")
+        && keyword(tokens.get(2), "table")
+        && keyword(tokens.get(3), "on")
+        && keyword(tokens.get(4), "database")
+    {
+        let (scope, separator) = if tokens.get(5) == Some(&Token::Mul) {
+            if tokens.get(6) == Some(&Token::Period) && tokens.get(7) == Some(&Token::Mul) {
+                ("*.*".to_owned(), 8)
+            } else {
+                ("*".to_owned(), 6)
+            }
+        } else {
+            (crate::schema::ident(&name(tokens.get(5))?)?, 6)
+        };
+        if !keyword(tokens.get(separator), if grant { "to" } else { "from" }) {
+            return Err(Error::unsupported(
+                "CREATE TABLE privilege statement is not implemented",
+            ));
+        }
+        let roles = names(tokens.get(separator + 1..).unwrap_or_default())?;
+        session
+            .engine
+            .set_create_table(session.tenant, &scope, &roles, grant, &session.cancel)?;
     } else if (grant || revoke) && tokens.len() >= 4 {
         let separator = tokens
             .iter()

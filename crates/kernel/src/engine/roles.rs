@@ -486,6 +486,63 @@ impl Engine {
         commit(tx)
     }
 
+    pub(super) fn set_create_table(
+        self: &Arc<Self>,
+        tenant: u64,
+        scope: &str,
+        names: &[String],
+        granted: bool,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if names.len() > 4096 {
+            return Err(Error::resource("database grants exceed transaction budget"));
+        }
+        if names
+            .iter()
+            .any(|name| !valid_name(name) || reserved_role(name))
+        {
+            return Err(Error::unsupported("role name is not supported"));
+        }
+        let (tx, _permit) = self.write()?;
+        initialize(&tx, tenant)?;
+        if scope != "*" && scope != "*.*" {
+            match View::Write(&tx, tenant).database_exists(scope) {
+                Ok(()) => (),
+                Err(error) if error.code == 1049 => return Err(denied()),
+                Err(error) => return Err(error),
+            }
+        }
+        let role_ids = {
+            let roles = tx.open_table(ROLES).map_err(storage)?;
+            let mut ids = Vec::with_capacity(names.len());
+            for name in names {
+                check_cancel(cancel)?;
+                let key = tenant_key(tenant, name);
+                let value = roles
+                    .get(key.as_str())
+                    .map_err(storage)?
+                    .ok_or_else(|| Error::new(1105, "HY000", "role does not exist"))?;
+                ids.push(decode::<Role>(value.value())?.id);
+            }
+            ids
+        };
+        inheritance::initialize(&tx)?;
+        crate::database_privileges::initialize(&tx)?;
+        for id in role_ids {
+            check_cancel(cancel)?;
+            crate::database_privileges::set(&tx, tenant, scope, id, granted)?;
+            #[cfg(test)]
+            lifecycle_checkpoint("database_grant_record")?;
+        }
+        check_cancel(cancel)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("database_grant_before_commit")?;
+        commit(tx)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("database_grant_after_commit")?;
+        Ok(())
+    }
+
     pub(super) fn set_user_roles(
         self: &Arc<Self>,
         tenant: u64,
@@ -660,6 +717,9 @@ impl Engine {
                     #[cfg(test)]
                     lifecycle_checkpoint("drop_inheritance")?;
                 }
+                crate::database_privileges::remove_role(&tx, tenant, role.id)?;
+                #[cfg(test)]
+                lifecycle_checkpoint("drop_database_grants")?;
                 if version >= 13 {
                     remove_memberships(&tx, tenant, None, Some(role.id))?;
                     #[cfg(test)]
@@ -998,6 +1058,9 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
     if version >= 14 {
         inheritance::remove_tenant(tx, tenant, cancel)?;
     }
+    if version >= 15 {
+        crate::database_privileges::remove_tenant(tx, tenant)?;
+    }
     if version >= 12 {
         tx.open_table(RETIRED_ROLES)
             .map_err(storage)?
@@ -1118,6 +1181,9 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     }
     if version >= 14 {
         inheritance::validate(tx, &role_ids, &roles)?;
+    }
+    if version >= 15 {
+        crate::database_privileges::validate(tx, &role_ids)?;
     }
     if version >= 11 {
         crate::ownership::validate_catalog(tx, &role_ids, version)?;

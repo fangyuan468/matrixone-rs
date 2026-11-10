@@ -83,7 +83,14 @@ pub(crate) fn authorize(
         | Command::CreateDatabase(..) => return Ok(()),
         Command::Use(name) | Command::DropDatabase(name, _) => name.clone(),
         Command::Create(create) => db_of(&table(&create.name)?),
-        Command::Drop(name, _) => db_of(&table(name)?),
+        Command::Drop(name, _) => {
+            let table = table(name)?;
+            match owns(view, tenant, &table, role) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.code == 20101 && !error.fatal => db_of(&table),
+                Err(error) => return Err(error),
+            }
+        }
         Command::Insert(insert, _) => table(&insert.table_name)?,
         Command::Update(Statement::Update { table: target, .. }, _) => table(relation(target)?)?,
         Command::Delete(delete, _) => {

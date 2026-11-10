@@ -76,6 +76,9 @@ pub(crate) fn execute(
                 .remove(view.key(&name).as_str())
                 .map_err(storage)?;
             crate::ownership::remove_database(tx, context.tenant, &name, cancel)?;
+            crate::database_privileges::remove_database(tx, context.tenant, &name)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("database_grants_removed")?;
             Ok(Reply::default())
         }
         Command::CreateDatabase(name, if_not_exists) => {
