@@ -17,18 +17,63 @@ fn fault_child() {
     };
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut system = engine.session();
-    let statement = if std::env::var("MORS_TEST_ROLE_OBJECT").as_deref() == Ok("role") {
-        "DROP ROLE r"
-    } else {
-        "DROP USER u"
+    let statement = match std::env::var("MORS_TEST_ROLE_OBJECT").as_deref() {
+        Ok("role") => "DROP ROLE r",
+        Ok("roles") => "DROP ROLE r,s",
+        Ok("create_roles") => "CREATE ROLE x,y",
+        _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
 }
 
 #[test]
+fn batch_creation_failure_never_persists_only_one_role() {
+    let exe = std::env::current_exe().unwrap();
+    for stage in [
+        "role_create_record",
+        "role_before_commit",
+        "role_after_commit",
+    ] {
+        let path = std::env::temp_dir().join(format!(
+            "mors-role-batch-failure-{}-{stage}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).unwrap();
+        drop(Engine::open(&path).unwrap());
+        let output = Command::new(&exe)
+            .args([
+                "--exact",
+                "engine::roles::lifecycle_tests::fault_child",
+                "--nocapture",
+            ])
+            .env("MORS_TEST_ROLE_LIFECYCLE_PATH", &path)
+            .env("MORS_TEST_ROLE_OBJECT", "create_roles")
+            .env("MORS_TEST_ROLE_FAIL", stage)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let engine = Engine::open(&path).unwrap();
+        for (user, role) in [("u", "x"), ("v", "y")] {
+            let result = engine.create_user(0, user, role, [7; 20]);
+            assert_eq!(
+                result.is_ok(),
+                stage == "role_after_commit",
+                "{stage} {role}"
+            );
+        }
+        drop(engine);
+        fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
 fn deletion_and_permissions_survive_failure_and_crash_atomically() {
     let exe = std::env::current_exe().unwrap();
-    for object in ["role", "user"] {
+    for object in ["role", "user", "roles"] {
         for stage in ["drop_record", "drop_before_commit", "drop_after_commit"] {
             for mode in ["fail", "crash"] {
                 let path = std::env::temp_dir().join(format!(
@@ -53,6 +98,25 @@ fn deletion_and_permissions_survive_failure_and_crash_atomically() {
                 let mut user = engine.session_for_user(identity.clone()).unwrap();
                 sql(&mut user, "CREATE DATABASE mine");
                 sql(&mut user, "CREATE TABLE mine.t(id INT)");
+                let other = if object == "roles" {
+                    sql(&mut sys, "CREATE ROLE s");
+                    sql(
+                        &mut sys,
+                        "CREATE USER v IDENTIFIED BY 'synthetic' DEFAULT ROLE s",
+                    );
+                    sql(&mut sys, "GRANT CREATE DATABASE ON ACCOUNT * TO s");
+                    let identity = engine
+                        .internal_account_user("sys", "v", None)
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut user = engine.session_for_user(identity.clone()).unwrap();
+                    sql(&mut user, "CREATE DATABASE yours");
+                    sql(&mut user, "CREATE TABLE yours.t(id INT)");
+                    Some(identity)
+                } else {
+                    None
+                };
                 drop((sys, user, engine));
                 let log_path = path.join("child.log");
                 let log = fs::File::create(&log_path).unwrap();
@@ -110,6 +174,13 @@ fn deletion_and_permissions_survive_failure_and_crash_atomically() {
                     stage != "drop_after_commit",
                     "{object} {stage} {mode}"
                 );
+                if let Some(other) = other {
+                    assert_eq!(
+                        engine.session_for_user(other).is_ok(),
+                        stage != "drop_after_commit",
+                        "second role: {stage} {mode}"
+                    );
+                }
                 if object == "role" && stage == "drop_after_commit" {
                     let mut sys = engine.session();
                     sql(&mut sys, "CREATE ROLE r");

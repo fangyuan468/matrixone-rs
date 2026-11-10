@@ -13,8 +13,8 @@ import autocommit_probe as instances
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def probe(classpath, port, user, password):
-    result = instances.java(classpath, "SystemRoleProbe", [str(port), user], password)
+def probe(classpath, port, user, password, class_name="SystemRoleProbe"):
+    result = instances.java(classpath, class_name, [str(port), user], password)
     if result.returncode:
         raise RuntimeError("system-role JDBC probe failed: " + result.stderr[-3000:])
     return dict(line.split("\t", 1) for line in result.stdout.splitlines())
@@ -26,20 +26,25 @@ def main():
     parser.add_argument("--reference-image", required=True, help="existing local image; never pulled")
     parser.add_argument("--binary", type=Path, default=ROOT / "bin/mors")
     parser.add_argument("--tester", type=Path, default=ROOT / "target/mo-tester")
+    parser.add_argument("--probe", choices=["system", "batch"], default="system")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     jdbc = (args.tester / "lib/mysql-connector-java-8.0.15.jar").resolve(strict=True)
     source = args.mo_source.resolve(strict=True)
     args.output.mkdir(parents=True, exist_ok=False)
+    class_name = "SystemRoleProbe" if args.probe == "system" else "BatchRoleProbe"
+    probe_source = ROOT / f"scripts/{class_name}.java"
     with tempfile.TemporaryDirectory(prefix="mors-system-role-classes-") as classes:
         classpath = os.pathsep.join([classes, str(jdbc)])
         subprocess.run(["javac", "-cp", classpath, "-d", classes,
                         str(ROOT / "scripts/OwnershipProbe.java"),
-                        str(ROOT / "scripts/SystemRoleProbe.java"),
+                        str(probe_source),
                         str(ROOT / "scripts/CheckConnect.java")], check=True)
-        reference = instances.run_reference(args.reference_image, source, classpath, client=probe)
-        actual = instances.run_mors(binary, classpath, client=probe)
+        def run_probe(cp, port, user, password):
+            return probe(cp, port, user, password, class_name)
+        reference = instances.run_reference(args.reference_image, source, classpath, client=run_probe)
+        actual = instances.run_mors(binary, classpath, client=run_probe)
     keys = sorted(reference.keys() | actual.keys())
     differences = {key: {"reference": reference.get(key, "NOT_EXECUTED"),
                          "mors": actual.get(key, "NOT_EXECUTED")}
@@ -52,7 +57,7 @@ def main():
         "source_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip(),
         "mors_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "jdbc_sha256": hashlib.sha256(jdbc.read_bytes()).hexdigest(),
-        "probe_sha256": hashlib.sha256((ROOT / "scripts/SystemRoleProbe.java").read_bytes()).hexdigest(),
+        "probe_sha256": hashlib.sha256(probe_source.read_bytes()).hexdigest(),
         "reference": reference, "mors": actual, "differences": differences,
     }
     (args.output / "results.json").write_text(json.dumps(evidence, indent=2) + "\n")

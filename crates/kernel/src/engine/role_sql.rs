@@ -75,20 +75,22 @@ pub(super) fn execute(
     if drop_role || drop_user {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
-        if tokens.len() != index + 1 {
-            return Err(Error::unsupported(
-                "role or user DROP option is not implemented",
-            ));
+        let names = names(&tokens[index..])?;
+        if drop_user && names.len() != 1 {
+            return Err(Error::unsupported("batch user DROP is not implemented"));
         }
-        session.engine.drop_user_or_role(
-            session.tenant,
-            &name(tokens.get(index))?,
-            drop_role,
-            if_exists,
-        )?;
-    } else if create_role && tokens.len() == 3 {
-        let name = name(tokens.get(2))?;
-        session.engine.create_role(session.tenant, &name)?;
+        session
+            .engine
+            .drop_user_or_role(session.tenant, &names, drop_role, if_exists)?;
+    } else if create_role {
+        let if_not_exists = keyword(tokens.get(2), "if")
+            && keyword(tokens.get(3), "not")
+            && keyword(tokens.get(4), "exists");
+        let index = if if_not_exists { 5 } else { 2 };
+        let names = names(tokens.get(index..).unwrap_or_default())?;
+        session
+            .engine
+            .create_roles(session.tenant, &names, if_not_exists)?;
     } else if create_user
         && tokens.len() == 9
         && keyword(tokens.get(3), "identified")
@@ -142,4 +144,19 @@ fn name(token: Option<&Token>) -> Result<String> {
         }
         _ => Err(bad("expected user or role name")),
     }
+}
+
+fn names(tokens: &[Token]) -> Result<Vec<String>> {
+    if tokens.is_empty() || tokens.len().is_multiple_of(2) {
+        return Err(bad("expected user or role names"));
+    }
+    let mut names = Vec::with_capacity(tokens.len().div_ceil(2));
+    for (index, token) in tokens.iter().enumerate() {
+        if index.is_multiple_of(2) {
+            names.push(name(Some(token))?);
+        } else if *token != Token::Comma {
+            return Err(bad("expected comma between user or role names"));
+        }
+    }
+    Ok(names)
 }

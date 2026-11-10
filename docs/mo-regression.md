@@ -1,5 +1,20 @@
 # MO 原始用例回归与缺口
 
+## 批量角色 DDL 阶段复测
+
+2026-11-11，macOS arm64，固定 MO 源码与官方测试器同下，原始 case/result 未修改；二进制 SHA-256 `021ea6ae633098f3556945977d46fbfae98cc850cb26f25cfdfe5d9e44af457f`。匹配包含预期错误：
+
+| 原始范围 | 匹配 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 | 状态 |
+|---|---:|---:|---:|---:|---:|---|
+| `tenant/privilege/role.test` | 14 | 164 | 0 | 0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 70 | 53 | 0 | 4 | 43 | 失败 |
+| `tenant/privilege/owner.sql` | 16 | 6 | 0 | 15 | 6 | 失败 |
+| `tenant/privilege/owner1.sql` | 6 | 4 | 0 | 11 | 3 | 失败 |
+
+四条命令均返回 1，无超时、文件级未报告、文件级未执行或解析诊断；预备/清理错误为未实现的 `mo_ctl`。`role.test` 第 2 行批量建角色已匹配，第 3 行批量创建缺省角色用户及其后的角色成员关系、通用授权仍失败。默认角色用例末尾 4 条异常仍包含 public 用户创建和角色授权导致的连接阻塞，不逐项计为 SQL 缺陷。按文件及完整 SQL 的成功多重集，四组新增 5/1/0/0、丢失均为 0；这不是逐行身份，也不能证明其他行为无回退。其他范围与全套未重跑。
+
+输入摘要、前后统计、逐项失败及隔离参考实验见[机器记录](../experiments/results/2026-11-11-batch-role-macos-arm64.json)；完整日志在 `target/mo-regression/batch-role-final-*-20261111`。
+
 ## 系统角色与删除生命周期阶段复测
 
 2026-11-11，macOS arm64，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，未改原始 case/result；最终二进制 SHA-256 `dc78e739d72f296ddaa1a0cb965a83bcaba0b58e5c528894b0f16a6946596554`。匹配包含预期错误，工具预备/清理错误单列：

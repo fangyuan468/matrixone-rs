@@ -135,33 +135,77 @@ fn commit(tx: WriteTransaction) -> Result<()> {
 }
 
 impl Engine {
-    pub(super) fn create_role(self: &Arc<Self>, tenant: u64, name: &str) -> Result<()> {
-        if !valid_name(name) || reserved_role(name) {
-            return Err(Error::unsupported("role name is not supported"));
-        }
+    pub(super) fn create_roles(
+        self: &Arc<Self>,
+        tenant: u64,
+        names: &[String],
+        if_not_exists: bool,
+    ) -> Result<()> {
         let (tx, _permit) = self.write()?;
         initialize(&tx, tenant)?;
-        let key = tenant_key(tenant, name);
-        {
-            let roles = tx.open_table(ROLES).map_err(storage)?;
-            if roles.get(key.as_str()).map_err(storage)?.is_some() {
-                return Err(Error::new(1105, "HY000", "role already exists"));
+        for name in names {
+            if !valid_name(name) {
+                return Err(Error::unsupported("role name is not supported"));
             }
+            let key = tenant_key(tenant, name);
+            let conflict = if reserved_role(name) {
+                Some(format!(
+                    "can not use the name {name}. it is the name of the predefined role"
+                ))
+            } else if tx
+                .open_table(ROLES)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some()
+            {
+                Some(format!("the role {name} exists"))
+            } else if tx
+                .open_table(USERS)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some()
+                || tx
+                    .open_table(accounts::ADMINS)
+                    .map_err(storage)?
+                    .get(key.as_str())
+                    .map_err(storage)?
+                    .is_some()
+            {
+                Some(format!(
+                    "there is a user with the same name as the role {name}"
+                ))
+            } else {
+                None
+            };
+            if let Some(message) = conflict {
+                if if_not_exists {
+                    continue;
+                }
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    format!("internal error: {message}"),
+                ));
+            }
+            let role = Role {
+                id: next_id(&tx)?,
+                create_database: false,
+            };
+            let bytes = serde_json::to_vec(&role).map_err(storage)?;
+            tx.open_table(ROLES)
+                .map_err(storage)?
+                .insert(key.as_str(), bytes.as_slice())
+                .map_err(storage)?;
+            #[cfg(test)]
+            lifecycle_checkpoint("role_create_record")?;
         }
-        let role = Role {
-            id: next_id(&tx)?,
-            create_database: false,
-        };
-        let bytes = serde_json::to_vec(&role).map_err(storage)?;
-        tx.open_table(ROLES)
-            .map_err(storage)?
-            .insert(key.as_str(), bytes.as_slice())
-            .map_err(storage)?;
         #[cfg(test)]
-        checkpoint("role_before_commit");
+        lifecycle_checkpoint("role_before_commit")?;
         commit(tx)?;
         #[cfg(test)]
-        checkpoint("role_after_commit");
+        lifecycle_checkpoint("role_after_commit")?;
         Ok(())
     }
 
@@ -192,6 +236,19 @@ impl Engine {
                 .is_some()
         {
             return Err(Error::new(1105, "HY000", "user already exists"));
+        }
+        if tx
+            .open_table(ROLES)
+            .map_err(storage)?
+            .get(key.as_str())
+            .map_err(storage)?
+            .is_some()
+        {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "internal error: there is a role with the same name as the user",
+            ));
         }
         let role_key = tenant_key(tenant, role_name);
         let role: Role = {
@@ -254,13 +311,10 @@ impl Engine {
     pub(super) fn drop_user_or_role(
         self: &Arc<Self>,
         tenant: u64,
-        name: &str,
+        names: &[String],
         is_role: bool,
         if_exists: bool,
     ) -> Result<()> {
-        if !valid_name(name) || (is_role && reserved_role(name)) {
-            return Err(Error::unsupported("user or role name is not supported"));
-        }
         let (tx, _permit) = self.write()?;
         let version = tx
             .open_table(FORMAT)
@@ -269,49 +323,67 @@ impl Engine {
             .map_err(storage)?
             .map(|v| v.value())
             .unwrap_or(1);
-        let key = tenant_key(tenant, name);
         let table = if is_role { ROLES } else { USERS };
-        let value = if version >= 10 {
+        let mut changed = false;
+        for name in names {
+            if !valid_name(name) {
+                return Err(Error::unsupported("user or role name is not supported"));
+            }
+            if is_role && reserved_role(name) {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    format!("internal error: can not delete the role {name}"),
+                ));
+            }
+            let key = tenant_key(tenant, name);
+            let value = if version >= 10 {
+                tx.open_table(table)
+                    .map_err(storage)?
+                    .get(key.as_str())
+                    .map_err(storage)?
+                    .map(|v| v.value().to_vec())
+            } else {
+                None
+            };
+            let Some(value) = value else {
+                if if_exists {
+                    continue;
+                }
+                let kind = if is_role { "role" } else { "user" };
+                return Err(Error::new(
+                    if is_role { 20101 } else { 1105 },
+                    "HY000",
+                    if is_role {
+                        format!("internal error: there is no {kind} {name}")
+                    } else {
+                        format!("there is no {kind} {name}")
+                    },
+                ));
+            };
             tx.open_table(table)
                 .map_err(storage)?
-                .get(key.as_str())
-                .map_err(storage)?
-                .map(|v| v.value().to_vec())
-        } else {
-            None
-        };
-        let Some(value) = value else {
-            return if if_exists {
-                Ok(())
-            } else {
-                Err(Error::new(
-                    1105,
-                    "HY000",
-                    format!(
-                        "there is no {} {name}",
-                        if is_role { "role" } else { "user" }
-                    ),
-                ))
-            };
-        };
-        tx.open_table(table)
-            .map_err(storage)?
-            .remove(key.as_str())
-            .map_err(storage)?;
-        #[cfg(test)]
-        lifecycle_checkpoint("drop_record")?;
-        if is_role {
-            let role: Role = decode(&value)?;
-            crate::ownership::initialize(&tx)?;
-            crate::ownership::remove_role(&tx, role.id)?;
-            tx.open_table(RETIRED_ROLES)
-                .map_err(storage)?
-                .insert(role.id, tenant)
+                .remove(key.as_str())
                 .map_err(storage)?;
-            tx.open_table(FORMAT)
-                .map_err(storage)?
-                .insert("version", version.max(12))
-                .map_err(storage)?;
+            changed = true;
+            #[cfg(test)]
+            lifecycle_checkpoint("drop_record")?;
+            if is_role {
+                let role: Role = decode(&value)?;
+                crate::ownership::initialize(&tx)?;
+                crate::ownership::remove_role(&tx, role.id)?;
+                tx.open_table(RETIRED_ROLES)
+                    .map_err(storage)?
+                    .insert(role.id, tenant)
+                    .map_err(storage)?;
+                tx.open_table(FORMAT)
+                    .map_err(storage)?
+                    .insert("version", version.max(12))
+                    .map_err(storage)?;
+            }
+        }
+        if !changed {
+            return Ok(());
         }
         #[cfg(test)]
         lifecycle_checkpoint("drop_before_commit")?;
@@ -656,7 +728,9 @@ mod tests {
             .unwrap()
             .starts_with("role_")
         {
-            engine.create_role(tenant, "r").unwrap();
+            engine
+                .create_roles(tenant, &["r".into(), "s".into()], false)
+                .unwrap();
         } else {
             engine.create_user(tenant, "u", "r", [7; 20]).unwrap();
         }
@@ -668,6 +742,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         for system in [false, true] {
             for stage in [
+                "role_create_record",
                 "role_before_commit",
                 "role_after_commit",
                 "user_before_commit",
@@ -687,7 +762,7 @@ mod tests {
                         .unwrap()
                 };
                 if stage.starts_with("user_") {
-                    engine.create_role(tenant, "r").unwrap();
+                    engine.create_roles(tenant, &["r".into()], false).unwrap();
                 }
                 drop(engine);
                 let log_path = path.join("child.log");
@@ -723,8 +798,14 @@ mod tests {
                 child.wait().unwrap();
                 let engine = Engine::open(&path).unwrap();
                 if stage.starts_with("role_") {
-                    let result = engine.create_user(tenant, "u", "r", [7; 20]);
-                    assert_eq!(result.is_ok(), stage == "role_after_commit", "{stage}");
+                    for (user, role) in [("u", "r"), ("v", "s")] {
+                        let result = engine.create_user(tenant, user, role, [7; 20]);
+                        assert_eq!(
+                            result.is_ok(),
+                            stage == "role_after_commit",
+                            "{stage} {role}"
+                        );
+                    }
                 } else {
                     let account = if system { "sys" } else { "test" };
                     let found = engine.internal_account_user(account, "u", None).unwrap();
