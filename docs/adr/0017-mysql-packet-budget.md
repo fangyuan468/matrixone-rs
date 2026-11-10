@@ -8,4 +8,6 @@
 
 这不增加协议或存储依赖，不改变 ABI 和存储格式，也不将上限视为 MO 兼容。固定 MO 源码 [`variables.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/variables.go#L1070) 的动态 `max_allowed_packet` 默认 64 MiB，认证后由 [`mysql_protocol.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/mysql_protocol.go#L1616) 应用到连接；本地 128 KiB 固定限制、过大包断连和其错误行为仍是兼容缺口。目标是未来按 MO 语义实现可配置预算及资源隔离，而非永久限制功能。
 
-**尚未解决：** go-mysql 的 [`handleStmtSendLongData`](https://github.com/go-mysql-org/go-mysql/blob/v1.16.0/server/stmt.go#L316) 在多个单独命令间累计参数；每帧预算不能限制累计值。隔离 Vitess 实验也验证了同类现象，不能将本次修复表述为完整内存上限。失败执行、重置、关闭和并发会话的资源生命周期必须在接入多租户前继续处理。真实进程峰值 RSS、负载 CPU 与 Linux 行为尚未测量。
+go-mysql 的 [`handleStmtSendLongData`](https://github.com/go-mysql-org/go-mysql/blob/v1.16.0/server/stmt.go#L316) 在多个单独命令间累计参数，隔离 Vitess 实验也验证了同类现象。后续在同一帧边界读取命令及语句 ID，在交给协议库前按语句累计原始长参数字节；单条上限与既有 native JSON 请求 64 KiB 上限一致，记录最多 32 个语句，与已有 prepared 语句个数限制一致。因协议库不公开语句表，未知语句或参数 ID 保守计费，异常客户端可能提前断连。成功执行、RESET、CLOSE 各自释放对应记录；执行失败保留计费，因为 go-mysql 此时仍持有参数。断连释放连接资源。真实客户端验证分片写入及读取、失败执行、多个语句、重置与关闭。
+
+这是原始长参数的**逻辑预算**，最多 32 × 64 KiB；Go 切片容量、包缓冲池、参数绑定、其他命令及底层内存不包含在此数内。超过预算在接收阶段断连，即使客户端原本会在执行时因现有 native 请求上限失败，也会更早观察到错误；MO 同等包大小、错误码和更大值仍未对齐。以后提高 native 请求上限时必须同步调整预算与测试。此机制依赖当前未压缩帧和已锁定 go-mysql 的参数清理时机，启用 TLS、压缩或升级协议库时需重新验证。真实进程峰值 RSS、负载 CPU、Linux 行为和全局内存预算尚未测量。

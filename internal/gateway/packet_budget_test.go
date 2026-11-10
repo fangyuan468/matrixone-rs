@@ -120,6 +120,7 @@ func TestPacketBudgetFragmentedAndPipelinedFrames(t *testing.T) {
 			}()
 			bounded := &boundedConn{Conn: server}
 			for _, frame := range [][]byte{first, second, third} {
+				bounded.beginCommand()
 				bounded.remaining = len(frame)
 				got := make([]byte, len(frame))
 				if _, err := io.ReadFull(bounded, got); err != nil {

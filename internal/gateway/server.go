@@ -69,9 +69,9 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 				return
 			}
 			defer session.Close()
-			h := &handler{session: session, ctx: ctx}
 			// Bound aggregate input per command, including fragmented packets.
 			bounded := &boundedConn{Conn: conn, remaining: commandWireBudget}
+			h := &handler{session: session, ctx: ctx, bounded: bounded}
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 			provider := server.NewInMemoryAuthenticationHandler(mysql.AUTH_NATIVE_PASSWORD)
 			if err := provider.AddUser(user, password, mysql.AUTH_NATIVE_PASSWORD); err != nil {
@@ -90,11 +90,12 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 			h.wire = wire
 			wire.SetStatus(mysql.SERVER_STATUS_AUTOCOMMIT)
 			for ctx.Err() == nil {
-				bounded.remaining = commandWireBudget
+				bounded.beginCommand()
 				_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 				if err := wire.HandleCommand(); err != nil {
 					return
 				}
+				bounded.finishCommand()
 			}
 		})
 	}
@@ -119,6 +120,7 @@ type handler struct {
 	session       *kernel.Session
 	ctx           context.Context
 	wire          *server.Conn
+	bounded       *boundedConn
 	prepared      int
 }
 
@@ -178,7 +180,7 @@ func (h *handler) query(query string, args []any, binaryRows bool) (*mysql.Resul
 func (h *handler) HandleQuery(query string) (*mysql.Result, error)        { return h.query(query, nil, false) }
 func (h *handler) HandleFieldList(string, string) ([]*mysql.Field, error) { return nil, unsupported() }
 func (h *handler) HandleStmtPrepare(query string) (int, int, any, error) {
-	if h.prepared >= 32 {
+	if h.prepared >= maxPreparedStatements {
 		return 0, 0, nil, mysql.NewError(1461, "maximum 32 prepared statements per connection")
 	}
 	reply, err := h.session.Prepare(h.ctx, query)
@@ -199,7 +201,12 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 			args[i] = value.Bytes
 		}
 	}
-	return h.query(query, args, true)
+	result, err := h.query(query, args, true)
+	if err == nil {
+		// go-mysql clears these arguments only after a successful callback.
+		h.bounded.releaseLongData(h.bounded.commandID)
+	}
+	return result, err
 }
 func (h *handler) HandleStmtClose(any) error {
 	if h.prepared > 0 {

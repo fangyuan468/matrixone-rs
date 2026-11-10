@@ -17,6 +17,9 @@ import (
 	"unsafe"
 )
 
+// MaxRequestBytes is the current native ABI request limit, including JSON framing.
+const MaxRequestBytes = 64 * 1024
+
 type Error struct {
 	Code    uint16 `json:"code"`
 	State   string `json:"state"`
@@ -49,7 +52,7 @@ func call(request any, out any) error {
 	if err != nil {
 		return err
 	}
-	if len(input) > 65536 {
+	if len(input) > MaxRequestBytes {
 		return &Error{1037, "HY001", "native request exceeds 64 KiB"}
 	}
 	buffer := C.mors_call((*C.uint8_t)(unsafe.Pointer(&input[0])), C.uint64_t(len(input)))

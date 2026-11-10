@@ -174,4 +174,4 @@ go-sql-driver/mysql v1.10.1，仅使用监听在 loopback 随机端口的临时�
 [`go/mysql/auth_server.go`](https://github.com/vitessio/vitess/blob/v0.22.4/go/mysql/auth_server.go)；
 本实验未将 Vitess 添加为生产依赖。
 
-2026-11-11 补充[预处理长参数](mysql-auth-probe/long_data_probe.go)和[声明长度分配](mysql-auth-probe/allocation_probe.go)实验：真实驱动发送 3 个 64 KiB 长参数分片后，Vitess 执行回调一次收到 192 KiB；只发送声明 8 MiB 的包头时，尽管 socket 实际读取限制为 128 KiB，进程堆仍至少增长 4 MiB。两者表明单包读取限制不能约束跨命令缓冲或协议库预分配；此实验不是完整服务的 CPU/RSS 比较。现有 go-mysql 存在同类源码路径，正式网关已校验包头，跨命令累计仍待修复，见 [ADR 0017](../docs/adr/0017-mysql-packet-budget.md)。
+2026-11-11 补充[预处理长参数](mysql-auth-probe/long_data_probe.go)和[声明长度分配](mysql-auth-probe/allocation_probe.go)实验：真实驱动发送 3 个 64 KiB 长参数分片后，Vitess 执行回调一次收到 192 KiB；只发送声明 8 MiB 的包头时，尽管 socket 实际读取限制为 128 KiB，进程堆仍至少增长 4 MiB。两者表明单包读取限制不能约束跨命令缓冲或协议库预分配；此实验不是完整服务的 CPU/RSS 比较。现有 go-mysql 存在同类源码路径，正式网关已校验包头和单语句长参数累计；不同于完整进程内存上限，见 [ADR 0017](../docs/adr/0017-mysql-packet-budget.md)。

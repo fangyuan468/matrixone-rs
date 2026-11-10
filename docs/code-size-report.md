@@ -52,11 +52,12 @@
 | [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
 | [internal/gateway/autocommit_test.go](../internal/gateway/autocommit_test.go) | 131 |
 | [internal/gateway/catalog_test.go](../internal/gateway/catalog_test.go) | 199 |
-| [internal/gateway/packet_budget.go](../internal/gateway/packet_budget.go) | 63 |
-| [internal/gateway/packet_budget_test.go](../internal/gateway/packet_budget_test.go) | 134 |
+| [internal/gateway/long_data_budget_test.go](../internal/gateway/long_data_budget_test.go) | 213 |
+| [internal/gateway/packet_budget.go](../internal/gateway/packet_budget.go) | 143 |
+| [internal/gateway/packet_budget_test.go](../internal/gateway/packet_budget_test.go) | 135 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 233 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
-| [internal/gateway/server.go](../internal/gateway/server.go) | 210 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 217 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 348 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
 | [internal/gateway/vector_literal_test.go](../internal/gateway/vector_literal_test.go) | 40 |
@@ -64,7 +65,7 @@
 | [internal/gateway/vector_ops_test.go](../internal/gateway/vector_ops_test.go) | 74 |
 | [internal/gateway/vector_slice_test.go](../internal/gateway/vector_slice_test.go) | 53 |
 | [internal/gateway/vector_unary_test.go](../internal/gateway/vector_unary_test.go) | 59 |
-| [internal/kernel/database.go](../internal/kernel/database.go) | 294 |
+| [internal/kernel/database.go](../internal/kernel/database.go) | 297 |
 | [internal/kernel/database_test.go](../internal/kernel/database_test.go) | 144 |
 | [internal/kernel/experiments.go](../internal/kernel/experiments.go) | 74 |
 | [internal/kernel/experiments_test.go](../internal/kernel/experiments_test.go) | 129 |
@@ -97,6 +98,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 90 个代码文件，15150 行。
+合计 91 个代码文件，15454 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
