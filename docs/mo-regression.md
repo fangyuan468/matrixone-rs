@@ -15,6 +15,24 @@
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
 
+## 账号删除子集阶段复测
+
+2026-11-11，正式二进制 SHA-256 `4e30250326d433432b5c6782b4c6d2d0a9ca23aedf0d54076ebb5ce906c6a3e6`。修复初版残留键后，使用固定 MO 原始 case/result 和官方测试器复测；通过包含预期错误：
+
+| 原始范围 | 通过 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 |
+|---|---:|---:|---:|---:|---:|
+| `tenant/privilege/create_account_case_sensitive.sql` | 7 | 2 | 0 | 0 | 0 |
+| `tenant/privilege/create_account_case_insensitive.sql` | 7 | 2 | 0 | 0 | 0 |
+| `database/config_1.sql` | 1 | 6 | 0 | 46 | 1 |
+| `tenant/privilege/alter_user_password.sql` | 2 | 23 | 0 | 45 | 2 |
+| `prepare/prepare.test` | 320 | 188 | 0 | 0 | 5 |
+| `security/password.sql` | 0 | 10 | 0 | 140 | 0 |
+| `optimistic/autocommit_1.sql` | 203 | 79 | 0 | 0 | 0 |
+
+七条原始回归命令均返回 1；均无超时、文件级未报告、文件级未执行及解析诊断。两个账号用例各剩两项 `SET GLOBAL enable_privilege_cache` 不一致。预备/清理错误为未实现的 `mo_ctl`，不能忽略。相对上一阶段，按文件及完整 SQL 成功多重集比较，大小写敏感账号用例新增 4 次、改密新增 1 次、PREPARE 新增 3 次，配置、密码和自动提交无新增，六组均无丢失；大小写不敏感范围没有同期基线。该比较不是逐行 case 身份，也不能证明其他行为没有回退。
+
+普通用户/角色等仍缺失，配置和改密用例的后续异常中包含连接阻塞；不能把异常逐条当作独立 SQL 缺陷，也不能未经分析把全部异常归因于连接。文件级未执行为零不表示异常语句已执行。其他范围、向量和全套未重跑；原始输入和预期未改。完整本机日志为 `target/mo-regression/account-drop-v2-*-20261111`，固定输入及逐项摘要见[可移植结果](../compatibility/results/2026-11-11-account-drop-macos-arm64.json)。
+
 ## 账号创建与初始管理员登录阶段复测
 
 2026-11-11，正式二进制 SHA-256 `31b827af877c3afd5e6ca1deacfd4f2c1b69a0196622f4334b987b2743926a67`，经最终 `make check` 重建后摘要未变。使用固定 MO 原始 case/result 和官方测试器；通过包含预期错误：

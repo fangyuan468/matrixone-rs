@@ -17,9 +17,9 @@
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 218 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 575 |
-| [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 138 |
-| [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 482 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 608 |
+| [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 165 |
+| [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 695 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 268 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 358 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 30 |
@@ -27,7 +27,7 @@
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 304 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 255 |
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 472 |
-| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 184 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 203 |
 | [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 137 |
 | [crates/kernel/src/variables.rs](../crates/kernel/src/variables.rs) | 74 |
 | [crates/kernel/src/vector.rs](../crates/kernel/src/vector.rs) | 355 |
@@ -35,6 +35,7 @@
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 202 |
 | [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 384 |
 | [crates/kernel/tests/account_directory.rs](../crates/kernel/tests/account_directory.rs) | 400 |
+| [crates/kernel/tests/account_drop.rs](../crates/kernel/tests/account_drop.rs) | 194 |
 | [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 249 |
 | [crates/kernel/tests/catalog_queries.rs](../crates/kernel/tests/catalog_queries.rs) | 186 |
 | [crates/kernel/tests/common/mod.rs](../crates/kernel/tests/common/mod.rs) | 44 |
@@ -54,7 +55,7 @@
 | [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 141 |
 | [experiments/run.py](../experiments/run.py) | 237 |
 | [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
-| [internal/gateway/account_login_test.go](../internal/gateway/account_login_test.go) | 159 |
+| [internal/gateway/account_login_test.go](../internal/gateway/account_login_test.go) | 180 |
 | [internal/gateway/auth_native_test.go](../internal/gateway/auth_native_test.go) | 160 |
 | [internal/gateway/autocommit_test.go](../internal/gateway/autocommit_test.go) | 131 |
 | [internal/gateway/catalog_test.go](../internal/gateway/catalog_test.go) | 199 |
@@ -120,6 +121,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 113 个代码文件，19290 行。
+合计 114 个代码文件，19797 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

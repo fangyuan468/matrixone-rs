@@ -2,6 +2,8 @@
 
 日期：2026-11-11。状态：子集已实施；MO 原始用例整体仍失败，账号生命周期与授权未完成。
 
+后续 [ADR 0021](0021-account-deletion.md) 增加了有限账号删除路径；下文保留本阶段的决定与验证。
+
 ## 依据和取舍
 
 固定 MO 的 [`CREATE ACCOUNT` 语法](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/parsers/dialect/mysql/mysql_sql.y)、[`InitGeneralTenant` 和 `GetTenantInfo`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/authenticate.go) 说明：系统管理员创建账号，账号与管理员初始化在事务中完成，连接名包含账号和用户。沿用 Rust 已有的同事务账号目录和租户存储隔离，Go 负责挑战认证并仅在成功后打开对应内核会话；SQL 创建由内核执行。不复制 MO 系统表或 CN/TN 拓扑，也不把客户端传入的租户 ID 当作认证身份。

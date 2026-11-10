@@ -140,6 +140,27 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 	if err := a.QueryRow("SELECT n FROM sample WHERE id=1").Scan(&value); err != nil || value != 20 {
 		t.Fatalf("account data after restart: %d %v", value, err)
 	}
+
+	system = connect(addr, "fixture", "fixture-only", "default")
+	defer system.Close()
+	execSQL(t, system, "DROP ACCOUNT alpha")
+	if err := a.QueryRow("SELECT 1").Scan(&value); err == nil {
+		t.Fatal("deleted account retained access on an existing connection")
+	}
+	oldLogin := connect(addr, "alpha:admin", "synthetic-a", "default")
+	if err := oldLogin.Ping(); err == nil {
+		t.Fatal("deleted account could reconnect")
+	}
+	oldLogin.Close()
+	execSQL(t, system, "CREATE ACCOUNT alpha ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-new'")
+	replacement := connect(addr, "alpha:admin", "synthetic-new", "default")
+	defer replacement.Close()
+	if err := replacement.QueryRow("SELECT n FROM sample").Scan(&value); err == nil {
+		t.Fatal("recreated account saw the deleted account's table")
+	}
+	if err := a.QueryRow("SELECT 1").Scan(&value); err == nil {
+		t.Fatal("old session revived after account recreation")
+	}
 }
 
 func TestBootstrapIdentityCannotCollideWithTenant(t *testing.T) {

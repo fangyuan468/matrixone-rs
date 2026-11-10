@@ -25,6 +25,25 @@ pub(crate) enum View<'a> {
     Write(&'a WriteTransaction, u64),
 }
 impl View<'_> {
+    pub(crate) fn check_tenant(&self) -> Result<()> {
+        fn check(table: &impl ReadableTable<u64, u8>, tenant: u64) -> Result<()> {
+            match table
+                .get(tenant)
+                .map_err(storage)?
+                .map(|marker| marker.value())
+            {
+                Some(1) => Ok(()),
+                Some(_) => Err(storage("invalid tenant namespace marker")),
+                None => Err(Error::new(1045, "28000", "unknown tenant namespace")),
+            }
+        }
+        match self {
+            Self::Read(_, 0) | Self::Write(_, 0) => Ok(()),
+            Self::Read(tx, tenant) => check(&tx.open_table(TENANTS).map_err(storage)?, *tenant),
+            Self::Write(tx, tenant) => check(&tx.open_table(TENANTS).map_err(storage)?, *tenant),
+        }
+    }
+
     pub(crate) fn key(&self, name: &str) -> String {
         let tenant = match self {
             Self::Read(_, tenant) | Self::Write(_, tenant) => *tenant,

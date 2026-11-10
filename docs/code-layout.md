@@ -51,7 +51,7 @@ crates/bridge/src/
 crates/kernel/src/
   lib.rs                        模块与已验收子集能力位
   engine.rs                     引擎/会话、事务与内部租户生命周期、用例编排
-  engine/accounts.rs            内部账号目录、初始化原子提交、校验与故障注入
+  engine/accounts.rs            账号目录、创建/删除事务、校验与故障注入
   engine/account_sql.rs         有限账号 SQL 识别、管理员校验与摘要生成
   catalog_query.rs              从事务目录视图生成 DESC/SHOW 元数据和建表文本
   sql.rs                        单一 parser、参数绑定、支持范围校验
@@ -75,6 +75,7 @@ crates/kernel/tests/varchar.rs   VARCHAR 写入/事务、读取版本和身份�
 crates/kernel/tests/scalar_float.rs FLOAT 精度、混合计算、写入/恢复与读取版本门禁
 crates/kernel/tests/tenant_namespaces.rs 内部租户目录/行隔离、事务、格式门禁与重启
 crates/kernel/tests/account_directory.rs 内部账号持久化、隔离、损坏与旧版本门禁
+crates/kernel/tests/account_drop.rs 账号删除、旧会话、实际键清理、重启和旧版本门禁
 crates/kernel/tests/vector_metrics.rs 指标/归一化、精度、事务及重启验收
 crates/kernel/tests/vector_ops.rs 算术/比较、参数、错误原子性及回滚重启验收
 crates/kernel/tests/vector_unary.rs abs/sqrt 精度、负零、NULL 与结果字段验收

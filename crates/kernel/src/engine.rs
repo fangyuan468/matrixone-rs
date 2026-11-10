@@ -62,16 +62,16 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=8) {
+            if !matches!(version, 1..=9) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
         }
         if version >= 7 {
-            validate_tenant_format(&tx)?;
+            validate_tenant_format(&tx, version)?;
         }
         if version >= 8 {
-            accounts::validate_directory(&tx)?;
+            accounts::validate_directory(&tx, version)?;
         }
         tx.open_table(CATALOG).map_err(storage)?;
         tx.open_table(ROWS).map_err(storage)?;
@@ -122,6 +122,26 @@ impl Engine {
             return Err(Error::unsupported("system tenant already exists"));
         }
         let (tx, _permit) = self.write()?;
+        {
+            let format = tx.open_table(FORMAT).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map(|value| value.value())
+                .unwrap_or(1);
+            if version >= 9
+                && tenant
+                    <= format
+                        .get("last_account_id")
+                        .map_err(storage)?
+                        .map(|value| value.value())
+                        .unwrap_or(0)
+            {
+                return Err(Error::unsupported(
+                    "retired account tenant IDs cannot be reused",
+                ));
+            }
+        }
         {
             let mut tenants = tx.open_table(TENANTS).map_err(storage)?;
             if tenants.get(tenant).map_err(storage)?.is_some() {
@@ -198,7 +218,7 @@ impl Engine {
     }
 }
 
-fn validate_tenant_format(tx: &WriteTransaction) -> Result<()> {
+fn validate_tenant_format(tx: &WriteTransaction, version: u64) -> Result<()> {
     let tables: Vec<_> = tx
         .list_tables()
         .map_err(storage)?
@@ -227,7 +247,7 @@ fn validate_tenant_format(tx: &WriteTransaction) -> Result<()> {
         }
         count += 1;
     }
-    if count == 0 {
+    if count == 0 && version < 9 {
         return Err(storage("missing tenant namespace marker"));
     }
     Ok(())
@@ -253,6 +273,11 @@ impl Session {
     }
     fn execute_inner(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
         check_cancel(&self.cancel)?;
+        // A dropped tenant may still have an open wire connection. Recheck on
+        // every command; writes and reads also check inside their transaction.
+        if self.tenant != 0 {
+            self.with_view(|_| Ok(()))?;
+        }
         if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
@@ -394,6 +419,7 @@ impl Session {
                     )
                 } else {
                     let (tx, _permit) = self.engine.write()?;
+                    View::Write(&tx, self.tenant).check_tenant()?;
                     let reply = crate::write::execute(
                         command,
                         &tx,
@@ -420,16 +446,23 @@ impl Session {
     }
     fn with_view<T>(&self, f: impl FnOnce(View<'_>) -> Result<T>) -> Result<T> {
         match &self.transaction {
-            Some(tx) => f(View::Write(tx, self.tenant)),
+            Some(tx) => {
+                let view = View::Write(tx, self.tenant);
+                view.check_tenant()?;
+                f(view)
+            }
             None => {
                 let tx = self.engine.db.begin_read().map_err(storage)?;
-                f(View::Read(&tx, self.tenant))
+                let view = View::Read(&tx, self.tenant);
+                view.check_tenant()?;
+                f(view)
             }
         }
     }
 
     fn begin_transaction(&mut self) -> Result<()> {
         let (tx, permit) = self.engine.write()?;
+        View::Write(&tx, self.tenant).check_tenant()?;
         self.transaction = Some(tx);
         self.permit = Some(permit);
         Ok(())

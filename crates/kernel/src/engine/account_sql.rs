@@ -14,10 +14,13 @@ pub(super) fn execute(
     params: &[Cell],
     prepare: bool,
 ) -> Result<Option<Reply>> {
-    if !sql
-        .trim_start()
+    let trimmed = sql.trim_start();
+    if !trimmed
         .get(..6)
         .is_some_and(|s| s.eq_ignore_ascii_case("create"))
+        && !trimmed
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case("drop"))
     {
         return Ok(None);
     }
@@ -39,32 +42,56 @@ pub(super) fn execute(
         .into_iter()
         .filter(|t| !matches!(t, Token::Whitespace(_)))
         .collect();
-    if !keyword(tokens.first(), "create") || !keyword(tokens.get(1), "account") {
+    let create = keyword(tokens.first(), "create");
+    if (!create && !keyword(tokens.first(), "drop")) || !keyword(tokens.get(1), "account") {
         return Ok(None);
     }
     if has_comment {
         return Err(Error::unsupported(
-            "comments in CREATE ACCOUNT are not implemented",
+            "comments in account DDL are not implemented",
         ));
     }
     if prepare || !params.is_empty() {
         return Err(Error::unsupported(
-            "preparing CREATE ACCOUNT is not implemented",
+            "preparing account DDL is not implemented",
         ));
     }
     if session.tenant != 0 {
         return Err(Error::new(
             1105,
             "HY000",
-            "account creation requires the system administrator",
+            "account DDL requires the system administrator",
         ));
     }
     if session.transaction.is_some() || !session.autocommit {
         return Err(Error::unsupported(
-            "CREATE ACCOUNT in a transaction is not implemented",
+            "account DDL in a transaction is not implemented",
         ));
     }
     let mut i = 2;
+    if !create {
+        let if_exists = keyword(tokens.get(i), "if") && keyword(tokens.get(i + 1), "exists");
+        if if_exists {
+            i += 2;
+        }
+        let name = match tokens.get(i) {
+            Some(Token::Word(w)) if matches!(w.quote_style, None | Some('`')) => {
+                w.value.to_ascii_lowercase()
+            }
+            _ => return Err(bad("expected account name")),
+        };
+        i += 1;
+        if tokens.get(i) == Some(&Token::SemiColon) {
+            i += 1;
+        }
+        if i != tokens.len() {
+            return Err(Error::unsupported("DROP ACCOUNT option is not implemented"));
+        }
+        session
+            .engine
+            .drop_account(&name, if_exists, &session.cancel)?;
+        return Ok(Some(Reply::default()));
+    }
     let if_not_exists = if keyword(tokens.get(i), "if")
         && keyword(tokens.get(i + 1), "not")
         && keyword(tokens.get(i + 2), "exists")

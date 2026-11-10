@@ -134,6 +134,99 @@ impl Engine {
         Ok(id)
     }
 
+    pub(super) fn drop_account(
+        self: &Arc<Self>,
+        name: &str,
+        if_exists: bool,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if name.eq_ignore_ascii_case("sys") {
+            return Err(Error::new(
+                1105,
+                "HY000",
+                "internal error: can not delete the account sys",
+            ));
+        }
+        if !valid_account(name) {
+            return Err(Error::new(
+                1105,
+                "HY000",
+                "invalid internal account identity",
+            ));
+        }
+        let (tx, _permit) = self.write()?;
+        let account = {
+            let accounts = tx.open_table(ACCOUNTS).map_err(storage)?;
+            match accounts.get(name).map_err(storage)? {
+                Some(value) => decode_account(value.value())?,
+                None if if_exists => return Ok(()),
+                None => {
+                    return Err(Error::new(
+                        1105,
+                        "HY000",
+                        format!("internal error: there is no account {name}"),
+                    ));
+                }
+            }
+        };
+        let start = tenant_key(account.tenant, "");
+        let end = format!("\x01{:016x}0", account.tenant);
+        check_cancel(cancel)?;
+        // redb performs range removal within this single transaction. If a
+        // later step fails or cancellation arrives, dropping tx rolls it back.
+        tx.open_table(ROWS)
+            .map_err(storage)?
+            .retain_in(start.as_str()..end.as_str(), |_, _| {
+                cancel.load(Ordering::Acquire)
+            })
+            .map_err(storage)?;
+        check_cancel(cancel)?;
+        #[cfg(test)]
+        checkpoint("drop_rows")?;
+        tx.open_table(CATALOG)
+            .map_err(storage)?
+            .retain_in(start.as_str()..end.as_str(), |_, _| {
+                cancel.load(Ordering::Acquire)
+            })
+            .map_err(storage)?;
+        check_cancel(cancel)?;
+        tx.open_table(DATABASES)
+            .map_err(storage)?
+            .retain_in(start.as_str()..end.as_str(), |_, _| {
+                cancel.load(Ordering::Acquire)
+            })
+            .map_err(storage)?;
+        check_cancel(cancel)?;
+        #[cfg(test)]
+        checkpoint("drop_catalog")?;
+        tx.open_table(ADMINS)
+            .map_err(storage)?
+            .remove(tenant_key(account.tenant, &account.admin).as_str())
+            .map_err(storage)?;
+        tx.open_table(ACCOUNTS)
+            .map_err(storage)?
+            .remove(name)
+            .map_err(storage)?;
+        tx.open_table(TENANTS)
+            .map_err(storage)?
+            .remove(account.tenant)
+            .map_err(storage)?;
+        // v9 permits zero tenant/account records; v7/v8 readers reject it.
+        tx.open_table(FORMAT)
+            .map_err(storage)?
+            .insert("version", 9)
+            .map_err(storage)?;
+        check_cancel(cancel)?;
+        #[cfg(test)]
+        checkpoint("drop_before_commit")?;
+        tx.commit().map_err(|error| {
+            storage(format!("account deletion commit outcome unknown: {error}"))
+        })?;
+        #[cfg(test)]
+        checkpoint("drop_after_commit")?;
+        Ok(())
+    }
+
     /// Looks up the initial admin only; no password or role is checked here.
     pub fn internal_account_admin(
         &self,
@@ -204,7 +297,7 @@ fn decode_account(bytes: &[u8]) -> Result<Account> {
     serde_json::from_slice(bytes).map_err(storage)
 }
 
-pub(super) fn validate_directory(tx: &WriteTransaction) -> Result<()> {
+pub(super) fn validate_directory(tx: &WriteTransaction, version: u64) -> Result<()> {
     let tables: Vec<_> = tx
         .list_tables()
         .map_err(storage)?
@@ -256,7 +349,7 @@ pub(super) fn validate_directory(tx: &WriteTransaction) -> Result<()> {
             return Err(storage("invalid internal account admin"));
         }
     }
-    if ids.is_empty().map_err(storage)?
+    if (ids.is_empty().map_err(storage)? && version < 9)
         || admins.len().map_err(storage)? != ids.len().map_err(storage)?
     {
         return Err(storage("invalid internal account admin count"));
@@ -307,6 +400,126 @@ mod tests {
             assert!(engine.stopped.load(Ordering::Acquire));
         } else {
             panic!("crash checkpoint unexpectedly returned");
+        }
+    }
+
+    #[test]
+    fn delete_child() {
+        let Ok(path) = std::env::var("MORS_TEST_ACCOUNT_DELETE_PATH") else {
+            return;
+        };
+        let engine = Engine::open(Path::new(&path)).unwrap();
+        let result = engine.session().execute("DROP ACCOUNT test", &[], false);
+        if std::env::var("MORS_TEST_ACCOUNT_FAIL").is_ok() {
+            assert!(result.is_err());
+            assert!(engine.stopped.load(Ordering::Acquire));
+        } else {
+            panic!("deletion crash checkpoint unexpectedly returned");
+        }
+    }
+
+    #[test]
+    fn deletion_failure_and_crash_are_atomic() {
+        let exe = std::env::current_exe().unwrap();
+        for (mode, stages) in [
+            (
+                "fail",
+                &["drop_rows", "drop_catalog", "drop_before_commit"][..],
+            ),
+            (
+                "crash",
+                &[
+                    "drop_rows",
+                    "drop_catalog",
+                    "drop_before_commit",
+                    "drop_after_commit",
+                ][..],
+            ),
+        ] {
+            for stage in stages {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-account-delete-{}-{mode}-{stage}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let id = engine
+                    .create_internal_account("test", "admin", [7; 20])
+                    .unwrap();
+                let mut tenant = engine.session_for_tenant(id).unwrap();
+                tenant
+                    .execute("CREATE TABLE item(id INT PRIMARY KEY)", &[], false)
+                    .unwrap();
+                tenant
+                    .execute("INSERT INTO item VALUES (1)", &[], false)
+                    .unwrap();
+                drop((tenant, engine));
+                let log_path = path.join("child.log");
+                let log = fs::File::create(&log_path).unwrap();
+                let mut child = Command::new(&exe)
+                    .args([
+                        "--exact",
+                        "engine::accounts::tests::delete_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_TEST_ACCOUNT_DELETE_PATH", &path)
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_ACCOUNT_FAIL"
+                        } else {
+                            "MORS_TEST_ACCOUNT_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(log))
+                    .spawn()
+                    .unwrap();
+                if mode == "fail" {
+                    assert!(child.wait().unwrap().success());
+                } else {
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    loop {
+                        if fs::read_to_string(&log_path)
+                            .unwrap()
+                            .contains(&format!("account-checkpoint:{stage}"))
+                        {
+                            break;
+                        }
+                        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            panic!("child did not reach {stage}");
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                }
+                let engine = Engine::open(&path).unwrap();
+                let found = engine.internal_account_admin("test", "admin").unwrap();
+                let committed = mode == "crash" && *stage == "drop_after_commit";
+                assert_eq!(found.is_none(), committed);
+                if committed {
+                    assert!(engine.session_for_tenant(id).is_err());
+                    assert!(
+                        engine
+                            .create_internal_account("test", "admin", [8; 20])
+                            .unwrap()
+                            > id
+                    );
+                } else {
+                    let mut tenant = engine.session_for_tenant(id).unwrap();
+                    assert_eq!(
+                        tenant
+                            .execute("SELECT id FROM item", &[], false)
+                            .unwrap()
+                            .rows,
+                        vec![vec![Cell::Int(1)]]
+                    );
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
         }
     }
 
