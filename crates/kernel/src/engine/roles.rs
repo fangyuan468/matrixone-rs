@@ -1,0 +1,589 @@
+//! Narrow role/user catalog. All mutations and authorization checks use redb transactions.
+use super::*;
+use redb::{ReadTransaction, TableDefinition};
+use serde::{Deserialize, Serialize};
+
+const ROLES: TableDefinition<&str, &[u8]> = TableDefinition::new("roles_v1");
+const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
+const VALIDATION_IDS: TableDefinition<u64, ()> = TableDefinition::new("role_validation_ids_tmp");
+const MAX_RECORD: usize = 4096;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Role {
+    id: u64,
+    create_database: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct User {
+    id: u64,
+    role: String,
+    role_id: u64,
+    verifier: [u8; 20],
+}
+
+/// Trusted internal identity, never accepted directly from an SQL client.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserSessionIdentity {
+    pub tenant: u64,
+    pub user: String,
+    pub user_id: u64,
+    pub role: String,
+    pub role_id: u64,
+}
+
+/// The verifier is sensitive and must only be sent to trusted authentication code.
+pub struct InternalUserIdentity {
+    pub session: UserSessionIdentity,
+    pub verifier: [u8; 20],
+}
+
+fn denied() -> Error {
+    Error::new(20101, "HY000", "internal error: insufficient privilege")
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn reserved_role(name: &str) -> bool {
+    matches!(name, "public" | "accountadmin" | "moadmin")
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: &[u8]) -> Result<T> {
+    if value.len() > MAX_RECORD {
+        return Err(storage("role catalog record exceeds size limit"));
+    }
+    serde_json::from_slice(value).map_err(storage)
+}
+
+fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {
+    if tenant == 0 {
+        return Err(Error::unsupported(
+            "system-tenant roles are not implemented",
+        ));
+    }
+    View::Write(tx, tenant).check_tenant()?;
+    let version = tx
+        .open_table(FORMAT)
+        .map_err(storage)?
+        .get("version")
+        .map_err(storage)?
+        .map(|v| v.value())
+        .unwrap_or(1);
+    if version < 8 {
+        return Err(Error::unsupported("roles require an existing account"));
+    }
+    let start = tenant_key(tenant, "");
+    let end = format!("\x01{tenant:016x}0");
+    if tx
+        .open_table(accounts::ADMINS)
+        .map_err(storage)?
+        .range(start.as_str()..end.as_str())
+        .map_err(storage)?
+        .next()
+        .transpose()
+        .map_err(storage)?
+        .is_none()
+    {
+        return Err(Error::unsupported("roles require an existing account"));
+    }
+    tx.open_table(ROLES).map_err(storage)?;
+    tx.open_table(USERS).map_err(storage)?;
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    if format.get("last_principal_id").map_err(storage)?.is_none() {
+        format.insert("last_principal_id", 0).map_err(storage)?;
+    }
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map(|v| v.value())
+        .unwrap_or(1);
+    format.insert("version", version.max(10)).map_err(storage)?;
+    Ok(())
+}
+
+fn next_id(tx: &WriteTransaction) -> Result<u64> {
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    let id = format
+        .get("last_principal_id")
+        .map_err(storage)?
+        .ok_or_else(|| storage("missing principal ID high-water mark"))?
+        .value()
+        .checked_add(1)
+        .ok_or_else(|| Error::resource("principal IDs exhausted"))?;
+    format.insert("last_principal_id", id).map_err(storage)?;
+    Ok(id)
+}
+
+fn commit(tx: WriteTransaction) -> Result<()> {
+    tx.commit()
+        .map_err(|e| storage(format!("role catalog commit outcome unknown: {e}")))
+}
+
+impl Engine {
+    pub(super) fn create_role(self: &Arc<Self>, tenant: u64, name: &str) -> Result<()> {
+        if !valid_name(name) || reserved_role(name) {
+            return Err(Error::unsupported("role name is not supported"));
+        }
+        let (tx, _permit) = self.write()?;
+        initialize(&tx, tenant)?;
+        let key = tenant_key(tenant, name);
+        {
+            let roles = tx.open_table(ROLES).map_err(storage)?;
+            if roles.get(key.as_str()).map_err(storage)?.is_some() {
+                return Err(Error::new(1105, "HY000", "role already exists"));
+            }
+        }
+        let role = Role {
+            id: next_id(&tx)?,
+            create_database: false,
+        };
+        let bytes = serde_json::to_vec(&role).map_err(storage)?;
+        tx.open_table(ROLES)
+            .map_err(storage)?
+            .insert(key.as_str(), bytes.as_slice())
+            .map_err(storage)?;
+        #[cfg(test)]
+        checkpoint("role_before_commit");
+        commit(tx)?;
+        #[cfg(test)]
+        checkpoint("role_after_commit");
+        Ok(())
+    }
+
+    pub(super) fn create_user(
+        self: &Arc<Self>,
+        tenant: u64,
+        name: &str,
+        role_name: &str,
+        verifier: [u8; 20],
+    ) -> Result<()> {
+        if !valid_name(name) || !valid_name(role_name) || reserved_role(role_name) {
+            return Err(Error::unsupported("user or role name is not supported"));
+        }
+        let (tx, _permit) = self.write()?;
+        initialize(&tx, tenant)?;
+        let key = tenant_key(tenant, name);
+        if tx
+            .open_table(accounts::ADMINS)
+            .map_err(storage)?
+            .get(key.as_str())
+            .map_err(storage)?
+            .is_some()
+            || tx
+                .open_table(USERS)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some()
+        {
+            return Err(Error::new(1105, "HY000", "user already exists"));
+        }
+        let role_key = tenant_key(tenant, role_name);
+        let role: Role = {
+            let roles = tx.open_table(ROLES).map_err(storage)?;
+            let value = roles
+                .get(role_key.as_str())
+                .map_err(storage)?
+                .ok_or_else(|| Error::new(1105, "HY000", "role does not exist"))?;
+            decode(value.value())?
+        };
+        let user = User {
+            id: next_id(&tx)?,
+            role: role_name.to_owned(),
+            role_id: role.id,
+            verifier,
+        };
+        let bytes = serde_json::to_vec(&user).map_err(storage)?;
+        tx.open_table(USERS)
+            .map_err(storage)?
+            .insert(key.as_str(), bytes.as_slice())
+            .map_err(storage)?;
+        #[cfg(test)]
+        checkpoint("user_before_commit");
+        commit(tx)?;
+        #[cfg(test)]
+        checkpoint("user_after_commit");
+        Ok(())
+    }
+
+    pub(super) fn set_create_database(
+        self: &Arc<Self>,
+        tenant: u64,
+        role_name: &str,
+        granted: bool,
+    ) -> Result<()> {
+        if !valid_name(role_name) || reserved_role(role_name) {
+            return Err(Error::unsupported("role name is not supported"));
+        }
+        let (tx, _permit) = self.write()?;
+        initialize(&tx, tenant)?;
+        let key = tenant_key(tenant, role_name);
+        {
+            let mut roles = tx.open_table(ROLES).map_err(storage)?;
+            let mut role: Role = {
+                let value = roles
+                    .get(key.as_str())
+                    .map_err(storage)?
+                    .ok_or_else(|| Error::new(1105, "HY000", "role does not exist"))?;
+                decode(value.value())?
+            };
+            role.create_database = granted;
+            let bytes = serde_json::to_vec(&role).map_err(storage)?;
+            roles
+                .insert(key.as_str(), bytes.as_slice())
+                .map_err(storage)?;
+        }
+        commit(tx)
+    }
+
+    pub fn internal_account_user(
+        &self,
+        account: &str,
+        user: &str,
+        requested_role: Option<&str>,
+    ) -> Result<Option<InternalUserIdentity>> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(storage("engine stopped; reopen after storage failure"));
+        }
+        if !valid_name(user) || requested_role.is_some_and(|name| !valid_name(name)) {
+            return Ok(None);
+        }
+        let tx = self.db.begin_read().map_err(storage)?;
+        let format = tx.open_table(FORMAT).map_err(storage)?;
+        if format
+            .get("version")
+            .map_err(storage)?
+            .map(|v| v.value())
+            .unwrap_or(1)
+            < 10
+        {
+            return Ok(None);
+        }
+        let Some(tenant) = accounts::account_tenant(&tx, account)? else {
+            return Ok(None);
+        };
+        let users = tx.open_table(USERS).map_err(storage)?;
+        let key = tenant_key(tenant, user);
+        let Some(value) = users.get(key.as_str()).map_err(storage)? else {
+            return Ok(None);
+        };
+        let record: User = decode(value.value())?;
+        if requested_role.is_some_and(|role| role != record.role) {
+            return Ok(None);
+        }
+        let identity = UserSessionIdentity {
+            tenant,
+            user: user.to_owned(),
+            user_id: record.id,
+            role: record.role,
+            role_id: record.role_id,
+        };
+        check_read(&tx, &identity, false)?;
+        Ok(Some(InternalUserIdentity {
+            session: identity,
+            verifier: record.verifier,
+        }))
+    }
+
+    pub fn session_for_user(self: &Arc<Self>, identity: UserSessionIdentity) -> Result<Session> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(storage("engine stopped; reopen after storage failure"));
+        }
+        if identity.tenant == 0 || !valid_name(&identity.user) || !valid_name(&identity.role) {
+            return Err(denied());
+        }
+        let tx = self.db.begin_read().map_err(storage)?;
+        View::Read(&tx, identity.tenant).check_tenant()?;
+        check_read(&tx, &identity, false)?;
+        let mut session = self.new_session(identity.tenant);
+        session.principal = Some(identity);
+        Ok(session)
+    }
+}
+
+fn check_tables(
+    users: &impl ReadableTable<&'static str, &'static [u8]>,
+    roles: &impl ReadableTable<&'static str, &'static [u8]>,
+    identity: &UserSessionIdentity,
+    require_create_database: bool,
+) -> Result<()> {
+    let user_key = tenant_key(identity.tenant, &identity.user);
+    let role_key = tenant_key(identity.tenant, &identity.role);
+    let user: User = decode(
+        users
+            .get(user_key.as_str())
+            .map_err(storage)?
+            .ok_or_else(denied)?
+            .value(),
+    )?;
+    let role: Role = decode(
+        roles
+            .get(role_key.as_str())
+            .map_err(storage)?
+            .ok_or_else(denied)?
+            .value(),
+    )?;
+    if user.id != identity.user_id
+        || user.role != identity.role
+        || user.role_id != identity.role_id
+        || role.id != identity.role_id
+        || (require_create_database && !role.create_database)
+    {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+fn check_read(tx: &ReadTransaction, identity: &UserSessionIdentity, required: bool) -> Result<()> {
+    check_tables(
+        &tx.open_table(USERS).map_err(storage)?,
+        &tx.open_table(ROLES).map_err(storage)?,
+        identity,
+        required,
+    )
+}
+
+pub(super) fn check(view: &View<'_>, identity: &UserSessionIdentity, required: bool) -> Result<()> {
+    match view {
+        View::Read(tx, _) => check_read(tx, identity, required),
+        View::Write(tx, _) => check_tables(
+            &tx.open_table(USERS).map_err(storage)?,
+            &tx.open_table(ROLES).map_err(storage)?,
+            identity,
+            required,
+        ),
+    }
+}
+
+pub(super) fn authorize_command(command: &crate::sql::Command) -> Result<()> {
+    use crate::sql::Command;
+    match command {
+        Command::Begin | Command::Commit | Command::Rollback | Command::SetAutocommit(_) => Ok(()),
+        Command::CreateDatabase(..) => Ok(()),
+        Command::Select(query, _) => match query.body.as_ref() {
+            sqlparser::ast::SetExpr::Select(select) if select.from.is_empty() => Ok(()),
+            _ => Err(denied()),
+        },
+        _ => Err(denied()),
+    }
+}
+
+pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
+    let version = tx
+        .open_table(FORMAT)
+        .map_err(storage)?
+        .get("version")
+        .map_err(storage)?
+        .map(|v| v.value())
+        .unwrap_or(1);
+    if version < 10 {
+        return Ok(());
+    }
+    let start = tenant_key(tenant, "");
+    let end = format!("\x01{tenant:016x}0");
+    for table in [ROLES, USERS] {
+        tx.open_table(table)
+            .map_err(storage)?
+            .retain_in(start.as_str()..end.as_str(), |_, _| {
+                cancel.load(Ordering::Acquire)
+            })
+            .map_err(storage)?;
+        check_cancel(cancel)?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_catalog(tx: &WriteTransaction) -> Result<()> {
+    let tables: Vec<_> = tx
+        .list_tables()
+        .map_err(storage)?
+        .map(|t| t.name().to_owned())
+        .collect();
+    if !tables.iter().any(|n| n == ROLES.name())
+        || !tables.iter().any(|n| n == USERS.name())
+        || tables.iter().any(|n| n == VALIDATION_IDS.name())
+    {
+        return Err(storage("missing role catalog metadata"));
+    }
+    let roles = tx.open_table(ROLES).map_err(storage)?;
+    let users = tx.open_table(USERS).map_err(storage)?;
+    let tenants = tx.open_table(TENANTS).map_err(storage)?;
+    let admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
+    let format = tx.open_table(FORMAT).map_err(storage)?;
+    let high_water = format
+        .get("last_principal_id")
+        .map_err(storage)?
+        .ok_or_else(|| storage("missing principal ID high-water mark"))?
+        .value();
+    let mut ids = tx.open_table(VALIDATION_IDS).map_err(storage)?;
+    for entry in roles.iter().map_err(storage)? {
+        let (key, value) = entry.map_err(storage)?;
+        let (tenant, name) = parse_key(key.value())?;
+        let role: Role = decode(value.value())?;
+        if reserved_role(name)
+            || role.id == 0
+            || role.id > high_water
+            || ids.insert(role.id, ()).map_err(storage)?.is_some()
+            || tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1)
+        {
+            return Err(storage("invalid role metadata"));
+        }
+    }
+    for entry in users.iter().map_err(storage)? {
+        let (key, value) = entry.map_err(storage)?;
+        let (tenant, _) = parse_key(key.value())?;
+        let user: User = decode(value.value())?;
+        let role_key = tenant_key(tenant, &user.role);
+        let role = roles.get(role_key.as_str()).map_err(storage)?;
+        if !valid_name(&user.role)
+            || reserved_role(&user.role)
+            || user.id == 0
+            || user.id > high_water
+            || ids.insert(user.id, ()).map_err(storage)?.is_some()
+            || tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1)
+            || admins.get(key.value()).map_err(storage)?.is_some()
+            || role
+                .map(|v| decode::<Role>(v.value()).map(|r| r.id))
+                .transpose()?
+                != Some(user.role_id)
+        {
+            return Err(storage("invalid user metadata"));
+        }
+    }
+    drop(ids);
+    tx.delete_table(VALIDATION_IDS).map_err(storage)?;
+    Ok(())
+}
+
+fn parse_key(key: &str) -> Result<(u64, &str)> {
+    let rest = key
+        .strip_prefix('\x01')
+        .ok_or_else(|| storage("invalid role catalog key"))?;
+    if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+        return Err(storage("invalid role catalog key"));
+    }
+    let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
+    let name = &rest[17..];
+    if tenant == 0 || !valid_name(name) || format!("{tenant:016x}") != rest[..16] {
+        return Err(storage("invalid role catalog key"));
+    }
+    Ok((tenant, name))
+}
+
+// Crash checkpoints are compiled only into unit-test binaries.
+#[cfg(test)]
+fn checkpoint(stage: &str) {
+    use std::io::Write;
+    if std::env::var("MORS_TEST_ROLE_CRASH").as_deref() == Ok(stage) {
+        println!("role-checkpoint:{stage}");
+        std::io::stdout().flush().unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        process::{Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn crash_child() {
+        let Ok(path) = std::env::var("MORS_TEST_ROLE_PATH") else {
+            return;
+        };
+        let engine = Engine::open(Path::new(&path)).unwrap();
+        let tenant = engine
+            .internal_account_admin("test", "admin")
+            .unwrap()
+            .unwrap()
+            .tenant;
+        if std::env::var("MORS_TEST_ROLE_CRASH")
+            .unwrap()
+            .starts_with("role_")
+        {
+            engine.create_role(tenant, "r").unwrap();
+        } else {
+            engine.create_user(tenant, "u", "r", [7; 20]).unwrap();
+        }
+        panic!("crash checkpoint unexpectedly returned");
+    }
+
+    #[test]
+    fn role_and_user_commits_survive_process_crashes_atomically() {
+        let exe = std::env::current_exe().unwrap();
+        for stage in [
+            "role_before_commit",
+            "role_after_commit",
+            "user_before_commit",
+            "user_after_commit",
+        ] {
+            let path = std::env::temp_dir()
+                .join(format!("mors-role-crash-{}-{stage}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
+            let tenant = engine
+                .create_internal_account("test", "admin", [3; 20])
+                .unwrap();
+            if stage.starts_with("user_") {
+                engine.create_role(tenant, "r").unwrap();
+            }
+            drop(engine);
+            let log_path = path.join("child.log");
+            let log = fs::File::create(&log_path).unwrap();
+            let mut child = Command::new(&exe)
+                .args([
+                    "--exact",
+                    "engine::roles::tests::crash_child",
+                    "--nocapture",
+                ])
+                .env("MORS_TEST_ROLE_PATH", &path)
+                .env("MORS_TEST_ROLE_CRASH", stage)
+                .stdout(Stdio::from(log))
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                if fs::read_to_string(&log_path)
+                    .unwrap()
+                    .contains(&format!("role-checkpoint:{stage}"))
+                {
+                    break;
+                }
+                if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("child did not reach {stage}");
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let engine = Engine::open(&path).unwrap();
+            if stage.starts_with("role_") {
+                let result = engine.create_user(tenant, "u", "r", [7; 20]);
+                assert_eq!(result.is_ok(), stage == "role_after_commit", "{stage}");
+            } else {
+                let found = engine.internal_account_user("test", "u", None).unwrap();
+                assert_eq!(found.is_some(), stage == "user_after_commit", "{stage}");
+            }
+            drop(engine);
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+}

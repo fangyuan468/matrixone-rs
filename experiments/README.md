@@ -205,3 +205,9 @@ target/release/account-open-lab seed "$lab_dir/accounts" 1000000
 make build
 python3 scripts/admin_role_probe.py --mo-source /path/to/matrixone --reference-image matrixorigin/matrixone:4.2.8 --output target/admin-role-probe-new
 ```
+
+## 10. 普通用户与动态撤权
+
+[role_probe.py](../scripts/role_probe.py) 使用临时无挂载 MO 4.2.8 容器、临时 mors 和官方测试器 JDBC 驱动，验证默认/显式角色、建库权限、表读取及撤权；还用 Python 内存 SQLite 检查缓存语句是否重新调用编译期 authorizer。逐步数据、未执行项和摘要见[记录](results/2026-11-11-default-role-macos-arm64.json)。MO 镜像与固定源码是否同版 **Unverified**，实验是原始 case 的补充。
+
+隔离 MO 对同一连接的表查询及已准备语句即时执行撤权；SQLite 3.53.3 在语句缓存命中、外部策略改变后未再次调用 authorizer。mors 目前只实现建库权限的事务内检查，其他表授权、用户删除及角色成员关系仍不支持。复现及取舍见 [ADR 0025](../docs/adr/0025-default-role-login.md)。

@@ -19,7 +19,7 @@
 设为 false，后续连接直接返回空。因此这类后续结果首先标记为**连接/租户阻塞，原因待解除后复测**，
 还需逐个区分其余 abnormal 原因，不能宣称上述全部数字都是账号导致。
 
-**Confirmed：** 目前已支持有限的 `CREATE ACCOUNT`、初始管理员真实登录和 `DROP ACCOUNT`；目录、管理员摘要和空间同事务持久化，登录后进入对应空间，删除使后续内核命令失效，见 [ADR 0020](adr/0020-account-login-slice.md)、[ADR 0021](adr/0021-account-deletion.md)。初始管理员也支持显式 `accountadmin`，其 `public` 等其他角色仍拒绝，见 [ADR 0022](adr/0022-explicit-account-admin-role.md)。有限账号创建现支持参数化预处理，见 [ADR 0023](adr/0023-account-prepared-creation.md)。这些解除了部分连接与测试器清理阻塞，但 `CREATE USER`、通用角色、权限、改密和完整的连接关闭等仍缺失。`database/config_1.sql` 与 `alter_user_password.sql` 上一阶段的后续异常中仍包含身份连接阻塞，不能当作独立 SQL 缺陷，也不能断言所有异常只有这一原因；实测分类见[最新原始回归](mo-regression.md#参数化账号创建阶段复测)。
+**Confirmed：** 目前已支持有限的账号创建/删除、初始管理员登录及参数化账号创建，见 [ADR 0020](adr/0020-account-login-slice.md) 至 [ADR 0023](adr/0023-account-prepared-creation.md)。现已实现非系统账号的有限普通用户、默认角色登录和建库授权/撤销，见 [ADR 0025](adr/0025-default-role-login.md)。这解除部分连接阻塞，但系统租户用户/角色、`public`、角色授权、对象所有权、通用权限、改密和完整的连接关闭等仍缺失。`database/config_1.sql` 和 `owner.sql` 原始回归匹配各从 1 增至 12，仍整体失败；系统租户默认角色用例后续异常仍包括身份连接阻塞，不能逐项算独立 SQL 缺陷，也不能断言所有异常只有这一原因，见[最新原始回归](mo-regression.md#默认角色连接子集阶段复测)。
 账号生命周期、授权、断连/撤销和持久性仍须贯穿真实连接交付，未支持的操作继续明确报错。
 
 ## 领域与依赖
@@ -30,8 +30,8 @@
 
 | 能力 / 次序 | 对外影响与现状 | 代表性 MO 原始用例 | 阻塞与借鉴 |
 |---|---|---|---|
-| 租户、账号、登录 | 已支持账号创建、删除和初始管理员登录子集及空间隔离，包括显式 `accountadmin`；`ALTER ACCOUNT`、状态、主动断连、完整身份和授权缺失，普通用户连接仍阻断后续用例 | `database/config_1.sql`、`system_variable/lower_case_table_names.sql`、`tenant/privilege/create_account_case_sensitive.sql`、`statement_query_type/prepare.sql` | **前置**：补齐账号生命周期、用户/角色和撤销语义；参考 R1/R2/R3，当前取舍见 ADR 0020/0021/0022。 |
-| 用户、角色、权限 | 用户、角色、授权/撤销与管理语义缺失；无法安全提供普通用户身份 | `tenant/privilege/role.test`、`tenant/privilege/owner.sql`、`tenant/privilege/alter_user_password.sql` | **前置**：按资源、会话与缓存统一验证授权，覆盖跨账号和撤销；R1/R2。 |
+| 租户、账号、登录 | 已支持账号创建/删除、初始管理员及非系统账号普通用户默认角色登录子集；`ALTER ACCOUNT`、状态、主动断连和完整身份缺失，系统租户用户连接仍阻断后续用例 | `database/config_1.sql`、`system_variable/lower_case_table_names.sql`、`tenant/privilege/create_account_case_sensitive.sql`、`statement_query_type/prepare.sql` | **前置**：补齐账号生命周期、用户/角色和撤销语义；参考 R1/R2/R3，当前取舍见 ADR 0020/0021/0022/0025。 |
+| 用户、角色、权限 | 普通用户仅支持默认角色和有限建库授权；系统租户、`public`、多角色、对象所有权、其他授权和管理语义缺失 | `tenant/privilege/role.test`、`tenant/privilege/owner.sql`、`tenant/privilege/alter_user_password.sql` | **前置**：按资源、会话与缓存统一验证授权，覆盖跨账号和撤销；R1/R2，有限实现取舍见 ADR 0025。 |
 | 协议与客户端 | MySQL 握手、二进制预处理、结果元数据和初始化只有子集；SQL `PREPARE`/用户变量已有会话子集，完整语句、能力协商/TLS 未完成 | `prepare/prepare.test`、`prepare/prepare_transaction.sql`、`dml/show/show.test` | 登录与结果正确性是**前置**；其他客户端能力可并行。认证评估 R2；SQL 子集复用现有解析与参数绑定，取舍见 [ADR 0018](adr/0018-session-sql-prepare.md)。 |
 | 类型、转换和 DDL | 字符/数值/时间/JSON/向量等只有部分类型，ALTER、默认值、排序规则等会影响建表和读取 | `dtype/char.test`、`dtype/decimal_256.test`、`ddl/alter_table_change_column.sql` | 类型和目录是查询/迁移**前置**，可分类型并行；R4 的列式类型可复用，但转换/错误须按 MO 验证。 |
 | DML、约束、索引 | 基础行写入存在，复合/外键/二级索引、多表 DML 等缺口影响数据完整性和执行 | `dml/insert/on_duplicate_key_edge.sql`、`dml/update/update_index.test`、`ddl/desc_table_with_foreign_key.sql` | 完整约束、索引事务和恢复是**前置**；各类型可并行，存储以 R5 为基础，不照搬 MO 物理格式。 |

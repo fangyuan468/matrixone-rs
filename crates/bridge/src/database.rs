@@ -1,4 +1,6 @@
-use mors_kernel::engine::{Cell, Engine, Error, MAX_REQUEST, MAX_RESULT, Session};
+use mors_kernel::engine::{
+    Cell, Engine, Error, MAX_REQUEST, MAX_RESULT, Session, UserSessionIdentity,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -72,6 +74,16 @@ enum Request {
         account: String,
         admin: String,
     },
+    AccountUserLookup {
+        engine: u64,
+        account: String,
+        user: String,
+        role: Option<String>,
+    },
+    UserSessionOpen {
+        engine: u64,
+        identity: UserSessionIdentity,
+    },
     SessionClose {
         handle: u64,
     },
@@ -102,7 +114,13 @@ fn connection(handle: u64) -> Result<Arc<Connection>> {
         .ok_or_else(invalid)
 }
 
-fn open_session(handle: u64, tenant: Option<u64>) -> Result<Value> {
+enum SessionIdentity {
+    System,
+    Tenant(u64),
+    User(UserSessionIdentity),
+}
+
+fn open_session(handle: u64, identity: SessionIdentity) -> Result<Value> {
     let engine = registry()?
         .engines
         .get(&handle)
@@ -110,10 +128,13 @@ fn open_session(handle: u64, tenant: Option<u64>) -> Result<Value> {
         .ok_or_else(invalid)?;
     // Opening a tenant checks durable metadata. Do not hold the registry lock
     // across storage I/O: cancellation and close must remain independently usable.
-    let session = match tenant {
-        Some(0) => return Err(Error::new(1045, "28000", "invalid tenant namespace")),
-        Some(id) => engine.session_for_tenant(id)?,
-        None => engine.session(),
+    let session = match identity {
+        SessionIdentity::Tenant(0) => {
+            return Err(Error::new(1045, "28000", "invalid tenant namespace"));
+        }
+        SessionIdentity::Tenant(id) => engine.session_for_tenant(id)?,
+        SessionIdentity::System => engine.session(),
+        SessionIdentity::User(identity) => engine.session_for_user(identity)?,
     };
     let mut registry = registry()?;
     // An engine may have closed while tenant metadata was being read.
@@ -159,8 +180,13 @@ fn invoke(request: Request) -> Result<Value> {
             registry()?.engines.remove(&handle).ok_or_else(invalid)?;
             Ok(json!({}))
         }
-        Request::SessionOpen { engine } => open_session(engine, None),
-        Request::TenantSessionOpen { engine, tenant } => open_session(engine, Some(tenant)),
+        Request::SessionOpen { engine } => open_session(engine, SessionIdentity::System),
+        Request::TenantSessionOpen { engine, tenant } => {
+            open_session(engine, SessionIdentity::Tenant(tenant))
+        }
+        Request::UserSessionOpen { engine, identity } => {
+            open_session(engine, SessionIdentity::User(identity))
+        }
         Request::AccountAdminLookup {
             engine,
             account,
@@ -177,6 +203,28 @@ fn invoke(request: Request) -> Result<Value> {
             }
             Ok(match identity {
                 Some(identity) => json!({"tenant": identity.tenant, "verifier": identity.verifier}),
+                None => Value::Null,
+            })
+        }
+        Request::AccountUserLookup {
+            engine,
+            account,
+            user,
+            role,
+        } => {
+            let instance = registry()?
+                .engines
+                .get(&engine)
+                .cloned()
+                .ok_or_else(invalid)?;
+            let identity = instance.internal_account_user(&account, &user, role.as_deref())?;
+            if !registry()?.engines.contains_key(&engine) {
+                return Err(invalid());
+            }
+            Ok(match identity {
+                Some(identity) => {
+                    json!({"session": identity.session, "verifier": identity.verifier})
+                }
                 None => Value::Null,
             })
         }

@@ -108,6 +108,7 @@ type handshakeAuth struct {
 	verifier [20]byte
 	engine   *kernel.Engine
 	tenant   uint64
+	identity *kernel.UserSessionIdentity
 	h        *handler
 }
 
@@ -123,22 +124,37 @@ func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, err
 	if (len(parts) != 2 && len(parts) != 3) || parts[0] == "" || parts[1] == "" {
 		return server.Credential{}, false, nil
 	}
-	// Only the initial administrator is currently looked up below. Its
-	// default role is accountadmin; other roles must not inherit its access.
-	if len(parts) == 3 && parts[2] != "accountadmin" {
+	if len(parts) == 3 && parts[2] == "" {
 		return server.Credential{}, false, nil
 	}
-	identity, err := a.engine.LookupAccountAdmin(strings.ToLower(parts[0]), parts[1])
+	account := strings.ToLower(parts[0])
+	if len(parts) == 2 || parts[2] == "accountadmin" {
+		identity, err := a.engine.LookupAccountAdmin(account, parts[1])
+		if err != nil {
+			return server.Credential{}, false, err
+		}
+		if identity != nil {
+			a.tenant = identity.Tenant
+			return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{identity.Verifier}}, true, nil
+		}
+	}
+	role := ""
+	if len(parts) == 3 {
+		role = parts[2]
+	}
+	identity, err := a.engine.LookupAccountUser(account, parts[1], role)
 	if err != nil || identity == nil {
 		return server.Credential{}, false, err
 	}
-	a.tenant = identity.Tenant
+	a.identity = &identity.Session
 	return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{identity.Verifier}}, true, nil
 }
 
 func (a *handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
 	var err error
-	if a.tenant == 0 {
+	if a.identity != nil {
+		a.h.session, err = a.engine.NewUserSession(*a.identity)
+	} else if a.tenant == 0 {
 		a.h.session, err = a.engine.NewSession()
 	} else {
 		a.h.session, err = a.engine.NewTenantSession(a.tenant)

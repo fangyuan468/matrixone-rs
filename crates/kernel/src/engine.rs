@@ -14,8 +14,11 @@ use std::{
 
 mod account_sql;
 mod accounts;
+mod role_sql;
+mod roles;
 mod session_prepare;
 pub use accounts::InternalAccountIdentity;
+pub use roles::{InternalUserIdentity, UserSessionIdentity};
 
 pub struct Engine {
     db: Database,
@@ -32,6 +35,7 @@ impl Drop for Permit {
 pub struct Session {
     engine: Arc<Engine>,
     tenant: u64,
+    principal: Option<UserSessionIdentity>,
     pub(crate) database: String,
     transaction: Option<WriteTransaction>,
     permit: Option<Permit>,
@@ -62,7 +66,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=9) {
+            if !matches!(version, 1..=10) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -72,6 +76,9 @@ impl Engine {
         }
         if version >= 8 {
             accounts::validate_directory(&tx, version)?;
+        }
+        if version >= 10 {
+            roles::validate_catalog(&tx)?;
         }
         tx.open_table(CATALOG).map_err(storage)?;
         tx.open_table(ROWS).map_err(storage)?;
@@ -95,6 +102,7 @@ impl Engine {
         Session {
             engine: self.clone(),
             tenant,
+            principal: None,
             database: "default".into(),
             transaction: None,
             permit: None,
@@ -281,6 +289,9 @@ impl Session {
         if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
+        if let Some(reply) = role_sql::execute(self, sql, params, prepare)? {
+            return Ok(reply);
+        }
         if !prepare
             && params.is_empty()
             && let Some(reply) = session_prepare::execute(self, sql)?
@@ -291,6 +302,12 @@ impl Session {
             });
         }
         let command = crate::sql::compile(sql, params, prepare)?;
+        if self.principal.is_some() {
+            roles::authorize_command(&command)?;
+            if prepare && matches!(command, crate::sql::Command::CreateDatabase(..)) {
+                self.with_view(|view| roles::check(&view, self.principal.as_ref().unwrap(), true))?;
+            }
+        }
         if !prepare
             && !self.autocommit
             && !matches!(
@@ -410,6 +427,9 @@ impl Session {
                     ));
                 }
                 if let Some(tx) = &self.transaction {
+                    if let Some(principal) = &self.principal {
+                        roles::check(&View::Write(tx, self.tenant), principal, true)?;
+                    }
                     crate::write::execute(
                         command,
                         tx,
@@ -419,7 +439,11 @@ impl Session {
                     )
                 } else {
                     let (tx, _permit) = self.engine.write()?;
-                    View::Write(&tx, self.tenant).check_tenant()?;
+                    let view = View::Write(&tx, self.tenant);
+                    view.check_tenant()?;
+                    if let Some(principal) = &self.principal {
+                        roles::check(&view, principal, true)?;
+                    }
                     let reply = crate::write::execute(
                         command,
                         &tx,
@@ -449,12 +473,18 @@ impl Session {
             Some(tx) => {
                 let view = View::Write(tx, self.tenant);
                 view.check_tenant()?;
+                if let Some(principal) = &self.principal {
+                    roles::check(&view, principal, false)?;
+                }
                 f(view)
             }
             None => {
                 let tx = self.engine.db.begin_read().map_err(storage)?;
                 let view = View::Read(&tx, self.tenant);
                 view.check_tenant()?;
+                if let Some(principal) = &self.principal {
+                    roles::check(&view, principal, false)?;
+                }
                 f(view)
             }
         }

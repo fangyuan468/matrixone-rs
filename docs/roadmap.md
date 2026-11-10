@@ -40,7 +40,7 @@
 真实 MySQL 驱动/CLI → Rust SQL → redb 事务 → 精确向量查询已接通；
 提交前后 SQL/native 进程强杀、损坏头与未知格式拒绝已覆盖。
 仅部分目录与重复键行为已做 MO 差分；仍缺广泛 MO 差分、mid-fsync/短写/满盘注入、native sanitizer、全局计费与完整兼容，不能将 P1 整体标记完成。
-当前版本/能力为 ABI 3.2、stage=local-alpha、feature_bits=31（本地 SQL、精确 f32/f64 向量、signed 自增及 VARCHAR 子集）；FLOAT 和账号均只有子集，未增加能力位。网关已接入[账号创建与初始管理员登录子集](adr/0020-account-login-slice.md)、[有限删除路径](adr/0021-account-deletion.md)、[初始管理员显式角色](adr/0022-explicit-account-admin-role.md)及[参数化账号创建](adr/0023-account-prepared-creation.md)；普通用户、通用角色/授权和完整账号生命周期仍是连接与替换的前置缺口。P0 零能力位只描述历史里程碑。
+当前版本/能力为 ABI 3.3、stage=local-alpha、feature_bits=31（本地 SQL、精确 f32/f64 向量、signed 自增及 VARCHAR 子集）；FLOAT 和账号均只有子集，未增加能力位。网关已接入[账号创建与初始管理员登录子集](adr/0020-account-login-slice.md)、[有限删除路径](adr/0021-account-deletion.md)、[初始管理员显式角色](adr/0022-explicit-account-admin-role.md)、[参数化账号创建](adr/0023-account-prepared-creation.md)及[普通用户默认角色和建库权限子集](adr/0025-default-role-login.md)；系统用户、对象所有权、通用角色/授权和完整账号生命周期仍是连接与替换的前置缺口。P0 零能力位只描述历史里程碑。
 
 交付一条完整路径：MySQL 客户端 → 受限认证会话 → Rust SQL → 绑定/执行 → 事务/组件存储 → 批次结果。
 范围明确为初始子集：建库建表、基本类型、主键、INSERT/SELECT/UPDATE/DELETE、过滤投影、autocommit 与显式事务。

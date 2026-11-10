@@ -4,7 +4,7 @@ use redb::{ReadableTableMetadata, TableDefinition};
 use serde::{Deserialize, Serialize};
 
 const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts_v1");
-const ADMINS: TableDefinition<&str, &[u8]> = TableDefinition::new("account_admins_v1");
+pub(super) const ADMINS: TableDefinition<&str, &[u8]> = TableDefinition::new("account_admins_v1");
 const VALIDATION_IDS: TableDefinition<u64, ()> = TableDefinition::new("account_validation_ids_tmp");
 // Accommodates 300 UTF-8 characters plus JSON framing, while rejecting a
 // corrupt record before serde allocates an unbounded admin string.
@@ -199,6 +199,7 @@ impl Engine {
         check_cancel(cancel)?;
         #[cfg(test)]
         checkpoint("drop_catalog")?;
+        super::roles::delete_tenant(&tx, account.tenant, cancel)?;
         tx.open_table(ADMINS)
             .map_err(storage)?
             .remove(tenant_key(account.tenant, &account.admin).as_str())
@@ -212,10 +213,14 @@ impl Engine {
             .remove(account.tenant)
             .map_err(storage)?;
         // v9 permits zero tenant/account records; v7/v8 readers reject it.
-        tx.open_table(FORMAT)
+        let mut format = tx.open_table(FORMAT).map_err(storage)?;
+        let version = format
+            .get("version")
             .map_err(storage)?
-            .insert("version", 9)
-            .map_err(storage)?;
+            .map(|v| v.value())
+            .unwrap_or(1);
+        format.insert("version", version.max(9)).map_err(storage)?;
+        drop(format);
         check_cancel(cancel)?;
         #[cfg(test)]
         checkpoint("drop_before_commit")?;
@@ -270,6 +275,15 @@ impl Engine {
             verifier,
         }))
     }
+}
+
+pub(super) fn account_tenant(tx: &redb::ReadTransaction, name: &str) -> Result<Option<u64>> {
+    let accounts = tx.open_table(ACCOUNTS).map_err(storage)?;
+    accounts
+        .get(name)
+        .map_err(storage)?
+        .map(|value| decode_account(value.value()).map(|account| account.tenant))
+        .transpose()
 }
 
 fn valid_account(name: &str) -> bool {

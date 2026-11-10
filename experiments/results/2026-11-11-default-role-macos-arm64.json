@@ -1,0 +1,137 @@
+{
+  "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "mors_sha256": "f00267c2f17c3b51d5b5b0f8c5a099a8600ec315b5780d8559f2def5b8856bac",
+  "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "probe_sha256": "4bf04e288970079d249530524523abe561224df2ba9c94a7eadbb8045a622e85",
+  "reference": {
+    "create-account": "OK",
+    "create-role": "OK",
+    "create-second-role": "OK",
+    "create-user": "OK",
+    "create-db-fixture": "OK",
+    "create-table-fixture": "OK",
+    "insert-fixture": "OK",
+    "default-role-login": "OK",
+    "assigned-role-login": "OK",
+    "unassigned-role-login": "ERROR 20101 HY000",
+    "wrong-password-login": "ERROR 1045 28000",
+    "literal": "1",
+    "create-db-before-grant": "ERROR 20101 HY000",
+    "table-before-grant": "ERROR 20101 HY000",
+    "grant-create-db": "OK",
+    "create-db-after-grant": "OK",
+    "revoke-create-db": "OK",
+    "create-db-after-revoke": "ERROR 20101 HY000",
+    "grant-table-select": "OK",
+    "table-after-grant": "42",
+    "prepared-before-revoke": "42",
+    "revoke-table-select": "OK",
+    "table-after-revoke": "ERROR 20101 HY000",
+    "prepared-after-revoke": "ERROR 20101 HY000",
+    "grant-role": "OK",
+    "newly-assigned-role-login": "OK",
+    "revoke-role": "OK",
+    "revoked-role-login": "ERROR 20101 HY000",
+    "drop-user": "OK",
+    "literal-after-drop": "1",
+    "dropped-user-login": "ERROR 20101 HY000"
+  },
+  "mors": {
+    "create-account": "OK",
+    "create-role": "OK",
+    "create-second-role": "OK",
+    "create-user": "OK",
+    "create-db-fixture": "OK",
+    "create-table-fixture": "OK",
+    "insert-fixture": "OK",
+    "default-role-login": "OK",
+    "assigned-role-login": "OK",
+    "unassigned-role-login": "ERROR 1449 HY000",
+    "wrong-password-login": "ERROR 1045 28000",
+    "literal": "1",
+    "create-db-before-grant": "ERROR 20101 HY000",
+    "table-before-grant": "ERROR 20101 HY000",
+    "grant-create-db": "OK",
+    "create-db-after-grant": "OK",
+    "revoke-create-db": "OK",
+    "create-db-after-revoke": "ERROR 20101 HY000",
+    "grant-table-select": "ERROR 1235 0A000",
+    "table-after-grant": "ERROR 20101 HY000",
+    "prepared-setup": "ERROR 20101 HY000",
+    "grant-role": "ERROR 1235 0A000",
+    "newly-assigned-role-login": "ERROR 1449 HY000",
+    "revoke-role": "ERROR 1235 0A000",
+    "revoked-role-login": "ERROR 1449 HY000",
+    "drop-user": "ERROR 1064 42000",
+    "literal-after-drop": "1",
+    "dropped-user-login": "OK"
+  },
+  "differences": {
+    "drop-user": {
+      "reference": "OK",
+      "mors": "ERROR 1064 42000"
+    },
+    "dropped-user-login": {
+      "reference": "ERROR 20101 HY000",
+      "mors": "OK"
+    },
+    "grant-role": {
+      "reference": "OK",
+      "mors": "ERROR 1235 0A000"
+    },
+    "grant-table-select": {
+      "reference": "OK",
+      "mors": "ERROR 1235 0A000"
+    },
+    "newly-assigned-role-login": {
+      "reference": "OK",
+      "mors": "ERROR 1449 HY000"
+    },
+    "prepared-after-revoke": {
+      "reference": "ERROR 20101 HY000",
+      "mors": "NOT_EXECUTED"
+    },
+    "prepared-before-revoke": {
+      "reference": "42",
+      "mors": "NOT_EXECUTED"
+    },
+    "prepared-setup": {
+      "reference": "NOT_EXECUTED",
+      "mors": "ERROR 20101 HY000"
+    },
+    "revoke-role": {
+      "reference": "OK",
+      "mors": "ERROR 1235 0A000"
+    },
+    "revoke-table-select": {
+      "reference": "OK",
+      "mors": "NOT_EXECUTED"
+    },
+    "revoked-role-login": {
+      "reference": "ERROR 20101 HY000",
+      "mors": "ERROR 1449 HY000"
+    },
+    "table-after-grant": {
+      "reference": "42",
+      "mors": "ERROR 20101 HY000"
+    },
+    "table-after-revoke": {
+      "reference": "ERROR 20101 HY000",
+      "mors": "NOT_EXECUTED"
+    },
+    "unassigned-role-login": {
+      "reference": "ERROR 20101 HY000",
+      "mors": "ERROR 1449 HY000"
+    }
+  },
+  "sqlite_cached_authorizer": {
+    "sqlite_version": "3.53.3",
+    "first": 42,
+    "after_policy_change": 42,
+    "calls_before": 1,
+    "calls_after": 1
+  }
+}

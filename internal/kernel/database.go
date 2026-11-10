@@ -161,6 +161,80 @@ func (e *Engine) LookupAccountAdmin(account, admin string) (*AccountAdmin, error
 	return identity, nil
 }
 
+// UserSessionIdentity is a trusted, kernel-issued identity; SQL clients never
+// supply it directly. Monotonic IDs prevent a replaced user or role from
+// inheriting a previously authenticated session.
+type UserSessionIdentity struct {
+	Tenant uint64 `json:"tenant"`
+	User   string `json:"user"`
+	UserID uint64 `json:"user_id"`
+	Role   string `json:"role"`
+	RoleID uint64 `json:"role_id"`
+}
+
+type AccountUser struct {
+	Session  UserSessionIdentity
+	Verifier [20]byte
+}
+
+func (e *Engine) LookupAccountUser(account, user, role string) (*AccountUser, error) {
+	info, err := Info()
+	if err != nil {
+		return nil, err
+	}
+	if info.ABIMinor < 3 {
+		return nil, errors.New("user lookup requires native ABI 3.3")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.handle == 0 {
+		return nil, errors.New("engine is closed")
+	}
+	var value *struct {
+		Session  UserSessionIdentity `json:"session"`
+		Verifier []uint8             `json:"verifier"`
+	}
+	var requestedRole any
+	if role != "" {
+		requestedRole = role
+	}
+	if err := call(map[string]any{"op": "account_user_lookup", "engine": e.handle, "account": account, "user": user, "role": requestedRole}, &value); err != nil {
+		return nil, err
+	}
+	if value == nil {
+		return nil, nil
+	}
+	if value.Session.Tenant == 0 || value.Session.UserID == 0 || value.Session.RoleID == 0 ||
+		value.Session.User == "" || value.Session.Role == "" || len(value.Verifier) != 20 {
+		return nil, errors.New("invalid user identity from native kernel")
+	}
+	identity := &AccountUser{Session: value.Session}
+	copy(identity.Verifier[:], value.Verifier)
+	return identity, nil
+}
+
+func (e *Engine) NewUserSession(identity UserSessionIdentity) (*Session, error) {
+	info, err := Info()
+	if err != nil {
+		return nil, err
+	}
+	if info.ABIMinor < 3 {
+		return nil, errors.New("user sessions require native ABI 3.3")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.handle == 0 {
+		return nil, errors.New("engine is closed")
+	}
+	var result struct {
+		Handle uint64 `json:"handle"`
+	}
+	if err := call(map[string]any{"op": "user_session_open", "engine": e.handle, "identity": identity}, &result); err != nil {
+		return nil, err
+	}
+	return &Session{handle: result.Handle}, nil
+}
+
 // NewTenantSession is for trusted application code after authentication. A
 // tenant ID supplied by a SQL client is not an authenticated identity.
 func (e *Engine) NewTenantSession(tenant uint64) (*Session, error) {

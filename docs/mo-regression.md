@@ -1,5 +1,28 @@
 # MO 原始用例回归与缺口
 
+## 默认角色连接子集阶段复测
+
+2026-11-11，macOS arm64；固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result。最终二进制 SHA-256 `f00267c2f17c3b51d5b5b0f8c5a099a8600ec315b5780d8559f2def5b8856bac`。逐文件摘要、输入哈希、测试器补丁哈希和上轮比较见[机器记录](../compatibility/results/2026-11-11-default-role-macos-arm64.json)。
+
+| 原始范围 | 匹配 / 不一致 / 上游忽略 / 异常 | 工具预备/清理错误 | 上轮匹配 / 异常 | 新增 / 丢失匹配次数 |
+|---|---:|---:|---:|---:|
+| `database/config_1.sql` | 12 / 14 / 0 / 27 | 4 | 1 / 46 | 11 / 0 |
+| `tenant/privilege/owner.sql` | 12 / 10 / 0 / 15 | 6 | 1 / 32 | 11 / 0 |
+| `tenant/privilege/create_user_default_role.sql` | 0 / 5 / 0 / 122 | 0 | 0 / 122 | 0 / 0 |
+| `tenant/privilege/role.test` | 9 / 169 / 0 / 0 | 0 | 9 / 0 | 0 / 0 |
+| `zz_accesscontrol/create_account.sql` | 71 / 79 / 0 / 0 | 4 | 71 / 0 | 0 / 0 |
+| `prepare/prepare.test` | 323 / 185 / 0 / 0 | 5 | 320 / 0 | 3 / 0 |
+
+六次回归命令和官方 tester 均返回 1，均为失败；工具错误为未实现的 `mo_ctl('cn','synccommit','')`。新增/丢失按成功文件中的“文件名 + 完整 SQL”多重集计算，不等于逐行覆盖。PREPARE 新增的 3 次分别是创建角色、授予建库和创建用户。前两组后续连接已经实际执行，但创建库后使用库及用户所有权仍失败；默认角色文件的系统租户角色/登录依然缺失，后续异常包括连接阻塞，不能逐项算独立 SQL 缺陷。文件级未执行均为 0，不证明异常语句实际执行；其他范围和全量套件未重跑。
+
+复现（将 `SCOPE` 替换为表中任一原始路径，`LABEL` 使用新名字）：
+
+```sh
+python3 scripts/mo_regression.py --mo-source /path/to/pinned/matrixone --scope "$SCOPE" --label "$LABEL"
+```
+
+隔离 MO 4.2.8/JDBC 的参考比较、SQLite 授权缓存实验与未实现路径记录在 [ADR 0025](adr/0025-default-role-login.md)；它们是补充，不替代上表。
+
 2026-11-10 至 2026-11-11，macOS arm64。**Confirmed：已接入并实际运行原始用例，尚不能替代 MO。**
 已实现 JDBC 初始化变量、DROP DATABASE、无主键表、VECF64、自增、VARCHAR 及目录查询子集，按相同输入复测修复效果。各节统计对应不同二进制，不能混为最新全套结果。
 
