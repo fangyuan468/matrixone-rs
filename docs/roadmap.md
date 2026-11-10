@@ -60,7 +60,7 @@
 
 ## P2 — OLTP、系统语义与隔离
 
-补齐类型/函数、DDL、系统目录、预处理、变量、索引、约束、角色/权限和多租户。库级建表授权、普通用户副角色和 CONNECT/SHOW 授权已实现有限子集，见 [ADR 0035](adr/0035-database-create-table-grants.md)、[ADR 0036](adr/0036-secondary-roles.md) 和 [ADR 0037](adr/0037-connect-and-show-grants.md)；系统启动用户改密见 [ADR 0038](adr/0038-system-bootstrap-credentials.md)，表数据授权见 [ADR 0039](adr/0039-table-data-grants.md)；完整副角色、管理及其他通用授权、转授及启动用户显式 public 登录仍待完成。
+补齐类型/函数、DDL、系统目录、预处理、变量、索引、约束、角色/权限和多租户。库级建表授权、普通用户副角色和 CONNECT/SHOW 授权已实现有限子集，见 [ADR 0035](adr/0035-database-create-table-grants.md)、[ADR 0036](adr/0036-secondary-roles.md) 和 [ADR 0037](adr/0037-connect-and-show-grants.md)；系统启动用户改密见 [ADR 0038](adr/0038-system-bootstrap-credentials.md)，表数据授权和有限条件撤权见 [ADR 0039](adr/0039-table-data-grants.md)、[ADR 0040](adr/0040-revoke-if-exists.md)；完整副角色、管理及其他通用授权、转授及启动用户显式 public 登录仍待完成。
 根据 MO 差分确定隔离、锁、DDL 提交、savepoint、错误后的事务状态和权限撤销语义。
 
 门禁：细粒度 MO 回归清单、并发事务历史、跨租户负向测试、视图/过程依赖授权、目录变更导致重绑定、恢复后数据与权限一致。

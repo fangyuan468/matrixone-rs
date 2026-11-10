@@ -487,33 +487,69 @@ impl Engine {
     pub(super) fn set_create_database(
         self: &Arc<Self>,
         tenant: u64,
-        role_name: &str,
+        names: &[String],
         granted: bool,
+        if_exists: bool,
+        cancel: &AtomicBool,
     ) -> Result<()> {
-        if !valid_name(role_name) || reserved_role(role_name) {
+        if names.len() > 4096 {
+            return Err(Error::resource("database grants exceed transaction budget"));
+        }
+        if if_exists
+            && names
+                .iter()
+                .any(|name| matches!(name.as_str(), "accountadmin" | "moadmin"))
+        {
+            return Err(denied());
+        }
+        if names
+            .iter()
+            .any(|name| !valid_name(name) || reserved_role(name))
+        {
             return Err(Error::unsupported("role name is not supported"));
         }
         let (tx, _permit) = self.write()?;
         initialize(&tx, tenant)?;
-        let key = tenant_key(tenant, role_name);
+        let mut changed = false;
         {
             let mut roles = tx.open_table(ROLES).map_err(storage)?;
-            let mut role: Role = {
-                let value = roles
-                    .get(key.as_str())
-                    .map_err(storage)?
-                    .ok_or_else(|| Error::new(1105, "HY000", "role does not exist"))?;
-                decode(value.value())?
-            };
-            role.create_database = granted;
-            let bytes = serde_json::to_vec(&role).map_err(storage)?;
-            roles
-                .insert(key.as_str(), bytes.as_slice())
-                .map_err(storage)?;
+            for name in names {
+                check_cancel(cancel)?;
+                let key = tenant_key(tenant, name);
+                let mut role: Role = match roles.get(key.as_str()).map_err(storage)? {
+                    Some(value) => decode(value.value())?,
+                    None if if_exists => continue,
+                    None => {
+                        return Err(Error::new(
+                            20101,
+                            "HY000",
+                            format!("internal error: there is no role {name}"),
+                        ));
+                    }
+                };
+                role.create_database = granted;
+                let bytes = serde_json::to_vec(&role).map_err(storage)?;
+                roles
+                    .insert(key.as_str(), bytes.as_slice())
+                    .map_err(storage)?;
+                changed = true;
+                #[cfg(test)]
+                lifecycle_checkpoint("create_database_grant_record")?;
+            }
         }
-        commit(tx)
+        check_cancel(cancel)?;
+        if !changed {
+            return Ok(());
+        }
+        #[cfg(test)]
+        lifecycle_checkpoint("create_database_grant_before_commit")?;
+        commit(tx)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("create_database_grant_after_commit")?;
+        Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_scoped_privilege(
         self: &Arc<Self>,
         tenant: u64,
@@ -521,10 +557,18 @@ impl Engine {
         names: &[String],
         privilege: crate::database_privileges::Privilege,
         granted: bool,
+        if_exists: bool,
         cancel: &AtomicBool,
     ) -> Result<()> {
         if names.len() > 4096 {
             return Err(Error::resource("database grants exceed transaction budget"));
+        }
+        if if_exists
+            && names
+                .iter()
+                .any(|name| matches!(name.as_str(), "accountadmin" | "moadmin"))
+        {
+            return Err(denied());
         }
         if names
             .iter()
@@ -547,14 +591,18 @@ impl Engine {
             for name in names {
                 check_cancel(cancel)?;
                 let key = tenant_key(tenant, name);
-                let value = roles
-                    .get(key.as_str())
-                    .map_err(storage)?
-                    .ok_or_else(|| Error::new(1105, "HY000", "role does not exist"))?;
+                let value = match roles.get(key.as_str()).map_err(storage)? {
+                    Some(value) => value,
+                    None if if_exists => continue,
+                    None => return Err(Error::new(1105, "HY000", "role does not exist")),
+                };
                 ids.push(decode::<Role>(value.value())?.id);
             }
             ids
         };
+        if role_ids.is_empty() {
+            return Ok(());
+        }
         inheritance::initialize(&tx)?;
         if privilege == crate::database_privileges::Privilege::CreateTable {
             crate::database_privileges::initialize(&tx)?;
@@ -585,10 +633,18 @@ impl Engine {
         names: &[String],
         bits: u8,
         granted: bool,
+        if_exists: bool,
         cancel: &AtomicBool,
     ) -> Result<()> {
         if names.len() > 4096 {
             return Err(Error::resource("table grants exceed transaction budget"));
+        }
+        if if_exists
+            && names
+                .iter()
+                .any(|name| matches!(name.as_str(), "accountadmin" | "moadmin"))
+        {
+            return Err(denied());
         }
         if names
             .iter()
@@ -620,14 +676,18 @@ impl Engine {
             for name in names {
                 check_cancel(cancel)?;
                 let key = tenant_key(tenant, name);
-                let value = roles
-                    .get(key.as_str())
-                    .map_err(storage)?
-                    .ok_or_else(denied)?;
+                let value = match roles.get(key.as_str()).map_err(storage)? {
+                    Some(value) => value,
+                    None if if_exists => continue,
+                    None => return Err(denied()),
+                };
                 ids.push(decode::<Role>(value.value())?.id);
             }
             ids
         };
+        if ids.is_empty() {
+            return Ok(());
+        }
         inheritance::initialize(&tx)?;
         crate::database_privileges::initialize_display(&tx)?;
         super::bootstrap::prepare_v18(&tx)?;
@@ -657,6 +717,7 @@ impl Engine {
         user_names: &[String],
         names: &[String],
         granted: bool,
+        if_exists: bool,
         cancel: &AtomicBool,
     ) -> Result<()> {
         if user_names
@@ -682,6 +743,7 @@ impl Engine {
         let targets = {
             let users = tx.open_table(USERS).map_err(storage)?;
             let roles = tx.open_table(ROLES).map_err(storage)?;
+            let admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
             let mut targets = Vec::with_capacity(user_names.len());
             for name in user_names {
                 let key = tenant_key(tenant, name);
@@ -692,6 +754,13 @@ impl Engine {
                     ));
                 } else if let Some(value) = users.get(key.as_str()).map_err(storage)? {
                     targets.push(Target::User(decode::<User>(value.value())?.id));
+                } else if if_exists {
+                    if reserved_role(name)
+                        || admins.get(key.as_str()).map_err(storage)?.is_some()
+                        || (tenant == 0 && super::bootstrap::matches_if_present(&tx, name)?)
+                    {
+                        return Err(denied());
+                    }
                 } else {
                     return Err(Error::new(
                         20101,
@@ -714,6 +783,9 @@ impl Engine {
             }
             ids
         };
+        if targets.is_empty() {
+            return Ok(());
+        }
         upgrade_memberships(&tx)?;
         let has_role_targets = targets
             .iter()

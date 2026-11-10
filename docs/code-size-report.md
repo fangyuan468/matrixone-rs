@@ -24,9 +24,9 @@
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 748 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 206 |
 | [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 365 |
-| [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 849 |
-| [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 350 |
-| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 1665 |
+| [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 910 |
+| [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 366 |
+| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 1737 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 272 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 99 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 401 |
@@ -58,6 +58,7 @@
 | [crates/kernel/tests/in_list.rs](../crates/kernel/tests/in_list.rs) | 102 |
 | [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 899 |
 | [crates/kernel/tests/ownership.rs](../crates/kernel/tests/ownership.rs) | 195 |
+| [crates/kernel/tests/revoke_if_exists.rs](../crates/kernel/tests/revoke_if_exists.rs) | 125 |
 | [crates/kernel/tests/role_inheritance.rs](../crates/kernel/tests/role_inheritance.rs) | 285 |
 | [crates/kernel/tests/role_login.rs](../crates/kernel/tests/role_login.rs) | 280 |
 | [crates/kernel/tests/role_membership.rs](../crates/kernel/tests/role_membership.rs) | 311 |
@@ -137,6 +138,7 @@
 | [scripts/MembershipProbe.java](../scripts/MembershipProbe.java) | 70 |
 | [scripts/OwnershipProbe.java](../scripts/OwnershipProbe.java) | 82 |
 | [scripts/PasswordProbe.java](../scripts/PasswordProbe.java) | 63 |
+| [scripts/RevokeIfExistsProbe.java](../scripts/RevokeIfExistsProbe.java) | 61 |
 | [scripts/RoleGraphProbe.java](../scripts/RoleGraphProbe.java) | 85 |
 | [scripts/RoleProbe.java](../scripts/RoleProbe.java) | 89 |
 | [scripts/RoleSwitchProbe.java](../scripts/RoleSwitchProbe.java) | 50 |
@@ -171,6 +173,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 164 个代码文件，29840 行。
+合计 166 个代码文件，30175 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

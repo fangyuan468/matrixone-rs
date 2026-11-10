@@ -74,6 +74,10 @@ pub(super) fn execute(
             "role DDL options, transactions and prepare are not implemented",
         ));
     }
+    let if_exists = revoke && keyword(tokens.get(1), "if") && keyword(tokens.get(2), "exists");
+    if if_exists {
+        tokens.drain(1..3);
+    }
     if alter_user {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
@@ -223,10 +227,11 @@ pub(super) fn execute(
             &roles,
             bits,
             grant,
+            if_exists,
             &session.cancel,
         )?;
     } else if (grant || revoke)
-        && tokens.len() == 8
+        && tokens.len() >= 8
         && keyword(tokens.get(1), "create")
         && keyword(tokens.get(2), "database")
         && keyword(tokens.get(3), "on")
@@ -234,10 +239,14 @@ pub(super) fn execute(
         && tokens.get(5) == Some(&Token::Mul)
         && keyword(tokens.get(6), if grant { "to" } else { "from" })
     {
-        let role = name(tokens.get(7))?;
-        session
-            .engine
-            .set_create_database(session.tenant, &role, grant)?;
+        let roles = names(&tokens[7..])?;
+        session.engine.set_create_database(
+            session.tenant,
+            &roles,
+            grant,
+            if_exists,
+            &session.cancel,
+        )?;
     } else if (grant || revoke)
         && ((keyword(tokens.get(1), "create") && keyword(tokens.get(2), "table"))
             || (keyword(tokens.get(1), "show") && keyword(tokens.get(2), "tables")))
@@ -270,6 +279,7 @@ pub(super) fn execute(
             &roles,
             privilege,
             grant,
+            if_exists,
             &session.cancel,
         )?;
     } else if (grant || revoke)
@@ -300,6 +310,7 @@ pub(super) fn execute(
             &roles,
             privilege,
             grant,
+            if_exists,
             &session.cancel,
         )?;
     } else if (grant || revoke) && tokens.len() >= 4 {
@@ -310,9 +321,14 @@ pub(super) fn execute(
         let roles = names(&tokens[1..separator])
             .map_err(|_| Error::unsupported("role or privilege statement is not implemented"))?;
         let users = names(&tokens[separator + 1..])?;
-        session
-            .engine
-            .set_user_roles(session.tenant, &users, &roles, grant, &session.cancel)?;
+        session.engine.set_user_roles(
+            session.tenant,
+            &users,
+            &roles,
+            grant,
+            if_exists,
+            &session.cancel,
+        )?;
     } else {
         return Err(Error::unsupported(
             "role or privilege statement is not implemented",
