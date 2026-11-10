@@ -19,7 +19,8 @@ Runtime implementation dependencies (source distributions retain their licenses)
 - sqlparser-rs 0.53.0: Apache-2.0, https://github.com/apache/datafusion-sqlparser-rs
 - serde / serde_json: MIT OR Apache-2.0, https://github.com/serde-rs
 - fhex 2.0.2: Apache-2.0, https://github.com/rvagg/fhex
-- go-mysql 1.13.0: MIT, https://github.com/go-mysql-org/go-mysql
+- go-mysql 1.16.0: MIT, https://github.com/go-mysql-org/go-mysql
+- go-semver 0.3.1: Apache-2.0, https://github.com/coreos/go-semver
 - go-sql-driver/mysql 1.10.1 (client tests): MPL-2.0, https://github.com/go-sql-driver/mysql
 See Cargo.lock and go.sum for the full transitive dependency set, including
 protocol-library dependencies; this list does not replace distribution notices.

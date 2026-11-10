@@ -73,7 +73,11 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 			// Bound aggregate input per command, including fragmented packets.
 			bounded := &boundedConn{Conn: conn, remaining: 128 * 1024}
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-			wire, err := conf.NewConn(bounded, user, password, h)
+			provider := server.NewInMemoryAuthenticationHandler(mysql.AUTH_NATIVE_PASSWORD)
+			if err := provider.AddUser(user, password, mysql.AUTH_NATIVE_PASSWORD); err != nil {
+				return
+			}
+			wire, err := conf.NewCustomizedConn(bounded, handshakeAuth{provider, h}, h)
 			if err != nil {
 				return
 			}
@@ -113,11 +117,26 @@ func (c *boundedConn) Read(buffer []byte) (int, error) {
 	return n, err
 }
 
+type handshakeAuth struct {
+	*server.InMemoryAuthenticationHandler
+	h *handler
+}
+
+func (a handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
+	a.h.authenticated = true
+	if a.h.pendingDB != "" {
+		return a.h.UseDB(a.h.pendingDB)
+	}
+	return nil
+}
+
 type handler struct {
-	session  *kernel.Session
-	ctx      context.Context
-	wire     *server.Conn
-	prepared int
+	authenticated bool
+	pendingDB     string
+	session       *kernel.Session
+	ctx           context.Context
+	wire          *server.Conn
+	prepared      int
 }
 
 func protocolError(err error) error {
@@ -131,6 +150,12 @@ func unsupported() error {
 	return &mysql.MyError{Code: 1235, State: "0A000", Message: "protocol operation is not implemented"}
 }
 func (h *handler) UseDB(name string) error {
+	// go-mysql parses the initial database before checking the password. Defer
+	// the lookup until its authentication-success hook, before the OK packet.
+	if !h.authenticated {
+		h.pendingDB = name
+		return nil
+	}
 	reply, err := h.session.UseDatabase(name)
 	if err != nil {
 		return protocolError(err)
@@ -183,6 +208,13 @@ func (h *handler) HandleStmtPrepare(query string) (int, int, any, error) {
 func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mysql.Result, error) {
 	if text, ok := context.(string); !ok || text != query {
 		return nil, fmt.Errorf("invalid prepared statement context")
+	}
+	// v1.16 attaches a wire type to length-encoded parameters. The kernel's
+	// existing interface accepts their raw bytes as it did with v1.13.
+	for i, arg := range args {
+		if value, ok := arg.(mysql.TypedBytes); ok {
+			args[i] = value.Bytes
+		}
 	}
 	return h.query(query, args, true)
 }

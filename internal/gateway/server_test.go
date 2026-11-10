@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
+	"github.com/go-mysql-org/go-mysql/client"
+	"github.com/go-mysql-org/go-mysql/mysql"
 	driver "github.com/go-sql-driver/mysql"
 )
 
@@ -153,20 +155,59 @@ func TestAuthenticationAndIdleShutdown(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only") }()
 	defer cancel()
-	config := driver.NewConfig()
-	config.User, config.Passwd, config.Net, config.Addr = "fixture", "incorrect-fixture", "tcp", listener.Addr().String()
-	config.Timeout = time.Second
-	db, _ := sql.Open("mysql", config.FormatDSN())
-	if err := db.Ping(); err == nil {
-		t.Error("incorrect password accepted")
+	for _, tc := range []struct {
+		name, password, database string
+		code                     uint16
+	}{
+		{"wrong password, existing database", "incorrect-fixture", "default", 1045},
+		{"wrong password, missing database", "incorrect-fixture", "missing", 1045},
+		{"correct password, missing database", "fixture-only", "missing", 1049},
+		{"correct password, existing database", "fixture-only", "default", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := driver.NewConfig()
+			config.User, config.Passwd = "fixture", tc.password
+			config.Net, config.Addr, config.DBName = "tcp", listener.Addr().String(), tc.database
+			config.Timeout, config.ReadTimeout, config.WriteTimeout = time.Second, 2*time.Second, 2*time.Second
+			db, err := sql.Open("mysql", config.FormatDSN())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			err = db.Ping()
+			if tc.code != 0 {
+				var sqlError *driver.MySQLError
+				if !errors.As(err, &sqlError) || sqlError.Number != tc.code {
+					t.Fatalf("authentication: got %v, want MySQL error %d", err, tc.code)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var selected string
+			if err := db.QueryRow("SELECT DATABASE()").Scan(&selected); err != nil || selected != tc.database {
+				t.Fatalf("selected database: got %q, error %v", selected, err)
+			}
+		})
 	}
-	_ = db.Close()
-	config.Passwd, config.DBName = "fixture-only", "missing"
-	db, _ = sql.Open("mysql", config.FormatDSN())
-	if err := db.Ping(); err == nil {
-		t.Error("unknown database accepted")
+	// Exercise COM_INIT_DB after authentication as well as the initial database.
+	wire, err := client.Connect(listener.Addr().String(), "fixture", "fixture-only", "default")
+	if err != nil {
+		t.Fatal(err)
 	}
-	_ = db.Close()
+	if err := wire.UseDB("missing"); err == nil {
+		t.Error("COM_INIT_DB accepted an unknown database")
+	} else {
+		var sqlError *mysql.MyError
+		if !errors.As(err, &sqlError) || sqlError.Code != 1049 {
+			t.Errorf("COM_INIT_DB: got %v, want MySQL error 1049", err)
+		}
+	}
+	if err := wire.UseDB("default"); err != nil {
+		t.Errorf("COM_INIT_DB after error: %v", err)
+	}
+	_ = wire.Close()
 	idle, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)

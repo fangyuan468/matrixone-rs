@@ -90,7 +90,7 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 
 | 范围 | 证据 | 已知 Gap / 后续阶段 |
 |---|---|---|
-| MySQL 握手、密码拒绝、切库、文本/二进制参数结果 | internal/gateway/server_test.go、autocommit_test.go；独立 mysql CLI；[隔离参考差分](../compatibility/results/2026-11-10-autocommit-macos-arm64.json) | Connector/J 默认会话状态选项下基础事务通过，原始测试器使用 `useLocalSessionState=true`；单身份/无 TLS/RBAC，prepared 初始 metadata 不完整，协议库包装导致部分预处理执行错误变为 1105，部分状态及结果字段仍不同；P2 |
+| MySQL 握手、密码拒绝、切库、文本/二进制参数结果 | internal/gateway/server_test.go、autocommit_test.go；独立 mysql CLI；[隔离参考差分](../compatibility/results/2026-11-10-autocommit-macos-arm64.json) | 错误口令不会通过握手初始库错误码探测库是否存在，正确口令仍验证库；Connector/J 默认会话状态选项下基础事务通过，原始测试器使用 `useLocalSessionState=true`。仍是单身份/无 TLS/RBAC，未知用户错误码与 MO 的关系未验证；prepared 初始 metadata 不完整，旧版本部分预处理执行错误被包装为 1105，新版本此项未单独复测；部分状态及结果字段仍不同；P2；见 [ADR 0015](adr/0015-authenticated-initial-database.md) |
 | 建库/删库/切库/SHOW、整数主键或无主键表、CRUD、过滤投影排序 LIMIT | crates/kernel/tests/local_sql.rs | 无 decimal/日期/完整排序规则、系统目录与复杂查询；P2/P3 |
 | 已支持表的 DESC/DESCRIBE、SHOW [FULL] COLUMNS 与 SHOW CREATE | crates/kernel/tests/catalog_queries.rs；internal/gateway/catalog_test.go；[隔离参考差分](mo-regression.md#目录字段与重复键差分) | 指定样例的普通/二进制执行字段及 show.test:236 已匹配；DESC 等服务端 prepare 错误码/状态匹配但文本不同。当前目录丢失原始标识符大小写；过滤/EXTENDED、指定列 DESC、索引/视图/非 NULL 默认值等未实现。SHOW CREATE 不含表级自增水位，不能代替备份/迁移；P2 |
 | BIGINT 精度、INT 范围、NULL、参数文本不当 SQL 执行 | Rust SQL 测试及真实驱动测试 | 不支持完整类型转换、操作符/函数；P2 |

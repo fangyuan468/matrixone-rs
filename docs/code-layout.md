@@ -17,7 +17,7 @@
 ```text
 cmd/mors/main.go                 version / serve、配置与信号关闭
 internal/gateway/
-  server.go                     MySQL 接入、会话生命周期、超时与准入
+  server.go                     MySQL 接入、认证后切库、会话生命周期、超时与准入
   result.go                     Rust 类型到 MySQL 文本/二进制结果编码
   server_test.go                真实驱动、认证、事务、向量、重启与关闭验收
   catalog_test.go               真实驱动目录查询与预处理结果验收

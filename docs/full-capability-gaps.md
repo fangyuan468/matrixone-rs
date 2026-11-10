@@ -19,7 +19,7 @@
 设为 false，后续连接直接返回空。因此这类后续结果首先标记为**连接/租户阻塞，原因待解除后复测**，
 还需逐个区分其余 abnormal 原因，不能宣称上述全部数字都是账号导致。
 
-**Confirmed：** Go `internal/gateway/server.go` 只为 `NewConn` 配置一个身份。Rust 新增内部租户
+**Confirmed：** Go `internal/gateway/server.go` 只为协议连接配置一个身份。Rust 新增内部租户
 命名空间和数据库、目录及行键隔离，Go 可通过受信任的 ABI 打开已有空间，但尚未绑定认证身份，也没有账号 SQL 或权限。
 不能以伪造登录或成功占位来解除阻塞。账号生命周期、认证、租户隔离、授权、断连/撤销和持久性应作为
 贯穿真实连接的纵向能力交付，未支持的操作继续明确报错。
@@ -49,7 +49,7 @@
 ## 来源、复用与取舍
 
 - **R1 MO：** [`pkg/frontend/authenticate.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/authenticate.go) 的 `GetTenantInfo`、`TenantInfo` 和权限检查，以及 [`pkg/frontend/session.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/session.go) 的身份绑定，是登录输入和权限行为的参考；不复制与原 CN/TN 耦合的前端、系统表和服务拓扑。
-- **R2 MySQL 服务认证：** 已依赖 [go-mysql v1.13.0 `server/credential_provider.go`](https://github.com/go-mysql-org/go-mysql/blob/v1.13.0/server/credential_provider.go) 要求提供明文密码；[v1.16.0 `server/authentication_provider.go`](https://github.com/go-mysql-org/go-mysql/blob/v1.16.0/server/authentication_provider.go) 虽有 provider，但其 `Conn.salt` 不公开、默认 `Credential` 仍保存原始密码，不能仅升级就声称支持持久摘要认证。候选 [Vitess v0.22.4 `go/mysql/auth_server.go`](https://github.com/vitessio/vitess/blob/v0.22.4/go/mysql/auth_server.go) 的静态摘要认证短响应会 panic、超长有效响应可被接受；[真实握手实验](../experiments/README.md#7-使用密码摘要进行-mysql-认证的最小实验)验证在接口边界校验长度可避开此问题，但整个网关仍需验证预处理、资源与生命周期。不为接口便利持久化明文密码，也不预先切换整个协议栈。
+- **R2 MySQL 服务认证：** 已升级并复用 [go-mysql v1.16.0 `server/authentication_handler.go`](https://github.com/go-mysql-org/go-mysql/blob/v1.16.0/server/authentication_handler.go) 的认证成功钩子，修复认证前切库；其 `Conn.salt` 不公开、默认 `Credential` 仍保存原始密码，升级不能解决持久摘要认证。取舍和对 MO 顺序的源码核对见 [ADR 0015](adr/0015-authenticated-initial-database.md)。候选 [Vitess v0.22.4 `go/mysql/auth_server.go`](https://github.com/vitessio/vitess/blob/v0.22.4/go/mysql/auth_server.go) 的静态摘要认证短响应会 panic、超长有效响应可被接受；[真实握手实验](../experiments/README.md#7-使用密码摘要进行-mysql-认证的最小实验)验证在接口边界校验长度可避开此问题，但整个网关仍需验证预处理、资源与生命周期。不为接口便利持久化明文密码，也不预先切换整个协议栈。
 - **R3 租户键：** [CockroachDB `pkg/keys/sql.go`](https://github.com/cockroachdb/cockroach/blob/master/pkg/keys/sql.go) 的 SQL codec/租户前缀值得借鉴：身份必须进入所有对象访问的存储边界；具体是否使用键前缀、独立存储或其他方式须实验并覆盖已有格式升级。无需引入其分布式集群来支持本地模式。
 - **R4 查询：** [Apache DataFusion `datafusion/core/src/physical_planner.rs`](https://github.com/apache/datafusion/blob/main/datafusion/core/src/physical_planner.rs) 与 [`physical-plan/src/windows/window_agg_exec.rs`](https://github.com/apache/datafusion/blob/main/datafusion/physical-plan/src/windows/window_agg_exec.rs) 提供成熟执行计划/窗口算子；优先评估嵌入而非重写。其默认 SQL 方言、资源、授权、事务和取消不自动等同 MO，必须先实验并补齐适配。
 - **R5 存储：** [redb](https://github.com/cberner/redb) 是当前已接入的事务组件；[已有 COW/WAL 与进程强杀实验](../experiments/README.md#3-本地事务是否要先自研-wal)支持先复用，不证明完整故障模型、并发语义或在线备份。SQLite 是实验比较，不是拟将 Rust SQL 内核整体替换为 SQLite。

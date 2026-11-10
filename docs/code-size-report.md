@@ -50,8 +50,8 @@
 | [internal/gateway/catalog_test.go](../internal/gateway/catalog_test.go) | 199 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 233 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
-| [internal/gateway/server.go](../internal/gateway/server.go) | 195 |
-| [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 307 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 227 |
+| [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 348 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
 | [internal/gateway/vector_literal_test.go](../internal/gateway/vector_literal_test.go) | 40 |
 | [internal/gateway/vector_metrics_test.go](../internal/gateway/vector_metrics_test.go) | 111 |
@@ -91,6 +91,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 84 个代码文件，13956 行。
+合计 84 个代码文件，14029 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

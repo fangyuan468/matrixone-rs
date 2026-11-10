@@ -15,6 +15,23 @@
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
 
+## 认证握手阶段复测
+
+2026-11-11，正式二进制 SHA-256 `2c14a684908042ce9604291f34004a5b62952378009b92541942cefb4112eb61`。固定 MO 原始 case/result 和官方测试器，执行结果如下；结果中的通过包含原始预期错误，不等于能力覆盖率：
+
+| 原始范围 | 通过 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 |
+|---|---:|---:|---:|---:|---:|
+| `tenant/privilege/create_account_case_sensitive.sql` | 0 | 9 | 0 | 0 | 1 |
+| `database/config_1.sql` | 0 | 1 | 0 | 52 | 1 |
+| `optimistic/autocommit_1.sql` | 202 | 80 | 0 | 0 | 1 |
+| `vector`（16 个文件） | 352 | 620 | 2 | 0 | 5 |
+| `security/password.sql` | 0 | 10 | 0 | 140 | 1 |
+| `prepare/prepare.test` | 70 | 313 | 0 | 125 | 1 |
+
+六条 `scripts/mo_regression.py` 均返回 1；没有超时、文件级未报告或解析诊断。前四组成功文件与租户 ABI 阶段逐字节相同；后两组上一阶段没有单独复跑，不能推断增减。`config_1.sql` 创建账号失败后，`security/password.sql` 和 `prepare/prepare.test` 在各自的新用户连接失败后，官方测试器停止后续连接；这些异常包含连接阻塞，不能逐条记成独立 SQL 缺陷，也不能未经进一步复测就全部归因于同一缺口。文件级未执行数为 0 不代表异常语句均执行过。`prepare` 的首个不一致是 SQL `PREPARE ... FROM` 未实现，和二进制预处理参数是不同入口。
+
+独立客户端使用合成数据验证：错误口令选择存在/不存在的初始库均返回 1045；正确口令选择不存在的库返回 1049，选择存在的库后可查询；认证后 `COM_INIT_DB` 也验证成功和缺库错误。升级前错误口令选择不存在的库返回 1049。未知用户当前返回 1449，与 MO 是否一致未验证。其余原始用例和完整 72 领域本阶段未执行。逐项摘要见[结果](../compatibility/results/2026-11-11-auth-handshake-macos-arm64.json)，完整日志位于本机 `target/mo-regression/auth-hook-*-20261111`。
+
 ## 租户会话 ABI 阶段复测
 
 2026-11-11，新二进制 SHA-256 `b8aea519d7750565c7fd4333a091944a4347a851ec176dc0b703753998f83376`，固定 MO 原始 case/result 与官方测试器。网关依然没有多身份登录或账号 SQL：
