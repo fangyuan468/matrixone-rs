@@ -11,7 +11,8 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
-/* ABI 3.0: bounded JSON request and owned batch reply, not an Arrow stream.
+/* ABI 3.1: bounded JSON request and owned batch reply, not an Arrow stream.
+ * tenant_session_open is an in-process trusted call, not an authentication API.
  * FLOAT projections use the float32 column kind and float/null cells.
  * Vector/vector64 values may be empty arrays, including stored values.
  * Typed vector projections add vector (with dimension) and boolean column kinds.

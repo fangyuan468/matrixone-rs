@@ -40,7 +40,7 @@
 真实 MySQL 驱动/CLI → Rust SQL → redb 事务 → 精确向量查询已接通；
 提交前后 SQL/native 进程强杀、损坏头与未知格式拒绝已覆盖。
 仅部分目录与重复键行为已做 MO 差分；仍缺广泛 MO 差分、mid-fsync/短写/满盘注入、native sanitizer、全局计费与完整兼容，不能将 P1 整体标记完成。
-当前版本/能力为 ABI 3.0、stage=local-alpha、feature_bits=31（本地 SQL、精确 f32/f64 向量、signed 自增及 VARCHAR 子集）；新增的 FLOAT 仅为已验证子集，未增加能力位。P0 零能力位只描述历史里程碑。
+当前版本/能力为 ABI 3.1、stage=local-alpha、feature_bits=31（本地 SQL、精确 f32/f64 向量、signed 自增及 VARCHAR 子集）；新增的 FLOAT 仅为已验证子集，未增加能力位。ABI 3.1 内部租户会话未接入网关认证，不代表账号功能已实现。P0 零能力位只描述历史里程碑。
 
 交付一条完整路径：MySQL 客户端 → 受限认证会话 → Rust SQL → 绑定/执行 → 事务/组件存储 → 批次结果。
 范围明确为初始子集：建库建表、基本类型、主键、INSERT/SELECT/UPDATE/DELETE、过滤投影、autocommit 与显式事务。

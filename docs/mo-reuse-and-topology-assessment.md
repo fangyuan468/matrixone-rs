@@ -3,7 +3,7 @@
 日期：2026-11-10。基线：MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，本项目架构基线 `8e0be69`。
 本次检查源码调用链与官方行业资料，没有运行 MO 差分、迁移或分布式故障实验。
 后续已完成可执行依赖图、FFI、存储及向量组件实验，见 [实测记录](../experiments/README.md)；不改变上述未验范围。
-本文为设计评估；后续本地 alpha 已实现，当前 ABI/能力位及验收范围见 [ADR 0003](adr/0003-local-sql-vertical-slice.md)。
+本文为设计评估；后续本地 alpha 已实现，当前 ABI/能力位见[原生接口](native-api.md)，验收范围见[能力矩阵](compatibility.md)。
 
 ## 1. 评估结论
 

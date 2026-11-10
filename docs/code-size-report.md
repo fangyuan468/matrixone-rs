@@ -7,9 +7,9 @@
 | 文件 | 物理行数 |
 |---|---:|
 | [api/native/experiments.h](../api/native/experiments.h) | 14 |
-| [api/native/mors.h](../api/native/mors.h) | 42 |
+| [api/native/mors.h](../api/native/mors.h) | 43 |
 | [cmd/mors/main.go](../cmd/mors/main.go) | 71 |
-| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 295 |
+| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 408 |
 | [crates/bridge/src/experiments.rs](../crates/bridge/src/experiments.rs) | 115 |
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 36 |
 | [crates/kernel/src/bin/storage_lab.rs](../crates/kernel/src/bin/storage_lab.rs) | 299 |
@@ -58,13 +58,14 @@
 | [internal/gateway/vector_ops_test.go](../internal/gateway/vector_ops_test.go) | 74 |
 | [internal/gateway/vector_slice_test.go](../internal/gateway/vector_slice_test.go) | 53 |
 | [internal/gateway/vector_unary_test.go](../internal/gateway/vector_unary_test.go) | 59 |
-| [internal/kernel/database.go](../internal/kernel/database.go) | 270 |
+| [internal/kernel/database.go](../internal/kernel/database.go) | 294 |
 | [internal/kernel/database_test.go](../internal/kernel/database_test.go) | 144 |
 | [internal/kernel/experiments.go](../internal/kernel/experiments.go) | 74 |
 | [internal/kernel/experiments_test.go](../internal/kernel/experiments_test.go) | 129 |
 | [internal/kernel/native.go](../internal/kernel/native.go) | 29 |
 | [internal/kernel/native_test.go](../internal/kernel/native_test.go) | 16 |
 | [internal/kernel/recovery_test.go](../internal/kernel/recovery_test.go) | 209 |
+| [internal/kernel/tenant_test.go](../internal/kernel/tenant_test.go) | 127 |
 | [scripts/AutocommitProbe.java](../scripts/AutocommitProbe.java) | 181 |
 | [scripts/CheckConnect.java](../scripts/CheckConnect.java) | 9 |
 | [scripts/ScalarFloatProbe.java](../scripts/ScalarFloatProbe.java) | 97 |
@@ -90,6 +91,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 83 个代码文件，13691 行。
+合计 84 个代码文件，13956 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

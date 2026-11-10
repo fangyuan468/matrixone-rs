@@ -1,0 +1,636 @@
+{
+  "date": "2026-11-11",
+  "platform": "macOS arm64",
+  "runs": {
+    "account_case_sensitive": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_account_case_sensitive.sql",
+        "case_files": 1,
+        "case_result_sha256": "0b75ad6422a5d2e835d9420659233b5a01ca6411917b9e02144448a50eac0576",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "58628e9ede99ce7d6b0dbd4c646605f5161262ed8b749f735850e2def48eb9d5",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.5661617089062929,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 9,
+          "success": 0,
+          "failed": 9,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_account_case_sensitive.sql",
+            "total": 9,
+            "success": 0,
+            "failed": 9,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 23:42:03 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_account_case_sensitive.sql",
+        "case_files": 1,
+        "case_result_sha256": "0b75ad6422a5d2e835d9420659233b5a01ca6411917b9e02144448a50eac0576",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "b8aea519d7750565c7fd4333a091944a4347a851ec176dc0b703753998f83376",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.2990082912147045,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 9,
+          "success": 0,
+          "failed": 9,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_account_case_sensitive.sql",
+            "total": 9,
+            "success": 0,
+            "failed": 9,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 00:02:58 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "success_file_byte_identical": true
+    },
+    "account_database": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "database/config_1.sql",
+        "case_files": 1,
+        "case_result_sha256": "1a92732d1b5e26fe2ff47c6b6912d8fb2c454500212fcdc328a8267d8a82b11b",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "58628e9ede99ce7d6b0dbd4c646605f5161262ed8b749f735850e2def48eb9d5",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.533841208554804,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 53,
+          "success": 0,
+          "failed": 1,
+          "ignored": 0,
+          "abnormal": 52
+        },
+        "files": [
+          {
+            "file": "cases/database/config_1.sql",
+            "total": 53,
+            "success": 0,
+            "failed": 1,
+            "ignored": 0,
+            "abnormal": 52
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 23:42:03 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "database/config_1.sql",
+        "case_files": 1,
+        "case_result_sha256": "1a92732d1b5e26fe2ff47c6b6912d8fb2c454500212fcdc328a8267d8a82b11b",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "b8aea519d7750565c7fd4333a091944a4347a851ec176dc0b703753998f83376",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.326114874333143,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 53,
+          "success": 0,
+          "failed": 1,
+          "ignored": 0,
+          "abnormal": 52
+        },
+        "files": [
+          {
+            "file": "cases/database/config_1.sql",
+            "total": 53,
+            "success": 0,
+            "failed": 1,
+            "ignored": 0,
+            "abnormal": 52
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 00:02:58 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "success_file_byte_identical": true
+    },
+    "autocommit": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "optimistic/autocommit_1.sql",
+        "case_files": 1,
+        "case_result_sha256": "84e7918574a8a16e3980a042780a19aa87f24e2734fa04650f6cafbc10ca2593",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "58628e9ede99ce7d6b0dbd4c646605f5161262ed8b749f735850e2def48eb9d5",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.1480808751657605,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 282,
+          "success": 202,
+          "failed": 80,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "total": 282,
+            "success": 202,
+            "failed": 80,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 23:42:03 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "optimistic/autocommit_1.sql",
+        "case_files": 1,
+        "case_result_sha256": "84e7918574a8a16e3980a042780a19aa87f24e2734fa04650f6cafbc10ca2593",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "b8aea519d7750565c7fd4333a091944a4347a851ec176dc0b703753998f83376",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.8084103753790259,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 282,
+          "success": 202,
+          "failed": 80,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/optimistic/autocommit_1.sql",
+            "total": 282,
+            "success": 202,
+            "failed": 80,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 00:08:47 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6"
+        ]
+      },
+      "success_file_byte_identical": true
+    },
+    "vector": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "vector",
+        "case_files": 16,
+        "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "58628e9ede99ce7d6b0dbd4c646605f5161262ed8b749f735850e2def48eb9d5",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.3439735416322947,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 974,
+          "success": 352,
+          "failed": 620,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "total": 228,
+            "success": 138,
+            "failed": 90,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "total": 170,
+            "success": 24,
+            "failed": 146,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "total": 13,
+            "success": 4,
+            "failed": 9,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "total": 20,
+            "success": 8,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "total": 87,
+            "success": 10,
+            "failed": 77,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "total": 41,
+            "success": 10,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "total": 109,
+            "success": 75,
+            "failed": 34,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "total": 15,
+            "success": 3,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "total": 60,
+            "success": 3,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "total": 9,
+            "success": 5,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "total": 19,
+            "success": 5,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "total": 99,
+            "success": 51,
+            "failed": 48,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-10 23:42:03 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+          "2026-11-10 23:42:03 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 23:42:03 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 23:42:03 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-10 23:42:03 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "vector",
+        "case_files": 16,
+        "case_result_sha256": "786b9eed66f5a1dee887e26e42c20e29cbd7404396e9590944bee73784de5201",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "b8aea519d7750565c7fd4333a091944a4347a851ec176dc0b703753998f83376",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.9296053750440478,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 974,
+          "success": 352,
+          "failed": 620,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/vector/vector_func.sql",
+            "total": 228,
+            "success": 138,
+            "failed": 90,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index.sql",
+            "total": 170,
+            "success": 24,
+            "failed": 146,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_index_edge_cases.sql",
+            "total": 13,
+            "success": 4,
+            "failed": 9,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_f64.sql",
+            "total": 19,
+            "success": 1,
+            "failed": 17,
+            "ignored": 1,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_membership.sql",
+            "total": 20,
+            "success": 8,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode.sql",
+            "total": 87,
+            "success": 10,
+            "failed": 77,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_mode_advanced.sql",
+            "total": 41,
+            "success": 10,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_pre_bloomfilter.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_retry.sql",
+            "total": 109,
+            "success": 75,
+            "failed": 34,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivf_session_var.sql",
+            "total": 15,
+            "success": 3,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_committed_search.sql",
+            "total": 33,
+            "success": 7,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_entries_panic_repro.sql",
+            "total": 60,
+            "success": 3,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_inmem_search.sql",
+            "total": 9,
+            "success": 5,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_ivfflat_null_entry_panic_minimal.sql",
+            "total": 19,
+            "success": 5,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          {
+            "file": "cases/vector/vector_type.sql",
+            "total": 99,
+            "success": 51,
+            "failed": 48,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 00:08:47 ERROR Executor:710 - Failed to execute sql drop account if exists shuyuan;, cause: sql parser error: Expected: TABLE, VIEW, INDEX, ROLE, SCHEMA, DATABASE, FUNCTION, PROCEDURE, STAGE, TRIGGER, SECRET, SEQUENCE, or TYPE after DROP, found: account at Line: 1, Column: 6",
+          "2026-11-11 00:08:47 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 00:08:47 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 00:08:47 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 00:08:47 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_file_byte_identical": true
+    }
+  },
+  "limitations": [
+    "All four official case runs failed; no account SQL or multi-identity login is implemented.",
+    "Connection failure prevents subsequent tester connections; abnormal statements are not independent SQL defects or proven to share a single cause.",
+    "File-level unexecuted count does not establish that every abnormal statement ran.",
+    "Other MO cases and the full 72-domain suite were not rerun in this stage."
+  ],
+  "abi_cross_link": {
+    "platform": "macOS arm64",
+    "old_go_revision": "8097047",
+    "old_rust_abi": "3.0",
+    "old_rust_archive_sha256": "97ee27e5eeeb48c6e4fa3750deb4408c90e2bf16e938cbbf0408adf2a8123eed",
+    "new_rust_abi": "3.1",
+    "new_rust_archive_sha256": "c6a1277971e82a57fbfc7bb091216c37b72096195c959fe05f99d1d0f988e77d",
+    "command": "go test -count=1 -v ./internal/kernel (in isolated Go modules linked to the indicated archive)",
+    "old_go_new_rust": "passed: ABI 3.1 reported and system session SELECT 1 succeeded",
+    "new_go_old_rust": "passed: ABI 3.0 reported, system session SELECT 1 succeeded, tenant session rejected by minor-version check",
+    "scope": "This only verifies the stated calls, not all cross-version behavior."
+  }
+}

@@ -1,6 +1,6 @@
 # Go / Rust 原生接口契约
 
-当前 ABI **3.0**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
+当前 ABI **3.1**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
 Rust 内核不依赖 C 指针、Go 对象或 MySQL wire 类型。
 
 ## 已实现
@@ -31,12 +31,14 @@ status=0 时 data/len 指向 Rust 持有的不可变响应，最多 4 MiB；响�
 1.8 新增 `vector`（vector/vector64/null，带 dimension）和 `boolean`（int 0/1 或 null）列类型；普通向量列、CAST 和运算投影从旧的通用 text 改为类型化字段，直接向量比较使用 boolean。Go 按内核列类型编码文本与二进制结果，拒绝低于 1.8 的内核；旧 Go 不识别新增类型。C 布局、值标签、能力位和磁盘格式不变；决策见 [ADR 0009](adr/0009-vector-operators.md)。
 2.0 的 vector/vector64 值允许空 JSON 数组，供 `subvector` 和存储结果使用；旧 Go 会拒绝空数组，因此提升主版本并由 Go 版本检查拒绝混用。临时包实际交叉链接验证了 P0 Go/2.0 Rust 与当时 Go/1.2 Rust 均拒绝，1.8 archive 的实际交叉链接未验证。Go 拒绝将 JSON `null` 视为空数组；C 结构、所有权和能力位不变。可变长度值的存储 v5 读取门禁见 [ADR 0011](adr/0011-vector-slice.md)。
 3.0 新增 `float32` 列类型，值为精确扩展至 f64 的 float/null；Go 按 MySQL FLOAT 字段分别编码文本和四字节二进制。DOUBLE 字段 metadata 修正为参考实例的长度 53、flags 0、scale 0。旧 Go 不认识新列类型，因此升级主版本；隔离临时包实际交叉链接验证了 2.0 Go/3.0 Rust 和 3.0 Go/2.0 Rust 双向拒绝。C 结构、所有权和值标签不变，能力位不宣称完整 FLOAT 兼容。读取门禁和差分范围见 [ADR 0013](adr/0013-scalar-float.md)。
+3.1 新增 `tenant_session_open`，仅允许受信任的进程内调用为已存在的非零租户 ID 创建会话；Go 使用该操作前检查 minor >= 1。此接口不验证身份或授权，不得直接使用客户端提供的 ID；网关尚未调用它。既有 `session_open` 仍创建系统空间会话，C 布局、值标签、能力位和磁盘格式不变。[实际交叉链接](../compatibility/results/2026-11-11-tenant-abi-macos-arm64.json)中，3.0 Go/3.1 Rust 与 3.1 Go/3.0 Rust 的系统会话 `SELECT 1` 均成功，后者的新租户接口被 minor 门禁拒绝；不能据此推定其他混用场景均兼容。
 bridge/kernel 的 serde_json 均启用 float_roundtrip，避免有损 JSON 解析；跨 C 边界测试包含曾出现 ULP 偏移的小数。
 
 | 操作 | 输入 | 结果 / 生命周期 |
 |---|---|---|
 | engine_open / engine_close | 独立目录 / 句柄 | redb 独占目录；关闭公开句柄后拒绝新会话 |
 | session_open / session_close | 引擎 / 会话句柄 | Arc 保活引擎；关闭取消并等待，未提交事务回滚 |
+| tenant_session_open | 引擎句柄、受信任的非零租户 ID | 空间必须存在；读取后重新核验引擎句柄，绑定不可变空间；不是认证或账号创建接口 |
 | execute | 会话、SQL、类型化参数、prepare | 有界结果/schema、affected rows、insert_id、事务状态或错误 |
 | use_database | 会话、名称 | Rust 校验切库并返回会话事务状态，Go 不解释 SQL |
 | cancel / reset_cancel | 会话句柄 | 独立原子标志，不等待执行锁 |
@@ -67,5 +69,6 @@ Go race 不证明 native 无数据竞争；任意非空指针的可读性仍是 
 ## 验证
 
 make check 覆盖 C 布局/调用、无效请求、重复释放、句柄关闭、并发取消/关闭、父子生命周期、真实客户端 SQL 与恢复。
+Go 集成测试通过仅在 Rust 测试构建中存在的 fixture 创建两个内部空间，验证经过 C ABI 的对象隔离、事务回滚、父子生命周期及重启；Rust 测试并发打开租户会话和关闭引擎。这个 fixture 不进入发布 ABI。
 组件实验另外测量已开始 native 循环的取消时延，不可将其数值代入 SQL/磁盘 I/O。
 完整 MO 差分、慢消费/全局预算压力、native sanitizer 和提交 I/O 故障注入尚未完成。

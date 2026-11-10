@@ -118,6 +118,26 @@ func (e *Engine) Close() error {
 	return err
 }
 func (e *Engine) NewSession() (*Session, error) {
+	return e.newSession("session_open", 0)
+}
+
+// NewTenantSession is for trusted application code after authentication. A
+// tenant ID supplied by a SQL client is not an authenticated identity.
+func (e *Engine) NewTenantSession(tenant uint64) (*Session, error) {
+	if tenant == 0 {
+		return nil, errors.New("system namespace requires the system session path")
+	}
+	info, err := Info()
+	if err != nil {
+		return nil, err
+	}
+	if info.ABIMinor < 1 {
+		return nil, errors.New("tenant sessions require native ABI 3.1")
+	}
+	return e.newSession("tenant_session_open", tenant)
+}
+
+func (e *Engine) newSession(op string, tenant uint64) (*Session, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.handle == 0 {
@@ -126,7 +146,11 @@ func (e *Engine) NewSession() (*Session, error) {
 	var result struct {
 		Handle uint64 `json:"handle"`
 	}
-	err := call(map[string]any{"op": "session_open", "engine": e.handle}, &result)
+	request := map[string]any{"op": op, "engine": e.handle}
+	if tenant != 0 {
+		request["tenant"] = tenant
+	}
+	err := call(request, &result)
 	if err != nil {
 		return nil, err
 	}

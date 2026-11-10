@@ -58,7 +58,7 @@ make check
 当前输出：
 
 ```json
-{"kernel_version":"0.0.1","abi_major":2,"abi_minor":0,"feature_bits":31,"stage":"local-alpha"}
+{"kernel_version":"0.0.1","abi_major":3,"abi_minor":1,"feature_bits":31,"stage":"local-alpha"}
 ```
 
 启动独立本地服务（不要使用 MO 数据目录或占用现有 6001 端口）：

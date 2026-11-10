@@ -15,6 +15,21 @@
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
 
+## 租户会话 ABI 阶段复测
+
+2026-11-11，新二进制 SHA-256 `b8aea519d7750565c7fd4333a091944a4347a851ec176dc0b703753998f83376`，固定 MO 原始 case/result 与官方测试器。网关依然没有多身份登录或账号 SQL：
+
+| 原始范围 | 通过 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 |
+|---|---:|---:|---:|---:|---:|
+| `tenant/privilege/create_account_case_sensitive.sql` | 0 | 9 | 0 | 0 | 1 |
+| `database/config_1.sql` | 0 | 1 | 0 | 52 | 1 |
+| `optimistic/autocommit_1.sql` | 202 | 80 | 0 | 0 | 1 |
+| `vector`（16 个文件） | 352 | 620 | 2 | 0 | 5 |
+
+四条原始回归命令均返回 1，成功文件与上一轮逐字节一致；无超时、报告缺失或解析诊断。
+第二条用例在建账号失败后无法建立新身份连接，官方测试器停止后续连接；异常不应被算作 52 条独立 SQL 缺陷，也不能推定全部由同一原因造成。文件级未执行数为 0 不代表异常语句都执行过。
+其余原始用例及全套 72 领域本阶段未执行。可移植摘要见[结果](../compatibility/results/2026-11-11-tenant-abi-macos-arm64.json)，完整日志位于本机 `target/mo-regression/tenant-abi-*-20261111`。
+
 ## 租户存储空间阶段复测
 
 此阶段未实现账号 SQL 和多身份连接；因此账号用例用于确认阻塞是否仍在，并非宣称外部能力已通过。
@@ -503,7 +518,7 @@ SHOW CREATE 不含表级自增起始值/水位，不是可恢复备份；MO `Con
 | SQL 预处理语法 | `cases/prepare/prepare.test:5` | PREPARE ... FROM 解析失败；MySQL binary prepare 子集通过不代表 SQL PREPARE/EXECUTE 兼容 |
 | IN 谓词 | `cases/dml/checkpoint/checkpoint.test:13` | expression is not implemented；后续 checkpoint/snapshot 仍是其他独立缺口 |
 
-租户路径已核对：Go server.NewConn 目前只配置单身份，Rust 目录/存储键仅含数据库和表，尚无账号边界；官方 ConnectionManager 任一新登录失败会设置 isServerUp=false，造成后续连接失效。协议库的 CredentialProvider/NewCustomizedConn 可复用，但不能代替账号持久化、租户对象隔离和角色授权。
+该轮租户路径核对：Go server.NewConn 只配置单身份，彼时 Rust 目录/存储键尚无账号边界；官方 ConnectionManager 任一新登录失败会设置 isServerUp=false，造成后续连接失效。之后增加了内部空间隔离及受信任 ABI，但尚未接入网关。现有协议库的 CredentialProvider 要求明文口令，不能单独作为持久摘要认证方案，也不能代替账号持久化和角色授权。
 signed 自增和 VARCHAR 已解除部分建表阻塞，后续沿原始失败补 SHOW CREATE/DESC、常用类型转换、向量标量函数和错误契约；租户按“持久目录 → Go 认证/会话身份 → Rust 租户对象边界 → 角色/授权”的完整路径实现和负向验证，使未执行语句能进入比较。账号创建/授权不做成功占位。
 每次修复使用原 case/result 回放并保存新 LABEL；前置条件、未实现能力和后续连锁报错分开判断。
 `unknown database tpch` 等跨文件状态问题仍需核实上游执行顺序与准备条件，标记 **Unverified**，不能靠自动建库或修改预期隐藏。

@@ -3,7 +3,7 @@
 - 日期：2026-11-10
 - 状态：已实施并验证本地子集；完整 MO 类型兼容仍有 Gap
 
-本文保留当时的 ABI 1.4 记录；后续参考实例实测把 VARCHAR 字段 charset 由 46 修正为 33，当前 ABI 为 1.5，见 [ADR 0006](0006-catalog-metadata-and-duplicate-keys.md)。
+本文保留当时的 ABI 1.4 记录；后续参考实例实测把 VARCHAR 字段 charset 由 46 修正为 33，见 [ADR 0006](0006-catalog-metadata-and-duplicate-keys.md)；当前 ABI 见[原生接口](../native-api.md)。
 
 MO build_util.go 为未指定长度的 VARCHAR 使用 65535；build_ddl.go 检查上限；
 func_cast.go 的字符串转换按 utf8.RuneCountInString 检查长度。只读检查原始

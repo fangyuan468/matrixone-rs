@@ -63,6 +63,10 @@ enum Request {
     SessionOpen {
         engine: u64,
     },
+    TenantSessionOpen {
+        engine: u64,
+        tenant: u64,
+    },
     SessionClose {
         handle: u64,
     },
@@ -92,6 +96,39 @@ fn connection(handle: u64) -> Result<Arc<Connection>> {
         .cloned()
         .ok_or_else(invalid)
 }
+
+fn open_session(handle: u64, tenant: Option<u64>) -> Result<Value> {
+    let engine = registry()?
+        .engines
+        .get(&handle)
+        .cloned()
+        .ok_or_else(invalid)?;
+    // Opening a tenant checks durable metadata. Do not hold the registry lock
+    // across storage I/O: cancellation and close must remain independently usable.
+    let session = match tenant {
+        Some(0) => return Err(Error::new(1045, "28000", "invalid tenant namespace")),
+        Some(id) => engine.session_for_tenant(id)?,
+        None => engine.session(),
+    };
+    let mut registry = registry()?;
+    // An engine may have closed while tenant metadata was being read.
+    if !registry.engines.contains_key(&handle) {
+        return Err(invalid());
+    }
+    if registry.sessions.len() >= 64 {
+        return Err(internal("too many native sessions"));
+    }
+    let connection = Arc::new(Connection {
+        cancel: session.cancel.clone(),
+        state: Mutex::new(session),
+        engine,
+        closed: AtomicBool::new(false),
+    });
+    let id = registry.id()?;
+    registry.sessions.insert(id, connection);
+    Ok(json!({"handle": id}))
+}
+
 fn invoke(request: Request) -> Result<Value> {
     match request {
         Request::UseDatabase { handle, name } => invoke(Request::Execute {
@@ -117,23 +154,8 @@ fn invoke(request: Request) -> Result<Value> {
             registry()?.engines.remove(&handle).ok_or_else(invalid)?;
             Ok(json!({}))
         }
-        Request::SessionOpen { engine } => {
-            let mut registry = registry()?;
-            let engine = registry.engines.get(&engine).cloned().ok_or_else(invalid)?;
-            if registry.sessions.len() >= 64 {
-                return Err(internal("too many native sessions"));
-            }
-            let session = engine.session();
-            let connection = Arc::new(Connection {
-                cancel: session.cancel.clone(),
-                state: Mutex::new(session),
-                engine,
-                closed: AtomicBool::new(false),
-            });
-            let id = registry.id()?;
-            registry.sessions.insert(id, connection);
-            Ok(json!({"handle": id}))
-        }
+        Request::SessionOpen { engine } => open_session(engine, None),
+        Request::TenantSessionOpen { engine, tenant } => open_session(engine, Some(tenant)),
         Request::SessionClose { handle } => {
             let connection = registry()?.sessions.remove(&handle).ok_or_else(invalid)?;
             connection.closed.store(true, Ordering::Release);
@@ -277,6 +299,18 @@ pub extern "C" fn mors_buffer_free(token: u64) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Only invoked by the Go integration test. The release ABI does not expose
+    // namespace creation before the account directory can do it atomically.
+    #[test]
+    #[ignore = "fixture seeded by the Go tenant-session integration test"]
+    fn seed_tenant_fixture() {
+        let path = std::env::var_os("MORS_TEST_TENANT_FIXTURE").expect("fixture directory");
+        let engine = Engine::open(Path::new(&path)).unwrap();
+        engine.create_tenant_namespace(11).unwrap();
+        engine.create_tenant_namespace(12).unwrap();
+    }
+
     #[test]
     fn invalid_input_and_double_release() {
         // SAFETY: null input is explicitly rejected before any dereference.
@@ -291,5 +325,84 @@ mod tests {
         assert_eq!(mors_buffer_free(buffer.token), 0);
         assert_eq!(mors_buffer_free(buffer.token), -1);
         assert!(invoke(Request::SessionOpen { engine: u64::MAX }).is_err());
+    }
+
+    #[test]
+    fn opening_tenant_sessions_racing_engine_close_is_safe() {
+        use std::sync::Barrier;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let path = std::env::temp_dir().join(format!(
+            "mors-bridge-tenant-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let opened = invoke(Request::EngineOpen {
+            path: path.to_str().unwrap().to_owned(),
+        })
+        .unwrap();
+        let handle = opened["handle"].as_u64().unwrap();
+        {
+            let engine = registry().unwrap().engines.get(&handle).unwrap().clone();
+            engine.create_tenant_namespace(11).unwrap();
+        }
+        assert!(
+            invoke(Request::TenantSessionOpen {
+                engine: handle,
+                tenant: 0
+            })
+            .is_err()
+        );
+        assert!(
+            invoke(Request::TenantSessionOpen {
+                engine: handle,
+                tenant: 13
+            })
+            .is_err()
+        );
+        let barrier = Arc::new(Barrier::new(17));
+        let mut threads = Vec::new();
+        for _ in 0..16 {
+            let barrier = barrier.clone();
+            threads.push(std::thread::spawn(move || {
+                barrier.wait();
+                match invoke(Request::TenantSessionOpen {
+                    engine: handle,
+                    tenant: 11,
+                }) {
+                    Ok(opened) => {
+                        let session = opened["handle"].as_u64().unwrap();
+                        invoke(Request::Execute {
+                            handle: session,
+                            sql: "SELECT 1".to_owned(),
+                            params: vec![],
+                            prepare: false,
+                        })
+                        .unwrap();
+                        invoke(Request::SessionClose { handle: session }).unwrap();
+                    }
+                    Err(error) => {
+                        assert_eq!(error.code, 1105);
+                        assert_eq!(error.message, "invalid or closed native handle");
+                    }
+                }
+            }));
+        }
+        barrier.wait();
+        invoke(Request::EngineClose { handle }).unwrap();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert!(
+            invoke(Request::TenantSessionOpen {
+                engine: handle,
+                tenant: 11
+            })
+            .is_err()
+        );
+        std::fs::remove_dir_all(path).unwrap();
     }
 }

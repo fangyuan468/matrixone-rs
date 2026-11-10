@@ -33,6 +33,7 @@ internal/kernel/
   native.go / native_test.go    ABI/版本协商
   database.go                   唯一 cgo 适配、句柄、请求、取消与释放
   database_test.go              并发关闭、取消、父子生命周期、无效请求
+  tenant_test.go                内部租户会话跨 Go/C/Rust 隔离、回滚与重启
   recovery_test.go              SQL/native 子进程强杀恢复、损坏头拒绝
   experiments*.go               可选批量 FFI/取消实验
 api/native/mors.h               正式 C ABI；experiments.h 是隔离实验接口

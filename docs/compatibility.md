@@ -43,7 +43,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 
 | 对外能力 | 已核对的基线位置 / 测试目录 | 本项目状态 | 验收重点 / 阶段 |
 |---|---|---|---|
-| Go/Rust 原生版本协商 | 本仓库 `native_test.go`、bridge 单测、[交叉链接实验](../compatibility/results/2026-11-10-scalar-float-macos-arm64.json) | ABI 3.0；2.0 Go/3.0 Rust 与 3.0 Go/2.0 Rust 实际交叉链接拒绝，本地 macOS arm64 Verified | Go 的主版本检查拒绝不兼容版本；能力位只覆盖本地 SQL/精确 f32/f64 向量/signed 自增/VARCHAR 子集；P0/P1 |
+| Go/Rust 原生版本协商 | 本仓库 `native_test.go`、bridge 单测、[交叉链接实验](../compatibility/results/2026-11-11-tenant-abi-macos-arm64.json) | ABI 3.1；2.0 Go/3.0 Rust 与 3.0 Go/2.0 Rust 实际交叉链接拒绝；3.0/3.1 混用系统会话与新操作门禁按已测范围通过，本地 macOS arm64 Verified | Go 的主版本检查拒绝不兼容版本；3.1 租户会话接口另检查 minor；能力位只覆盖本地 SQL/精确 f32/f64 向量/signed 自增/VARCHAR 子集；P0/P1 |
 | MySQL 协议、驱动与 ORM | `pkg/frontend/`；`prepare`、`system_variable` | Connector/J 8.0.15 默认会话状态选项下的基础事务子集 Verified；完整能力 Planned | 握手/认证、包边界、字符编码、预处理、metadata、错误；P1/P2 |
 | SQL 方言、类型、NULL、转换 | `pkg/sql/parsers/`、`pkg/sql/plan/`；`dtype`、`expression`、`charset_collation`、`pg_cast` | 子集 Verified；完整类型 Gap | 不止语法，含精度、排序、时区和错误；P1/P2 |
 | DDL、目录、系统表 | `ddl`、`database`、`table`、`metadata`、`view`、`temporary` | 建库/删库/建表与目录查询子集 Verified；系统表/DDL 提交 Gap | 已核对样例的目录结果及执行字段，大小写、其余 metadata 和建库 affected rows 仍有差异；内建 default 不可删；依赖、原子变更、隐式提交、information_schema；P1/P2 |
@@ -51,7 +51,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 | 事务与隔离、锁、取消 | `pkg/vm/engine/tae/`；`optimistic`、`pessimistic_transaction`、`disttae` | 本地单写者自动提交、隐式事务与部分事务 DDL 子集 Verified；MO 隔离/锁 Gap | 自动提交关闭时 SELECT 也占用唯一写者，事务内删库有 16 MiB/10 万行总扫描预算；自动提交开启时显式事务 DDL 拒绝；并发历史、死锁和未知提交结果仍待验证；P1/P2/P6 |
 | 连接、聚合、子查询、CTE、窗口 | `join`、`subquery`、`cte`、`recursive_cte`、`window`、`union`、`time_window` | Planned | 结果多重集、NULL、相关查询、内存压力与 spill；P3 |
 | 优化器、统计、EXPLAIN、计划缓存 | `optimizer`、`analyze`、`hint`、`plan_cache` | Planned | 语义等价、失效、真实计划、关键业务性能；P3 |
-| 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | 外部能力 Gap；仅有内部存储空间隔离 | 内部命名空间未接 Go/ABI、没有账号登录/SQL/授权；所有对象与旁路隔离、撤权、重绑定、恢复后权限待实现；P2 |
+| 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | 外部能力 Gap；仅有内部存储空间隔离及受信任 ABI | 网关未接租户身份，没有账号登录/SQL/授权；所有对象与旁路隔离、撤权、重绑定、恢复后权限待实现；P2 |
 | 数组、向量类型/函数及检索 | `pkg/vectorindex/`；`array`、`vector` | VECF32/VECF64、CAST、算术/比较、向量 abs/sqrt、切片、距离、范数、余弦、负内积与归一化子集已实现；完整向量/ANN Gap | array 795/1272、vector 352/974 语句匹配，整体失败；标量重载、余弦批处理及部分输入/错误仍有差异；P4 完整 SQL/融合验收 |
 | 全文与融合查询 | `pkg/fulltext/`；`fulltext` | Planned | 分词/评分/DDL、事务新写入、标量过滤与关联；P4 |
 | JSON、地理与扩展函数 | `function`、`geo`、`dtype` | Planned | 函数、返回类型和异常；函数清单需逐项提取；P2/P5 |
@@ -98,7 +98,7 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 | VARCHAR(1..65535)、省略长度默认 65535、Unicode 标量计数、NULL/空串/尾空格、严格超长拒绝 | crates/kernel/tests/varchar.rs；internal/gateway/varchar_test.go；三个 SQL 强杀边界；[原始回归](mo-regression.md#varchar-增量复测) | 原始 varchar 35/113，整体失败；VARCHAR(0)/长度单位/显式字符集排序规则/字符串主键、隐式数字转换、CAST/LIKE/字符串函数/非 NULL 默认值仍缺失；MO cast 错误与本地 1406/22001 不同，不能声明完整错误兼容；P2 |
 | 提交/回滚、读己之写、其他读者看已提交、重复键语句原子性 | Rust SQL、驱动、会话关闭测试；[自动提交差分](mo-regression.md#自动提交与事务-ddl-差分) | 隐式事务亦占单写者、冲突即 1205；无死锁/savepoint，自动提交开启时显式事务内 DDL 拒绝；P2 |
 | redb v1–v7 读取门禁、重启与 SQL/native 进程强杀边界 | local_sql.rs、varchar.rs、vector_slice.rs、scalar_float.rs、tenant_namespaces.rs；internal/kernel/recovery_test.go；真实旧/新二进制 CLI 实验 | 首个 f64/自增/VARCHAR 表分别至少提升到 v2/v3/v4，首次写入长度与声明不同的类型化向量同事务提升到 v5，首次创建 FLOAT 表提升到 v6；首次创建非系统内部租户空间同事务提升到 v7，格式不降级，旧二进制拒绝 v7。无自增 v4–v7 无需 sidecar，自增身份缺失/部分缺失及 sidecar 缺失/错配/未知格式/损坏头拒绝。启用自增后两个文件需整体保留，无在线备份，不能识别同身份旧快照回退；短写/满盘/fsync/断电及 MO/通用迁移未验证；P1/P7 |
-| 内部租户对象隔离（不可由 SQL 客户端访问） | tenant_namespaces.rs、engine.rs 强杀及故障注入；[ADR 0014](adr/0014-tenant-storage-isolation.md) | 数字空间在库表、行、事务、自增与重启上覆盖测试；不是账号、权限或 CPU/内存隔离，不能作为多租户兼容验收；P2 |
+| 内部租户对象隔离（不可由 SQL 客户端访问） | tenant_namespaces.rs、engine.rs 强杀及故障注入、internal/kernel/tenant_test.go；[ADR 0014](adr/0014-tenant-storage-isolation.md) | 数字空间在库表、行、事务、自增与重启上覆盖测试；受信任的 Go 调用可经 ABI 3.1 打开已有空间；不是账号、权限或 CPU/内存隔离，不能作为多租户兼容验收；P2 |
 | VECF32/VECF64(1..4096)、CAST、L2/L2²、vector_dims、过滤排序、向量随行事务/恢复 | Rust SQL、真实驱动、SQL 恢复测试；[原始回归增量](mo-regression.md#vecf64-增量复测) | MO 上限为 65535；完整类型推导/浮点舍入、其他函数/ANN DDL/全文融合未对齐；P4 |
 | 向量求和、L1/L2 范数、负内积、余弦相似度/距离和 L2 归一化 | Rust/Go 测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-metrics-macos-arm64.json)；[最新对照](../compatibility/results/2026-11-10-vector-literal-macos-arm64.json) | 34 个探针步骤现有 8 处与参考不同；批处理余弦值及零向量行为、整数字段 metadata 未对齐；非有限结果显式报错；P4 |
 | 向量四则运算、数字标量运算、六种比较与排序子集 | Rust/Go 测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-operators-macos-arm64.json)；[最新对照](../compatibility/results/2026-11-10-vector-literal-macos-arm64.json) | 83 个探针步骤中 82 个与参考完全一致；建库影响行数、其他类型组合及非有限结果仍有差异或未验证；向量列字段改为 VARCHAR（始于 ABI 1.8）；P4 |
