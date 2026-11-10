@@ -2,6 +2,8 @@
 
 状态：仅内部存储契约；不开放账号 SQL、客户端认证、权限或账号生命周期。
 
+后续协议摘要认证基础见 [ADR 0019](0019-native-hash-protocol.md)；它尚未连接本目录。
+
 ## 依据和取舍
 
 固定版本 MO 的 [`InitGeneralTenant` 和 `createNewAccount`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/authenticate.go) 在事务中检查账号并初始化租户、管理员和系统对象，提交后才进行事务外操作。我们借鉴账号目录与租户初始化的原子性，不复制 MO 系统表或 CN/TN 拓扑。已有 redb 单库事务、立即持久化和强杀恢复实验可以复用，不引入另一套身份数据库或每租户额外 cache。

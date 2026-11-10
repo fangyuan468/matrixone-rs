@@ -156,17 +156,18 @@ func TestAuthenticationAndIdleShutdown(t *testing.T) {
 	go func() { done <- Serve(ctx, listener, engine, "fixture", "fixture-only") }()
 	defer cancel()
 	for _, tc := range []struct {
-		name, password, database string
-		code                     uint16
+		name, user, password, database string
+		code                           uint16
 	}{
-		{"wrong password, existing database", "incorrect-fixture", "default", 1045},
-		{"wrong password, missing database", "incorrect-fixture", "missing", 1045},
-		{"correct password, missing database", "fixture-only", "missing", 1049},
-		{"correct password, existing database", "fixture-only", "default", 0},
+		{"wrong password, existing database", "fixture", "incorrect-fixture", "default", 1045},
+		{"wrong password, missing database", "fixture", "incorrect-fixture", "missing", 1045},
+		{"unknown user", "missing-fixture", "fixture-only", "default", 1449},
+		{"correct password, missing database", "fixture", "fixture-only", "missing", 1049},
+		{"correct password, existing database", "fixture", "fixture-only", "default", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := driver.NewConfig()
-			config.User, config.Passwd = "fixture", tc.password
+			config.User, config.Passwd = tc.user, tc.password
 			config.Net, config.Addr, config.DBName = "tcp", listener.Addr().String(), tc.database
 			config.Timeout, config.ReadTimeout, config.WriteTimeout = time.Second, 2*time.Second, 2*time.Second
 			db, err := sql.Open("mysql", config.FormatDSN())

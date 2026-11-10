@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
+	server "github.com/fangyuan468/matrixone-rs/internal/gateway/mysqlproto"
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
 	"github.com/go-mysql-org/go-mysql/mysql"
-	"github.com/go-mysql-org/go-mysql/server"
 )
 
 // Serve is deliberately local-only until TLS and multi-tenant authorization are implemented.
@@ -23,6 +23,8 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 	if user == "" || password == "" {
 		return errors.New("user and password are required")
 	}
+	var verifier [20]byte
+	copy(verifier[:], mysql.NativePasswordHash([]byte(password)))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	conf := server.NewServer("8.0.30-mo-rust-local-alpha", 46, mysql.AUTH_NATIVE_PASSWORD, nil, nil)
@@ -73,11 +75,7 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 			bounded := &boundedConn{Conn: conn, remaining: commandWireBudget}
 			h := &handler{session: session, ctx: ctx, bounded: bounded}
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-			provider := server.NewInMemoryAuthenticationHandler(mysql.AUTH_NATIVE_PASSWORD)
-			if err := provider.AddUser(user, password, mysql.AUTH_NATIVE_PASSWORD); err != nil {
-				return
-			}
-			wire, err := conf.NewCustomizedConn(bounded, handshakeAuth{provider, h}, h)
+			wire, err := conf.NewCustomizedConn(bounded, handshakeAuth{user, verifier, h}, h)
 			if err != nil {
 				return
 			}
@@ -102,8 +100,16 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 }
 
 type handshakeAuth struct {
-	*server.InMemoryAuthenticationHandler
-	h *handler
+	user     string
+	verifier [20]byte
+	h        *handler
+}
+
+func (a handshakeAuth) GetCredential(user string) (server.Credential, bool, error) {
+	if user != a.user {
+		return server.Credential{}, false, nil
+	}
+	return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{a.verifier}}, true, nil
 }
 
 func (a handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
@@ -113,6 +119,8 @@ func (a handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
 	}
 	return nil
 }
+
+func (a handshakeAuth) OnAuthFailure(_ *server.Conn, _ error) {}
 
 type handler struct {
 	authenticated bool

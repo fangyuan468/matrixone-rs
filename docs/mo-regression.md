@@ -15,6 +15,20 @@
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
 
+## 原生密码摘要协议阶段复测
+
+2026-11-11，正式二进制 SHA-256 `f8381bec60bb415e1978cd430e91d2d1e27a3f07a9a337060fcb804b4ed11b8f`。网关只更改原有单身份认证凭据与挑战来源，没有新增账号 SQL 或多租户登录。使用固定 MO 原始 case/result 和官方测试器；通过包含预期错误：
+
+| 原始范围 | 通过 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 |
+|---|---:|---:|---:|---:|---:|
+| `tenant/privilege/create_account_case_sensitive.sql` | 0 | 9 | 0 | 0 | 1 |
+| `database/config_1.sql` | 0 | 1 | 0 | 52 | 1 |
+| `security/password.sql` | 0 | 10 | 0 | 140 | 1 |
+| `prepare/prepare.test` | 232 | 151 | 0 | 125 | 1 |
+| `optimistic/autocommit_1.sql` | 203 | 79 | 0 | 0 | 1 |
+
+五条回归命令均返回 1，均无超时、文件级未报告、文件级未执行及解析诊断；每组预备/清理各有一次 `DROP ACCOUNT` 错误。账号、配置、PREPARE 和自动提交四组与上一阶段按文件及完整 SQL 成功多重集比较，均无新增或丢失；不能据此认定其余失败不变或所有行为没有回退。密码用例没有上一阶段同范围基线，不推断增量。认证/租户连接失败产生的异常中包含连接阻塞，不能逐条算作 SQL 缺陷，也不能未经分析将所有异常归因于同一原因；文件级未执行为零不表示异常语句已执行。其他范围、向量和全套未重跑，原始输入和预期未改。完整本机日志为 `target/mo-regression/native-hash-v1-*-20261111`，固定输入及逐项摘要见[可移植结果](../compatibility/results/2026-11-11-native-hash-macos-arm64.json)。
+
 ## SQL 预处理子集阶段复测
 
 2026-11-11，正式二进制 SHA-256 `4b9702c3c76fe1a6688fbc30d6a7314616297c231ea2a1bafa20063ce21ac4d5`。固定 MO 原始 case/result 和官方测试器，结果中的通过包括预期错误，不等于能力覆盖率：

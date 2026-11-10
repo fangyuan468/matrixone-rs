@@ -1,6 +1,6 @@
 # 代码文件行数
 
-由 `make inventory` 生成；物理行数包含注释和空行，不含依赖与构建产物。
+由 `make inventory` 生成；物理行数包含注释和空行、仓库内维护的第三方源码，不含外部依赖及构建产物。
 
 行数只作人工检查提示，不设置统一硬上限，不作为质量目标或验收依据；拆分以职责、依赖和生命周期为准。
 
@@ -53,15 +53,31 @@
 | [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 141 |
 | [experiments/run.py](../experiments/run.py) | 237 |
 | [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
+| [internal/gateway/auth_native_test.go](../internal/gateway/auth_native_test.go) | 160 |
 | [internal/gateway/autocommit_test.go](../internal/gateway/autocommit_test.go) | 131 |
 | [internal/gateway/catalog_test.go](../internal/gateway/catalog_test.go) | 199 |
 | [internal/gateway/long_data_budget_test.go](../internal/gateway/long_data_budget_test.go) | 213 |
+| [internal/gateway/mysqlproto/auth.go](../internal/gateway/mysqlproto/auth.go) | 184 |
+| [internal/gateway/mysqlproto/auth_switch_response.go](../internal/gateway/mysqlproto/auth_switch_response.go) | 116 |
+| [internal/gateway/mysqlproto/authentication_handler.go](../internal/gateway/mysqlproto/authentication_handler.go) | 131 |
+| [internal/gateway/mysqlproto/authentication_provider.go](../internal/gateway/mysqlproto/authentication_provider.go) | 50 |
+| [internal/gateway/mysqlproto/command.go](../internal/gateway/mysqlproto/command.go) | 278 |
+| [internal/gateway/mysqlproto/conn.go](../internal/gateway/mysqlproto/conn.go) | 209 |
+| [internal/gateway/mysqlproto/handshake_resp.go](../internal/gateway/mysqlproto/handshake_resp.go) | 281 |
+| [internal/gateway/mysqlproto/initial_handshake.go](../internal/gateway/mysqlproto/initial_handshake.go) | 57 |
+| [internal/gateway/mysqlproto/native_verifier_test.go](../internal/gateway/mysqlproto/native_verifier_test.go) | 124 |
+| [internal/gateway/mysqlproto/replication.go](../internal/gateway/mysqlproto/replication.go) | 50 |
+| [internal/gateway/mysqlproto/resp.go](../internal/gateway/mysqlproto/resp.go) | 366 |
+| [internal/gateway/mysqlproto/secure_challenge.go](../internal/gateway/mysqlproto/secure_challenge.go) | 26 |
+| [internal/gateway/mysqlproto/server_conf.go](../internal/gateway/mysqlproto/server_conf.go) | 184 |
+| [internal/gateway/mysqlproto/ssl.go](../internal/gateway/mysqlproto/ssl.go) | 146 |
+| [internal/gateway/mysqlproto/stmt.go](../internal/gateway/mysqlproto/stmt.go) | 385 |
 | [internal/gateway/packet_budget.go](../internal/gateway/packet_budget.go) | 143 |
 | [internal/gateway/packet_budget_test.go](../internal/gateway/packet_budget_test.go) | 135 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 233 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
-| [internal/gateway/server.go](../internal/gateway/server.go) | 217 |
-| [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 348 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 225 |
+| [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 349 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
 | [internal/gateway/vector_literal_test.go](../internal/gateway/vector_literal_test.go) | 40 |
 | [internal/gateway/vector_metrics_test.go](../internal/gateway/vector_metrics_test.go) | 111 |
@@ -101,6 +117,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 94 个代码文件，16076 行。
+合计 110 个代码文件，18832 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
