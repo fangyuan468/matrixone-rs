@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### 2026-11-10 — 认证接口长度边界实验
+
+- 真实握手复现 Vitess v0.22.4 静态摘要认证处理 1 字节响应时 panic 后断连、21 字节且前 20 字节有效时接受；后者需要有效凭证。增加[可重现的实验](experiments/README.md#7-使用密码摘要进行-mysql-认证的最小实验)，并在实验 `HashStorage` 边界校验固定长度：0/1/19/21/255 字节均返回 1045、有效 20 字节成功，随后正常登录仍成功。生产网关、依赖及账号能力未改变。
+- `go run -race -mod=readonly .`、`make check`、`make inventory` 和 `make experiments MO_SOURCE=/Users/fangyuan/code/matrixone` 通过；首次加入空响应时未处理服务端认证切换，实验命令返回 1，修正后通过。静态认证器复现命令会按预期输出捕获的 panic。需要后续验证凭证持久化、权限、会话生命周期、预处理与资源边界，才能决定生产协议接入。
+
 ### 2026-11-10 — 租户存储隔离基础与全功能缺口
 
 #### Added / Changed

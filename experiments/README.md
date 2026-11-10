@@ -151,16 +151,25 @@ CI 已增加组件实验与结果归档，远端运行未验证；此前 CI 启�
 
 ## 7. 使用密码摘要进行 MySQL 认证的最小实验
 
-代码：[mysql-auth-probe](mysql-auth-probe/main.go)；独立 Go 模块锁定 Vitess v0.22.4 与
+代码：[mysql-auth-probe](mysql-auth-probe/main.go) 和[长度边界探针](mysql-auth-probe/length_probe.go)；独立 Go 模块锁定 Vitess v0.22.4 与
 go-sql-driver/mysql v1.10.1，仅使用监听在 loopback 随机端口的临时服务及合成身份。
 执行 `cd experiments/mysql-auth-probe && go run -mod=readonly .`，也包含在 `make experiments`。
 静态账号只保存 `mysql_native_password` 所需的双重 SHA-1 摘要，两个 `account:user` 身份分别完成
 真实握手并返回身份，错误密码和不存在的身份被拒绝。使用驱动的 `NewConnector` 保留用户名中的冒号；
 首次使用 DSN 格式化时，冒号被解释为凭据分隔符、握手失败，修正后通过。
 
+直接使用 Vitess 静态认证器的真实网络握手发现：1 字节响应在
+[`VerifyHashedMysqlNativePassword`](https://github.com/vitessio/vitess/blob/v0.22.4/go/mysql/auth_server.go#L299) 内发生越界 panic，
+服务端捕获后关闭该连接；21 字节响应中前 20 字节有效时被接受。后者仍要求有效凭证，不能据此声称无凭证登录。
+`go run -mod=readonly . --characterize-static` 可重现这两个行为，会预期输出服务端 panic 日志。
+默认实验在 `HashStorage` 入口先校验响应必须为 20 字节：真实握手中 0、1、19、21、255 字节均返回
+1045，20 字节有效响应成功，之后正常登录仍成功；`go run -race -mod=readonly .` 通过。
+第一次加入 0 字节探针时没有继续回应认证切换包，命令返回 1；补上切换响应后通过。
+此长度检查只是实验，生产凭证存储还须验证摘要格式、空密码、并发变更和认证/身份绑定。
+
 **Partially confirmed：** Vitess 的认证接口能覆盖此样例的摘要认证；它不证明 MO 账号/权限语义、持久
 账号目录、用户撤销、TLS、预处理及结果元数据兼容，也不证明服务资源更低。探针二进制为 16,500,674 字节，
-依赖图含 299 个 Go 包；它不是完整服务，不能与现有二进制直接比较资源。正式切换协议库前必须在真实 gateway
+这是初版探针的结果；加入长度验证后重建为 16,592,258 字节。依赖图含 299 个 Go 包；它不是完整服务，不能与现有二进制直接比较资源。正式切换协议库前必须在真实 gateway
 验证现有连接、结果、取消、并发和资源边界；当前仍使用 go-mysql v1.13.0。密码协议行为源代码参见锁定版本的
 [`go/mysql/auth_server.go`](https://github.com/vitessio/vitess/blob/v0.22.4/go/mysql/auth_server.go)；
 本实验未将 Vitess 添加为生产依赖。

@@ -42,7 +42,8 @@
 | [crates/kernel/tests/vector_ops.rs](../crates/kernel/tests/vector_ops.rs) | 157 |
 | [crates/kernel/tests/vector_slice.rs](../crates/kernel/tests/vector_slice.rs) | 202 |
 | [crates/kernel/tests/vector_unary.rs](../crates/kernel/tests/vector_unary.rs) | 127 |
-| [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 102 |
+| [experiments/mysql-auth-probe/length_probe.go](../experiments/mysql-auth-probe/length_probe.go) | 148 |
+| [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 122 |
 | [experiments/run.py](../experiments/run.py) | 230 |
 | [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
 | [internal/gateway/autocommit_test.go](../internal/gateway/autocommit_test.go) | 131 |
@@ -89,6 +90,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 82 个代码文件，13523 行。
+合计 83 个代码文件，13691 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

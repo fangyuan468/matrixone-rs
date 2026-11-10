@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"time"
 
 	driver "github.com/go-sql-driver/mysql"
@@ -62,7 +63,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	server, err := mysql.NewFromListener(listener, mysql.NewAuthServerStatic("", string(config), 0), handler{}, time.Second*5, time.Second*5, false, 0, 0, false)
+	static := mysql.NewAuthServerStatic("", string(config), 0)
+	var auth mysql.AuthServer = checkedAuth{static}
+	characterize := len(os.Args) == 2 && os.Args[1] == "--characterize-static"
+	if len(os.Args) > 1 && !characterize {
+		log.Fatal("usage: mysql-auth-probe [--characterize-static]")
+	}
+	if characterize {
+		auth = static
+	}
+	server, err := mysql.NewFromListener(listener, auth, handler{}, time.Second*5, time.Second*5, false, 0, 0, false)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -99,4 +109,14 @@ func main() {
 	probe("beta:admin", "synthetic-a", true)
 	probe("alpha:admin", "wrong", false)
 	probe("missing:admin", "synthetic-a", false)
+	if characterize {
+		if err := characterizeStatic(listener.Addr().String()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if err := probeLengths(listener.Addr().String()); err != nil {
+		log.Fatal(err)
+	}
+	probe("alpha:admin", "synthetic-a", true)
 }
