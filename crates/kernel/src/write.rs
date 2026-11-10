@@ -75,8 +75,13 @@ pub(crate) fn execute(
                 .map_err(storage)?
                 .remove(view.key(&name).as_str())
                 .map_err(storage)?;
-            crate::ownership::remove_database(tx, context.tenant, &name, cancel)?;
+            // Once DDL mutation starts, finish related metadata cleanup before
+            // observing cancellation; otherwise an explicit transaction could
+            // retain grants for a deleted and subsequently recreated object.
+            let finish_cleanup = AtomicBool::new(false);
+            crate::ownership::remove_database(tx, context.tenant, &name, &finish_cleanup)?;
             crate::database_privileges::remove_database(tx, context.tenant, &name)?;
+            crate::table_privileges::remove_database(tx, context.tenant, &name, &finish_cleanup)?;
             #[cfg(test)]
             crate::ownership::checkpoint("database_grants_removed")?;
             Ok(Reply::default())
@@ -158,6 +163,7 @@ pub(crate) fn execute(
                 return Err(e);
             }
             let rows = view.rows(&name, cancel, None)?;
+            check_cancel(cancel)?;
             tx.open_table(CATALOG)
                 .map_err(storage)?
                 .remove(view.key(&name).as_str())
@@ -167,7 +173,11 @@ pub(crate) fn execute(
                 data.remove(key.as_str()).map_err(storage)?;
             }
             drop(data);
-            crate::ownership::remove_table(tx, context.tenant, &name, cancel)?;
+            let finish_cleanup = AtomicBool::new(false);
+            crate::ownership::remove_table(tx, context.tenant, &name, &finish_cleanup)?;
+            crate::table_privileges::remove_table(tx, context.tenant, &name, &finish_cleanup)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("table_grants_removed")?;
             Ok(Reply::default())
         }
         command => {

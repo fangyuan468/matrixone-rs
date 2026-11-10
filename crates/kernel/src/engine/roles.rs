@@ -576,6 +576,81 @@ impl Engine {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn set_table_privileges(
+        self: &Arc<Self>,
+        tenant: u64,
+        scope: &str,
+        local: bool,
+        names: &[String],
+        bits: u8,
+        granted: bool,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if names.len() > 4096 {
+            return Err(Error::resource("table grants exceed transaction budget"));
+        }
+        if names
+            .iter()
+            .any(|name| !valid_name(name) || reserved_role(name))
+        {
+            return Err(Error::unsupported("role name is not supported"));
+        }
+        let (tx, _permit) = self.write()?;
+        initialize(&tx, tenant)?;
+        if scope != "*" {
+            let (database, table) = scope.split_once('.').ok_or_else(denied)?;
+            let view = View::Write(&tx, tenant);
+            match view.database_exists(database) {
+                Ok(()) => (),
+                Err(error) if error.code == 1049 => return Err(denied()),
+                Err(error) => return Err(error),
+            }
+            if table != "*" {
+                match view.schema(scope) {
+                    Ok(_) => (),
+                    Err(error) if error.code == 1146 => return Err(denied()),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        let ids = {
+            let roles = tx.open_table(ROLES).map_err(storage)?;
+            let mut ids = Vec::with_capacity(names.len());
+            for name in names {
+                check_cancel(cancel)?;
+                let key = tenant_key(tenant, name);
+                let value = roles
+                    .get(key.as_str())
+                    .map_err(storage)?
+                    .ok_or_else(denied)?;
+                ids.push(decode::<Role>(value.value())?.id);
+            }
+            ids
+        };
+        inheritance::initialize(&tx)?;
+        crate::database_privileges::initialize_display(&tx)?;
+        super::bootstrap::prepare_v18(&tx)?;
+        crate::table_privileges::initialize(&tx)?;
+        tx.open_table(FORMAT)
+            .map_err(storage)?
+            .insert("version", 18)
+            .map_err(storage)?;
+        for id in ids {
+            check_cancel(cancel)?;
+            crate::table_privileges::set(&tx, tenant, scope, local, id, bits, granted)?;
+            #[cfg(test)]
+            lifecycle_checkpoint("table_grant_record")?;
+        }
+        check_cancel(cancel)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("table_grant_before_commit")?;
+        commit(tx)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("table_grant_after_commit")?;
+        Ok(())
+    }
+
     pub(super) fn set_user_roles(
         self: &Arc<Self>,
         tenant: u64,
@@ -758,6 +833,12 @@ impl Engine {
                     lifecycle_checkpoint("drop_inheritance")?;
                 }
                 crate::database_privileges::remove_role(&tx, tenant, role.id)?;
+                crate::table_privileges::remove_role(
+                    &tx,
+                    tenant,
+                    role.id,
+                    &AtomicBool::new(false),
+                )?;
                 #[cfg(test)]
                 lifecycle_checkpoint("drop_database_grants")?;
                 if version >= 13 {
@@ -1253,6 +1334,9 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
     if version >= 15 {
         crate::database_privileges::remove_tenant(tx, tenant)?;
     }
+    if version >= 18 {
+        crate::table_privileges::remove_tenant(tx, tenant, cancel)?;
+    }
     if version >= 12 {
         tx.open_table(RETIRED_ROLES)
             .map_err(storage)?
@@ -1376,6 +1460,9 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     }
     if version >= 15 {
         crate::database_privileges::validate(tx, &role_ids, version)?;
+    }
+    if version >= 18 {
+        crate::table_privileges::validate(tx, &role_ids)?;
     }
     if version >= 11 {
         crate::ownership::validate_catalog(tx, &role_ids, version)?;

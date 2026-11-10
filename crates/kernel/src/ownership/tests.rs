@@ -25,6 +25,7 @@ fn fault_child() {
     let mut user = engine.session_for_user(identity).unwrap();
     let statement = match std::env::var("MORS_TEST_OWNERSHIP_OBJECT").as_deref() {
         Ok("table") => "CREATE TABLE mine.t(id INT)",
+        Ok("drop_table") => "DROP TABLE mine.t",
         Ok("drop_database") => "DROP DATABASE mine",
         _ => "CREATE DATABASE owned",
     };
@@ -34,9 +35,11 @@ fn fault_child() {
 #[test]
 fn ownership_creation_survives_faults_and_crashes_atomically() {
     let exe = std::env::current_exe().unwrap();
-    for object in ["database", "table", "drop_database"] {
+    for object in ["database", "table", "drop_database", "drop_table"] {
         let stages: &[&str] = if object == "drop_database" {
             &["database_grants_removed", "before_commit", "after_commit"]
+        } else if object == "drop_table" {
+            &["table_grants_removed", "before_commit", "after_commit"]
         } else {
             &[
                 "before_owner",
@@ -77,16 +80,18 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     .unwrap()
                     .session;
                 let mut user = engine.session_for_user(identity).unwrap();
-                if object == "table" || object == "drop_database" {
+                if object == "table" || object == "drop_database" || object == "drop_table" {
                     sql(&mut user, "CREATE DATABASE mine");
                 }
-                if object == "drop_database" {
+                if object == "drop_database" || object == "drop_table" {
+                    sql(&mut user, "CREATE TABLE mine.t (id INT)");
                     sql(&mut admin, "CREATE ROLE worker");
                     sql(
                         &mut admin,
                         "CREATE USER w IDENTIFIED BY 'synthetic' DEFAULT ROLE worker",
                     );
                     sql(&mut admin, "GRANT CREATE TABLE ON DATABASE mine TO worker");
+                    sql(&mut admin, "GRANT SELECT ON TABLE mine.t TO worker");
                 }
                 drop((sys, admin, user, engine));
 
@@ -142,11 +147,10 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     .unwrap()
                     .session;
                 let mut user = engine.session_for_user(identity).unwrap();
-                if object == "drop_database" {
+                if object == "drop_table" {
                     let committed = stage == "after_commit";
-                    assert_eq!(user.execute("USE mine", &[], false).is_err(), committed);
                     if committed {
-                        sql(&mut user, "CREATE DATABASE mine");
+                        sql(&mut user, "CREATE TABLE mine.t (id INT)");
                     }
                     let identity = engine
                         .internal_account_user("a", "w", None)
@@ -155,8 +159,33 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         .session;
                     let mut worker = engine.session_for_user(identity).unwrap();
                     assert_eq!(
+                        worker.execute("SELECT * FROM mine.t", &[], false).is_ok(),
+                        !committed
+                    );
+                    drop((worker, user, engine));
+                    fs::remove_dir_all(path).unwrap();
+                    continue;
+                }
+                if object == "drop_database" {
+                    let committed = stage == "after_commit";
+                    assert_eq!(user.execute("USE mine", &[], false).is_err(), committed);
+                    if committed {
+                        sql(&mut user, "CREATE DATABASE mine");
+                        sql(&mut user, "CREATE TABLE mine.t (id INT)");
+                    }
+                    let identity = engine
+                        .internal_account_user("a", "w", None)
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut worker = engine.session_for_user(identity).unwrap();
+                    assert_eq!(
+                        worker.execute("SELECT * FROM mine.t", &[], false).is_ok(),
+                        !committed
+                    );
+                    assert_eq!(
                         worker
-                            .execute("CREATE TABLE mine.t (id INT)", &[], false)
+                            .execute("CREATE TABLE mine.created (id INT)", &[], false)
                             .is_ok(),
                         !committed
                     );

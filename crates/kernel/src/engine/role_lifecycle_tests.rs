@@ -175,12 +175,73 @@ fn fault_child() {
         Ok("database_role_drop") => "DROP ROLE r,s",
         Ok("display_grant") => "GRANT CONNECT ON ACCOUNT * TO r,s",
         Ok("display_revoke") => "REVOKE CONNECT ON ACCOUNT * FROM r,s",
+        Ok("table_grant") => "GRANT SELECT,INSERT ON TABLE d.t TO r,s",
+        Ok("table_revoke") => "REVOKE SELECT,INSERT ON TABLE d.t FROM r,s",
         Ok("password_user") => "ALTER USER u IDENTIFIED BY 'synthetic-new'",
         Ok("password_admin") => "ALTER USER admin IDENTIFIED BY 'synthetic-new'",
         Ok("password_bootstrap") => "ALTER USER root IDENTIFIED BY 'synthetic-new'",
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn table_grants_survive_failures_and_crashes_atomically() {
+    for object in ["table_grant", "table_revoke"] {
+        for stage in [
+            "table_grant_record",
+            "table_grant_before_commit",
+            "table_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-table-grant-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s",
+                    "CREATE USER u IDENTIFIED BY 'synthetic', v IDENTIFIED BY 'synthetic'",
+                    "GRANT r TO u",
+                    "GRANT s TO v",
+                    "CREATE DATABASE d",
+                    "CREATE TABLE d.t (a INT)",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object == "table_revoke" {
+                    sql(&mut admin, "GRANT SELECT,INSERT ON TABLE d.t TO r,s");
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object == "table_grant" {
+                    committed
+                } else {
+                    !committed
+                };
+                for (user, role) in [("u", "r"), ("v", "s")] {
+                    let identity = engine
+                        .internal_account_user("sys", user, Some(role))
+                        .unwrap()
+                        .unwrap();
+                    let mut session = engine.session_for_user(identity.session).unwrap();
+                    for statement in ["SELECT * FROM d.t", "INSERT INTO d.t VALUES (1)"] {
+                        assert_eq!(
+                            session.execute(statement, &[], false).is_ok(),
+                            expected,
+                            "{object} {stage} {mode} {role} {statement}"
+                        );
+                    }
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]
@@ -277,6 +338,10 @@ fn database_grants_and_role_deletion_are_atomic_across_failures_and_crashes() {
                 if object != "database_grant" {
                     sql(&mut admin, "GRANT CREATE TABLE ON DATABASE d TO r,s");
                 }
+                if object == "database_role_drop" {
+                    sql(&mut admin, "CREATE TABLE d.t (a INT)");
+                    sql(&mut admin, "GRANT SELECT ON TABLE d.t TO r,s");
+                }
                 drop((admin, engine));
                 run_injected(&path, object, stage, mode);
                 let engine = Engine::open(&path).unwrap();
@@ -290,6 +355,12 @@ fn database_grants_and_role_deletion_are_atomic_across_failures_and_crashes() {
                     let can_create = match engine.internal_account_user("sys", user, Some(role)) {
                         Ok(Some(identity)) => {
                             let mut session = engine.session_for_user(identity.session).unwrap();
+                            if object == "database_role_drop" {
+                                assert_eq!(
+                                    session.execute("SELECT * FROM d.t", &[], false).is_ok(),
+                                    expected
+                                );
+                            }
                             session
                                 .execute(&format!("CREATE TABLE d.{role} (a INT)"), &[], false)
                                 .is_ok()

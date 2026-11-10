@@ -11,6 +11,7 @@ mod schema;
 mod sequences;
 mod sql;
 mod storage;
+mod table_privileges;
 mod types;
 mod variables;
 mod vector;

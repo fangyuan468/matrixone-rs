@@ -1,0 +1,311 @@
+//! Table data privileges, tied to tenant, role, object and original grant level.
+use crate::schema::ident;
+use crate::storage::{CATALOG, DATABASES, FORMAT, View, tenant_key};
+use crate::types::{Result, check_cancel, storage};
+use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grants_v1");
+pub(crate) const SELECT: u8 = 1;
+pub(crate) const INSERT: u8 = 2;
+pub(crate) const UPDATE: u8 = 4;
+pub(crate) const DELETE: u8 = 8;
+
+pub(crate) fn target(
+    command: &crate::sql::Command,
+    database: &str,
+) -> Result<Option<(String, u8)>> {
+    use crate::sql::{Command, relation};
+    use sqlparser::ast::{FromTable, SetExpr, Statement};
+    let (name, bit) = match command {
+        Command::Insert(insert, _) => (&insert.table_name, INSERT),
+        Command::Update(Statement::Update { table, .. }, _) => (relation(table)?, UPDATE),
+        Command::Delete(delete, _) => {
+            let FromTable::WithFromKeyword(tables) = &delete.from else {
+                return Ok(None);
+            };
+            let Some(table) = tables.first() else {
+                return Ok(None);
+            };
+            (relation(table)?, DELETE)
+        }
+        Command::Select(query, _) => {
+            let SetExpr::Select(select) = query.body.as_ref() else {
+                return Ok(None);
+            };
+            let Some(table) = select.from.first() else {
+                return Ok(None);
+            };
+            (relation(table)?, SELECT)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some((crate::schema::table_name(name, database)?, bit)))
+}
+
+fn key(tenant: u64, scope: &str, role: u64) -> String {
+    format!("{}/{role:016x}", tenant_key(tenant, scope))
+}
+
+fn valid_marker(scope: &str, value: u8) -> bool {
+    let bits = value & 15;
+    bits != 0 && (value >> 4) & !bits == 0 && (scope != "*" || value >> 4 == 0)
+}
+
+pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
+    tx.open_table(GRANTS).map_err(storage)?;
+    Ok(())
+}
+
+/// `local` records whether the first grant used `*`/`t` rather than `db.*`/`db.t`.
+pub(crate) fn set(
+    tx: &WriteTransaction,
+    tenant: u64,
+    scope: &str,
+    local: bool,
+    role: u64,
+    bits: u8,
+    grant: bool,
+) -> Result<()> {
+    let mut grants = tx.open_table(GRANTS).map_err(storage)?;
+    let key = key(tenant, scope, role);
+    let old = grants
+        .get(key.as_str())
+        .map_err(storage)?
+        .map_or(0, |v| v.value());
+    if old != 0 && !valid_marker(scope, old) {
+        return Err(storage("invalid table privilege marker"));
+    }
+    let mut present = old & 15;
+    let mut local_bits = old >> 4;
+    if grant {
+        let added = bits & !present;
+        present |= added;
+        if local {
+            local_bits |= added;
+        }
+    } else {
+        let removed = bits & if local { local_bits } else { !local_bits };
+        present &= !removed;
+        local_bits &= !removed;
+    }
+    let next = present | (local_bits << 4);
+    if next == 0 {
+        grants.remove(key.as_str()).map_err(storage)?;
+    } else {
+        grants.insert(key.as_str(), next).map_err(storage)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u8) -> Result<bool> {
+    fn find(
+        format: &impl ReadableTable<&'static str, u64>,
+        open: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        if format
+            .get("version")
+            .map_err(storage)?
+            .map_or(1, |v| v.value())
+            < 18
+        {
+            Ok(false)
+        } else {
+            open()
+        }
+    }
+    fn check(
+        grants: &impl ReadableTable<&'static str, u8>,
+        tenant: u64,
+        name: &str,
+        role: u64,
+        bit: u8,
+    ) -> Result<bool> {
+        let (database, _) = name
+            .split_once('.')
+            .ok_or_else(|| storage("invalid table name"))?;
+        for scope in [name.to_owned(), format!("{database}.*"), "*".to_owned()] {
+            if let Some(value) = grants
+                .get(key(tenant, &scope, role).as_str())
+                .map_err(storage)?
+            {
+                let value = value.value();
+                if !valid_marker(&scope, value) {
+                    return Err(storage("invalid table privilege marker"));
+                }
+                if value & bit != 0 {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+    match view {
+        View::Read(tx, _) => find(&tx.open_table(FORMAT).map_err(storage)?, || {
+            check(
+                &tx.open_table(GRANTS).map_err(storage)?,
+                tenant,
+                name,
+                role,
+                bit,
+            )
+        }),
+        View::Write(tx, _) => find(&tx.open_table(FORMAT).map_err(storage)?, || {
+            check(
+                &tx.open_table(GRANTS).map_err(storage)?,
+                tenant,
+                name,
+                role,
+                bit,
+            )
+        }),
+    }
+}
+
+fn version(tx: &WriteTransaction) -> Result<u64> {
+    Ok(tx
+        .open_table(FORMAT)
+        .map_err(storage)?
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |v| v.value()))
+}
+
+fn remove(
+    tx: &WriteTransaction,
+    start: &str,
+    end: &str,
+    suffix: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if version(tx)? < 18 {
+        return Ok(());
+    }
+    tx.open_table(GRANTS)
+        .map_err(storage)?
+        .retain_in(start..end, |name, _| {
+            cancel.load(Ordering::Acquire) || suffix.is_some_and(|suffix| !name.ends_with(suffix))
+        })
+        .map_err(storage)?;
+    check_cancel(cancel)
+}
+
+pub(crate) fn remove_table(
+    tx: &WriteTransaction,
+    tenant: u64,
+    table: &str,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let object = tenant_key(tenant, table);
+    remove(
+        tx,
+        &format!("{object}/"),
+        &format!("{object}0"),
+        None,
+        cancel,
+    )
+}
+
+pub(crate) fn remove_database(
+    tx: &WriteTransaction,
+    tenant: u64,
+    database: &str,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let object = tenant_key(tenant, database);
+    remove(
+        tx,
+        &format!("{object}."),
+        &format!("{object}/"),
+        None,
+        cancel,
+    )
+}
+
+pub(crate) fn remove_role(
+    tx: &WriteTransaction,
+    tenant: u64,
+    role: u64,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let (start, end) = if tenant == 0 {
+        ("".to_owned(), "\u{10ffff}".to_owned())
+    } else {
+        (tenant_key(tenant, ""), format!("\x01{tenant:016x}0"))
+    };
+    remove(tx, &start, &end, Some(&format!("/{role:016x}")), cancel)
+}
+
+pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
+    remove(
+        tx,
+        &tenant_key(tenant, ""),
+        &format!("\x01{tenant:016x}0"),
+        None,
+        cancel,
+    )
+}
+
+pub(crate) fn validate(tx: &WriteTransaction, roles: &impl ReadableTable<u64, u64>) -> Result<()> {
+    if !tx
+        .list_tables()
+        .map_err(storage)?
+        .any(|table| table.name() == GRANTS.name())
+    {
+        return Err(storage("missing table privilege metadata"));
+    }
+    let grants = tx.open_table(GRANTS).map_err(storage)?;
+    let databases = tx.open_table(DATABASES).map_err(storage)?;
+    let catalog = tx.open_table(CATALOG).map_err(storage)?;
+    for item in grants.iter().map_err(storage)? {
+        let (key, value) = item.map_err(storage)?;
+        let raw = key.value();
+        let (tenant, suffix) = if let Some(rest) = raw.strip_prefix('\x01') {
+            if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+                return Err(storage("invalid table privilege tenant"));
+            }
+            let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
+            if tenant == 0 || format!("{tenant:016x}") != rest[..16] {
+                return Err(storage("invalid table privilege tenant"));
+            }
+            (tenant, &rest[17..])
+        } else {
+            (0, raw)
+        };
+        let (scope, role_hex) = suffix
+            .rsplit_once('/')
+            .ok_or_else(|| storage("invalid table privilege key"))?;
+        let role = u64::from_str_radix(role_hex, 16).map_err(storage)?;
+        let valid_scope = if scope == "*" {
+            true
+        } else if let Some((database, table)) = scope.split_once('.') {
+            let valid_db = ident(database).is_ok_and(|name| name == database);
+            if table == "*" {
+                valid_db
+                    && databases
+                        .get(tenant_key(tenant, database).as_str())
+                        .map_err(storage)?
+                        .map(|v| v.value())
+                        == Some(1)
+            } else {
+                valid_db
+                    && ident(table).is_ok_and(|name| name == table)
+                    && catalog
+                        .get(tenant_key(tenant, scope).as_str())
+                        .map_err(storage)?
+                        .is_some()
+            }
+        } else {
+            false
+        };
+        if !valid_scope
+            || !valid_marker(scope, value.value())
+            || role == 0
+            || format!("{role:016x}") != role_hex
+            || roles.get(role).map_err(storage)?.map(|v| v.value()) != Some(tenant)
+        {
+            return Err(storage("invalid table privilege metadata"));
+        }
+    }
+    Ok(())
+}

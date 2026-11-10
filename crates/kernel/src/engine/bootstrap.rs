@@ -3,6 +3,7 @@ use super::*;
 use redb::{ReadableTableMetadata, TableDefinition};
 
 const BOOTSTRAP: TableDefinition<&str, &[u8]> = TableDefinition::new("system_bootstrap_v1");
+const UNINITIALIZED: &str = "uninitialized";
 const MAX_NAME: usize = 16_384;
 
 fn name_valid(name: &str) -> bool {
@@ -21,6 +22,9 @@ fn version(tx: &WriteTransaction) -> Result<u64> {
 
 pub(super) fn matches(tx: &WriteTransaction, name: &str) -> Result<bool> {
     let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
+    if version(tx)? >= 18 && table.get(UNINITIALIZED).map_err(storage)?.is_some() {
+        return Ok(false);
+    }
     let raw = table
         .get("name")
         .map_err(storage)?
@@ -54,6 +58,18 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
         return Err(storage("missing bootstrap metadata"));
     }
     let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
+    if version(tx)? >= 18 && table.get(UNINITIALIZED).map_err(storage)?.is_some() {
+        if table.len().map_err(storage)? != 1
+            || table
+                .get(UNINITIALIZED)
+                .map_err(storage)?
+                .map(|v| v.value() == [1])
+                != Some(true)
+        {
+            return Err(storage("invalid bootstrap initialization state"));
+        }
+        return Ok(());
+    }
     let raw = table
         .get("name")
         .map_err(storage)?
@@ -69,6 +85,24 @@ pub(super) fn validate(tx: &WriteTransaction) -> Result<()> {
         || roles::system_name_conflict(tx, name)?
     {
         return Err(storage("invalid bootstrap metadata"));
+    }
+    Ok(())
+}
+
+/// Preserve the standalone kernel's uninitialized identity when advancing to v18.
+pub(super) fn prepare_v18(tx: &WriteTransaction) -> Result<()> {
+    if version(tx)? < 17 {
+        if tx
+            .list_tables()
+            .map_err(storage)?
+            .any(|table| table.name() == BOOTSTRAP.name())
+        {
+            return Err(storage("unexpected bootstrap metadata in old format"));
+        }
+        tx.open_table(BOOTSTRAP)
+            .map_err(storage)?
+            .insert(UNINITIALIZED, &[1][..])
+            .map_err(storage)?;
     }
     Ok(())
 }
@@ -91,7 +125,17 @@ impl Engine {
             return Err(Error::unsupported("bootstrap user name is invalid"));
         }
         let (tx, _permit) = self.write()?;
-        if version(&tx)? >= 17 {
+        let current_version = version(&tx)?;
+        let uninitialized = if current_version >= 18 {
+            tx.open_table(BOOTSTRAP)
+                .map_err(storage)?
+                .get(UNINITIALIZED)
+                .map_err(storage)?
+                .is_some()
+        } else {
+            false
+        };
+        if current_version >= 17 && !uninitialized {
             let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
             let stored = table
                 .get("name")
@@ -104,10 +148,11 @@ impl Engine {
             }
             return Ok(());
         }
-        if tx
-            .list_tables()
-            .map_err(storage)?
-            .any(|table| table.name() == BOOTSTRAP.name())
+        if !uninitialized
+            && tx
+                .list_tables()
+                .map_err(storage)?
+                .any(|table| table.name() == BOOTSTRAP.name())
         {
             return Err(storage("unexpected bootstrap metadata in old format"));
         }
@@ -119,6 +164,9 @@ impl Engine {
         }
         {
             let mut table = tx.open_table(BOOTSTRAP).map_err(storage)?;
+            if uninitialized {
+                table.remove(UNINITIALIZED).map_err(storage)?;
+            }
             table.insert("name", name.as_bytes()).map_err(storage)?;
             table
                 .insert("verifier", verifier.as_slice())
@@ -126,7 +174,7 @@ impl Engine {
         }
         tx.open_table(FORMAT)
             .map_err(storage)?
-            .insert("version", 17)
+            .insert("version", current_version.max(17))
             .map_err(storage)?;
         #[cfg(test)]
         super::roles::lifecycle_checkpoint("bootstrap_record")?;

@@ -268,6 +268,11 @@ pub(super) fn authorize(
         {
             return Ok(());
         }
+        if let Some((table, bit)) = crate::table_privileges::target(command, database)?
+            && crate::table_privileges::allows(view, identity.tenant, &table, role, bit)?
+        {
+            return Ok(());
+        }
         Err(denied())
     };
     match authorize_role(identity.role_id, false) {

@@ -486,6 +486,7 @@ mod tests {
                     "GRANT CREATE DATABASE ON ACCOUNT * TO r",
                     "GRANT r TO s",
                     "GRANT s TO u",
+                    "GRANT SELECT ON TABLE default.item TO r",
                 ] {
                     tenant.execute(statement, &[], false).unwrap();
                 }
@@ -558,6 +559,13 @@ mod tests {
                         .unwrap()
                         .session;
                     let mut member = engine.session_for_user(identity).unwrap();
+                    assert_eq!(
+                        member
+                            .execute("SELECT id FROM item", &[], false)
+                            .unwrap()
+                            .rows,
+                        vec![vec![Cell::Int(1)]]
+                    );
                     member
                         .execute("CREATE DATABASE inherited", &[], false)
                         .unwrap();

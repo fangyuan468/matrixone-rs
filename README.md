@@ -70,7 +70,7 @@ export MORS_PASSWORD='<your-local-password>'
 mysql --ssl-mode=DISABLED -h 127.0.0.1 -P 16001 -u local -p default
 ```
 
-首次服务启动会将用户名和密码摘要写入数据目录；之后环境变量不覆盖持久密码，应使用 `ALTER USER` 改密。重启时 `--user` 必须与原用户名一致，`MORS_PASSWORD` 仍须非空。启动会升级目录格式至 v17，旧二进制无法读取，升级前应保留一致备份。旧目录若已有与启动用户名同名的系统用户或角色，启动会拒绝升级，须先解决身份冲突。
+首次服务启动会将用户名和密码摘要写入数据目录；之后环境变量不覆盖持久密码，应使用 `ALTER USER` 改密。重启时 `--user` 必须与原用户名一致，`MORS_PASSWORD` 仍须非空。启动会将目录格式升级至至少 v17，首次表数据授权授撤升级至 v18；旧二进制无法读取新格式，升级前应保留一致备份。旧目录若已有与启动用户名同名的系统用户或角色，启动会拒绝升级，须先解决身份冲突。
 
 ```sql
 CREATE TABLE items(id BIGINT PRIMARY KEY, tenant INT, embedding VECF32(2));

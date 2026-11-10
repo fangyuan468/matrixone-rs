@@ -166,6 +166,66 @@ pub(super) fn execute(
             .engine
             .create_users_if_absent(session.tenant, &users, &role, if_not_exists)?;
     } else if (grant || revoke)
+        && ["select", "insert", "update", "delete"]
+            .iter()
+            .any(|privilege| keyword(tokens.get(1), privilege))
+    {
+        let on = tokens
+            .iter()
+            .position(|token| keyword(Some(token), "on"))
+            .ok_or_else(|| Error::unsupported("table privilege statement is not implemented"))?;
+        if !keyword(tokens.get(on + 1), "table") {
+            return Err(Error::unsupported(
+                "table privilege object is not implemented",
+            ));
+        }
+        let mut bits = 0;
+        for privilege in names(&tokens[1..on])? {
+            bits |= match privilege.as_str() {
+                "select" => crate::table_privileges::SELECT,
+                "insert" => crate::table_privileges::INSERT,
+                "update" => crate::table_privileges::UPDATE,
+                "delete" => crate::table_privileges::DELETE,
+                _ => return Err(Error::unsupported("table privilege is not implemented")),
+            };
+        }
+        let first = tokens.get(on + 2);
+        let (scope, local, separator) = if first == Some(&Token::Mul) {
+            if tokens.get(on + 3) == Some(&Token::Period) && tokens.get(on + 4) == Some(&Token::Mul)
+            {
+                ("*".to_owned(), false, on + 5)
+            } else {
+                (format!("{}.*", session.database), true, on + 3)
+            }
+        } else {
+            let first = crate::schema::ident(&name(first)?)?;
+            if tokens.get(on + 3) == Some(&Token::Period) {
+                let second = if tokens.get(on + 4) == Some(&Token::Mul) {
+                    "*".to_owned()
+                } else {
+                    crate::schema::ident(&name(tokens.get(on + 4))?)?
+                };
+                (format!("{first}.{second}"), false, on + 5)
+            } else {
+                (format!("{}.{first}", session.database), true, on + 3)
+            }
+        };
+        if !keyword(tokens.get(separator), if grant { "to" } else { "from" }) {
+            return Err(Error::unsupported(
+                "table privilege statement is not implemented",
+            ));
+        }
+        let roles = names(tokens.get(separator + 1..).unwrap_or_default())?;
+        session.engine.set_table_privileges(
+            session.tenant,
+            &scope,
+            local,
+            &roles,
+            bits,
+            grant,
+            &session.cancel,
+        )?;
+    } else if (grant || revoke)
         && tokens.len() == 8
         && keyword(tokens.get(1), "create")
         && keyword(tokens.get(2), "database")
