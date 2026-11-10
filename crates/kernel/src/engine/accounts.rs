@@ -10,6 +10,18 @@ const VALIDATION_IDS: TableDefinition<u64, ()> = TableDefinition::new("account_v
 // corrupt record before serde allocates an unbounded admin string.
 const MAX_ACCOUNT_RECORD: usize = 2048;
 
+// System roles can be the first persisted identity, before any account exists.
+pub(super) fn initialize_empty_directory(tx: &WriteTransaction) -> Result<()> {
+    tx.open_table(TENANTS).map_err(storage)?;
+    tx.open_table(ACCOUNTS).map_err(storage)?;
+    tx.open_table(ADMINS).map_err(storage)?;
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    if format.get("last_account_id").map_err(storage)?.is_none() {
+        format.insert("last_account_id", 0).map_err(storage)?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Account {

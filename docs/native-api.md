@@ -1,6 +1,6 @@
 # Go / Rust 原生接口契约
 
-当前 ABI **3.3**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
+当前 ABI **3.4**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
 Rust 内核不依赖 C 指针、Go 对象或 MySQL wire 类型。
 
 ## 已实现
@@ -34,6 +34,7 @@ status=0 时 data/len 指向 Rust 持有的不可变响应，最多 4 MiB；响�
 3.1 新增 `tenant_session_open`，仅允许受信任的进程内调用为已存在的非零租户 ID 创建会话；Go 使用该操作前检查 minor >= 1。此接口不验证身份或授权，不得直接使用客户端提供的 ID；当前网关在初始管理员认证成功后调用它。既有 `session_open` 仍创建系统空间会话，C 布局、值标签、能力位和磁盘格式不变。[实际交叉链接](../compatibility/results/2026-11-11-tenant-abi-macos-arm64.json)中，3.0 Go/3.1 Rust 与 3.1 Go/3.0 Rust 的系统会话 `SELECT 1` 均成功，后者的新租户接口被 minor 门禁拒绝；不能据此推定其他混用场景均兼容。
 3.2 新增仅供受信任进程内认证使用的 `account_admin_lookup`，Go 调用前检查 minor >= 2，校验非零空间 ID 和 20 字节摘要；Rust 查询后重新核验引擎句柄。摘要随拥有所有权的短生命周期 JSON 响应复制和释放，不能暴露给 SQL，也未承诺安全擦除所有内存副本。C 布局、值标签和能力位不变。SQL 首次创建账号使用既有 v8 格式升级。[交叉链接实验](adr/0020-account-login-slice.md)中，3.1 Go/3.2 Rust 与 3.2 Go/3.1 Rust 的系统 `SELECT 1` 均通过，后者的账号查询被 minor 门禁拒绝；不推断其他混用行为。
 3.3 新增仅供受信任进程内认证使用的 `account_user_lookup` 和 `user_session_open`。查询返回身份与敏感摘要，Go 检查摘要长度和各 ID，并在认证成功后提交内核签发的身份创建受限会话；两操作均检查 minor >= 3。Rust 重新验证身份及引擎句柄，会话每次操作核对身份，建库写事务内重新检查权限。C 布局、值标签和能力位不变，首次角色操作升级到 v10。3.2/3.3 实际交叉链接尚未验证；细节与限制见 [ADR 0025](adr/0025-default-role-login.md)。
+3.4 扩展上述两个受信任操作，允许系统租户普通用户的 tenant ID 为 0，Go 对系统用户检查 minor >= 4，并验证账号名 `sys` 与 tenant ID 0 互相对应；用户和角色 ID 仍须非零，受限会话不能走启动管理员路径。C 布局、值标签和能力位不变；首次创建系统角色或实际删除角色提升存储格式至 v12。3.3/3.4 实际交叉链接未验证，见 [ADR 0027](adr/0027-system-roles-lifecycle.md)。
 账号删除使用现有 SQL 请求，不增加 ABI；实际删除升级存储到 v9。已认证租户会话的后续内核命令会核对租户，读/写事务各自复核；协议空闲连接不主动关闭。并发边界及旧读取器门禁见 [ADR 0021](adr/0021-account-deletion.md)。
 bridge/kernel 的 serde_json 均启用 float_roundtrip，避免有损 JSON 解析；跨 C 边界测试包含曾出现 ULP 偏移的小数。
 

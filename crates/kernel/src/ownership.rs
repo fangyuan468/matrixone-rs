@@ -9,6 +9,11 @@ use std::sync::atomic::AtomicBool;
 
 const OWNERS: TableDefinition<&str, u8> = TableDefinition::new("object_owners_v1");
 
+pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
+    tx.open_table(OWNERS).map_err(storage)?;
+    Ok(())
+}
+
 fn denied() -> Error {
     Error::new(20101, "HY000", "internal error: insufficient privilege")
 }
@@ -194,9 +199,30 @@ pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
     )
 }
 
+/// Role IDs are globally unique, so an exact suffix cannot remove another role.
+pub(crate) fn remove_role(tx: &WriteTransaction, role: u64) -> Result<()> {
+    let version = tx
+        .open_table(FORMAT)
+        .map_err(storage)?
+        .get("version")
+        .map_err(storage)?
+        .map(|v| v.value())
+        .unwrap_or(1);
+    if version < 11 {
+        return Ok(());
+    }
+    let suffix = format!("/{role:016x}");
+    tx.open_table(OWNERS)
+        .map_err(storage)?
+        .retain_in("".."\u{10ffff}", |key, _| !key.ends_with(&suffix))
+        .map_err(storage)?;
+    Ok(())
+}
+
 pub(crate) fn validate_catalog(
     tx: &WriteTransaction,
     roles: &impl ReadableTable<u64, u64>,
+    version: u64,
 ) -> Result<()> {
     if !tx
         .list_tables()
@@ -215,14 +241,20 @@ pub(crate) fn validate_catalog(
             .rsplit_once('/')
             .ok_or_else(|| storage("invalid object ownership key"))?;
         let role = u64::from_str_radix(role_hex, 16).map_err(storage)?;
-        let rest = object_key
-            .strip_prefix('\x01')
-            .ok_or_else(|| storage("invalid object ownership tenant"))?;
-        if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+        let (tenant, object) = if let Some(rest) = object_key.strip_prefix('\x01') {
+            if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+                return Err(storage("invalid object ownership tenant"));
+            }
+            let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
+            if tenant == 0 || format!("{tenant:016x}") != rest[..16] {
+                return Err(storage("invalid object ownership tenant"));
+            }
+            (tenant, &rest[17..])
+        } else if version >= 12 {
+            (0, object_key)
+        } else {
             return Err(storage("invalid object ownership tenant"));
-        }
-        let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
-        let object = &rest[17..];
+        };
         let parts: Vec<_> = object.split('.').collect();
         let valid_name = parts
             .iter()
@@ -238,9 +270,7 @@ pub(crate) fn validate_catalog(
             [_, _] => catalog.get(object_key).map_err(storage)?.is_some(),
             _ => false,
         };
-        if tenant == 0
-            || format!("{tenant:016x}") != rest[..16]
-            || format!("{role:016x}") != role_hex
+        if format!("{role:016x}") != role_hex
             || marker.value() != 1
             || !valid_name
             || !exists

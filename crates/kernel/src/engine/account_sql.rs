@@ -51,6 +51,9 @@ pub(super) fn execute(
             "comments in account DDL are not implemented",
         ));
     }
+    if session.principal.is_some() {
+        return Err(super::roles::denied());
+    }
     if session.tenant != 0 {
         return Err(Error::new(
             1105,

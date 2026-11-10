@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strings"
 	"sync"
 	"unicode/utf8"
 	"unsafe"
@@ -185,6 +186,9 @@ func (e *Engine) LookupAccountUser(account, user, role string) (*AccountUser, er
 	if info.ABIMinor < 3 {
 		return nil, errors.New("user lookup requires native ABI 3.3")
 	}
+	if strings.EqualFold(account, "sys") && info.ABIMinor < 4 {
+		return nil, errors.New("system user lookup requires native ABI 3.4")
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.handle == 0 {
@@ -204,7 +208,8 @@ func (e *Engine) LookupAccountUser(account, user, role string) (*AccountUser, er
 	if value == nil {
 		return nil, nil
 	}
-	if value.Session.Tenant == 0 || value.Session.UserID == 0 || value.Session.RoleID == 0 ||
+	if (value.Session.Tenant == 0) != strings.EqualFold(account, "sys") ||
+		value.Session.UserID == 0 || value.Session.RoleID == 0 ||
 		value.Session.User == "" || value.Session.Role == "" || len(value.Verifier) != 20 {
 		return nil, errors.New("invalid user identity from native kernel")
 	}
@@ -220,6 +225,9 @@ func (e *Engine) NewUserSession(identity UserSessionIdentity) (*Session, error) 
 	}
 	if info.ABIMinor < 3 {
 		return nil, errors.New("user sessions require native ABI 3.3")
+	}
+	if identity.Tenant == 0 && info.ABIMinor < 4 {
+		return nil, errors.New("system user sessions require native ABI 3.4")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 
 const ROLES: TableDefinition<&str, &[u8]> = TableDefinition::new("roles_v1");
 const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
+const RETIRED_ROLES: TableDefinition<u64, u64> = TableDefinition::new("retired_role_ids_v1");
 const VALIDATION_IDS: TableDefinition<u64, u64> = TableDefinition::new("role_validation_ids_tmp");
+const VALIDATION_ROLES: TableDefinition<u64, u64> =
+    TableDefinition::new("role_validation_roles_tmp");
 const MAX_RECORD: usize = 4096;
 
 #[derive(Serialize, Deserialize)]
@@ -66,34 +69,35 @@ fn decode<T: serde::de::DeserializeOwned>(value: &[u8]) -> Result<T> {
 
 fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {
     if tenant == 0 {
-        return Err(Error::unsupported(
-            "system-tenant roles are not implemented",
-        ));
-    }
-    View::Write(tx, tenant).check_tenant()?;
-    let version = tx
-        .open_table(FORMAT)
-        .map_err(storage)?
-        .get("version")
-        .map_err(storage)?
-        .map(|v| v.value())
-        .unwrap_or(1);
-    if version < 8 {
-        return Err(Error::unsupported("roles require an existing account"));
-    }
-    let start = tenant_key(tenant, "");
-    let end = format!("\x01{tenant:016x}0");
-    if tx
-        .open_table(accounts::ADMINS)
-        .map_err(storage)?
-        .range(start.as_str()..end.as_str())
-        .map_err(storage)?
-        .next()
-        .transpose()
-        .map_err(storage)?
-        .is_none()
-    {
-        return Err(Error::unsupported("roles require an existing account"));
+        accounts::initialize_empty_directory(tx)?;
+        crate::ownership::initialize(tx)?;
+        tx.open_table(RETIRED_ROLES).map_err(storage)?;
+    } else {
+        View::Write(tx, tenant).check_tenant()?;
+        let version = tx
+            .open_table(FORMAT)
+            .map_err(storage)?
+            .get("version")
+            .map_err(storage)?
+            .map(|v| v.value())
+            .unwrap_or(1);
+        if version < 8 {
+            return Err(Error::unsupported("roles require an existing account"));
+        }
+        let start = tenant_key(tenant, "");
+        let end = format!("\x01{tenant:016x}0");
+        if tx
+            .open_table(accounts::ADMINS)
+            .map_err(storage)?
+            .range(start.as_str()..end.as_str())
+            .map_err(storage)?
+            .next()
+            .transpose()
+            .map_err(storage)?
+            .is_none()
+        {
+            return Err(Error::unsupported("roles require an existing account"));
+        }
     }
     tx.open_table(ROLES).map_err(storage)?;
     tx.open_table(USERS).map_err(storage)?;
@@ -106,7 +110,9 @@ fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {
         .map_err(storage)?
         .map(|v| v.value())
         .unwrap_or(1);
-    format.insert("version", version.max(10)).map_err(storage)?;
+    format
+        .insert("version", version.max(if tenant == 0 { 12 } else { 10 }))
+        .map_err(storage)?;
     Ok(())
 }
 
@@ -245,6 +251,76 @@ impl Engine {
         commit(tx)
     }
 
+    pub(super) fn drop_user_or_role(
+        self: &Arc<Self>,
+        tenant: u64,
+        name: &str,
+        is_role: bool,
+        if_exists: bool,
+    ) -> Result<()> {
+        if !valid_name(name) || (is_role && reserved_role(name)) {
+            return Err(Error::unsupported("user or role name is not supported"));
+        }
+        let (tx, _permit) = self.write()?;
+        let version = tx
+            .open_table(FORMAT)
+            .map_err(storage)?
+            .get("version")
+            .map_err(storage)?
+            .map(|v| v.value())
+            .unwrap_or(1);
+        let key = tenant_key(tenant, name);
+        let table = if is_role { ROLES } else { USERS };
+        let value = if version >= 10 {
+            tx.open_table(table)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .map(|v| v.value().to_vec())
+        } else {
+            None
+        };
+        let Some(value) = value else {
+            return if if_exists {
+                Ok(())
+            } else {
+                Err(Error::new(
+                    1105,
+                    "HY000",
+                    format!(
+                        "there is no {} {name}",
+                        if is_role { "role" } else { "user" }
+                    ),
+                ))
+            };
+        };
+        tx.open_table(table)
+            .map_err(storage)?
+            .remove(key.as_str())
+            .map_err(storage)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("drop_record")?;
+        if is_role {
+            let role: Role = decode(&value)?;
+            crate::ownership::initialize(&tx)?;
+            crate::ownership::remove_role(&tx, role.id)?;
+            tx.open_table(RETIRED_ROLES)
+                .map_err(storage)?
+                .insert(role.id, tenant)
+                .map_err(storage)?;
+            tx.open_table(FORMAT)
+                .map_err(storage)?
+                .insert("version", version.max(12))
+                .map_err(storage)?;
+        }
+        #[cfg(test)]
+        lifecycle_checkpoint("drop_before_commit")?;
+        commit(tx)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("drop_after_commit")?;
+        Ok(())
+    }
+
     pub fn internal_account_user(
         &self,
         account: &str,
@@ -268,8 +344,22 @@ impl Engine {
         {
             return Ok(None);
         }
-        let Some(tenant) = accounts::account_tenant(&tx, account)? else {
-            return Ok(None);
+        let tenant = if account.eq_ignore_ascii_case("sys") {
+            if format
+                .get("version")
+                .map_err(storage)?
+                .map(|v| v.value())
+                .unwrap_or(1)
+                < 12
+            {
+                return Ok(None);
+            }
+            0
+        } else {
+            let Some(tenant) = accounts::account_tenant(&tx, account)? else {
+                return Ok(None);
+            };
+            tenant
         };
         let users = tx.open_table(USERS).map_err(storage)?;
         let key = tenant_key(tenant, user);
@@ -298,7 +388,7 @@ impl Engine {
         if self.stopped.load(Ordering::Acquire) {
             return Err(storage("engine stopped; reopen after storage failure"));
         }
-        if identity.tenant == 0 || !valid_name(&identity.user) || !valid_name(&identity.role) {
+        if !valid_name(&identity.user) || !valid_name(&identity.role) {
             return Err(denied());
         }
         let tx = self.db.begin_read().map_err(storage)?;
@@ -386,6 +476,15 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
             .map_err(storage)?;
         check_cancel(cancel)?;
     }
+    if version >= 12 {
+        tx.open_table(RETIRED_ROLES)
+            .map_err(storage)?
+            .retain_in(0..=u64::MAX, |_, owner| {
+                owner != tenant || cancel.load(Ordering::Acquire)
+            })
+            .map_err(storage)?;
+        check_cancel(cancel)?;
+    }
     Ok(())
 }
 
@@ -398,6 +497,8 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     if !tables.iter().any(|n| n == ROLES.name())
         || !tables.iter().any(|n| n == USERS.name())
         || tables.iter().any(|n| n == VALIDATION_IDS.name())
+        || tables.iter().any(|n| n == VALIDATION_ROLES.name())
+        || (version >= 12 && !tables.iter().any(|n| n == RETIRED_ROLES.name()))
     {
         return Err(storage("missing role catalog metadata"));
     }
@@ -412,22 +513,39 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         .ok_or_else(|| storage("missing principal ID high-water mark"))?
         .value();
     let mut ids = tx.open_table(VALIDATION_IDS).map_err(storage)?;
+    let mut role_ids = tx.open_table(VALIDATION_ROLES).map_err(storage)?;
     for entry in roles.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
-        let (tenant, name) = parse_key(key.value())?;
+        let (tenant, name) = parse_key(key.value(), version)?;
         let role: Role = decode(value.value())?;
         if reserved_role(name)
             || role.id == 0
             || role.id > high_water
             || ids.insert(role.id, tenant).map_err(storage)?.is_some()
-            || tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1)
+            || role_ids.insert(role.id, tenant).map_err(storage)?.is_some()
+            || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
         {
             return Err(storage("invalid role metadata"));
         }
     }
+    if version >= 12 {
+        let retired = tx.open_table(RETIRED_ROLES).map_err(storage)?;
+        for entry in retired.iter().map_err(storage)? {
+            let (id, tenant) = entry.map_err(storage)?;
+            let (id, tenant) = (id.value(), tenant.value());
+            if id == 0
+                || id > high_water
+                || ids.insert(id, tenant).map_err(storage)?.is_some()
+                || (tenant != 0
+                    && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
+            {
+                return Err(storage("invalid retired role metadata"));
+            }
+        }
+    }
     for entry in users.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
-        let (tenant, _) = parse_key(key.value())?;
+        let (tenant, _) = parse_key(key.value(), version)?;
         let user: User = decode(value.value())?;
         let role_key = tenant_key(tenant, &user.role);
         let role = roles.get(role_key.as_str()).map_err(storage)?;
@@ -436,28 +554,42 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
             || user.id == 0
             || user.id > high_water
             || ids.insert(user.id, 0).map_err(storage)?.is_some()
-            || tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1)
+            || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
             || admins.get(key.value()).map_err(storage)?.is_some()
-            || role
+            || (role
                 .map(|v| decode::<Role>(v.value()).map(|r| r.id))
                 .transpose()?
                 != Some(user.role_id)
+                && (version < 12
+                    || tx
+                        .open_table(RETIRED_ROLES)
+                        .map_err(storage)?
+                        .get(user.role_id)
+                        .map_err(storage)?
+                        .map(|v| v.value())
+                        != Some(tenant)))
         {
             return Err(storage("invalid user metadata"));
         }
     }
     if version >= 11 {
-        crate::ownership::validate_catalog(tx, &ids)?;
+        crate::ownership::validate_catalog(tx, &role_ids, version)?;
     }
+    drop(role_ids);
+    tx.delete_table(VALIDATION_ROLES).map_err(storage)?;
     drop(ids);
     tx.delete_table(VALIDATION_IDS).map_err(storage)?;
     Ok(())
 }
 
-fn parse_key(key: &str) -> Result<(u64, &str)> {
-    let rest = key
-        .strip_prefix('\x01')
-        .ok_or_else(|| storage("invalid role catalog key"))?;
+fn parse_key(key: &str, version: u64) -> Result<(u64, &str)> {
+    let Some(rest) = key.strip_prefix('\x01') else {
+        return if version >= 12 && valid_name(key) {
+            Ok((0, key))
+        } else {
+            Err(storage("invalid role catalog key"))
+        };
+    };
     if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
         return Err(storage("invalid role catalog key"));
     }
@@ -483,6 +615,19 @@ fn checkpoint(stage: &str) {
 }
 
 #[cfg(test)]
+fn lifecycle_checkpoint(stage: &str) -> Result<()> {
+    if std::env::var("MORS_TEST_ROLE_FAIL").as_deref() == Ok(stage) {
+        return Err(storage(format!("injected role lifecycle failure: {stage}")));
+    }
+    checkpoint(stage);
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "role_lifecycle_tests.rs"]
+mod lifecycle_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{
@@ -498,11 +643,15 @@ mod tests {
             return;
         };
         let engine = Engine::open(Path::new(&path)).unwrap();
-        let tenant = engine
-            .internal_account_admin("test", "admin")
-            .unwrap()
-            .unwrap()
-            .tenant;
+        let tenant = if std::env::var("MORS_TEST_ROLE_SYSTEM").as_deref() == Ok("1") {
+            0
+        } else {
+            engine
+                .internal_account_admin("test", "admin")
+                .unwrap()
+                .unwrap()
+                .tenant
+        };
         if std::env::var("MORS_TEST_ROLE_CRASH")
             .unwrap()
             .starts_with("role_")
@@ -517,63 +666,73 @@ mod tests {
     #[test]
     fn role_and_user_commits_survive_process_crashes_atomically() {
         let exe = std::env::current_exe().unwrap();
-        for stage in [
-            "role_before_commit",
-            "role_after_commit",
-            "user_before_commit",
-            "user_after_commit",
-        ] {
-            let path = std::env::temp_dir()
-                .join(format!("mors-role-crash-{}-{stage}", std::process::id()));
-            fs::create_dir(&path).unwrap();
-            let engine = Engine::open(&path).unwrap();
-            let tenant = engine
-                .create_internal_account("test", "admin", [3; 20])
-                .unwrap();
-            if stage.starts_with("user_") {
-                engine.create_role(tenant, "r").unwrap();
-            }
-            drop(engine);
-            let log_path = path.join("child.log");
-            let log = fs::File::create(&log_path).unwrap();
-            let mut child = Command::new(&exe)
-                .args([
-                    "--exact",
-                    "engine::roles::tests::crash_child",
-                    "--nocapture",
-                ])
-                .env("MORS_TEST_ROLE_PATH", &path)
-                .env("MORS_TEST_ROLE_CRASH", stage)
-                .stdout(Stdio::from(log))
-                .spawn()
-                .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(15);
-            loop {
-                if fs::read_to_string(&log_path)
-                    .unwrap()
-                    .contains(&format!("role-checkpoint:{stage}"))
-                {
-                    break;
+        for system in [false, true] {
+            for stage in [
+                "role_before_commit",
+                "role_after_commit",
+                "user_before_commit",
+                "user_after_commit",
+            ] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-role-crash-{}-{system}-{stage}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let tenant = if system {
+                    0
+                } else {
+                    engine
+                        .create_internal_account("test", "admin", [3; 20])
+                        .unwrap()
+                };
+                if stage.starts_with("user_") {
+                    engine.create_role(tenant, "r").unwrap();
                 }
-                if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    panic!("child did not reach {stage}");
+                drop(engine);
+                let log_path = path.join("child.log");
+                let log = fs::File::create(&log_path).unwrap();
+                let mut child = Command::new(&exe)
+                    .args([
+                        "--exact",
+                        "engine::roles::tests::crash_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_TEST_ROLE_PATH", &path)
+                    .env("MORS_TEST_ROLE_CRASH", stage)
+                    .env("MORS_TEST_ROLE_SYSTEM", if system { "1" } else { "0" })
+                    .stdout(Stdio::from(log))
+                    .spawn()
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    if fs::read_to_string(&log_path)
+                        .unwrap()
+                        .contains(&format!("role-checkpoint:{stage}"))
+                    {
+                        break;
+                    }
+                    if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("child did not reach {stage}");
+                    }
+                    thread::sleep(Duration::from_millis(10));
                 }
-                thread::sleep(Duration::from_millis(10));
+                child.kill().unwrap();
+                child.wait().unwrap();
+                let engine = Engine::open(&path).unwrap();
+                if stage.starts_with("role_") {
+                    let result = engine.create_user(tenant, "u", "r", [7; 20]);
+                    assert_eq!(result.is_ok(), stage == "role_after_commit", "{stage}");
+                } else {
+                    let account = if system { "sys" } else { "test" };
+                    let found = engine.internal_account_user(account, "u", None).unwrap();
+                    assert_eq!(found.is_some(), stage == "user_after_commit", "{stage}");
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
             }
-            child.kill().unwrap();
-            child.wait().unwrap();
-            let engine = Engine::open(&path).unwrap();
-            if stage.starts_with("role_") {
-                let result = engine.create_user(tenant, "u", "r", [7; 20]);
-                assert_eq!(result.is_ok(), stage == "role_after_commit", "{stage}");
-            } else {
-                let found = engine.internal_account_user("test", "u", None).unwrap();
-                assert_eq!(found.is_some(), stage == "user_after_commit", "{stage}");
-            }
-            drop(engine);
-            fs::remove_dir_all(path).unwrap();
         }
     }
 }

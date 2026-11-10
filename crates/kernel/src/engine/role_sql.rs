@@ -19,7 +19,7 @@ pub(super) fn execute(
         .split(|c: char| !c.is_ascii_alphabetic())
         .next()
         .unwrap_or("");
-    if !["create", "grant", "revoke"]
+    if !["create", "drop", "grant", "revoke"]
         .iter()
         .any(|s| first.eq_ignore_ascii_case(s))
     {
@@ -48,9 +48,11 @@ pub(super) fn execute(
     }
     let create_role = keyword(tokens.first(), "create") && keyword(tokens.get(1), "role");
     let create_user = keyword(tokens.first(), "create") && keyword(tokens.get(1), "user");
+    let drop_role = keyword(tokens.first(), "drop") && keyword(tokens.get(1), "role");
+    let drop_user = keyword(tokens.first(), "drop") && keyword(tokens.get(1), "user");
     let grant = keyword(tokens.first(), "grant");
     let revoke = keyword(tokens.first(), "revoke");
-    if !create_role && !create_user && !grant && !revoke {
+    if !create_role && !create_user && !drop_role && !drop_user && !grant && !revoke {
         return Ok(None);
     }
     if session.principal.is_some() {
@@ -58,11 +60,6 @@ pub(super) fn execute(
             20101,
             "HY000",
             "internal error: insufficient privilege",
-        ));
-    }
-    if session.tenant == 0 {
-        return Err(Error::unsupported(
-            "system-tenant roles are not implemented",
         ));
     }
     if prepare
@@ -75,7 +72,21 @@ pub(super) fn execute(
             "role DDL options, transactions and prepare are not implemented",
         ));
     }
-    if create_role && tokens.len() == 3 {
+    if drop_role || drop_user {
+        let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
+        let index = if if_exists { 4 } else { 2 };
+        if tokens.len() != index + 1 {
+            return Err(Error::unsupported(
+                "role or user DROP option is not implemented",
+            ));
+        }
+        session.engine.drop_user_or_role(
+            session.tenant,
+            &name(tokens.get(index))?,
+            drop_role,
+            if_exists,
+        )?;
+    } else if create_role && tokens.len() == 3 {
         let name = name(tokens.get(2))?;
         session.engine.create_role(session.tenant, &name)?;
     } else if create_user

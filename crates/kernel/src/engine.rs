@@ -66,7 +66,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=11) {
+            if !matches!(version, 1..=12) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -283,7 +283,7 @@ impl Session {
         check_cancel(&self.cancel)?;
         // A dropped tenant may still have an open wire connection. Recheck on
         // every command; writes and reads also check inside their transaction.
-        if self.tenant != 0 {
+        if self.tenant != 0 || self.principal.is_some() {
             self.with_view(|_| Ok(()))?;
         }
         if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {

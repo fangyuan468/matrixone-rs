@@ -1,5 +1,21 @@
 # MO 原始用例回归与缺口
 
+## 系统角色与删除生命周期阶段复测
+
+2026-11-11，macOS arm64，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，未改原始 case/result；最终二进制 SHA-256 `dc78e739d72f296ddaa1a0cb965a83bcaba0b58e5c528894b0f16a6946596554`。匹配包含预期错误，工具预备/清理错误单列：
+
+| 原始范围 | 匹配 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 | 状态 |
+|---|---:|---:|---:|---:|---:|---|
+| `tenant/privilege/create_user_default_role.sql` | 69 | 54 | 0 | 4 | 43 | 失败 |
+| `tenant/privilege/role.test` | 9 | 169 | 0 | 0 | 0 | 失败 |
+| `tenant/privilege/owner.sql` | 16 | 6 | 0 | 15 | 6 | 失败 |
+| `tenant/privilege/owner1.sql` | 6 | 4 | 0 | 11 | 3 | 失败 |
+| `database/config_1.sql` | 14 | 12 | 0 | 27 | 4 | 失败 |
+
+五条命令均返回 1，没有超时、文件级未报告或文件级未执行；工具错误均为未实现的 `mo_ctl('cn','synccommit','')`。默认角色用例由 0/5/0/122 变为 69/54/0/4，系统用户连接已进入真实比较；末尾 4 条异常发生在未支持的缺省 public 用户及角色授权后的连接失败，不当成四个独立 SQL 缺陷。新增比较暴露 `CONNECT`、系统目录和通用对象授权等缺口。`role.test` 的批量角色/用户、角色成员关系及大量授权仍不支持。owner 相关异常也包含连接阻塞；文件级未执行为零不代表每个异常语句执行过。
+
+按文件和完整 SQL 的成功多重集，默认角色新增 69 次、无丢失；role、owner、owner1 均无增减；config 相对默认角色阶段基线新增 2 次、无丢失（所有权阶段没有同范围复测）。此比较不是逐行身份，也不能证明其他行为无回退。其他范围、向量与全套未重跑。输入摘要、各条失败和前后结果见[机器记录](../experiments/results/2026-11-11-system-roles-macos-arm64.json)，完整本机日志在 `target/mo-regression/system-roles-final-*-20261111`，默认角色与 role 基线为 `system-before-*-20261111`，所有权基线为 `owner{,1}-ownership-final-20261111`。
+
 ## 默认角色连接子集阶段复测
 
 2026-11-11，macOS arm64；固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result。最终二进制 SHA-256 `f00267c2f17c3b51d5b5b0f8c5a099a8600ec315b5780d8559f2def5b8856bac`。逐文件摘要、输入哈希、测试器补丁哈希和上轮比较见[机器记录](../compatibility/results/2026-11-11-default-role-macos-arm64.json)。

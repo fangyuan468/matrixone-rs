@@ -1,0 +1,140 @@
+use super::*;
+use std::{
+    fs,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn sql(session: &mut Session, statement: &str) {
+    session.execute(statement, &[], false).unwrap();
+}
+
+#[test]
+fn fault_child() {
+    let Ok(path) = std::env::var("MORS_TEST_ROLE_LIFECYCLE_PATH") else {
+        return;
+    };
+    let engine = Engine::open(Path::new(&path)).unwrap();
+    let mut system = engine.session();
+    let statement = if std::env::var("MORS_TEST_ROLE_OBJECT").as_deref() == Ok("role") {
+        "DROP ROLE r"
+    } else {
+        "DROP USER u"
+    };
+    assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn deletion_and_permissions_survive_failure_and_crash_atomically() {
+    let exe = std::env::current_exe().unwrap();
+    for object in ["role", "user"] {
+        for stage in ["drop_record", "drop_before_commit", "drop_after_commit"] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-role-lifecycle-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut sys = engine.session();
+                for statement in [
+                    "CREATE ROLE r",
+                    "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+                    "GRANT CREATE DATABASE ON ACCOUNT * TO r",
+                ] {
+                    sql(&mut sys, statement);
+                }
+                let identity = engine
+                    .internal_account_user("sys", "u", None)
+                    .unwrap()
+                    .unwrap()
+                    .session;
+                let mut user = engine.session_for_user(identity.clone()).unwrap();
+                sql(&mut user, "CREATE DATABASE mine");
+                sql(&mut user, "CREATE TABLE mine.t(id INT)");
+                drop((sys, user, engine));
+                let log_path = path.join("child.log");
+                let log = fs::File::create(&log_path).unwrap();
+                let mut child = Command::new(&exe)
+                    .args([
+                        "--exact",
+                        "engine::roles::lifecycle_tests::fault_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_TEST_ROLE_LIFECYCLE_PATH", &path)
+                    .env("MORS_TEST_ROLE_OBJECT", object)
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_ROLE_FAIL"
+                        } else {
+                            "MORS_TEST_ROLE_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(log))
+                    .spawn()
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                if mode == "crash" {
+                    loop {
+                        if fs::read_to_string(&log_path)
+                            .unwrap()
+                            .contains(&format!("role-checkpoint:{stage}"))
+                        {
+                            break;
+                        }
+                        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            panic!("checkpoint not reached: {object} {stage}");
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                } else {
+                    while child.try_wait().unwrap().is_none() {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            panic!("fault child timed out");
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    assert!(child.wait().unwrap().success());
+                }
+                let engine = Engine::open(&path).unwrap();
+                let valid = engine.session_for_user(identity).is_ok();
+                assert_eq!(
+                    valid,
+                    stage != "drop_after_commit",
+                    "{object} {stage} {mode}"
+                );
+                if object == "role" && stage == "drop_after_commit" {
+                    let mut sys = engine.session();
+                    sql(&mut sys, "CREATE ROLE r");
+                    assert!(engine.internal_account_user("sys", "u", Some("r")).is_err());
+                    sql(&mut sys, "DROP USER u");
+                    sql(
+                        &mut sys,
+                        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+                    );
+                    let identity = engine
+                        .internal_account_user("sys", "u", None)
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut user = engine.session_for_user(identity).unwrap();
+                    assert_eq!(
+                        user.execute("SELECT id FROM mine.t", &[], false)
+                            .unwrap_err()
+                            .code,
+                        20101
+                    );
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}
