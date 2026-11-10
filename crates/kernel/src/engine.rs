@@ -4,6 +4,7 @@ pub use crate::types::{Cell, Column, Error, MAX_REQUEST, MAX_RESULT, Reply, Resu
 use crate::types::{EvalContext, Kind, check_cancel, storage};
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableHandle, WriteTransaction};
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{
         Arc,
@@ -12,6 +13,7 @@ use std::{
 };
 
 mod accounts;
+mod session_prepare;
 pub use accounts::InternalAccountIdentity;
 
 pub struct Engine {
@@ -35,6 +37,8 @@ pub struct Session {
     autocommit: bool,
     pub cancel: Arc<AtomicBool>,
     last_insert_id: u64,
+    sql_prepared: BTreeMap<String, (String, usize, String)>,
+    user_variables: BTreeMap<String, Cell>,
 }
 
 impl Engine {
@@ -96,6 +100,8 @@ impl Engine {
             autocommit: true,
             cancel: Arc::new(AtomicBool::new(false)),
             last_insert_id: 0,
+            sql_prepared: BTreeMap::new(),
+            user_variables: BTreeMap::new(),
         }
     }
     /// Creates only an internal storage namespace. Authentication and account
@@ -246,6 +252,15 @@ impl Session {
     }
     fn execute_inner(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
         check_cancel(&self.cancel)?;
+        if !prepare
+            && params.is_empty()
+            && let Some(reply) = session_prepare::execute(self, sql)?
+        {
+            return Ok(Reply {
+                in_transaction: self.transaction.is_some(),
+                ..reply
+            });
+        }
         let command = crate::sql::compile(sql, params, prepare)?;
         if !prepare
             && !self.autocommit

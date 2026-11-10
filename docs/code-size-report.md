@@ -17,8 +17,9 @@
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 218 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 556 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 571 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 468 |
+| [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 268 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 358 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 30 |
 | [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 290 |
@@ -38,6 +39,7 @@
 | [crates/kernel/tests/common/mod.rs](../crates/kernel/tests/common/mod.rs) | 44 |
 | [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 899 |
 | [crates/kernel/tests/scalar_float.rs](../crates/kernel/tests/scalar_float.rs) | 208 |
+| [crates/kernel/tests/sql_prepare.rs](../crates/kernel/tests/sql_prepare.rs) | 130 |
 | [crates/kernel/tests/tenant_namespaces.rs](../crates/kernel/tests/tenant_namespaces.rs) | 290 |
 | [crates/kernel/tests/varchar.rs](../crates/kernel/tests/varchar.rs) | 216 |
 | [crates/kernel/tests/vector_literal.rs](../crates/kernel/tests/vector_literal.rs) | 187 |
@@ -99,6 +101,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 92 个代码文件，15663 行。
+合计 94 个代码文件，16076 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

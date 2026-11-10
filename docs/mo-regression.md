@@ -15,6 +15,22 @@
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
 
+## SQL 预处理子集阶段复测
+
+2026-11-11，正式二进制 SHA-256 `4b9702c3c76fe1a6688fbc30d6a7314616297c231ea2a1bafa20063ce21ac4d5`。固定 MO 原始 case/result 和官方测试器，结果中的通过包括预期错误，不等于能力覆盖率：
+
+| 原始范围 | 通过 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 |
+|---|---:|---:|---:|---:|---:|
+| `tenant/privilege/create_account_case_sensitive.sql` | 0 | 9 | 0 | 0 | 1 |
+| `database/config_1.sql` | 0 | 1 | 0 | 52 | 1 |
+| `prepare/prepare.test` | 232 | 151 | 0 | 125 | 1 |
+| `prepare/prepare_transaction.sql` | 66 | 35 | 0 | 0 | 1 |
+| `optimistic/autocommit_1.sql` | 203 | 79 | 0 | 0 | 1 |
+
+五条命令均返回 1；没有超时、文件级未报告、文件级未执行或解析诊断。将 `prepare.test` 的成功文件按“文件 + 完整 SQL”多重集与上一阶段比较，原 70 次匹配均保留，新增 162 次匹配；这不是逐行身份比较，也不是整套能力通过。`autocommit_1.sql` 原 202 次匹配均保留并新增 1 次；`prepare_transaction.sql` 本次无同范围基线，不能推断增量。其首个不一致是 `BIGINT(20)` 建表不支持，后续出现缺表错误，其他失败仍需逐项分析。每个范围均存在测试器预备/清理 `DROP ACCOUNT` 失败。
+
+账号用例与连接用例仍未通过；新身份连接失败后产生的异常包含连接/租户阻塞，不应逐条记成独立 SQL 缺陷，也不能未经验证将全部异常归因于同一原因。文件级未执行为零不代表异常语句已执行。其他范围、向量及全套未重跑；原始输入与预期未修改。完整日志位于本机 `target/mo-regression/sql-prepare-*20261111`，固定输入、二进制摘要与统计见[可移植结果](../compatibility/results/2026-11-11-sql-prepare-macos-arm64.json)。
+
 ## 账号启动校验阶段复测
 
 2026-11-11，正式二进制 SHA-256 `3b5bb4d3a183658c5fbad3d1fb30c6334a7f1a96f17e10554f6947560b88fda9`。内核账号目录只改变启动校验，没有新增账号 SQL 或登录能力。固定 MO 原始 case/result 和官方测试器：

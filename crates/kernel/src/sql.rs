@@ -38,7 +38,7 @@ impl Command {
     }
 }
 
-fn parse(sql: &str) -> Result<Statement> {
+pub(crate) fn parse(sql: &str) -> Result<Statement> {
     let mut statements = Parser::new(&MySqlDialect {})
         .with_recursion_limit(64)
         .try_with_sql(sql)

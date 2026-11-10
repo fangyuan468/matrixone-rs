@@ -1,0 +1,268 @@
+use super::{Cell, EvalContext, MAX_REQUEST, Reply, Result, Session};
+use crate::types::{Error, bad};
+use sqlparser::{
+    ast::{BinaryOperator, Expr, Ident, ObjectName, OneOrManyWithParens, Statement},
+    dialect::MySqlDialect,
+    tokenizer::{Location, Token, Tokenizer},
+};
+use std::collections::BTreeMap;
+
+const MAX_STATEMENTS: usize = 32;
+const MAX_VARIABLES: usize = 128;
+
+// Only route the supported session commands here. The regular compiler remains
+// authoritative for all other SQL, including malformed or unsupported forms.
+pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>> {
+    if sql.len() > MAX_REQUEST {
+        return Err(Error::resource("SQL exceeds 64 KiB"));
+    }
+    let first = sql
+        .trim_start()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or("");
+    if first.eq_ignore_ascii_case("prepare") {
+        let tokens: Vec<_> = Tokenizer::new(&MySqlDialect {}, sql)
+            .tokenize_with_location()
+            .map_err(|e| bad(e.to_string()))?
+            .into_iter()
+            .filter(|token| !matches!(token.token, Token::Whitespace(_)))
+            .collect();
+        let [prepare, name, from, source, ..] = tokens.as_slice() else {
+            return Err(bad("expected PREPARE name FROM statement"));
+        };
+        let (Token::Word(prepare), Token::Word(name), Token::Word(from)) =
+            (&prepare.token, &name.token, &from.token)
+        else {
+            return Err(bad("expected PREPARE name FROM statement"));
+        };
+        if prepare.quote_style.is_some() || !prepare.value.eq_ignore_ascii_case("prepare") {
+            return Err(bad("expected PREPARE"));
+        }
+        if from.quote_style.is_some() || !from.value.eq_ignore_ascii_case("from") {
+            return Err(bad("expected FROM in PREPARE"));
+        }
+        let name = statement_name(&name.value)?;
+        let literal_only =
+            tokens.len() == 4 || (tokens.len() == 5 && tokens[4].token == Token::SemiColon);
+        let source = match &source.token {
+            Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) if literal_only => {
+                value.clone()
+            }
+            // MO also supports an unquoted statement after FROM. Slice the
+            // original SQL; formatting tokens would change escaped literals.
+            _ => sql[offset(sql, source.span.start)?..].to_owned(),
+        };
+        let command = crate::sql::compile(&source, &[], true)?;
+        if matches!(
+            command,
+            crate::sql::Command::Use(_) | crate::sql::Command::DropDatabase(..)
+        ) {
+            return Err(Error::unsupported(
+                "preparing USE or DROP DATABASE is not implemented",
+            ));
+        }
+        // The existing binary prepare path validates/binds without executing.
+        let info = session.execute_inner(&source, &[], true)?;
+        let count =
+            session.sql_prepared.len() + usize::from(!session.sql_prepared.contains_key(&name));
+        let bytes = session
+            .sql_prepared
+            .iter()
+            .filter(|(key, _)| *key != &name)
+            .map(|(key, (text, _, database))| key.len() + text.len() + database.len())
+            .sum::<usize>()
+            + name.len()
+            + source.len()
+            + session.database.len();
+        if count > MAX_STATEMENTS || bytes > MAX_REQUEST {
+            return Err(Error::resource("SQL prepared statement budget exceeded"));
+        }
+        session
+            .sql_prepared
+            .insert(name, (source, info.parameters, session.database.clone()));
+        return Ok(Some(Reply::default()));
+    }
+    if !first.eq_ignore_ascii_case("execute")
+        && !first.eq_ignore_ascii_case("deallocate")
+        && !first.eq_ignore_ascii_case("set")
+    {
+        return Ok(None);
+    }
+    let statement = crate::sql::parse(sql)?;
+    match statement {
+        Statement::Execute {
+            name,
+            parameters,
+            has_parentheses: false,
+            using,
+        } if parameters.is_empty() => {
+            let name = object_statement_name(&name)?;
+            let (source, count, database) = session
+                .sql_prepared
+                .get(&name)
+                .cloned()
+                .ok_or_else(|| missing(&name))?;
+            if count != using.len() {
+                return Err(Error::new(
+                    1105,
+                    "HY000",
+                    "invalid input: Incorrect arguments to EXECUTE",
+                ));
+            }
+            let values = using
+                .iter()
+                .map(|expr| match expr {
+                    Expr::Identifier(name) => user_variable(name).map(|name| {
+                        session
+                            .user_variables
+                            .get(&name)
+                            .cloned()
+                            .unwrap_or(Cell::Null)
+                    }),
+                    _ => Err(Error::unsupported("EXECUTE USING requires user variables")),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            // MO binds unqualified objects to the database selected during
+            // PREPARE, even when the current database changes before EXECUTE.
+            let selected = std::mem::replace(&mut session.database, database);
+            let result = session.execute_inner(&source, &values, false);
+            session.database = selected;
+            Ok(Some(result?))
+        }
+        Statement::Deallocate {
+            name,
+            prepare: true,
+        } => {
+            let name = statement_name(&name.value)?;
+            session
+                .sql_prepared
+                .remove(&name)
+                .ok_or_else(|| missing(&name))?;
+            Ok(Some(Reply::default()))
+        }
+        Statement::SetVariable {
+            local: false,
+            hivevar: false,
+            variables: OneOrManyWithParens::One(name),
+            value,
+        } if is_user_object(&name) => {
+            let mut assignments = vec![(
+                user_variable(&name.0[0])?,
+                value.first().ok_or_else(|| bad("missing assignment"))?,
+            )];
+            for expression in value.iter().skip(1) {
+                match expression {
+                    Expr::BinaryOp {
+                        left,
+                        op: BinaryOperator::Eq,
+                        right,
+                    } => match left.as_ref() {
+                        Expr::Identifier(name) => {
+                            assignments.push((user_variable(name)?, right.as_ref()))
+                        }
+                        _ => return Err(Error::unsupported("invalid user variable assignment")),
+                    },
+                    _ => return Err(Error::unsupported("invalid user variable assignment")),
+                }
+            }
+            let mut staged = session.user_variables.clone();
+            for (name, value) in assignments {
+                let cell = match value {
+                    Expr::Identifier(other) if other.value.starts_with('@') => staged
+                        .get(&user_variable(other)?)
+                        .cloned()
+                        .unwrap_or(Cell::Null),
+                    _ => crate::expr::eval(
+                        value,
+                        None,
+                        &[],
+                        EvalContext {
+                            database: &session.database,
+                            tenant: session.tenant,
+                            last_insert_id: session.last_insert_id,
+                            autocommit: session.autocommit,
+                        },
+                    )?,
+                };
+                staged.insert(name, cell);
+            }
+            if staged.len() > MAX_VARIABLES || variable_bytes(&staged) > MAX_REQUEST {
+                return Err(Error::resource("user variable budget exceeded"));
+            }
+            session.user_variables = staged;
+            Ok(Some(Reply::default()))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn offset(sql: &str, location: Location) -> Result<usize> {
+    let (mut line, mut column) = (1, 1);
+    for (index, ch) in sql.char_indices() {
+        if (line, column) == (location.line, location.column) {
+            return Ok(index);
+        }
+        if ch == '\n' {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+    Err(bad("invalid prepared statement location"))
+}
+
+fn is_user_object(name: &ObjectName) -> bool {
+    name.0.len() == 1 && name.0[0].value.starts_with('@') && !name.0[0].value.starts_with("@@")
+}
+
+fn user_variable(name: &Ident) -> Result<String> {
+    if name.quote_style.is_some()
+        || !name.value.starts_with('@')
+        || name.value.starts_with("@@")
+        || name.value.len() <= 1
+        || name.value.len() > 301
+    {
+        return Err(Error::unsupported("invalid user variable name"));
+    }
+    Ok(name.value.to_ascii_lowercase())
+}
+
+fn statement_name(name: &str) -> Result<String> {
+    if name.is_empty() || name.len() > 300 {
+        return Err(bad("invalid prepared statement name"));
+    }
+    Ok(name.to_ascii_lowercase())
+}
+
+fn object_statement_name(name: &ObjectName) -> Result<String> {
+    if name.0.len() != 1 {
+        return Err(bad("invalid prepared statement name"));
+    }
+    statement_name(&name.0[0].value)
+}
+
+fn missing(name: &str) -> Error {
+    Error::new(
+        1105,
+        "HY000",
+        format!("invalid state prepared statement '{name}' does not exist"),
+    )
+}
+
+fn variable_bytes(values: &BTreeMap<String, Cell>) -> usize {
+    values
+        .iter()
+        .map(|(name, value)| {
+            name.len()
+                + match value {
+                    Cell::Null => 0,
+                    Cell::Int(_) | Cell::Float(_) => 8,
+                    Cell::Text(value) => value.len(),
+                    Cell::Vector(value) => value.len() * 4,
+                    Cell::Vector64(value) => value.len() * 8,
+                }
+        })
+        .sum()
+}
