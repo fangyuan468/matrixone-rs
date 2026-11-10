@@ -3,6 +3,9 @@ use super::*;
 use redb::{ReadTransaction, TableDefinition};
 use serde::{Deserialize, Serialize};
 
+#[path = "role_inheritance.rs"]
+mod inheritance;
+
 const ROLES: TableDefinition<&str, &[u8]> = TableDefinition::new("roles_v1");
 const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
 const RETIRED_ROLES: TableDefinition<u64, u64> = TableDefinition::new("retired_role_ids_v1");
@@ -507,17 +510,32 @@ impl Engine {
         }
         let (tx, _permit) = self.write()?;
         initialize(&tx, tenant)?;
-        let user_ids = {
+        enum Target {
+            User(u64),
+            Role(u64, String),
+        }
+        let targets = {
             let users = tx.open_table(USERS).map_err(storage)?;
-            let mut ids = Vec::with_capacity(user_names.len());
+            let roles = tx.open_table(ROLES).map_err(storage)?;
+            let mut targets = Vec::with_capacity(user_names.len());
             for name in user_names {
                 let key = tenant_key(tenant, name);
-                let value = users.get(key.as_str()).map_err(storage)?.ok_or_else(|| {
-                    Error::new(20101, "HY000", "internal error: user does not exist")
-                })?;
-                ids.push(decode::<User>(value.value())?.id);
+                if let Some(value) = roles.get(key.as_str()).map_err(storage)? {
+                    targets.push(Target::Role(
+                        decode::<Role>(value.value())?.id,
+                        name.clone(),
+                    ));
+                } else if let Some(value) = users.get(key.as_str()).map_err(storage)? {
+                    targets.push(Target::User(decode::<User>(value.value())?.id));
+                } else {
+                    return Err(Error::new(
+                        20101,
+                        "HY000",
+                        "internal error: user does not exist",
+                    ));
+                }
             }
-            ids
+            targets
         };
         let role_ids = {
             let roles = tx.open_table(ROLES).map_err(storage)?;
@@ -527,26 +545,53 @@ impl Engine {
                 let value = roles.get(key.as_str()).map_err(storage)?.ok_or_else(|| {
                     Error::new(20101, "HY000", "internal error: role does not exist")
                 })?;
-                ids.push(decode::<Role>(value.value())?.id);
+                ids.push((decode::<Role>(value.value())?.id, name.clone()));
             }
             ids
         };
         upgrade_memberships(&tx)?;
+        let has_role_targets = targets
+            .iter()
+            .any(|target| matches!(target, Target::Role(..)));
+        if has_role_targets {
+            inheritance::initialize(&tx)?;
+        }
         {
             let mut memberships = tx.open_table(MEMBERSHIPS).map_err(storage)?;
-            for user_id in user_ids {
-                for role_id in &role_ids {
+            for target in targets {
+                for (role_id, role_name) in &role_ids {
                     check_cancel(cancel)?;
-                    let key = membership_key(tenant, user_id, *role_id);
-                    memberships.insert(key.as_str(), granted).map_err(storage)?;
-                    #[cfg(test)]
-                    lifecycle_checkpoint("membership_record")?;
+                    match &target {
+                        Target::User(user_id) => {
+                            let key = membership_key(tenant, *user_id, *role_id);
+                            memberships.insert(key.as_str(), granted).map_err(storage)?;
+                            #[cfg(test)]
+                            lifecycle_checkpoint("membership_record")?;
+                        }
+                        Target::Role(id, name) => inheritance::set(
+                            &tx,
+                            tenant,
+                            (*role_id, role_name),
+                            (*id, name),
+                            granted,
+                            cancel,
+                        )?,
+                    }
                 }
             }
+        }
+        if has_role_targets {
+            inheritance::check_budget(&tx, tenant, cancel)?;
+            #[cfg(test)]
+            lifecycle_checkpoint("inheritance_before_commit")?;
         }
         #[cfg(test)]
         lifecycle_checkpoint("membership_before_commit")?;
         commit(tx)?;
+        #[cfg(test)]
+        if has_role_targets {
+            lifecycle_checkpoint("inheritance_after_commit")?;
+        }
         #[cfg(test)]
         lifecycle_checkpoint("membership_after_commit")?;
         Ok(())
@@ -610,6 +655,11 @@ impl Engine {
             lifecycle_checkpoint("drop_record")?;
             if is_role {
                 let role: Role = decode(&value)?;
+                if version >= 14 {
+                    inheritance::remove_role(&tx, tenant, role.id)?;
+                    #[cfg(test)]
+                    lifecycle_checkpoint("drop_inheritance")?;
+                }
                 if version >= 13 {
                     remove_memberships(&tx, tenant, None, Some(role.id))?;
                     #[cfg(test)]
@@ -816,9 +866,14 @@ fn check_read(
     )
 }
 
-pub(super) fn check(view: &View<'_>, identity: &UserSessionIdentity, required: bool) -> Result<()> {
+pub(super) fn check(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    required: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
     match view {
-        View::Read(tx, _) => check_read(tx, identity, required, false),
+        View::Read(tx, _) => check_read(tx, identity, false, false),
         View::Write(tx, _) => {
             let format = tx.open_table(FORMAT).map_err(storage)?;
             if identity.role == "public"
@@ -843,12 +898,26 @@ pub(super) fn check(view: &View<'_>, identity: &UserSessionIdentity, required: b
                 &tx.open_table(USERS).map_err(storage)?,
                 &tx.open_table(ROLES).map_err(storage)?,
                 identity,
-                required,
+                false,
                 membership,
                 false,
             )
         }
+    }?;
+    if required {
+        inheritance::may_create(view, identity, cancel)?;
     }
+    Ok(())
+}
+
+pub(super) fn authorize(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    command: &crate::sql::Command,
+    database: &str,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    inheritance::authorize(view, identity, command, database, cancel)
 }
 
 pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
@@ -882,6 +951,9 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
             .map_err(storage)?;
         check_cancel(cancel)?;
     }
+    if version >= 14 {
+        inheritance::remove_tenant(tx, tenant, cancel)?;
+    }
     if version >= 12 {
         tx.open_table(RETIRED_ROLES)
             .map_err(storage)?
@@ -907,6 +979,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         || tables.iter().any(|n| n == VALIDATION_USERS.name())
         || (version >= 12 && !tables.iter().any(|n| n == RETIRED_ROLES.name()))
         || (version >= 13 && !tables.iter().any(|n| n == MEMBERSHIPS.name()))
+        || (version >= 14 && !inheritance::table_present(&tables))
     {
         return Err(storage("missing role catalog metadata"));
     }
@@ -998,6 +1071,9 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
                 return Err(storage("invalid role membership metadata"));
             }
         }
+    }
+    if version >= 14 {
+        inheritance::validate(tx, &role_ids, &roles)?;
     }
     if version >= 11 {
         crate::ownership::validate_catalog(tx, &role_ids, version)?;

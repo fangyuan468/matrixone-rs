@@ -26,25 +26,39 @@ public class RoleGraphProbe {
             Connection admin = OwnershipProbe.connect("graph_a:admin", "synthetic-admin", "");
             Connection other = OwnershipProbe.connect("graph_b:admin", "synthetic-admin", "");
             step("create-roles", admin, "create role r1,r2,r3");
-            step("create-users", admin, "create user u identified by 'synthetic-user', v identified by 'synthetic-user', w identified by 'synthetic-user'");
+            step("create-users", admin, "create user u identified by 'synthetic-user', v identified by 'synthetic-user', w identified by 'synthetic-user', x identified by 'synthetic-user'");
             step("grant-create", admin, "grant create database on account * to r1");
             step("grant-user", admin, "grant r3 to u");
+            step("grant-object-owner", admin, "grant r1 to w");
+            Connection owner = login("login-owner", "graph_a:w:r1");
+            step("owner-database", owner, "create database graph_objects");
+            step("owner-table", owner, "create table graph_objects.t (a int)");
+            step("owner-drop-database", owner, "create database graph_drop");
+            step("owner-insert", owner, "insert into graph_objects.t values (1)");
             Connection member = login("login-member", "graph_a:u:r3");
             step("before-inheritance", member, "create database before_inheritance");
             step("grant-edge-1", admin, "grant r1 to r2");
             step("grant-edge-2", admin, "grant r2 to r3");
             step("inherited-create", member, "create database inherited_create");
+            step("inherited-use", member, "use graph_objects");
+            step("inherited-select", member, "select * from graph_objects.t");
+            step("inherited-insert", member, "insert into graph_objects.t values (2)");
+            step("inherited-create-table", member, "create table graph_objects.newtable (a int)");
+            step("inherited-drop-table", member, "drop table graph_objects.newtable");
+            step("inherited-drop-database", member, "drop database graph_drop");
             Connection inheritedLogin = login("login-inherited-only", "graph_a:u:r1");
             step("indirect-cycle", admin, "grant r3 to r1");
             step("self-cycle", admin, "grant r1 to r1");
             step("revoke-edge", admin, "revoke r2 from r3");
             step("after-revoke", member, "create database after_revoke");
+            step("object-after-revoke", member, "select * from graph_objects.t");
             step("regrant-edge", admin, "grant r2 to r3");
             step("after-regrant", member, "create database after_regrant");
-            step("batch-missing-user", admin, "grant r1,r2 to w,missing");
-            Connection missingUserRollback = login("missing-user-rollback", "graph_a:w:r1");
-            step("batch-missing-role", admin, "grant r1,missing to w,v");
-            Connection missingRoleRollback = login("missing-role-rollback", "graph_a:w:r1");
+            step("object-after-regrant", member, "select * from graph_objects.t");
+            step("batch-missing-user", admin, "grant r1,r2 to x,missing");
+            Connection missingUserRollback = login("missing-user-rollback", "graph_a:x:r1");
+            step("batch-missing-role", admin, "grant r1,missing to x,v");
+            Connection missingRoleRollback = login("missing-role-rollback", "graph_a:x:r1");
             step("batch-grant", admin, "grant r1,r2 to u,v,v");
             Connection batchU = login("batch-login-u", "graph_a:u:r1");
             Connection batchV = login("batch-login-v", "graph_a:v:r2");
@@ -60,7 +74,7 @@ public class RoleGraphProbe {
             step("after-drop-middle", member, "create database after_drop_middle");
             step("recreate-middle", admin, "create role r2");
             step("after-recreate-middle", member, "create database after_recreate_middle");
-            for (Connection c : new Connection[]{member, inheritedLogin, missingUserRollback,
+            for (Connection c : new Connection[]{member, owner, inheritedLogin, missingUserRollback,
                     missingRoleRollback, batchU, batchV, revokedU, revokedV, otherUser, admin, other}) {
                 if (c != null) c.close();
             }

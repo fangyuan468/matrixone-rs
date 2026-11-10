@@ -163,11 +163,82 @@ fn fault_child() {
         Ok("revoke") => "REVOKE r,s FROM u",
         Ok("grant_batch") => "GRANT r,s TO u,v,v",
         Ok("revoke_batch") => "REVOKE r,s FROM u,v,v",
+        Ok("inheritance_grant") => "GRANT r TO s,u",
+        Ok("inheritance_revoke") => "REVOKE r FROM s,u",
+        Ok("inheritance_drop") => "DROP ROLE r",
         Ok("password_user") => "ALTER USER u IDENTIFIED BY 'synthetic-new'",
         Ok("password_admin") => "ALTER USER admin IDENTIFIED BY 'synthetic-new'",
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn inheritance_and_mixed_memberships_survive_failures_and_crashes_atomically() {
+    for object in [
+        "inheritance_grant",
+        "inheritance_revoke",
+        "inheritance_drop",
+    ] {
+        let stages: &[&str] = if object == "inheritance_drop" {
+            &[
+                "drop_inheritance",
+                "drop_before_commit",
+                "drop_after_commit",
+            ]
+        } else {
+            &[
+                "inheritance_record",
+                "inheritance_before_commit",
+                "inheritance_after_commit",
+            ]
+        };
+        for stage in stages {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-inheritance-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut sys = engine.session();
+                sql(&mut sys, "CREATE ROLE r,s");
+                sql(&mut sys, "CREATE USER u IDENTIFIED BY 'synthetic'");
+                sql(&mut sys, "GRANT CREATE DATABASE ON ACCOUNT * TO r");
+                sql(&mut sys, "GRANT s TO u");
+                if object != "inheritance_grant" {
+                    sql(&mut sys, "GRANT r TO s,u");
+                }
+                drop((sys, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object == "inheritance_grant" {
+                    committed
+                } else {
+                    !committed
+                };
+                let direct = matches!(
+                    engine.internal_account_user("sys", "u", Some("r")),
+                    Ok(Some(_))
+                );
+                let identity = engine
+                    .internal_account_user("sys", "u", Some("s"))
+                    .unwrap()
+                    .unwrap()
+                    .session;
+                let mut member = engine.session_for_user(identity).unwrap();
+                let inherited = member.execute("CREATE DATABASE proof", &[], false).is_ok();
+                assert_eq!(
+                    (direct, inherited),
+                    (expected, expected),
+                    "{object} {stage} {mode}"
+                );
+                drop((member, engine));
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]

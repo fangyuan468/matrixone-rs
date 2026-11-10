@@ -480,6 +480,15 @@ mod tests {
                 tenant
                     .execute("INSERT INTO item VALUES (1)", &[], false)
                     .unwrap();
+                for statement in [
+                    "CREATE ROLE r,s",
+                    "CREATE USER u IDENTIFIED BY 'synthetic'",
+                    "GRANT CREATE DATABASE ON ACCOUNT * TO r",
+                    "GRANT r TO s",
+                    "GRANT s TO u",
+                ] {
+                    tenant.execute(statement, &[], false).unwrap();
+                }
                 drop((tenant, engine));
                 let log_path = path.join("child.log");
                 let log = fs::File::create(&log_path).unwrap();
@@ -543,6 +552,15 @@ mod tests {
                             .rows,
                         vec![vec![Cell::Int(1)]]
                     );
+                    let identity = engine
+                        .internal_account_user("test", "u", Some("s"))
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut member = engine.session_for_user(identity).unwrap();
+                    member
+                        .execute("CREATE DATABASE inherited", &[], false)
+                        .unwrap();
                 }
                 drop(engine);
                 fs::remove_dir_all(path).unwrap();

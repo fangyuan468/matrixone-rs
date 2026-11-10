@@ -1,0 +1,324 @@
+//! Persisted role-to-role edges and snapshot-scoped inherited privileges.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+const EDGES: TableDefinition<&str, &str> = TableDefinition::new("role_inheritance_v1");
+const MAX_EDGES: usize = 4096;
+
+fn tenant_range(tenant: u64) -> (String, String) {
+    if tenant == 0 {
+        ("0".to_owned(), "g".to_owned())
+    } else {
+        (tenant_key(tenant, ""), format!("\x01{tenant:016x}0"))
+    }
+}
+
+fn walk(
+    edges: &impl ReadableTable<&'static str, &'static str>,
+    tenant: u64,
+    start: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<(u64, String)>> {
+    let mut seen = BTreeSet::from([start]);
+    let mut pending = vec![start];
+    let mut found = Vec::new();
+    while let Some(id) = pending.pop() {
+        check_cancel(cancel)?;
+        let prefix = tenant_key(tenant, &format!("{id:016x}/"));
+        let end = tenant_key(tenant, &format!("{id:016x}0"));
+        for item in edges
+            .range(prefix.as_str()..end.as_str())
+            .map_err(storage)?
+        {
+            check_cancel(cancel)?;
+            let (key, value) = item.map_err(storage)?;
+            let (edge_tenant, grantee, granted) = parse_membership_key(key.value())?;
+            if edge_tenant != tenant || grantee != id || !valid_name(value.value()) {
+                return Err(storage("invalid role inheritance metadata"));
+            }
+            if seen.insert(granted) {
+                if seen.len() > MAX_EDGES + 1 {
+                    return Err(Error::resource("role inheritance traversal exceeds budget"));
+                }
+                pending.push(granted);
+                found.push((granted, value.value().to_owned()));
+            }
+        }
+    }
+    Ok(found)
+}
+
+pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
+    upgrade_memberships(tx)?;
+    tx.open_table(EDGES).map_err(storage)?;
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map(|v| v.value())
+        .unwrap_or(1);
+    format.insert("version", version.max(14)).map_err(storage)?;
+    Ok(())
+}
+
+pub(super) fn set(
+    tx: &WriteTransaction,
+    tenant: u64,
+    granted: (u64, &str),
+    grantee: (u64, &str),
+    grant: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let key = membership_key(tenant, grantee.0, granted.0);
+    let mut edges = tx.open_table(EDGES).map_err(storage)?;
+    if grant {
+        if granted.0 == grantee.0
+            || walk(&edges, tenant, granted.0, cancel)?
+                .iter()
+                .any(|(id, _)| *id == grantee.0)
+        {
+            return Err(Error::new(
+                4027,
+                "HY000",
+                format!("cannot grant role {} to {}", granted.1, grantee.1),
+            ));
+        }
+        edges.insert(key.as_str(), granted.1).map_err(storage)?;
+    } else {
+        edges.remove(key.as_str()).map_err(storage)?;
+    }
+    #[cfg(test)]
+    lifecycle_checkpoint("inheritance_record")?;
+    Ok(())
+}
+
+pub(super) fn check_budget(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
+    let edges = tx.open_table(EDGES).map_err(storage)?;
+    let (start, end) = tenant_range(tenant);
+    for (n, item) in edges
+        .range(start.as_str()..end.as_str())
+        .map_err(storage)?
+        .enumerate()
+    {
+        item.map_err(storage)?;
+        check_cancel(cancel)?;
+        if n >= MAX_EDGES {
+            return Err(Error::resource("role inheritance exceeds tenant budget"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn remove_role(tx: &WriteTransaction, tenant: u64, role: u64) -> Result<()> {
+    let (start, end) = tenant_range(tenant);
+    let prefix = tenant_key(tenant, &format!("{role:016x}/"));
+    let suffix = format!("/{role:016x}");
+    tx.open_table(EDGES)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |key, _| {
+            !key.starts_with(&prefix) && !key.ends_with(&suffix)
+        })
+        .map_err(storage)?;
+    Ok(())
+}
+
+pub(super) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
+    let (start, end) = tenant_range(tenant);
+    tx.open_table(EDGES)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |_, _| {
+            cancel.load(Ordering::Acquire)
+        })
+        .map_err(storage)?;
+    check_cancel(cancel)
+}
+
+fn inherited(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    cancel: &AtomicBool,
+) -> Result<Vec<(u64, String)>> {
+    fn get(
+        format: &impl ReadableTable<&'static str, u64>,
+        edges: impl FnOnce() -> Result<Vec<(u64, String)>>,
+    ) -> Result<Vec<(u64, String)>> {
+        if format
+            .get("version")
+            .map_err(storage)?
+            .map(|v| v.value())
+            .unwrap_or(1)
+            < 14
+        {
+            Ok(Vec::new())
+        } else {
+            edges()
+        }
+    }
+    match view {
+        View::Read(tx, _) => get(&tx.open_table(FORMAT).map_err(storage)?, || {
+            walk(
+                &tx.open_table(EDGES).map_err(storage)?,
+                identity.tenant,
+                identity.role_id,
+                cancel,
+            )
+        }),
+        View::Write(tx, _) => get(&tx.open_table(FORMAT).map_err(storage)?, || {
+            walk(
+                &tx.open_table(EDGES).map_err(storage)?,
+                identity.tenant,
+                identity.role_id,
+                cancel,
+            )
+        }),
+    }
+}
+
+pub(super) fn may_create(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if identity.role_id == PUBLIC_ROLE_ID {
+        return Err(denied());
+    }
+    let mut candidates = vec![(identity.role_id, identity.role.clone())];
+    candidates.extend(inherited(view, identity, cancel)?);
+    fn permitted(
+        roles: &impl ReadableTable<&'static str, &'static [u8]>,
+        tenant: u64,
+        candidates: &[(u64, String)],
+    ) -> Result<bool> {
+        for (id, name) in candidates {
+            let key = tenant_key(tenant, name);
+            let value = roles
+                .get(key.as_str())
+                .map_err(storage)?
+                .ok_or_else(|| storage("missing inherited role"))?;
+            let role: Role = decode(value.value())?;
+            if role.id != *id {
+                return Err(storage("inherited role ID mismatch"));
+            }
+            if role.create_database {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    let yes = match view {
+        View::Read(tx, _) => permitted(
+            &tx.open_table(ROLES).map_err(storage)?,
+            identity.tenant,
+            &candidates,
+        )?,
+        View::Write(tx, _) => permitted(
+            &tx.open_table(ROLES).map_err(storage)?,
+            identity.tenant,
+            &candidates,
+        )?,
+    };
+    if yes { Ok(()) } else { Err(denied()) }
+}
+
+pub(super) fn authorize(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    command: &crate::sql::Command,
+    database: &str,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    match crate::ownership::authorize(view, identity.tenant, identity.role_id, command, database) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.code == 20101 && !error.fatal => {}
+        Err(error) => return Err(error),
+    }
+    // MO's observed USE and DROP DATABASE checks are tied to the active role.
+    if matches!(
+        command,
+        crate::sql::Command::Use(_) | crate::sql::Command::DropDatabase(..)
+    ) {
+        return Err(denied());
+    }
+    for (role, _) in inherited(view, identity, cancel)? {
+        match crate::ownership::authorize(view, identity.tenant, role, command, database) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.code == 20101 && !error.fatal => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(denied())
+}
+
+fn validate_acyclic(graph: &BTreeMap<u64, Vec<u64>>) -> Result<()> {
+    let mut degrees = BTreeMap::<u64, usize>::new();
+    for (from, targets) in graph {
+        degrees.entry(*from).or_default();
+        for target in targets {
+            *degrees.entry(*target).or_default() += 1;
+        }
+    }
+    let mut ready: Vec<u64> = degrees
+        .iter()
+        .filter_map(|(&id, &degree)| (degree == 0).then_some(id))
+        .collect();
+    let mut visited = 0;
+    while let Some(id) = ready.pop() {
+        visited += 1;
+        for next in graph.get(&id).into_iter().flatten() {
+            let degree = degrees
+                .get_mut(next)
+                .ok_or_else(|| storage("invalid role graph"))?;
+            *degree -= 1;
+            if *degree == 0 {
+                ready.push(*next);
+            }
+        }
+    }
+    if visited != degrees.len() {
+        return Err(storage("cyclic role inheritance metadata"));
+    }
+    Ok(())
+}
+
+pub(super) fn validate(
+    tx: &WriteTransaction,
+    role_ids: &impl ReadableTable<u64, u64>,
+    roles: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<()> {
+    let edges = tx.open_table(EDGES).map_err(storage)?;
+    let mut current = None;
+    let mut graph = BTreeMap::<u64, Vec<u64>>::new();
+    let mut count = 0;
+    for item in edges.iter().map_err(storage)? {
+        let (key, value) = item.map_err(storage)?;
+        let (tenant, grantee, granted) = parse_membership_key(key.value())?;
+        if current.is_some_and(|v| v != tenant) {
+            validate_acyclic(&graph)?;
+            graph.clear();
+            count = 0;
+        }
+        current = Some(tenant);
+        count += 1;
+        if count > MAX_EDGES
+            || !valid_name(value.value())
+            || role_ids.get(grantee).map_err(storage)?.map(|v| v.value()) != Some(tenant)
+            || role_ids.get(granted).map_err(storage)?.map(|v| v.value()) != Some(tenant)
+        {
+            return Err(storage("invalid role inheritance metadata"));
+        }
+        let role_key = tenant_key(tenant, value.value());
+        let role = roles
+            .get(role_key.as_str())
+            .map_err(storage)?
+            .ok_or_else(|| storage("missing inherited role"))?;
+        if decode::<Role>(role.value())?.id != granted {
+            return Err(storage("inherited role ID mismatch"));
+        }
+        graph.entry(grantee).or_default().push(granted);
+    }
+    validate_acyclic(&graph)
+}
+
+pub(super) fn table_present(tables: &[String]) -> bool {
+    tables.iter().any(|name| name == EDGES.name())
+}

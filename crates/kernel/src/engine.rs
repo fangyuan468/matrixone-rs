@@ -66,7 +66,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=13) {
+            if !matches!(version, 1..=14) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -354,12 +354,12 @@ impl Session {
             crate::sql::Command::Use(name) => {
                 self.with_view(|view| {
                     if let Some(principal) = &self.principal {
-                        crate::ownership::authorize(
+                        roles::authorize(
                             &view,
-                            self.tenant,
-                            principal.role_id,
+                            principal,
                             &crate::sql::Command::Use(name.clone()),
                             &self.database,
+                            &self.cancel,
                         )?;
                     }
                     view.database_exists(&name)
@@ -425,12 +425,12 @@ impl Session {
             crate::sql::Command::Select(query, parameters) => self
                 .with_view(|view| {
                     if let Some(principal) = &self.principal {
-                        crate::ownership::authorize(
+                        roles::authorize(
                             &view,
-                            self.tenant,
-                            principal.role_id,
+                            principal,
                             &crate::sql::Command::Select(query.clone(), parameters),
                             &self.database,
+                            &self.cancel,
                         )?;
                     }
                     crate::query::select(&query, &view, context, &self.cancel, prepare)
@@ -447,13 +447,14 @@ impl Session {
                                 &view,
                                 principal,
                                 matches!(command, crate::sql::Command::CreateDatabase(..)),
+                                &self.cancel,
                             )?;
-                            crate::ownership::authorize(
+                            roles::authorize(
                                 &view,
-                                self.tenant,
-                                principal.role_id,
+                                principal,
                                 &command,
                                 &self.database,
+                                &self.cancel,
                             )
                         })?;
                     }
@@ -475,14 +476,9 @@ impl Session {
                             &view,
                             principal,
                             matches!(command, crate::sql::Command::CreateDatabase(..)),
+                            &self.cancel,
                         )?;
-                        crate::ownership::authorize(
-                            &view,
-                            self.tenant,
-                            principal.role_id,
-                            &command,
-                            &self.database,
-                        )?;
+                        roles::authorize(&view, principal, &command, &self.database, &self.cancel)?;
                     }
                     crate::write::execute(
                         command,
@@ -501,14 +497,9 @@ impl Session {
                             &view,
                             principal,
                             matches!(command, crate::sql::Command::CreateDatabase(..)),
+                            &self.cancel,
                         )?;
-                        crate::ownership::authorize(
-                            &view,
-                            self.tenant,
-                            principal.role_id,
-                            &command,
-                            &self.database,
-                        )?;
+                        roles::authorize(&view, principal, &command, &self.database, &self.cancel)?;
                     }
                     #[cfg(test)]
                     let owned_create = self.principal.is_some()
@@ -556,7 +547,7 @@ impl Session {
                 let view = View::Write(tx, self.tenant);
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
-                    roles::check(&view, principal, false)?;
+                    roles::check(&view, principal, false, &self.cancel)?;
                 }
                 f(view)
             }
@@ -565,7 +556,7 @@ impl Session {
                 let view = View::Read(&tx, self.tenant);
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
-                    roles::check(&view, principal, false)?;
+                    roles::check(&view, principal, false, &self.cancel)?;
                 }
                 f(view)
             }
