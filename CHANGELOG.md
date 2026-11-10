@@ -28,9 +28,11 @@
 - 本地 macOS arm64：`make check` 通过，Go 能调用 Rust 静态库并读取 ABI/版本。
 - 固定工具链后的首次 `make check` 因并行触发 rustup 安装冲突失败；串行恢复工具链后完整复验通过。
 - `rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy` 完成工具链恢复，但附带自更新因缺少 `rustup-init` 返回 1；之后已实际运行 Cargo 与完整构建确认可用，未调整全局配置。
-- 9 份 Markdown 文档中的 26 处本地链接/锚点检查通过；仅 `internal/kernel` 使用 cgo。
+- 9 份 Markdown 文档中的 27 处本地链接/锚点检查通过；仅 `internal/kernel` 使用 cgo。
 - 版本输出 `stage=architecture`、`feature_bits=0`，不声明数据库能力。
-- CI 的远端执行结果在最终交付时核对；本条不预先声明跨平台已通过。
+- `git diff --cached --check` 首次发现末尾空行，修正后通过。
+- `actionlint v1.7.12` 检查 CI 工作流通过；仅作为开发验证工具，未加入项目运行依赖。
+- [首次远端 CI](https://github.com/fangyuan468/matrixone-rs/actions/runs/42763813532) 对提交 `bf745be` 返回 `startup_failure`，没有 job 或 check-run 日志；GitHub CLI 提示可能是工作流问题，但 API 未给出具体错误，错误页读取超时，根因为 **Unverified**。Linux/macOS 远端构建均未执行，不能声明跨平台验证通过。
 
 #### Limitations / Compatibility
 

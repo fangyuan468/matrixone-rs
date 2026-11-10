@@ -50,7 +50,7 @@ make check
 ```
 
 `version` 是当前唯一命令；查询服务将在后续阶段实现。
-本地当前已验证 macOS arm64；Linux 与 macOS 的持续验证由 CI 执行。
+本地当前已验证 macOS arm64；已配置 Linux/macOS CI，但首次远端运行在启动阶段失败，未执行平台测试，见 [CHANGELOG](CHANGELOG.md)。
 
 ## 开发约束
 
