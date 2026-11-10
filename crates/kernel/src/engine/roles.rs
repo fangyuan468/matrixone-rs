@@ -910,6 +910,50 @@ pub(super) fn check(
     Ok(())
 }
 
+pub(super) fn select(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    role_name: &str,
+    cancel: &AtomicBool,
+) -> Result<UserSessionIdentity> {
+    if !valid_name(role_name) {
+        return Err(denied());
+    }
+    let role_id = if role_name == "public" {
+        PUBLIC_ROLE_ID
+    } else {
+        fn find(
+            table: &impl ReadableTable<&'static str, &'static [u8]>,
+            tenant: u64,
+            name: &str,
+        ) -> Result<u64> {
+            let key = tenant_key(tenant, name);
+            let value = table
+                .get(key.as_str())
+                .map_err(storage)?
+                .ok_or_else(denied)?;
+            Ok(decode::<Role>(value.value())?.id)
+        }
+        match view {
+            View::Read(tx, _) => find(
+                &tx.open_table(ROLES).map_err(storage)?,
+                identity.tenant,
+                role_name,
+            )?,
+            View::Write(tx, _) => find(
+                &tx.open_table(ROLES).map_err(storage)?,
+                identity.tenant,
+                role_name,
+            )?,
+        }
+    };
+    let mut selected = identity.clone();
+    selected.role = role_name.to_owned();
+    selected.role_id = role_id;
+    check(view, &selected, false, cancel)?;
+    Ok(selected)
+}
+
 pub(super) fn authorize(
     view: &View<'_>,
     identity: &UserSessionIdentity,

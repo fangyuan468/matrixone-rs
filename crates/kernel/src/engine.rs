@@ -17,6 +17,7 @@ mod accounts;
 mod role_sql;
 mod roles;
 mod session_prepare;
+mod session_roles;
 pub use accounts::InternalAccountIdentity;
 pub use roles::{InternalUserIdentity, UserSessionIdentity};
 
@@ -281,6 +282,9 @@ impl Session {
     }
     fn execute_inner(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
         check_cancel(&self.cancel)?;
+        if let Some(reply) = session_roles::execute(self, sql, params, prepare)? {
+            return Ok(reply);
+        }
         // A dropped tenant may still have an open wire connection. Recheck on
         // every command; writes and reads also check inside their transaction.
         if self.tenant != 0 || self.principal.is_some() {

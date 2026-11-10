@@ -1,5 +1,22 @@
 # MO 原始用例回归与缺口
 
+## 会话主角色切换阶段复测
+
+2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，最终二进制 SHA-256 `40be6936da2540f2d311ae1cfe576bb13541fcfd456a89acad758a45e65a1c6a`。匹配包含预期错误。
+
+| 原始范围 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+|---|---:|---:|---|
+| `tenant/privilege/owner.sql` | 21/16/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | 12/9/0/0 | 6 | 失败 |
+| `tenant/privilege/role.test` | 23/155/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 73/54/0/0 | 45 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | 24/94/0/0 | 2 | 失败 |
+
+五条命令均返回 1；无超时、文件级未报告、文件级未执行或解析诊断，预备/清理错误为未实现的 `mo_ctl`。`owner.sql` 从 19/18/0/0、`owner1.sql` 从 10/11/0/0 分别新增两个匹配；副角色、建表授权和其他功能仍不支持。`role5_inherit.sql` 本阶段首次运行，无法提供之前的同范围比较；其他范围和全套未重跑。
+
+按文件和完整 SQL 成功多重集，前四组相对上阶段依次新增 2/2/0/0、丢失均为 0；这不等于逐行覆盖，也不能证明其他行为无回退。隔离 MO/JDBC 31 步无未执行，4 处副角色相关差异；参考镜像与固定源码是否同版 Unverified。[机器记录](../experiments/results/2026-11-11-set-role-macos-arm64.json)保留摘要与实验；本机日志在 `target/mo-regression/set-role-final-*-20261111`。
+
+
 ## 角色继承阶段复测
 
 2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，原始 case/result 未修改；最终二进制 SHA-256 `f5b6946e79411265080c19a1d37637edbd7a904e21aaabe5e235fffc6f175b35`。匹配包含预期错误。

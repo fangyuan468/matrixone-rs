@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 会话主角色切换子集
+
+#### Added / Changed
+
+- 普通用户可在非事务会话执行 `SET ROLE <直接授予角色或 public>`；失败保持原角色，角色已被撤销时仍可切回其他有效角色，每条后续语句继续按快照核验身份和授权。会话之间独立；无新增依赖、存储格式或 ABI，参考与取舍见 [ADR 0034](docs/adr/0034-set-role.md)。
+
+#### Validation / Limitations
+
+- `make check`、`make inventory`、权限撤销后切换、未授权/仅继承角色、会话隔离及已删除用户的定向测试通过；初次编译缺失 redb trait 引用，补充后通过。真实 JDBC 对照 31 步无未执行，4 处副角色相关差异；镜像与固定源码是否同版 Unverified。
+- 未改 `owner.sql` 21/16/0/0、`owner1.sql` 12/9/0/0、`role.test` 23/155/0/0、默认角色 73/54/0/0、`role5_inherit.sql` 24/94/0/0（匹配/不一致/忽略/异常），均失败并返回 1，预备/清理错误依次 11/6/0/45/2；`role5` 本阶段首次运行，见[回归记录](docs/mo-regression.md#会话主角色切换阶段复测)。
+- 管理员及事务中切换、预处理、`SET SECONDARY ROLE ALL/NONE` 和通用授权未实现；迁移回退与同负载资源对比未验收，不能替换现有 MO。
+
+
 ### 2026-11-11 — 角色继承子集
 
 #### Added / Changed
