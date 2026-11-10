@@ -51,11 +51,6 @@ pub(super) fn execute(
             "comments in account DDL are not implemented",
         ));
     }
-    if prepare || !params.is_empty() {
-        return Err(Error::unsupported(
-            "preparing account DDL is not implemented",
-        ));
-    }
     if session.tenant != 0 {
         return Err(Error::new(
             1105,
@@ -70,6 +65,11 @@ pub(super) fn execute(
     }
     let mut i = 2;
     if !create {
+        if prepare || !params.is_empty() {
+            return Err(Error::unsupported(
+                "preparing DROP ACCOUNT is not implemented",
+            ));
+        }
         let if_exists = keyword(tokens.get(i), "if") && keyword(tokens.get(i + 1), "exists");
         if if_exists {
             i += 2;
@@ -101,9 +101,13 @@ pub(super) fn execute(
     } else {
         false
     };
+    let mut parameter_count = 0;
     let account = match tokens.get(i) {
         Some(Token::Word(w)) if matches!(w.quote_style, None | Some('`')) => {
-            w.value.to_ascii_lowercase()
+            Some(w.value.to_ascii_lowercase())
+        }
+        Some(Token::Placeholder(mark)) if mark == "?" => {
+            parameter(params, prepare, &mut parameter_count)?.map(str::to_ascii_lowercase)
         }
         _ => return Err(bad("expected account name")),
     };
@@ -117,9 +121,14 @@ pub(super) fn execute(
     }
     let admin = match tokens.get(i) {
         Some(Token::Word(w)) if matches!(w.quote_style, None | Some('`')) => {
-            w.value.to_ascii_lowercase()
+            Some(w.value.to_ascii_lowercase())
         }
-        Some(Token::SingleQuotedString(s) | Token::DoubleQuotedString(s)) => s.trim().to_owned(),
+        Some(Token::SingleQuotedString(s) | Token::DoubleQuotedString(s)) => {
+            Some(s.trim().to_owned())
+        }
+        Some(Token::Placeholder(mark)) if mark == "?" => {
+            parameter(params, prepare, &mut parameter_count)?.map(|s| s.trim().to_owned())
+        }
         _ => return Err(bad("expected administrator name")),
     };
     i += 1;
@@ -130,9 +139,15 @@ pub(super) fn execute(
     }
     i += 2;
     let password = match tokens.get(i) {
-        Some(Token::SingleQuotedString(s) | Token::DoubleQuotedString(s)) if !s.is_empty() => s,
+        Some(Token::SingleQuotedString(s) | Token::DoubleQuotedString(s)) => Some(s.as_str()),
+        Some(Token::Placeholder(mark)) if mark == "?" => {
+            parameter(params, prepare, &mut parameter_count)?
+        }
         _ => return Err(bad("expected nonempty account password")),
     };
+    if password.is_some_and(str::is_empty) {
+        return Err(bad("expected nonempty account password"));
+    }
     i += 1;
     if keyword(tokens.get(i), "open") {
         i += 1;
@@ -145,6 +160,21 @@ pub(super) fn execute(
             "CREATE ACCOUNT option is not implemented",
         ));
     }
+    if prepare {
+        if !params.is_empty() {
+            return Err(bad("parameters supplied during prepare"));
+        }
+        return Ok(Some(Reply {
+            parameters: parameter_count,
+            ..Reply::default()
+        }));
+    }
+    if params.len() != parameter_count {
+        return Err(bad("incorrect number of account parameters"));
+    }
+    let (Some(account), Some(admin), Some(password)) = (account, admin, password) else {
+        return Err(bad("missing account parameter"));
+    };
     let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
     match session
         .engine
@@ -157,6 +187,19 @@ pub(super) fn execute(
             format!("internal error: the tenant {account} exists"),
         )),
         Err(err) => Err(err),
+    }
+}
+
+// The value is never parsed as SQL, including when it names an account.
+fn parameter<'a>(params: &'a [Cell], prepare: bool, count: &mut usize) -> Result<Option<&'a str>> {
+    let index = *count;
+    *count += 1;
+    if prepare {
+        return Ok(None);
+    }
+    match params.get(index) {
+        Some(Cell::Text(value)) => Ok(Some(value)),
+        _ => Err(bad("account parameter must be a string")),
     }
 }
 

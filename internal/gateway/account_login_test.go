@@ -67,6 +67,33 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 	execSQL(t, system, "CREATE ACCOUNT `Mixed` ADMIN_NAME '管理员' IDENTIFIED BY 'synthetic-b' OPEN")
 	execSQL(t, system, "CREATE ACCOUNT escape ADMIN_NAME 'admin' IDENTIFIED BY 'pass\\'word'")
 	execSQL(t, system, "CREATE ACCOUNT IF NOT EXISTS alpha ADMIN_NAME 'different' IDENTIFIED BY 'synthetic-c'")
+	execSQL(t, system, `PREPARE account_stmt FROM "CREATE ACCOUNT ? ADMIN_NAME ? IDENTIFIED BY ?"`)
+	execSQL(t, system, "SET @account='sql_prepared', @admin='admin', @password='synthetic-sql'")
+	execSQL(t, system, "EXECUTE account_stmt USING @account, @admin, @password")
+	execSQL(t, system, "DEALLOCATE PREPARE account_stmt")
+	prepared, err := system.Prepare("CREATE ACCOUNT ? ADMIN_NAME ? IDENTIFIED BY ?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepared.Exec("binary_prepared", "admin", "synthetic-binary"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepared.Exec("bad'); DROP ACCOUNT binary_prepared; --", "admin", "synthetic"); err == nil {
+		t.Fatal("account name parameter was accepted as SQL")
+	}
+	if _, err := prepared.Exec("null_prepared", "admin", nil); err == nil {
+		t.Fatal("NULL account password accepted")
+	}
+	prepared.Close()
+	for _, tc := range []struct{ user, password string }{
+		{"sql_prepared:admin", "synthetic-sql"}, {"binary_prepared:admin", "synthetic-binary"},
+	} {
+		db := connect(addr, tc.user, tc.password, "default")
+		if err := db.Ping(); err != nil {
+			t.Fatalf("prepared account login %s: %v", tc.user, err)
+		}
+		db.Close()
+	}
 	for _, statement := range []string{
 		"CREATE ACCOUNT alpha ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-a'",
 		"CREATE ACCOUNT suspended ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic' SUSPEND",
@@ -132,6 +159,9 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 	}
 	if _, err := a.Exec("CREATE ACCOUNT illicit ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic'"); err == nil {
 		t.Fatal("tenant admin created a system account")
+	}
+	if _, err := a.Prepare("CREATE ACCOUNT ? ADMIN_NAME ? IDENTIFIED BY ?"); err == nil {
+		t.Fatal("tenant admin prepared a system account creation")
 	}
 	execSQL(t, a, "CREATE DATABASE private_a")
 	if _, err := b.Exec("USE private_a"); err == nil {

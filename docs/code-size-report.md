@@ -18,9 +18,9 @@
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 218 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
 | [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 608 |
-| [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 165 |
+| [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 208 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 695 |
-| [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 268 |
+| [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 272 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 358 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 30 |
 | [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 290 |
@@ -41,7 +41,7 @@
 | [crates/kernel/tests/common/mod.rs](../crates/kernel/tests/common/mod.rs) | 44 |
 | [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 899 |
 | [crates/kernel/tests/scalar_float.rs](../crates/kernel/tests/scalar_float.rs) | 208 |
-| [crates/kernel/tests/sql_prepare.rs](../crates/kernel/tests/sql_prepare.rs) | 130 |
+| [crates/kernel/tests/sql_prepare.rs](../crates/kernel/tests/sql_prepare.rs) | 240 |
 | [crates/kernel/tests/tenant_namespaces.rs](../crates/kernel/tests/tenant_namespaces.rs) | 290 |
 | [crates/kernel/tests/varchar.rs](../crates/kernel/tests/varchar.rs) | 216 |
 | [crates/kernel/tests/vector_literal.rs](../crates/kernel/tests/vector_literal.rs) | 187 |
@@ -55,7 +55,7 @@
 | [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 141 |
 | [experiments/run.py](../experiments/run.py) | 237 |
 | [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
-| [internal/gateway/account_login_test.go](../internal/gateway/account_login_test.go) | 207 |
+| [internal/gateway/account_login_test.go](../internal/gateway/account_login_test.go) | 237 |
 | [internal/gateway/auth_native_test.go](../internal/gateway/auth_native_test.go) | 160 |
 | [internal/gateway/autocommit_test.go](../internal/gateway/autocommit_test.go) | 131 |
 | [internal/gateway/catalog_test.go](../internal/gateway/catalog_test.go) | 199 |
@@ -96,6 +96,7 @@
 | [internal/kernel/native_test.go](../internal/kernel/native_test.go) | 16 |
 | [internal/kernel/recovery_test.go](../internal/kernel/recovery_test.go) | 209 |
 | [internal/kernel/tenant_test.go](../internal/kernel/tenant_test.go) | 127 |
+| [scripts/AccountPrepareProbe.java](../scripts/AccountPrepareProbe.java) | 55 |
 | [scripts/AdminRoleProbe.java](../scripts/AdminRoleProbe.java) | 41 |
 | [scripts/AutocommitProbe.java](../scripts/AutocommitProbe.java) | 181 |
 | [scripts/CheckConnect.java](../scripts/CheckConnect.java) | 9 |
@@ -123,6 +124,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 116 个代码文件，19947 行。
+合计 117 个代码文件，20189 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

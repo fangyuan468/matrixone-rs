@@ -15,6 +15,21 @@
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
 
+## 参数化账号创建阶段复测
+
+2026-11-11，正式二进制 SHA-256 `1547ffa756d7b5dddf3a385a45a55de3e458a06cf2601153130776263798bc2e`；固定 MO 原始 case/result 和官方测试器，表中通过包含预期错误：
+
+| 原始范围 | 通过 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 | 状态 |
+|---|---:|---:|---:|---:|---:|---|
+| `zz_accesscontrol/create_account.sql` | 71 | 79 | 0 | 0 | 4 | 失败 |
+| `prepare/prepare.test` | 320 | 188 | 0 | 0 | 5 | 失败 |
+| `statement_query_type/prepare.sql` | 16 | 0 | 0 | 0 | 2 | 阻塞 |
+| `tenant/privilege/create_account_case_sensitive.sql` | 7 | 2 | 0 | 0 | 0 | 失败 |
+
+四条 `scripts/mo_regression.py` 命令均返回 1。账号访问用例中，参数化准备、执行和新账号后续 `SELECT 1` 已匹配；此前为 44/78/0/28，本阶段异常降至 0，但继续执行后不一致增至 79。按文件及完整 SQL 成功多重集比较新增 27 次、丢失 0 次；其余三组无增减。该比较不是逐行 case 身份，也不证明其他行为无回退。`statement_query_type/prepare.sql` 测试器返回 0，但两个 `mo_ctl` 预备/清理错误使运行器判为阻塞，不能报整组通过。其他预备/清理错误也均为 `mo_ctl`；无超时、文件级未报告、文件级未执行及解析诊断，文件级未执行为零不表示异常语句均执行过。
+
+原始输入和预期未改；其他范围、向量和全套未重跑。完整本机日志在 `target/mo-regression/account-prepare-*-20261111`，固定输入、结果和前后摘要见[可移植结果](../compatibility/results/2026-11-11-account-prepare-macos-arm64.json)；真实客户端差分只是补充，见 [ADR 0023](adr/0023-account-prepared-creation.md)。
+
 ## 显式账号管理员角色阶段复测
 
 2026-11-11，正式二进制 SHA-256 `bd167fa6b053d8a50dda666736589010383097df10c0daaf99bcc685c715afdc`；完整 `make check` 重建后摘要未变。固定 MO 原始 case/result 和官方测试器，表中通过包含预期错误：

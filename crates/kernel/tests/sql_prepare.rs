@@ -128,3 +128,113 @@ fn direct_prepare_keeps_multiline_and_quoted_source() {
         vec![vec![Cell::Int(1)]]
     );
 }
+
+#[test]
+fn account_prepare_binds_values_without_executing_or_reparsing_them() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut session = fixture.session();
+    let statement = "CREATE ACCOUNT ? ADMIN_NAME ? IDENTIFIED BY ?";
+    assert_eq!(session.execute(statement, &[], true).unwrap().parameters, 3);
+    assert!(
+        engine
+            .internal_account_admin("bound", "admin")
+            .unwrap()
+            .is_none()
+    );
+    let values = |name: Cell| {
+        vec![
+            name,
+            Cell::Text("admin".into()),
+            Cell::Text("secret".into()),
+        ]
+    };
+    for params in [
+        vec![Cell::Text("bound".into())],
+        values(Cell::Null),
+        values(Cell::Text("bad'); DROP ACCOUNT bound; --".into())),
+        vec![
+            Cell::Text("bound".into()),
+            Cell::Text("admin".into()),
+            Cell::Text("".into()),
+        ],
+        vec![
+            Cell::Text("bound".into()),
+            Cell::Text("admin".into()),
+            Cell::Text("secret".into()),
+            Cell::Text("extra".into()),
+        ],
+    ] {
+        assert!(session.execute(statement, &params, false).is_err());
+        assert!(
+            engine
+                .internal_account_admin("bound", "admin")
+                .unwrap()
+                .is_none()
+        );
+    }
+    session
+        .execute(statement, &values(Cell::Text("bound".into())), false)
+        .unwrap();
+    let tenant = engine
+        .internal_account_admin("bound", "admin")
+        .unwrap()
+        .unwrap()
+        .tenant;
+    assert!(
+        session
+            .execute(statement, &values(Cell::Text("bound".into())), false)
+            .is_err()
+    );
+    let mut other = engine.session_for_tenant(tenant).unwrap();
+    assert!(other.execute(statement, &[], true).is_err());
+    assert!(
+        other
+            .execute(statement, &values(Cell::Text("illicit".into())), false)
+            .is_err()
+    );
+    assert!(
+        other
+            .execute(
+                "PREPARE s FROM 'CREATE ACCOUNT ? ADMIN_NAME ? IDENTIFIED BY ?'",
+                &[],
+                false
+            )
+            .is_err()
+    );
+    assert!(
+        engine
+            .internal_account_admin("illicit", "admin")
+            .unwrap()
+            .is_none()
+    );
+
+    sql(
+        &mut session,
+        "PREPARE s FROM \"CREATE ACCOUNT ? ADMIN_NAME 'admin' IDENTIFIED BY ?\"",
+    );
+    sql(&mut session, "SET @name='second', @password='secret?'");
+    assert!(
+        session
+            .execute("EXECUTE s USING @name", &[], false)
+            .is_err()
+    );
+    sql(&mut session, "EXECUTE s USING @name, @password");
+    assert!(
+        engine
+            .internal_account_admin("second", "admin")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        session
+            .execute(
+                "CREATE ACCOUNT quoted ADMIN_NAME '?' IDENTIFIED BY 'secret?'",
+                &[],
+                true
+            )
+            .unwrap()
+            .parameters,
+        0
+    );
+}

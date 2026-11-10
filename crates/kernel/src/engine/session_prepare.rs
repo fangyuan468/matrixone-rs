@@ -53,17 +53,21 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
             // original SQL; formatting tokens would change escaped literals.
             _ => sql[offset(sql, source.span.start)?..].to_owned(),
         };
-        let command = crate::sql::compile(&source, &[], true)?;
-        if matches!(
-            command,
-            crate::sql::Command::Use(_) | crate::sql::Command::DropDatabase(..)
-        ) {
-            return Err(Error::unsupported(
-                "preparing USE or DROP DATABASE is not implemented",
-            ));
-        }
-        // The existing binary prepare path validates/binds without executing.
-        let info = session.execute_inner(&source, &[], true)?;
+        let info = if let Some(info) = super::account_sql::execute(session, &source, &[], true)? {
+            info
+        } else {
+            let command = crate::sql::compile(&source, &[], true)?;
+            if matches!(
+                command,
+                crate::sql::Command::Use(_) | crate::sql::Command::DropDatabase(..)
+            ) {
+                return Err(Error::unsupported(
+                    "preparing USE or DROP DATABASE is not implemented",
+                ));
+            }
+            // The existing binary prepare path validates/binds without executing.
+            session.execute_inner(&source, &[], true)?
+        };
         let count =
             session.sql_prepared.len() + usize::from(!session.sql_prepared.contains_key(&name));
         let bytes = session

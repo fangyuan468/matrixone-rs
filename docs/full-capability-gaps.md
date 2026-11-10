@@ -19,7 +19,7 @@
 设为 false，后续连接直接返回空。因此这类后续结果首先标记为**连接/租户阻塞，原因待解除后复测**，
 还需逐个区分其余 abnormal 原因，不能宣称上述全部数字都是账号导致。
 
-**Confirmed：** 目前已支持有限的 `CREATE ACCOUNT`、初始管理员真实登录和 `DROP ACCOUNT`；目录、管理员摘要和空间同事务持久化，登录后进入对应空间，删除使后续内核命令失效，见 [ADR 0020](adr/0020-account-login-slice.md)、[ADR 0021](adr/0021-account-deletion.md)。初始管理员现在也支持显式 `accountadmin`，其 `public` 等其他角色仍拒绝，见 [ADR 0022](adr/0022-explicit-account-admin-role.md)。这解除了部分连接与测试器清理阻塞，但 `CREATE USER`、通用角色、权限、改密和完整的连接关闭等仍缺失。`database/config_1.sql` 与 `alter_user_password.sql` 的后续异常中仍包含身份连接阻塞，不能当作独立 SQL 缺陷，也不能断言所有异常只有这一原因；实测分类见[最新原始回归](mo-regression.md#显式账号管理员角色阶段复测)。
+**Confirmed：** 目前已支持有限的 `CREATE ACCOUNT`、初始管理员真实登录和 `DROP ACCOUNT`；目录、管理员摘要和空间同事务持久化，登录后进入对应空间，删除使后续内核命令失效，见 [ADR 0020](adr/0020-account-login-slice.md)、[ADR 0021](adr/0021-account-deletion.md)。初始管理员也支持显式 `accountadmin`，其 `public` 等其他角色仍拒绝，见 [ADR 0022](adr/0022-explicit-account-admin-role.md)。有限账号创建现支持参数化预处理，见 [ADR 0023](adr/0023-account-prepared-creation.md)。这些解除了部分连接与测试器清理阻塞，但 `CREATE USER`、通用角色、权限、改密和完整的连接关闭等仍缺失。`database/config_1.sql` 与 `alter_user_password.sql` 上一阶段的后续异常中仍包含身份连接阻塞，不能当作独立 SQL 缺陷，也不能断言所有异常只有这一原因；实测分类见[最新原始回归](mo-regression.md#参数化账号创建阶段复测)。
 账号生命周期、授权、断连/撤销和持久性仍须贯穿真实连接交付，未支持的操作继续明确报错。
 
 ## 领域与依赖
