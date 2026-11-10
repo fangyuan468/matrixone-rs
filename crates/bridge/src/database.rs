@@ -80,6 +80,14 @@ enum Request {
         user: String,
         role: Option<String>,
     },
+    BootstrapInitialize {
+        engine: u64,
+        user: String,
+        verifier: [u8; 20],
+    },
+    BootstrapLookup {
+        engine: u64,
+    },
     UserSessionOpen {
         engine: u64,
         identity: UserSessionIdentity,
@@ -227,6 +235,34 @@ fn invoke(request: Request) -> Result<Value> {
                 }
                 None => Value::Null,
             })
+        }
+        Request::BootstrapInitialize {
+            engine,
+            user,
+            verifier,
+        } => {
+            let instance = registry()?
+                .engines
+                .get(&engine)
+                .cloned()
+                .ok_or_else(invalid)?;
+            instance.initialize_bootstrap(&user, verifier)?;
+            if !registry()?.engines.contains_key(&engine) {
+                return Err(invalid());
+            }
+            Ok(json!({}))
+        }
+        Request::BootstrapLookup { engine } => {
+            let instance = registry()?
+                .engines
+                .get(&engine)
+                .cloned()
+                .ok_or_else(invalid)?;
+            let verifier = instance.bootstrap_verifier()?;
+            if !registry()?.engines.contains_key(&engine) {
+                return Err(invalid());
+            }
+            Ok(json!({"verifier": verifier}))
         }
         Request::SessionClose { handle } => {
             let connection = registry()?.sessions.remove(&handle).ok_or_else(invalid)?;
@@ -400,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_tenant_sessions_racing_engine_close_is_safe() {
+    fn tenant_sessions_and_bootstrap_lookup_racing_engine_close_are_safe() {
         use std::sync::Barrier;
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -421,6 +457,12 @@ mod tests {
             let engine = registry().unwrap().engines.get(&handle).unwrap().clone();
             engine.create_tenant_namespace(11).unwrap();
         }
+        invoke(Request::BootstrapInitialize {
+            engine: handle,
+            user: "root".to_owned(),
+            verifier: [7; 20],
+        })
+        .unwrap();
         assert!(
             invoke(Request::TenantSessionOpen {
                 engine: handle,
@@ -435,7 +477,7 @@ mod tests {
             })
             .is_err()
         );
-        let barrier = Arc::new(Barrier::new(17));
+        let barrier = Arc::new(Barrier::new(33));
         let mut threads = Vec::new();
         for _ in 0..16 {
             let barrier = barrier.clone();
@@ -463,6 +505,19 @@ mod tests {
                 }
             }));
         }
+        for _ in 0..16 {
+            let barrier = barrier.clone();
+            threads.push(std::thread::spawn(move || {
+                barrier.wait();
+                match invoke(Request::BootstrapLookup { engine: handle }) {
+                    Ok(value) => assert_eq!(value["verifier"], json!(vec![7; 20])),
+                    Err(error) => {
+                        assert_eq!(error.code, 1105);
+                        assert_eq!(error.message, "invalid or closed native handle");
+                    }
+                }
+            }));
+        }
         barrier.wait();
         invoke(Request::EngineClose { handle }).unwrap();
         for thread in threads {
@@ -475,6 +530,7 @@ mod tests {
             })
             .is_err()
         );
+        assert!(invoke(Request::BootstrapLookup { engine: handle }).is_err());
         std::fs::remove_dir_all(path).unwrap();
     }
 }

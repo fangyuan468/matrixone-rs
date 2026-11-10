@@ -123,6 +123,28 @@ fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn initialize_system_catalog(tx: &WriteTransaction) -> Result<()> {
+    initialize(tx, 0)?;
+    inheritance::initialize(tx)?;
+    crate::database_privileges::initialize_display(tx)
+}
+
+pub(super) fn system_name_conflict(tx: &WriteTransaction, name: &str) -> Result<bool> {
+    let name = name.to_ascii_lowercase();
+    Ok(tx
+        .open_table(ROLES)
+        .map_err(storage)?
+        .get(name.as_str())
+        .map_err(storage)?
+        .is_some()
+        || tx
+            .open_table(USERS)
+            .map_err(storage)?
+            .get(name.as_str())
+            .map_err(storage)?
+            .is_some())
+}
+
 fn next_id(tx: &WriteTransaction) -> Result<u64> {
     let mut format = tx.open_table(FORMAT).map_err(storage)?;
     let id = format
@@ -225,6 +247,10 @@ impl Engine {
             .unwrap_or(1);
         let key = tenant_key(tenant, name);
         let mut found = false;
+        if tenant == 0 && version >= 17 && super::bootstrap::matches(&tx, name)? {
+            super::bootstrap::set_verifier(&tx, &verifier)?;
+            found = true;
+        }
         if tenant != 0 && version >= 8 {
             let mut admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
             if admins.get(key.as_str()).map_err(storage)?.is_some() {
@@ -251,7 +277,7 @@ impl Engine {
             }
         }
         if !found {
-            return if if_exists && tenant == 0 {
+            return if if_exists && tenant == 0 && version < 17 {
                 // The bootstrap user lives outside this catalog. A missing
                 // name may denote that user, so success would lie about its password.
                 Err(Error::unsupported(
@@ -302,12 +328,13 @@ impl Engine {
                 .is_some()
             {
                 Some(format!("the role {name} exists"))
-            } else if tx
-                .open_table(USERS)
-                .map_err(storage)?
-                .get(key.as_str())
-                .map_err(storage)?
-                .is_some()
+            } else if (tenant == 0 && super::bootstrap::matches_if_present(&tx, name)?)
+                || tx
+                    .open_table(USERS)
+                    .map_err(storage)?
+                    .get(key.as_str())
+                    .map_err(storage)?
+                    .is_some()
                 || tx
                     .open_table(accounts::ADMINS)
                     .map_err(storage)?
@@ -409,7 +436,8 @@ impl Engine {
                     .map_err(storage)?
                     .get(key.as_str())
                     .map_err(storage)?
-                    .is_some();
+                    .is_some()
+                || (tenant == 0 && super::bootstrap::matches_if_present(&tx, name)?);
             let role_exists = tx
                 .open_table(ROLES)
                 .map_err(storage)?
@@ -679,6 +707,13 @@ impl Engine {
         for name in names {
             if !valid_name(name) {
                 return Err(Error::unsupported("user or role name is not supported"));
+            }
+            if !is_role && tenant == 0 && super::bootstrap::matches_if_present(&tx, name)? {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: can not delete the bootstrap user",
+                ));
             }
             if is_role && reserved_role(name) {
                 return Err(Error::new(
@@ -1411,7 +1446,7 @@ fn checkpoint(stage: &str) {
 }
 
 #[cfg(test)]
-fn lifecycle_checkpoint(stage: &str) -> Result<()> {
+pub(super) fn lifecycle_checkpoint(stage: &str) -> Result<()> {
     if std::env::var("MORS_TEST_ROLE_FAIL").as_deref() == Ok(stage) {
         return Err(storage(format!("injected role lifecycle failure: {stage}")));
     }

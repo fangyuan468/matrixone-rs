@@ -11,7 +11,10 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
-/* ABI 3.4: bounded JSON request and owned batch reply, not an Arrow stream.
+/* ABI 4.0: bounded JSON request and owned batch reply, not an Arrow stream.
+ * bootstrap_initialize and bootstrap_lookup are trusted in-process operations;
+ * their input/output includes a sensitive verifier. ABI 3 gateways must not
+ * be used because their configured password bypasses persisted changes.
  * Trusted user lookup/session operations may use tenant 0 for a system user.
  * account_admin_lookup is trusted in-process only; its reply contains a sensitive verifier.
  * tenant_session_open is an in-process trusted call, not an authentication API.

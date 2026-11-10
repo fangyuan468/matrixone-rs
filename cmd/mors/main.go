@@ -70,6 +70,5 @@ func run() error {
 	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	fmt.Fprintf(os.Stderr, "mo-rust local-alpha listening on %s; MO replacement acceptance is incomplete\n", listener.Addr())
 	return gateway.Serve(ctx, listener, engine, *user, password, *maxConnections)
 }

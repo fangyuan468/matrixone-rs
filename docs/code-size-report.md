@@ -7,9 +7,10 @@
 | 文件 | 物理行数 |
 |---|---:|
 | [api/native/experiments.h](../api/native/experiments.h) | 14 |
-| [api/native/mors.h](../api/native/mors.h) | 45 |
-| [cmd/mors/main.go](../cmd/mors/main.go) | 75 |
-| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 480 |
+| [api/native/mors.h](../api/native/mors.h) | 48 |
+| [cmd/mors/main.go](../cmd/mors/main.go) | 74 |
+| [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 37 |
+| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 536 |
 | [crates/bridge/src/experiments.rs](../crates/bridge/src/experiments.rs) | 115 |
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 36 |
 | [crates/kernel/src/bin/account_open_lab.rs](../crates/kernel/src/bin/account_open_lab.rs) | 72 |
@@ -18,13 +19,14 @@
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 266 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
 | [crates/kernel/src/database_privileges.rs](../crates/kernel/src/database_privileges.rs) | 315 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 745 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 749 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 211 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 740 |
+| [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 158 |
 | [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 360 |
-| [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 727 |
+| [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 778 |
 | [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 290 |
-| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 1543 |
+| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 1578 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 272 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 99 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 401 |
@@ -47,6 +49,7 @@
 | [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 249 |
 | [crates/kernel/tests/batch_roles.rs](../crates/kernel/tests/batch_roles.rs) | 76 |
 | [crates/kernel/tests/batch_users.rs](../crates/kernel/tests/batch_users.rs) | 102 |
+| [crates/kernel/tests/bootstrap.rs](../crates/kernel/tests/bootstrap.rs) | 176 |
 | [crates/kernel/tests/catalog_queries.rs](../crates/kernel/tests/catalog_queries.rs) | 186 |
 | [crates/kernel/tests/common/mod.rs](../crates/kernel/tests/common/mod.rs) | 44 |
 | [crates/kernel/tests/database_grants.rs](../crates/kernel/tests/database_grants.rs) | 286 |
@@ -97,11 +100,11 @@
 | [internal/gateway/mysqlproto/stmt.go](../internal/gateway/mysqlproto/stmt.go) | 385 |
 | [internal/gateway/packet_budget.go](../internal/gateway/packet_budget.go) | 143 |
 | [internal/gateway/packet_budget_test.go](../internal/gateway/packet_budget_test.go) | 135 |
-| [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 126 |
+| [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 170 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 233 |
 | [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 120 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
-| [internal/gateway/server.go](../internal/gateway/server.go) | 284 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 298 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 353 |
 | [internal/gateway/system_role_test.go](../internal/gateway/system_role_test.go) | 82 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
@@ -111,7 +114,7 @@
 | [internal/gateway/vector_slice_test.go](../internal/gateway/vector_slice_test.go) | 53 |
 | [internal/gateway/vector_unary_test.go](../internal/gateway/vector_unary_test.go) | 59 |
 | [internal/kernel/account_test.go](../internal/kernel/account_test.go) | 53 |
-| [internal/kernel/database.go](../internal/kernel/database.go) | 416 |
+| [internal/kernel/database.go](../internal/kernel/database.go) | 413 |
 | [internal/kernel/database_test.go](../internal/kernel/database_test.go) | 144 |
 | [internal/kernel/experiments.go](../internal/kernel/experiments.go) | 74 |
 | [internal/kernel/experiments_test.go](../internal/kernel/experiments_test.go) | 129 |
@@ -124,6 +127,7 @@
 | [scripts/AutocommitProbe.java](../scripts/AutocommitProbe.java) | 181 |
 | [scripts/BatchRoleProbe.java](../scripts/BatchRoleProbe.java) | 42 |
 | [scripts/BatchUserProbe.java](../scripts/BatchUserProbe.java) | 34 |
+| [scripts/BootstrapPasswordProbe.java](../scripts/BootstrapPasswordProbe.java) | 46 |
 | [scripts/CheckConnect.java](../scripts/CheckConnect.java) | 9 |
 | [scripts/DatabaseGrantProbe.java](../scripts/DatabaseGrantProbe.java) | 78 |
 | [scripts/DisplayGrantProbe.java](../scripts/DisplayGrantProbe.java) | 93 |
@@ -148,7 +152,7 @@
 | [scripts/autocommit_probe.py](../scripts/autocommit_probe.py) | 179 |
 | [scripts/code_inventory.py](../scripts/code_inventory.py) | 73 |
 | [scripts/in_list_probe.py](../scripts/in_list_probe.py) | 73 |
-| [scripts/mo_regression.py](../scripts/mo_regression.py) | 242 |
+| [scripts/mo_regression.py](../scripts/mo_regression.py) | 244 |
 | [scripts/mo_regression_suite.py](../scripts/mo_regression_suite.py) | 81 |
 | [scripts/ownership_probe.py](../scripts/ownership_probe.py) | 62 |
 | [scripts/prepare_mo_tester.py](../scripts/prepare_mo_tester.py) | 35 |
@@ -164,6 +168,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 157 个代码文件，28216 行。
+合计 161 个代码文件，28838 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

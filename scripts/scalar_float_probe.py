@@ -65,9 +65,9 @@ def assert_reader_gate(binary, old, classpath):
     return "old v5 reader rejected v6; current reader reopened FLOAT data"
 
 
-def assert_abi_gate(old_archive, old_go, old_header, new_archive):
-    pairs = [(old_go, old_header, new_archive, 3),
-             (ROOT / "internal/kernel/native.go", ROOT / "api/native/mors.h", old_archive, 2)]
+def assert_abi_gate(old_archive, old_go, old_header, new_archive, old_major=2, new_major=3):
+    pairs = [(old_go, old_header, new_archive, new_major),
+             (ROOT / "internal/kernel/native.go", ROOT / "api/native/mors.h", old_archive, old_major)]
     for go_source, header, archive, rejected_major in pairs:
         with tempfile.TemporaryDirectory(prefix="mors-float-abi-") as temporary:
             path = Path(temporary)
@@ -87,7 +87,7 @@ def assert_abi_gate(old_archive, old_go, old_header, new_archive):
             result = subprocess.run([str(path / "probe")], cwd=path, text=True, capture_output=True, timeout=15)
             if result.returncode == 0 or f"unsupported kernel ABI major: {rejected_major}" not in result.stderr:
                 raise AssertionError(f"cross-linked ABI accepted: {result.returncode}: {result.stderr}")
-    return "ABI 2 Go/3 Rust and ABI 3 Go/2 Rust both rejected"
+    return f"ABI {old_major} Go/{new_major} Rust and ABI {new_major} Go/{old_major} Rust both rejected"
 
 
 def main():

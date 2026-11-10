@@ -1,5 +1,23 @@
 # MO 原始用例回归与缺口
 
+## 系统启动用户改密阶段复测
+
+2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `25bd48140697e30ea25fbf392b425e5dd1e5d3f2660efa4da8d219e688fc7a57`。匹配包含预期错误。
+
+| 原始范围 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+|---|---|---:|---:|---|
+| `tenant/privilege/role.test` | fixture | 42/136/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 77/50/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 28/9/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | fixture | 18/3/0/0 | 6 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 32/86/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 20/3/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 38/32/0/0 | 14 | 失败 |
+
+改密文件原样指定系统 `root`，因此新增测试器参数 `--fixture-user root`；本阶段改动前用同一参数的实测基线是 11/14/0/45，修复后为 38/32/0/0。45 条异常包含改密后的连接阻塞，解除后更多原有不一致得以比较，不应将异常拆作独立 SQL 缺陷。其余六项仍用既有 `fixture` 夹具，与上阶段汇总相同。七条命令均返回 1，无超时、文件级未报告、文件级未执行或解析诊断；预备/清理错误均为未实现的 `mo_ctl`，不能当作通过。文件级未执行为零不代表之前异常语句均已实际执行；其他范围和全套未重跑。
+
+隔离 MO/JDBC 合成探针 16 步：两项显式 `public` 登录与 MO 不一致，依赖该登录的权限操作 1 项未执行，其余 13 步相同；镜像和固定源码是否同版 Unverified。补充实验不替代原始 case。[机器记录](../experiments/results/2026-11-11-bootstrap-password-macos-arm64.json)包含相同夹具前后摘要、失败/异常计数、隔离实验和 ABI 双向交叉链接；本机日志在 `target/mo-regression/bootstrap-*-20261111`。
+
 ## 连接与目录展示授权阶段复测
 
 2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，最终二进制 SHA-256 `5ec39e32e4efe1710f7f2770fa5b81bd55c52320c257e2d739d4609b31fcd259`。匹配包含预期错误。

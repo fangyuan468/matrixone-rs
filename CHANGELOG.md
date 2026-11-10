@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 系统启动用户改密
+
+#### Added / Changed
+
+- 系统启动用户支持 `ALTER USER ... IDENTIFIED BY ...`；持久摘要在每次新握手时读取，支持原有无前缀用户名、`sys:用户名` 与显式 `moadmin`，改密后既有会话继续有效。禁止同名系统用户/角色和删除启动用户；旧目录存在身份冲突时拒绝升级。
+- 首次服务启动将目录升级至 v17 并登记用户名与初始摘要；之后 `MORS_PASSWORD` 不覆盖持久密码，`--user` 必须与目录匹配。旧读取器不能打开 v17；Go/Rust ABI 从 3.4 升至 4.0 以阻止旧网关绕过持久改密，部署前应备份并配套升级，详见 [ADR 0038](docs/adr/0038-system-bootstrap-credentials.md)。无新依赖。
+- 原始回归脚本新增 `--fixture-user root` 选项，使原样写死 `sys:root` 的用例可以用匹配的系统身份运行；默认仍是 `fixture`，原始 case/result 和测试器预期未修改。
+
+#### Validation / Limitations
+
+- `make check`、`make experiments`、`make inventory` 通过；认证真实重连、重启、并发提交后登录、初始化和改密故障注入与进程强杀、损坏记录拒绝、旧 v16 读取器拒绝 v17，以及 ABI 3.4/4.0 双向交叉链接拒绝通过。真实断电、满盘和已进行握手与改密的并发边界未验证；其他默认忽略的历史读取器和 Go 浮点 oracle 未单独重跑。
+- 未改原始 `alter_user_password.sql` 相同 root 夹具前后为 11/14/0/45 → 38/32/0/0（匹配/不一致/忽略/异常），仍失败，预备/清理有 14 次 `mo_ctl` 错误。`role6_createuser.sql` 20/3/0/0、`role.test` 42/136/0/0，其他四项权限原用例同样失败，详情和机器记录见[回归记录](docs/mo-regression.md#系统启动用户改密阶段复测)。
+- 隔离 MO/JDBC 16 步有两项显式 `public` 登录差异、1 项依赖该登录的操作未执行；查询只比较首行，镜像与固定源码是否同版 Unverified。完整改密选项与授权、初始库握手、角色和目录等仍有缺口；迁移回退及同负载资源验收未完成，不能替换现有 MO。
+
 ### 2026-11-11 — CONNECT 与目录展示授权子集
 
 #### Added / Changed

@@ -26,7 +26,7 @@ def suite(args):
         label = f"{args.label}-{index:03d}"
         options = argparse.Namespace(mo_source=args.mo_source, tester_source=args.tester_source,
                                      binary=binary, scope=scope, label=label,
-                                     timeout=args.timeout, quiet=True)
+                                     timeout=args.timeout, quiet=True, fixture_user="fixture")
         try:
             run(options)
             result = json.loads((ROOT / "target/mo-regression" / label / "summary.json").read_text())

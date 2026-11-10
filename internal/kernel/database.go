@@ -125,6 +125,37 @@ func (e *Engine) NewSession() (*Session, error) {
 	return e.newSession("session_open", 0)
 }
 
+// InitializeBootstrap and BootstrapVerifier are only for trusted authentication code.
+// The configured verifier is used only when the durable identity is first created.
+func (e *Engine) InitializeBootstrap(user string, verifier [20]byte) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.handle == 0 {
+		return errors.New("engine is closed")
+	}
+	return call(map[string]any{"op": "bootstrap_initialize", "engine": e.handle, "user": user, "verifier": verifier}, nil)
+}
+
+func (e *Engine) BootstrapVerifier() ([20]byte, error) {
+	var verifier [20]byte
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.handle == 0 {
+		return verifier, errors.New("engine is closed")
+	}
+	var value struct {
+		Verifier []uint8 `json:"verifier"`
+	}
+	if err := call(map[string]any{"op": "bootstrap_lookup", "engine": e.handle}, &value); err != nil {
+		return verifier, err
+	}
+	if len(value.Verifier) != len(verifier) {
+		return verifier, errors.New("invalid bootstrap verifier from native kernel")
+	}
+	copy(verifier[:], value.Verifier)
+	return verifier, nil
+}
+
 // AccountAdmin contains a sensitive verifier for trusted authentication code.
 type AccountAdmin struct {
 	Tenant   uint64
@@ -132,13 +163,6 @@ type AccountAdmin struct {
 }
 
 func (e *Engine) LookupAccountAdmin(account, admin string) (*AccountAdmin, error) {
-	info, err := Info()
-	if err != nil {
-		return nil, err
-	}
-	if info.ABIMinor < 2 {
-		return nil, errors.New("account lookup requires native ABI 3.2")
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.handle == 0 {
@@ -179,16 +203,6 @@ type AccountUser struct {
 }
 
 func (e *Engine) LookupAccountUser(account, user, role string) (*AccountUser, error) {
-	info, err := Info()
-	if err != nil {
-		return nil, err
-	}
-	if info.ABIMinor < 3 {
-		return nil, errors.New("user lookup requires native ABI 3.3")
-	}
-	if strings.EqualFold(account, "sys") && info.ABIMinor < 4 {
-		return nil, errors.New("system user lookup requires native ABI 3.4")
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.handle == 0 {
@@ -219,16 +233,6 @@ func (e *Engine) LookupAccountUser(account, user, role string) (*AccountUser, er
 }
 
 func (e *Engine) NewUserSession(identity UserSessionIdentity) (*Session, error) {
-	info, err := Info()
-	if err != nil {
-		return nil, err
-	}
-	if info.ABIMinor < 3 {
-		return nil, errors.New("user sessions require native ABI 3.3")
-	}
-	if identity.Tenant == 0 && info.ABIMinor < 4 {
-		return nil, errors.New("system user sessions require native ABI 3.4")
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.handle == 0 {
@@ -248,13 +252,6 @@ func (e *Engine) NewUserSession(identity UserSessionIdentity) (*Session, error) 
 func (e *Engine) NewTenantSession(tenant uint64) (*Session, error) {
 	if tenant == 0 {
 		return nil, errors.New("system namespace requires the system session path")
-	}
-	info, err := Info()
-	if err != nil {
-		return nil, err
-	}
-	if info.ABIMinor < 1 {
-		return nil, errors.New("tenant sessions require native ABI 3.1")
 	}
 	return e.newSession("tenant_session_open", tenant)
 }

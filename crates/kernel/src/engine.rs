@@ -14,6 +14,7 @@ use std::{
 
 mod account_sql;
 mod accounts;
+mod bootstrap;
 mod role_sql;
 mod roles;
 mod session_prepare;
@@ -68,7 +69,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=16) {
+            if !matches!(version, 1..=17) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -81,6 +82,9 @@ impl Engine {
         }
         if version >= 10 {
             roles::validate_catalog(&tx, version)?;
+        }
+        if version >= 17 {
+            bootstrap::validate(&tx)?;
         }
         tx.open_table(CATALOG).map_err(storage)?;
         tx.open_table(ROWS).map_err(storage)?;

@@ -1,6 +1,6 @@
 # Go / Rust 原生接口契约
 
-当前 ABI **3.4**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
+当前 ABI **4.0**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
 Rust 内核不依赖 C 指针、Go 对象或 MySQL wire 类型。
 
 ## 已实现
@@ -15,7 +15,7 @@ int32_t mors_buffer_free(uint64_t token);
 
 前三个只读接口保留 1.0 行为；版本字符串静态、不可释放。
 能力位 `31`：bit 0 为已验证本地 SQL 子集，bit 1 为精确 f32 向量查询子集，bit 2 为精确 f64 向量查询子集，bit 3 为 signed INT/BIGINT 自增子集，bit 4 为本地 VARCHAR 子集，**不代表 MO 对齐**。
-Go 校验 major=3 和必需能力位 31，不凭版本字符串推断功能；不同主版本的 Go 和内核不可混用。
+Go 校验 major=4 和必需能力位 31，不凭版本字符串推断功能；不同主版本的 Go 和内核不可混用。
 
 mors_call 同步借用最多 64 KiB UTF-8 JSON，不保存 Go 指针；拒绝未知操作与额外字段。
 MorsBuffer 为 struct_size:u32 / status:i32 / data:pointer / len:u64 / token:u64，由 C 头文件和 repr(C) 保证布局。
@@ -35,6 +35,7 @@ status=0 时 data/len 指向 Rust 持有的不可变响应，最多 4 MiB；响�
 3.2 新增仅供受信任进程内认证使用的 `account_admin_lookup`，Go 调用前检查 minor >= 2，校验非零空间 ID 和 20 字节摘要；Rust 查询后重新核验引擎句柄。摘要随拥有所有权的短生命周期 JSON 响应复制和释放，不能暴露给 SQL，也未承诺安全擦除所有内存副本。C 布局、值标签和能力位不变。SQL 首次创建账号使用既有 v8 格式升级。[交叉链接实验](adr/0020-account-login-slice.md)中，3.1 Go/3.2 Rust 与 3.2 Go/3.1 Rust 的系统 `SELECT 1` 均通过，后者的账号查询被 minor 门禁拒绝；不推断其他混用行为。
 3.3 新增仅供受信任进程内认证使用的 `account_user_lookup` 和 `user_session_open`。查询返回身份与敏感摘要，Go 检查摘要长度和各 ID，并在认证成功后提交内核签发的身份创建受限会话；两操作均检查 minor >= 3。Rust 重新验证身份及引擎句柄，会话每次操作核对身份，建库写事务内重新检查权限。C 布局、值标签和能力位不变，首次角色操作升级到 v10。3.2/3.3 实际交叉链接尚未验证；细节与限制见 [ADR 0025](adr/0025-default-role-login.md)。
 3.4 扩展上述两个受信任操作，允许系统租户普通用户的 tenant ID 为 0，Go 对系统用户检查 minor >= 4，并验证账号名 `sys` 与 tenant ID 0 互相对应；用户和角色 ID 仍须非零，受限会话不能走启动管理员路径。C 布局、值标签和能力位不变；首次创建系统角色或实际删除角色提升存储格式至 v12。3.3/3.4 实际交叉链接未验证，见 [ADR 0027](adr/0027-system-roles-lifecycle.md)。
+4.0 新增受信任的 `bootstrap_initialize` 和 `bootstrap_lookup`：前者首次登记启动用户名及摘要，后者供每次握手读取持久摘要。旧 Go 会使用配置摘要而绕过持久改密，因此提升主版本、双方拒绝 3/4 混用；布局与能力位不变，服务首次启动升级格式至 v17，详见 [ADR 0038](adr/0038-system-bootstrap-credentials.md)。上文 minor 门禁描述 3.x 的历史行为，4.0 具备那些操作，不再按 3.x minor 判断。
 账号删除使用现有 SQL 请求，不增加 ABI；实际删除升级存储到 v9。已认证租户会话的后续内核命令会核对租户，读/写事务各自复核；协议空闲连接不主动关闭。并发边界及旧读取器门禁见 [ADR 0021](adr/0021-account-deletion.md)。
 bridge/kernel 的 serde_json 均启用 float_roundtrip，避免有损 JSON 解析；跨 C 边界测试包含曾出现 ULP 偏移的小数。
 
@@ -45,6 +46,7 @@ bridge/kernel 的 serde_json 均启用 float_roundtrip，避免有损 JSON 解�
 | tenant_session_open | 引擎句柄、受信任的非零租户 ID | 空间必须存在；读取后重新核验引擎句柄，绑定不可变空间；不是认证或账号创建接口 |
 | account_admin_lookup | 引擎句柄、账号和管理员名称 | 仅受信任进程内；返回非零空间 ID 和敏感摘要或空，读取后重新核验引擎句柄；不是授权接口 |
 | account_user_lookup / user_session_open | 引擎句柄、账号/用户名/可选角色；内核签发的用户身份 | 仅受信任进程内；返回敏感摘要或空；会话建立再核验身份及引擎，绑定默认角色；不是任意客户端可调用的身份授予接口 |
+| bootstrap_initialize / bootstrap_lookup | 引擎句柄、启动用户名和初始摘要 / 引擎句柄 | 仅受信任进程内；首次原子持久化，后续初始化核对用户名但不覆盖摘要；每次查找返回敏感摘要并重查句柄 |
 | execute | 会话、SQL、类型化参数、prepare | 有界结果/schema、affected rows、insert_id、事务状态或错误 |
 | use_database | 会话、名称 | Rust 校验切库并返回会话事务状态，Go 不解释 SQL |
 | cancel / reset_cancel | 会话句柄 | 独立原子标志，不等待执行锁 |

@@ -112,7 +112,7 @@ def run(args):
                 "scope": args.scope, "case_files": len(files), "case_result_sha256": digest.hexdigest(),
                 "metadata_compared": True, "known_issue_blocks_ignored": True,
                 "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-                "java": "see java-version.txt", "fixture_user": "fixture",
+                "java": "see java-version.txt", "fixture_user": args.fixture_user,
                 "driver_timezone": "UTC", "socket_timeout_ms": 6000}
     compiled = hashlib.sha256()
     for artifact in sorted((tester / "target/classes").rglob("*.class")) + sorted((tester / "lib").glob("*.jar")):
@@ -131,7 +131,7 @@ def run(args):
         (workspace / "log").mkdir()
         server_log = (output / "server.log").open("w")
         server = subprocess.Popen([str(binary), "serve", "--data", str(workspace / "data"),
-                                   "--listen", "127.0.0.1:0", "--user", "fixture"],
+                                   "--listen", "127.0.0.1:0", "--user", args.fixture_user],
                                   env=dict(os.environ, MORS_PASSWORD="synthetic-regression-only"),
                                   stdout=subprocess.DEVNULL, stderr=server_log, text=True,
                                   start_new_session=True)
@@ -166,9 +166,9 @@ def run(args):
     connectTimeout: 2000
     socketTimeout: 6000
 user:
-  name: "fixture"
+  name: "{args.fixture_user}"
   password: "synthetic-regression-only"
-  sysuser: "fixture"
+  sysuser: "{args.fixture_user}"
   syspass: "synthetic-regression-only"
 debug:
   serverIP: "127.0.0.1"
@@ -237,6 +237,8 @@ if __name__ == "__main__":
     parser.add_argument("--tester-source", type=Path, default=ROOT / "target/mo-tester")
     parser.add_argument("--binary", type=Path, default=ROOT / "bin/mors")
     parser.add_argument("--scope", default=".")
+    parser.add_argument("--fixture-user", choices=["fixture", "root"], default="fixture",
+                        help="use root for cases that address the built-in system user")
     parser.add_argument("--label", required=True, type=lambda value: value if re.fullmatch(r"[a-zA-Z0-9_-]+", value) else parser.error("invalid label"))
     parser.add_argument("--timeout", type=int, default=180)
     raise SystemExit(run(parser.parse_args()))

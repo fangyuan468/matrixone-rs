@@ -36,6 +36,10 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 	}
 	var verifier [20]byte
 	copy(verifier[:], mysql.NativePasswordHash([]byte(password)))
+	if err := engine.InitializeBootstrap(user, verifier); err != nil {
+		return err
+	}
+	log.Printf("mo-rust local-alpha listening on %s; MO replacement acceptance is incomplete", listener.Addr())
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	conf := server.NewServer("8.0.30-mo-rust-local-alpha", 46, mysql.AUTH_NATIVE_PASSWORD, nil, nil)
@@ -86,7 +90,7 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 				}
 			}()
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-			wire, err := conf.NewCustomizedConn(bounded, &handshakeAuth{user: user, verifier: verifier, engine: engine, h: h}, h)
+			wire, err := conf.NewCustomizedConn(bounded, &handshakeAuth{user: user, engine: engine, h: h}, h)
 			if err != nil {
 				return
 			}
@@ -112,7 +116,6 @@ func Serve(ctx context.Context, listener net.Listener, engine *kernel.Engine, us
 
 type handshakeAuth struct {
 	user     string
-	verifier [20]byte
 	engine   *kernel.Engine
 	tenant   uint64
 	identity *kernel.UserSessionIdentity
@@ -121,7 +124,7 @@ type handshakeAuth struct {
 
 func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, error) {
 	if user == a.user {
-		return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{a.verifier}}, true, nil
+		return a.bootstrapCredential()
 	}
 	separator := ":"
 	if !strings.Contains(user, separator) {
@@ -135,6 +138,9 @@ func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, err
 		return server.Credential{}, false, nil
 	}
 	account := strings.ToLower(parts[0])
+	if account == "sys" && parts[1] == a.user && (len(parts) == 2 || parts[2] == "moadmin") {
+		return a.bootstrapCredential()
+	}
 	if len(parts) == 2 || parts[2] == "accountadmin" {
 		identity, err := a.engine.LookupAccountAdmin(account, parts[1])
 		if err != nil {
@@ -158,6 +164,14 @@ func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, err
 	}
 	a.identity = &identity.Session
 	return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{identity.Verifier}}, true, nil
+}
+
+func (a *handshakeAuth) bootstrapCredential() (server.Credential, bool, error) {
+	verifier, err := a.engine.BootstrapVerifier()
+	if err != nil {
+		return server.Credential{}, false, err
+	}
+	return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{verifier}}, true, nil
 }
 
 func (a *handshakeAuth) OnAuthSuccess(_ *server.Conn) error {

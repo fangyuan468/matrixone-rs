@@ -72,8 +72,15 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	}
 	addr, stop := start()
 	system := connect(addr, "fixture", "fixture-only")
-	if _, err := system.Exec("ALTER USER IF EXISTS fixture IDENTIFIED BY 'synthetic-new'"); err == nil {
-		t.Fatal("unknown system bootstrap credential was reported as changed")
+	execSQL(t, system, "ALTER USER IF EXISTS missing IDENTIFIED BY 'synthetic-new'")
+	for _, statement := range []string{
+		"CREATE USER fixture IDENTIFIED BY 'synthetic-collision'",
+		"CREATE ROLE fixture",
+		"DROP USER IF EXISTS fixture",
+	} {
+		if _, err := system.Exec(statement); err == nil {
+			t.Fatalf("bootstrap identity collision accepted: %s", statement)
+		}
 	}
 	execSQL(t, system, "CREATE ACCOUNT a ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-admin-old'")
 	execSQL(t, system, "CREATE ACCOUNT b ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-admin-old'")
@@ -116,8 +123,45 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	execSQL(t, system, "ALTER USER sysuser IDENTIFIED BY 'synthetic-sys-new'")
 	check(addr, "sys:sysuser", "synthetic-sys-old", false)
 	check(addr, "sys:sysuser", "synthetic-sys-new", true)
+	sysuser := connect(addr, "sys:sysuser", "synthetic-sys-new")
+	if _, err := sysuser.Exec("ALTER USER fixture IDENTIFIED BY 'synthetic-denied'"); err == nil {
+		t.Fatal("ordinary system user changed the bootstrap credential")
+	}
+	sysuser.Close()
+	execSQL(t, system, "ALTER USER IF EXISTS fixture IDENTIFIED BY 'synthetic-bootstrap-new'")
+	execSQL(t, system, "SELECT 1") // Existing authenticated connection remains usable.
+	check(addr, "fixture", "fixture-only", false)
+	check(addr, "fixture", "synthetic-bootstrap-new", true)
+	check(addr, "sys:fixture", "synthetic-bootstrap-new", true)
+	check(addr, "sys:fixture:moadmin", "synthetic-bootstrap-new", true)
+	check(addr, "sys:fixture:public", "synthetic-bootstrap-new", false)
+	var workers sync.WaitGroup
+	failures := make(chan string, 16)
+	for range 8 {
+		workers.Go(func() {
+			for _, tc := range []struct {
+				password string
+				want     bool
+			}{{"fixture-only", false}, {"synthetic-bootstrap-new", true}} {
+				db := connect(addr, "sys:fixture", tc.password)
+				err := db.Ping()
+				db.Close()
+				if (err == nil) != tc.want {
+					failures <- "post-commit concurrent login accepted the wrong credential"
+				}
+			}
+		})
+	}
+	workers.Wait()
+	close(failures)
+	for failure := range failures {
+		t.Error(failure)
+	}
 	stop()
 	addr, _ = start()
+	check(addr, "fixture", "fixture-only", false)
+	check(addr, "fixture", "synthetic-bootstrap-new", true)
+	check(addr, "sys:fixture", "synthetic-bootstrap-new", true)
 	check(addr, "a:admin", "synthetic-admin-old", false)
 	check(addr, "a:admin", "synthetic-admin-new", true)
 	check(addr, "a:member", "synthetic-user-new", true)

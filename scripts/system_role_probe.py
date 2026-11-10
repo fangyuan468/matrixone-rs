@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--reference-image", required=True, help="existing local image; never pulled")
     parser.add_argument("--binary", type=Path, default=ROOT / "bin/mors")
     parser.add_argument("--tester", type=Path, default=ROOT / "target/mo-tester")
-    parser.add_argument("--probe", choices=["system", "batch", "membership", "batch-user", "password", "role-graph", "role-switch", "database-grant", "secondary-role", "display-grant"], default="system")
+    parser.add_argument("--probe", choices=["system", "batch", "membership", "batch-user", "password", "bootstrap-password", "role-graph", "role-switch", "database-grant", "secondary-role", "display-grant"], default="system")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
@@ -35,7 +35,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     class_name = {"system": "SystemRoleProbe", "batch": "BatchRoleProbe",
                   "membership": "MembershipProbe", "batch-user": "BatchUserProbe",
-                  "password": "PasswordProbe", "role-graph": "RoleGraphProbe",
+                  "password": "PasswordProbe", "bootstrap-password": "BootstrapPasswordProbe", "role-graph": "RoleGraphProbe",
                   "role-switch": "RoleSwitchProbe", "database-grant": "DatabaseGrantProbe",
                   "secondary-role": "SecondaryRoleProbe", "display-grant": "DisplayGrantProbe"}[args.probe]
     probe_source = ROOT / f"scripts/{class_name}.java"

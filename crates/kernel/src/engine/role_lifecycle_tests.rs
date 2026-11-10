@@ -140,6 +140,10 @@ fn fault_child() {
     };
     let engine = Engine::open(Path::new(&path)).unwrap();
     let object = std::env::var("MORS_TEST_ROLE_OBJECT");
+    if object.as_deref() == Ok("bootstrap_init") {
+        assert!(engine.initialize_bootstrap("root", [7; 20]).is_err());
+        return;
+    }
     let mut system = if object.as_deref() == Ok("password_admin") {
         let tenant = engine
             .internal_account_admin("a", "admin")
@@ -173,6 +177,7 @@ fn fault_child() {
         Ok("display_revoke") => "REVOKE CONNECT ON ACCOUNT * FROM r,s",
         Ok("password_user") => "ALTER USER u IDENTIFIED BY 'synthetic-new'",
         Ok("password_admin") => "ALTER USER admin IDENTIFIED BY 'synthetic-new'",
+        Ok("password_bootstrap") => "ALTER USER root IDENTIFIED BY 'synthetic-new'",
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
@@ -424,7 +429,7 @@ fn batch_memberships_survive_failure_and_crash_atomically() {
 fn password_changes_survive_failure_and_crash_atomically() {
     use sha1::{Digest, Sha1};
     let digest = |password: &[u8]| -> [u8; 20] { Sha1::digest(Sha1::digest(password)).into() };
-    for object in ["password_admin", "password_user"] {
+    for object in ["password_admin", "password_user", "password_bootstrap"] {
         for stage in [
             "password_record",
             "password_before_commit",
@@ -441,11 +446,15 @@ fn password_changes_survive_failure_and_crash_atomically() {
                     engine
                         .create_internal_account("a", "admin", digest(b"synthetic-old"))
                         .unwrap();
-                } else {
+                } else if object == "password_user" {
                     sql(
                         &mut engine.session(),
                         "CREATE USER u IDENTIFIED BY 'synthetic-old'",
                     );
+                } else {
+                    engine
+                        .initialize_bootstrap("root", digest(b"synthetic-old"))
+                        .unwrap();
                 }
                 drop(engine);
                 run_injected(&path, object, stage, mode);
@@ -456,12 +465,14 @@ fn password_changes_survive_failure_and_crash_atomically() {
                         .unwrap()
                         .unwrap()
                         .verifier
-                } else {
+                } else if object == "password_user" {
                     engine
                         .internal_account_user("sys", "u", None)
                         .unwrap()
                         .unwrap()
                         .verifier
+                } else {
+                    engine.bootstrap_verifier().unwrap()
                 };
                 let expected = if stage.ends_with("after_commit") {
                     digest(b"synthetic-new")
@@ -472,6 +483,46 @@ fn password_changes_survive_failure_and_crash_atomically() {
                 drop(engine);
                 fs::remove_dir_all(path).unwrap();
             }
+        }
+    }
+}
+
+#[test]
+fn bootstrap_initialization_survives_failure_and_crash_atomically() {
+    for stage in [
+        "bootstrap_record",
+        "bootstrap_before_commit",
+        "bootstrap_after_commit",
+    ] {
+        for mode in ["fail", "crash"] {
+            let path = std::env::temp_dir().join(format!(
+                "mors-bootstrap-{}-{stage}-{mode}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
+            let mut session = engine.session();
+            sql(&mut session, "CREATE TABLE keep_me (id INT)");
+            sql(&mut session, "INSERT INTO keep_me VALUES (42)");
+            drop((session, engine));
+            run_injected(&path, "bootstrap_init", stage, mode);
+            let engine = Engine::open(&path).unwrap();
+            engine.initialize_bootstrap("root", [8; 20]).unwrap();
+            assert_eq!(
+                engine.bootstrap_verifier().unwrap(),
+                if stage.ends_with("after_commit") {
+                    [7; 20]
+                } else {
+                    [8; 20]
+                }
+            );
+            let result = engine
+                .session()
+                .execute("SELECT id FROM keep_me", &[], false)
+                .unwrap();
+            assert_eq!(result.rows, vec![vec![Cell::Int(42)]]);
+            drop(engine);
+            fs::remove_dir_all(path).unwrap();
         }
     }
 }
