@@ -139,8 +139,18 @@ fn fault_child() {
         return;
     };
     let engine = Engine::open(Path::new(&path)).unwrap();
-    let mut system = engine.session();
-    let statement = match std::env::var("MORS_TEST_ROLE_OBJECT").as_deref() {
+    let object = std::env::var("MORS_TEST_ROLE_OBJECT");
+    let mut system = if object.as_deref() == Ok("password_admin") {
+        let tenant = engine
+            .internal_account_admin("a", "admin")
+            .unwrap()
+            .unwrap()
+            .tenant;
+        engine.session_for_tenant(tenant).unwrap()
+    } else {
+        engine.session()
+    };
+    let statement = match object.as_deref() {
         Ok("role") => "DROP ROLE r",
         Ok("roles") => "DROP ROLE r,s",
         Ok("create_roles") => "CREATE ROLE x,y",
@@ -151,9 +161,67 @@ fn fault_child() {
         Ok("create_public_user") => "CREATE USER u IDENTIFIED BY 'synthetic'",
         Ok("grant") => "GRANT r,s TO u",
         Ok("revoke") => "REVOKE r,s FROM u",
+        Ok("password_user") => "ALTER USER u IDENTIFIED BY 'synthetic-new'",
+        Ok("password_admin") => "ALTER USER admin IDENTIFIED BY 'synthetic-new'",
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn password_changes_survive_failure_and_crash_atomically() {
+    use sha1::{Digest, Sha1};
+    let digest = |password: &[u8]| -> [u8; 20] { Sha1::digest(Sha1::digest(password)).into() };
+    for object in ["password_admin", "password_user"] {
+        for stage in [
+            "password_record",
+            "password_before_commit",
+            "password_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-password-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                if object == "password_admin" {
+                    engine
+                        .create_internal_account("a", "admin", digest(b"synthetic-old"))
+                        .unwrap();
+                } else {
+                    sql(
+                        &mut engine.session(),
+                        "CREATE USER u IDENTIFIED BY 'synthetic-old'",
+                    );
+                }
+                drop(engine);
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let actual = if object == "password_admin" {
+                    engine
+                        .internal_account_admin("a", "admin")
+                        .unwrap()
+                        .unwrap()
+                        .verifier
+                } else {
+                    engine
+                        .internal_account_user("sys", "u", None)
+                        .unwrap()
+                        .unwrap()
+                        .verifier
+                };
+                let expected = if stage.ends_with("after_commit") {
+                    digest(b"synthetic-new")
+                } else {
+                    digest(b"synthetic-old")
+                };
+                assert!(actual == expected, "{object} {stage} {mode}");
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]

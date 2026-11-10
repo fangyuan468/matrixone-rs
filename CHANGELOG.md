@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 用户改密子集
+
+#### Added / Changed
+
+- 支持管理员对租户初始管理员及系统/非系统普通用户执行单用户 `ALTER USER [IF EXISTS] ... IDENTIFIED BY ...`；重连校验新摘要，已建立的连接继续有效。更新凭据和租户校验在现有 redb 写事务内完成，不新增依赖、ABI 或存储格式。固定 MO 与 MySQL/PostgreSQL 参考、实验及取舍见 [ADR 0031](docs/adr/0031-alter-user-password.md)。
+
+#### Validation / Limitations
+
+- `make check`、`make inventory`、真实客户端 race、重启恢复，以及两类凭据各 3 个写入/提交边界的故障注入与进程强杀通过；真实断电、满盘和改密与握手并发未测。默认忽略的旧读取器和 Go 浮点 oracle 未单独重跑。
+- 未改 MO 原始 `role6_createuser.sql` 从 14/4/0/5 变为 18/5/0/0；`alter_user_password.sql` 本轮基线 7/18/0/45，复测 11/14/0/45（匹配/不一致/忽略/异常）；两条命令均返回 1、整体失败，`mo_ctl` 预备/清理错误分别为 3/2。系统启动用户改密仍未支持，后续 45 条异常包含连接阻塞，详见[回归记录](docs/mo-regression.md#用户改密子集阶段复测)。
+- 隔离 MO/JDBC 34 步中 1 个锁定错误码不同，参考镜像与固定源码是否同版 Unverified。改密授权、系统启动用户、密码策略/锁定、完整错误及预处理仍未完成；角色继承/切换与通用授权仍缺失。迁移回退及同负载 CPU/内存验收未完成，不能替换现有 MO。
+
 ### 2026-11-11 — 批量用户 DDL 子集
 
 #### Added / Changed

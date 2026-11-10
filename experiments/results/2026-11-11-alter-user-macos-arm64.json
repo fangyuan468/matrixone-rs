@@ -1,0 +1,435 @@
+{
+  "scope_note": "Unchanged MO cases/results are the primary acceptance. File-level unexecuted=0 does not imply abnormal statements executed. Success counts include expected errors; comparisons are full SQL multisets, not row identities. JDBC reference is supplementary and image/source equivalence is unverified.",
+  "cases": {
+    "role6": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role6_createuser.sql",
+        "case_files": 1,
+        "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "08072a0051e3685c72b66d78c2d3c1163e5466d268fe48451ab7eb394730dabb",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.41804554220289,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 14,
+          "failed": 4,
+          "ignored": 0,
+          "abnormal": 5
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role6_createuser.sql",
+            "total": 23,
+            "success": 14,
+            "failed": 4,
+            "ignored": 0,
+            "abnormal": 5
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 05:32:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role6_createuser.sql",
+        "case_files": 1,
+        "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "785097f0bf620be8bdeb72f97d811267b38d195ef13b8e39a16aa564aa3d8327",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.4044869998469949,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 18,
+          "failed": 5,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role6_createuser.sql",
+            "total": 23,
+            "success": 18,
+            "failed": 5,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 05:44:42 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:44:42 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:44:42 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_added_count": 4,
+      "success_lost_count": 0
+    },
+    "alter": {
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/alter_user_password.sql",
+        "case_files": 1,
+        "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "08072a0051e3685c72b66d78c2d3c1163e5466d268fe48451ab7eb394730dabb",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.417457167059183,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 70,
+          "success": 7,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 45
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/alter_user_password.sql",
+            "total": 70,
+            "success": 7,
+            "failed": 18,
+            "ignored": 0,
+            "abnormal": 45
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 05:32:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:32:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/alter_user_password.sql",
+        "case_files": 1,
+        "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "785097f0bf620be8bdeb72f97d811267b38d195ef13b8e39a16aa564aa3d8327",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 10.378052042797208,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 70,
+          "success": 11,
+          "failed": 14,
+          "ignored": 0,
+          "abnormal": 45
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/alter_user_password.sql",
+            "total": 70,
+            "success": 11,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 45
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 05:44:42 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 05:44:42 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_added_count": 4,
+      "success_lost_count": 0
+    }
+  },
+  "jdbc_baseline": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "08072a0051e3685c72b66d78c2d3c1163e5466d268fe48451ab7eb394730dabb",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "b8095a31a21e1186834ba5bc01e52309c4c209e1f0d9935fa5dac563a60d948e",
+    "reference": {
+      "create-a": "OK",
+      "create-b": "OK",
+      "login-admin-old": "OK",
+      "login-other-tenant": "OK",
+      "create-users": "OK",
+      "login-alice": "OK",
+      "login-bob": "OK",
+      "change-admin": "OK",
+      "existing-admin": "1",
+      "login-admin-old-after-change": "ERROR 1045 28000",
+      "login-admin-new": "OK",
+      "login-admin-explicit-role": "OK",
+      "login-other-after-change": "OK",
+      "admin-change-alice": "OK",
+      "existing-alice": "1",
+      "login-alice-old": "ERROR 1045 28000",
+      "login-alice-new": "OK",
+      "bob-self-change": "ERROR 20101 HY000",
+      "login-bob-old": "OK",
+      "login-bob-new": "ERROR 1045 28000",
+      "alice-change-bob": "ERROR 20101 HY000",
+      "alice-change-admin": "ERROR 20101 HY000",
+      "missing-user": "ERROR 20101 HY000",
+      "missing-if-exists": "OK",
+      "empty-password": "ERROR 20101 HY000",
+      "unsupported-lock": "ERROR 20101 HY000",
+      "login-alice-after-bad-sql": "OK",
+      "create-system-user": "OK",
+      "change-system-user": "OK",
+      "login-system-old": "ERROR 1045 28000",
+      "login-system-new": "OK",
+      "cleanup-system-user": "OK",
+      "drop-a": "OK",
+      "drop-b": "OK"
+    },
+    "mors": {
+      "create-a": "OK",
+      "create-b": "OK",
+      "login-admin-old": "OK",
+      "login-other-tenant": "OK",
+      "create-users": "OK",
+      "login-alice": "OK",
+      "login-bob": "OK",
+      "change-admin": "ERROR 1064 42000",
+      "existing-admin": "1",
+      "login-admin-old-after-change": "OK",
+      "login-admin-new": "ERROR 1045 28000",
+      "login-admin-explicit-role": "ERROR 1045 28000",
+      "login-other-after-change": "OK",
+      "admin-change-alice": "ERROR 1064 42000",
+      "existing-alice": "1",
+      "login-alice-old": "OK",
+      "login-alice-new": "ERROR 1045 28000",
+      "bob-self-change": "ERROR 1064 42000",
+      "login-bob-old": "OK",
+      "login-bob-new": "ERROR 1045 28000",
+      "alice-change-bob": "ERROR 1064 42000",
+      "alice-change-admin": "ERROR 1064 42000",
+      "missing-user": "ERROR 1064 42000",
+      "missing-if-exists": "ERROR 1064 42000",
+      "empty-password": "ERROR 1064 42000",
+      "unsupported-lock": "ERROR 1064 42000",
+      "login-alice-after-bad-sql": "ERROR 1045 28000",
+      "create-system-user": "OK",
+      "change-system-user": "ERROR 1064 42000",
+      "login-system-old": "OK",
+      "login-system-new": "ERROR 1045 28000",
+      "cleanup-system-user": "OK",
+      "drop-a": "OK",
+      "drop-b": "OK"
+    },
+    "differences": {
+      "admin-change-alice": {
+        "reference": "OK",
+        "mors": "ERROR 1064 42000"
+      },
+      "alice-change-admin": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1064 42000"
+      },
+      "alice-change-bob": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1064 42000"
+      },
+      "bob-self-change": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1064 42000"
+      },
+      "change-admin": {
+        "reference": "OK",
+        "mors": "ERROR 1064 42000"
+      },
+      "change-system-user": {
+        "reference": "OK",
+        "mors": "ERROR 1064 42000"
+      },
+      "empty-password": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1064 42000"
+      },
+      "login-admin-explicit-role": {
+        "reference": "OK",
+        "mors": "ERROR 1045 28000"
+      },
+      "login-admin-new": {
+        "reference": "OK",
+        "mors": "ERROR 1045 28000"
+      },
+      "login-admin-old-after-change": {
+        "reference": "ERROR 1045 28000",
+        "mors": "OK"
+      },
+      "login-alice-after-bad-sql": {
+        "reference": "OK",
+        "mors": "ERROR 1045 28000"
+      },
+      "login-alice-new": {
+        "reference": "OK",
+        "mors": "ERROR 1045 28000"
+      },
+      "login-alice-old": {
+        "reference": "ERROR 1045 28000",
+        "mors": "OK"
+      },
+      "login-system-new": {
+        "reference": "OK",
+        "mors": "ERROR 1045 28000"
+      },
+      "login-system-old": {
+        "reference": "ERROR 1045 28000",
+        "mors": "OK"
+      },
+      "missing-if-exists": {
+        "reference": "OK",
+        "mors": "ERROR 1064 42000"
+      },
+      "missing-user": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1064 42000"
+      },
+      "unsupported-lock": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1064 42000"
+      }
+    }
+  },
+  "jdbc_after": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "785097f0bf620be8bdeb72f97d811267b38d195ef13b8e39a16aa564aa3d8327",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "b8095a31a21e1186834ba5bc01e52309c4c209e1f0d9935fa5dac563a60d948e",
+    "reference": {
+      "create-a": "OK",
+      "create-b": "OK",
+      "login-admin-old": "OK",
+      "login-other-tenant": "OK",
+      "create-users": "OK",
+      "login-alice": "OK",
+      "login-bob": "OK",
+      "change-admin": "OK",
+      "existing-admin": "1",
+      "login-admin-old-after-change": "ERROR 1045 28000",
+      "login-admin-new": "OK",
+      "login-admin-explicit-role": "OK",
+      "login-other-after-change": "OK",
+      "admin-change-alice": "OK",
+      "existing-alice": "1",
+      "login-alice-old": "ERROR 1045 28000",
+      "login-alice-new": "OK",
+      "bob-self-change": "ERROR 20101 HY000",
+      "login-bob-old": "OK",
+      "login-bob-new": "ERROR 1045 28000",
+      "alice-change-bob": "ERROR 20101 HY000",
+      "alice-change-admin": "ERROR 20101 HY000",
+      "missing-user": "ERROR 20101 HY000",
+      "missing-if-exists": "OK",
+      "empty-password": "ERROR 20101 HY000",
+      "unsupported-lock": "ERROR 20101 HY000",
+      "login-alice-after-bad-sql": "OK",
+      "create-system-user": "OK",
+      "change-system-user": "OK",
+      "login-system-old": "ERROR 1045 28000",
+      "login-system-new": "OK",
+      "cleanup-system-user": "OK",
+      "drop-a": "OK",
+      "drop-b": "OK"
+    },
+    "mors": {
+      "create-a": "OK",
+      "create-b": "OK",
+      "login-admin-old": "OK",
+      "login-other-tenant": "OK",
+      "create-users": "OK",
+      "login-alice": "OK",
+      "login-bob": "OK",
+      "change-admin": "OK",
+      "existing-admin": "1",
+      "login-admin-old-after-change": "ERROR 1045 28000",
+      "login-admin-new": "OK",
+      "login-admin-explicit-role": "OK",
+      "login-other-after-change": "OK",
+      "admin-change-alice": "OK",
+      "existing-alice": "1",
+      "login-alice-old": "ERROR 1045 28000",
+      "login-alice-new": "OK",
+      "bob-self-change": "ERROR 20101 HY000",
+      "login-bob-old": "OK",
+      "login-bob-new": "ERROR 1045 28000",
+      "alice-change-bob": "ERROR 20101 HY000",
+      "alice-change-admin": "ERROR 20101 HY000",
+      "missing-user": "ERROR 20101 HY000",
+      "missing-if-exists": "OK",
+      "empty-password": "ERROR 20101 HY000",
+      "unsupported-lock": "ERROR 1235 0A000",
+      "login-alice-after-bad-sql": "OK",
+      "create-system-user": "OK",
+      "change-system-user": "OK",
+      "login-system-old": "ERROR 1045 28000",
+      "login-system-new": "OK",
+      "cleanup-system-user": "OK",
+      "drop-a": "OK",
+      "drop-b": "OK"
+    },
+    "differences": {
+      "unsupported-lock": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1235 0A000"
+      }
+    }
+  }
+}

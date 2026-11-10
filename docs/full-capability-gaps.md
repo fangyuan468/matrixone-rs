@@ -19,7 +19,7 @@
 设为 false，后续连接直接返回空。因此这类后续结果首先标记为**连接/租户阻塞，原因待解除后复测**，
 还需逐个区分其余 abnormal 原因，不能宣称上述全部数字都是账号导致。
 
-**Confirmed：** 目前已支持有限的账号创建/删除、初始管理员登录及参数化账号创建，见 [ADR 0020](adr/0020-account-login-slice.md) 至 [ADR 0023](adr/0023-account-prepared-creation.md)。系统及非系统账号的有限普通用户、默认角色登录、建库授权/撤销、库表所有权和单个用户/角色删除见 [ADR 0025](adr/0025-default-role-login.md) 至 [ADR 0027](adr/0027-system-roles-lifecycle.md)。`create_user_default_role.sql` 中系统用户连接已实际运行，原始回归仍失败；`public` 登录及管理员对单个用户的直接角色授撤已支持子集，见 [ADR 0029](adr/0029-public-and-role-membership.md)；批量用户创建/删除已有子集，见 [ADR 0030](adr/0030-batch-user-ddl.md)；完整用户选项、角色继承/切换、完整对象权限、通用权限、改密和完整连接关闭仍缺失。最新六组原始用例均失败，其中改密后的连接阻塞不能逐项算独立 SQL 缺陷，见[最新原始回归](mo-regression.md#批量用户-ddl-阶段复测)。
+**Confirmed：** 目前已支持有限的账号创建/删除、初始管理员登录及参数化账号创建，见 [ADR 0020](adr/0020-account-login-slice.md) 至 [ADR 0023](adr/0023-account-prepared-creation.md)。系统及非系统账号的有限普通用户、默认角色登录、建库授权/撤销、库表所有权和单个用户/角色删除见 [ADR 0025](adr/0025-default-role-login.md) 至 [ADR 0027](adr/0027-system-roles-lifecycle.md)。`public` 与直接角色成员、批量用户创建/删除见 [ADR 0029](adr/0029-public-and-role-membership.md) 和 [ADR 0030](adr/0030-batch-user-ddl.md)。租户初始管理员及普通用户的有限改密见 [ADR 0031](adr/0031-alter-user-password.md)；`role6` 改密后的连接阻塞解除，但两个原始改密文件仍失败，系统启动用户改密仍阻塞后续连接，见[原始回归](mo-regression.md#用户改密子集阶段复测)。完整用户选项、角色继承/切换、完整对象权限、通用权限和连接关闭仍缺失；连接异常不逐项算独立 SQL 缺陷。
 账号生命周期、授权、断连/撤销和持久性仍须贯穿真实连接交付，未支持的操作继续明确报错。
 
 ## 领域与依赖

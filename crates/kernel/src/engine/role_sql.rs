@@ -19,7 +19,7 @@ pub(super) fn execute(
         .split(|c: char| !c.is_ascii_alphabetic())
         .next()
         .unwrap_or("");
-    if !["create", "drop", "grant", "revoke"]
+    if !["create", "drop", "grant", "revoke", "alter"]
         .iter()
         .any(|s| first.eq_ignore_ascii_case(s))
     {
@@ -50,9 +50,11 @@ pub(super) fn execute(
     let create_user = keyword(tokens.first(), "create") && keyword(tokens.get(1), "user");
     let drop_role = keyword(tokens.first(), "drop") && keyword(tokens.get(1), "role");
     let drop_user = keyword(tokens.first(), "drop") && keyword(tokens.get(1), "user");
+    let alter_user = keyword(tokens.first(), "alter") && keyword(tokens.get(1), "user");
     let grant = keyword(tokens.first(), "grant");
     let revoke = keyword(tokens.first(), "revoke");
-    if !create_role && !create_user && !drop_role && !drop_user && !grant && !revoke {
+    if !create_role && !create_user && !drop_role && !drop_user && !alter_user && !grant && !revoke
+    {
         return Ok(None);
     }
     if session.principal.is_some() {
@@ -72,7 +74,40 @@ pub(super) fn execute(
             "role DDL options, transactions and prepare are not implemented",
         ));
     }
-    if drop_role || drop_user {
+    if alter_user {
+        let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
+        let index = if if_exists { 4 } else { 2 };
+        let user = match tokens.get(index) {
+            Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value)) => {
+                value.trim().to_owned()
+            }
+            token => name(token)?,
+        };
+        if tokens.len() != index + 4
+            || !keyword(tokens.get(index + 1), "identified")
+            || !keyword(tokens.get(index + 2), "by")
+        {
+            return Err(Error::unsupported("ALTER USER option is not implemented"));
+        }
+        let password = match tokens.get(index + 3) {
+            Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value))
+                if !value.is_empty() =>
+            {
+                value
+            }
+            _ => {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: password is empty or invalid",
+                ));
+            }
+        };
+        let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
+        session
+            .engine
+            .alter_user_password(session.tenant, &user, verifier, if_exists)?;
+    } else if drop_role || drop_user {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
         let names = names(&tokens[index..])?;

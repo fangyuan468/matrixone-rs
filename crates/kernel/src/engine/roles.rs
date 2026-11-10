@@ -204,6 +204,76 @@ fn remove_memberships(
 }
 
 impl Engine {
+    pub(super) fn alter_user_password(
+        self: &Arc<Self>,
+        tenant: u64,
+        name: &str,
+        verifier: [u8; 20],
+        if_exists: bool,
+    ) -> Result<()> {
+        let (tx, _permit) = self.write()?;
+        View::Write(&tx, tenant).check_tenant()?;
+        let version = tx
+            .open_table(FORMAT)
+            .map_err(storage)?
+            .get("version")
+            .map_err(storage)?
+            .map(|value| value.value())
+            .unwrap_or(1);
+        let key = tenant_key(tenant, name);
+        let mut found = false;
+        if tenant != 0 && version >= 8 {
+            let mut admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
+            if admins.get(key.as_str()).map_err(storage)?.is_some() {
+                admins
+                    .insert(key.as_str(), verifier.as_slice())
+                    .map_err(storage)?;
+                found = true;
+            }
+        }
+        if !found && version >= if tenant == 0 { 12 } else { 10 } {
+            let mut users = tx.open_table(USERS).map_err(storage)?;
+            let record = users
+                .get(key.as_str())
+                .map_err(storage)?
+                .map(|value| decode::<User>(value.value()))
+                .transpose()?;
+            if let Some(mut user) = record {
+                user.verifier = verifier;
+                let value = serde_json::to_vec(&user).map_err(storage)?;
+                users
+                    .insert(key.as_str(), value.as_slice())
+                    .map_err(storage)?;
+                found = true;
+            }
+        }
+        if !found {
+            return if if_exists && tenant == 0 {
+                // The bootstrap user lives outside this catalog. A missing
+                // name may denote that user, so success would lie about its password.
+                Err(Error::unsupported(
+                    "ALTER USER IF EXISTS for an unknown system user is not implemented",
+                ))
+            } else if if_exists {
+                Ok(())
+            } else {
+                Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: user does not exist",
+                ))
+            };
+        }
+        #[cfg(test)]
+        lifecycle_checkpoint("password_record")?;
+        #[cfg(test)]
+        lifecycle_checkpoint("password_before_commit")?;
+        commit(tx)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("password_after_commit")?;
+        Ok(())
+    }
+
     pub(super) fn create_roles(
         self: &Arc<Self>,
         tenant: u64,
