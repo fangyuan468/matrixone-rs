@@ -55,7 +55,7 @@
 | [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 141 |
 | [experiments/run.py](../experiments/run.py) | 237 |
 | [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
-| [internal/gateway/account_login_test.go](../internal/gateway/account_login_test.go) | 180 |
+| [internal/gateway/account_login_test.go](../internal/gateway/account_login_test.go) | 207 |
 | [internal/gateway/auth_native_test.go](../internal/gateway/auth_native_test.go) | 160 |
 | [internal/gateway/autocommit_test.go](../internal/gateway/autocommit_test.go) | 131 |
 | [internal/gateway/catalog_test.go](../internal/gateway/catalog_test.go) | 199 |
@@ -79,7 +79,7 @@
 | [internal/gateway/packet_budget_test.go](../internal/gateway/packet_budget_test.go) | 135 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 233 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
-| [internal/gateway/server.go](../internal/gateway/server.go) | 253 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 258 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 349 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
 | [internal/gateway/vector_literal_test.go](../internal/gateway/vector_literal_test.go) | 40 |
@@ -96,6 +96,7 @@
 | [internal/kernel/native_test.go](../internal/kernel/native_test.go) | 16 |
 | [internal/kernel/recovery_test.go](../internal/kernel/recovery_test.go) | 209 |
 | [internal/kernel/tenant_test.go](../internal/kernel/tenant_test.go) | 127 |
+| [scripts/AdminRoleProbe.java](../scripts/AdminRoleProbe.java) | 41 |
 | [scripts/AutocommitProbe.java](../scripts/AutocommitProbe.java) | 181 |
 | [scripts/CheckConnect.java](../scripts/CheckConnect.java) | 9 |
 | [scripts/ScalarFloatProbe.java](../scripts/ScalarFloatProbe.java) | 97 |
@@ -106,6 +107,7 @@
 | [scripts/VectorOpsProbe.java](../scripts/VectorOpsProbe.java) | 72 |
 | [scripts/VectorSliceProbe.java](../scripts/VectorSliceProbe.java) | 88 |
 | [scripts/VectorUnaryProbe.java](../scripts/VectorUnaryProbe.java) | 70 |
+| [scripts/admin_role_probe.py](../scripts/admin_role_probe.py) | 77 |
 | [scripts/autocommit_probe.py](../scripts/autocommit_probe.py) | 179 |
 | [scripts/code_inventory.py](../scripts/code_inventory.py) | 73 |
 | [scripts/mo_regression.py](../scripts/mo_regression.py) | 242 |
@@ -121,6 +123,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 114 个代码文件，19797 行。
+合计 116 个代码文件，19947 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

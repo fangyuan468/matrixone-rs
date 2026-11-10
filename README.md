@@ -77,7 +77,7 @@ SELECT id,l2_distance(embedding,'[0,0]') AS distance
 FROM items WHERE tenant=1 ORDER BY distance LIMIT 2;
 ```
 
-这是 loopback-only 服务；支持启动身份、有限 `CREATE ACCOUNT` 和初始管理员登录及有限 `DROP ACCOUNT`，启动用户名不能包含 `:` 或 `#`。没有普通用户/角色/RBAC、TLS、完整账号生命周期、完整类型/系统表、ANN 索引或复杂查询。删除不主动断开空闲连接，后续 SQL 才检查身份；具体边界见 [ADR 0020](docs/adr/0020-account-login-slice.md) 和 [ADR 0021](docs/adr/0021-account-deletion.md)。
+这是 loopback-only 服务；支持启动身份、有限 `CREATE ACCOUNT`、初始管理员登录及有限 `DROP ACCOUNT`，初始管理员也可显式指定 `accountadmin`；启动用户名不能包含 `:` 或 `#`。没有普通用户、通用角色/RBAC、TLS、完整账号生命周期、完整类型/系统表、ANN 索引或复杂查询。删除不主动断开空闲连接，后续 SQL 才检查身份；具体边界见 [ADR 0020](docs/adr/0020-account-login-slice.md)、[ADR 0021](docs/adr/0021-account-deletion.md) 和 [ADR 0022](docs/adr/0022-explicit-account-admin-role.md)。
 支持 VECF32/VECF64(1..4096)、向量 CAST、四则运算/比较、向量 abs/sqrt、subvector 切片、L2/L2²、维度、范数、负内积、余弦、求和和归一化的精确扫描子集；abs/sqrt 的标量重载、其他类型组合、余弦批处理与部分错误行为仍有差异。
 向量文本支持已验证的十进制及有限十六进制浮点写法，并区分元素/维度错误；MO 接受的 NaN/Inf 仍不支持，预处理执行的部分错误码也有差异。
 支持 INT/BIGINT AUTO_INCREMENT、空值/零值/省略生成、起始值及 LAST_INSERT_ID()；按 MO 返回最后生成值。

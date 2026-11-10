@@ -1,0 +1,139 @@
+{
+  "note": "Image/source version equivalence is unverified; public role is intentionally unsupported.",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "mors_sha256": "bd167fa6b053d8a50dda666736589010383097df10c0daaf99bcc685c715afdc",
+  "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "probe_sha256": "0cc14c6306077d0a61f63e368120055cdafaf7c8690f050309bbba89f395f6c4",
+  "reference": {
+    "default": {
+      "login": true,
+      "select": true,
+      "create_database": true
+    },
+    "explicit": {
+      "login": true,
+      "select": true,
+      "create_database": true
+    },
+    "uppercase": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    },
+    "uppercase_account": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    },
+    "uppercase_role": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    },
+    "hash": {
+      "login": true,
+      "select": true,
+      "create_database": true
+    },
+    "public": {
+      "login": true,
+      "select": true,
+      "create_database": false
+    },
+    "unknown_role": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    },
+    "unknown_user": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    },
+    "bad_password": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    }
+  },
+  "mors": {
+    "default": {
+      "login": true,
+      "select": true,
+      "create_database": true
+    },
+    "explicit": {
+      "login": true,
+      "select": true,
+      "create_database": true
+    },
+    "uppercase": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    },
+    "uppercase_account": {
+      "login": true,
+      "select": true,
+      "create_database": true
+    },
+    "uppercase_role": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    },
+    "hash": {
+      "login": true,
+      "select": true,
+      "create_database": true
+    },
+    "public": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    },
+    "unknown_role": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    },
+    "unknown_user": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    },
+    "bad_password": {
+      "login": false,
+      "select": false,
+      "create_database": false
+    }
+  },
+  "differences": {
+    "uppercase_account": {
+      "reference": {
+        "login": false,
+        "select": false,
+        "create_database": false
+      },
+      "mors": {
+        "login": true,
+        "select": true,
+        "create_database": true
+      }
+    },
+    "public": {
+      "reference": {
+        "login": true,
+        "select": true,
+        "create_database": false
+      },
+      "mors": {
+        "login": false,
+        "select": false,
+        "create_database": false
+      }
+    }
+  }
+}

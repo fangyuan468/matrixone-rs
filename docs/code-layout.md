@@ -20,7 +20,7 @@ internal/gateway/
   server.go                     MySQL 接入、认证后切库、会话生命周期、超时与准入
   mysqlproto/                   go-mysql 服务端局部分支、摘要认证与安全随机挑战
   auth_native_test.go           摘要握手、畸形响应和认证切换验收
-  account_login_test.go         初始管理员真实登录、租户隔离及重启验收
+  account_login_test.go         初始管理员真实登录/显式角色、租户隔离及重启验收
   packet_budget.go              无压缩帧头、命令和预处理长参数预算
   packet_budget_test.go         真实客户端/畸形包及分片、流水线边界测试
   long_data_budget_test.go      真实客户端长参数、失败与资源释放验收
@@ -88,6 +88,7 @@ scripts/mo_regression_suite.py   分领域隔离 JVM/引擎、冻结二进制和
 scripts/prepare_mo_tester.py      固定官方工具版本、严格列数补丁和 Java 回归
 scripts/test_mo_regression.py     零执行/部分执行/异常/忽略/超时不能误报通过
 scripts/autocommit_probe.py      隔离服务、可选 MO 容器及 JDBC 自动提交差分
+scripts/admin_role_probe.py      隔离服务和临时 MO 容器的初始管理员角色差分
 scripts/vector_metric_probe.py   隔离服务及可选 MO 容器的向量指标差分
 scripts/vector_ops_probe.py      向量算术/比较差分和本地 smoke
 scripts/vector_unary_probe.py    向量 abs/sqrt、类型推导差分和本地 smoke
@@ -104,6 +105,7 @@ scripts/VectorLiteralProbe.java  向量文本、列写入及预处理错误 JDBC
 scripts/VectorHexProbe.java      十六进制向量文本、写入、回滚和 JDBC 参数样例
 scripts/ScalarFloatProbe.java    FLOAT 写入、计算、事务和 JDBC 字段样例
 scripts/AutocommitProbe.java     JDBC 文本、预处理、事务和跨连接可见性探针
+scripts/AdminRoleProbe.java      JDBC 账号角色、错误身份与权限边界探针
 scripts/CheckConnect.java        临时参考容器 SQL 就绪探针
 scripts/TesterMetadataCheck.java 列数不同必须返回不相等，保留元数据比较
 upstream/mo-tester-metadata.patch 官方比较器列数越界修补，不修改 case/result

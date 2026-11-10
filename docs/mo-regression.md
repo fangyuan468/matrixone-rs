@@ -15,6 +15,26 @@
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
 
+## 显式账号管理员角色阶段复测
+
+2026-11-11，正式二进制 SHA-256 `bd167fa6b053d8a50dda666736589010383097df10c0daaf99bcc685c715afdc`；完整 `make check` 重建后摘要未变。固定 MO 原始 case/result 和官方测试器，表中通过包含预期错误：
+
+| 原始范围 | 通过 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 | 状态 |
+|---|---:|---:|---:|---:|---:|---|
+| `pessimistic_transaction/catalog.sql` | 2 | 14 | 0 | 0 | 2 | 失败 |
+| `foreign_key/fk_show_columns.sql` | 3 | 96 | 4 | 0 | 2 | 失败 |
+| `zz_accesscontrol/create_account.sql` | 44 | 78 | 0 | 28 | 2 | 失败 |
+| `statement_query_type/prepare.sql` | 16 | 0 | 0 | 0 | 2 | 阻塞 |
+| `database/config_1.sql` | 1 | 6 | 0 | 46 | 1 | 失败 |
+| `prepare/prepare.test` | 320 | 188 | 0 | 0 | 5 | 失败 |
+| `tenant/privilege/create_account_case_sensitive.sql` | 7 | 2 | 0 | 0 | 0 | 失败 |
+
+七条 `scripts/mo_regression.py` 命令均返回 1；其中 `statement_query_type/prepare.sql` 的测试器返回 0，16 条 SQL 结果均匹配，但两次 `mo_ctl` 预备/清理失败令运行器标记为阻塞，不能报整组通过。其余范围测试器返回 1；各范围的预备/清理错误均为 `mo_ctl` 未实现。无超时、文件级未报告、文件级未执行及解析诊断；文件级未执行为零不表示异常语句已执行。`foreign_key` 的 4 项忽略来自上游。
+
+前四组在本阶段同二进制基线上复测，异常依次由 8/49/59/14 变为 0/0/28/0；按文件及完整 SQL 成功多重集，依次新增 1/1/11/14，均未丢失。后 3 组与账号删除阶段相比成功多重集均无增减。新暴露的不一致包括系统表和外键等其他能力缺口，不能将之前连接阻塞导致的异常计作独立 SQL 缺陷；`config_1.sql` 中普通用户/角色连接仍阻塞，`zz_accesscontrol` 还有后续连接异常，不能未经逐项分析将所有异常归因于同一问题。多重集不是逐行 case 身份，不能证明其他行为无回退。
+
+原始输入和预期未改，其他范围、向量和全套未重跑。完整本机日志在 `target/mo-regression/explicit-admin-{baseline,final}-*-20261111`，固定输入、前后结果与摘要见[可移植结果](../compatibility/results/2026-11-11-explicit-admin-role-macos-arm64.json)；独立真实客户端差分只作补充，见 [ADR 0022](adr/0022-explicit-account-admin-role.md)。
+
 ## 账号删除子集阶段复测
 
 2026-11-11，正式二进制 SHA-256 `4e30250326d433432b5c6782b4c6d2d0a9ca23aedf0d54076ebb5ce906c6a3e6`。修复初版残留键后，使用固定 MO 原始 case/result 和官方测试器复测；通过包含预期错误：

@@ -120,7 +120,12 @@ func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, err
 		separator = "#"
 	}
 	parts := strings.Split(user, separator)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	if (len(parts) != 2 && len(parts) != 3) || parts[0] == "" || parts[1] == "" {
+		return server.Credential{}, false, nil
+	}
+	// Only the initial administrator is currently looked up below. Its
+	// default role is accountadmin; other roles must not inherit its access.
+	if len(parts) == 3 && parts[2] != "accountadmin" {
 		return server.Credential{}, false, nil
 	}
 	identity, err := a.engine.LookupAccountAdmin(strings.ToLower(parts[0]), parts[1])

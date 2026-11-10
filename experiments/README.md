@@ -192,3 +192,16 @@ target/release/account-open-lab seed "$lab_dir/accounts" 1000000
 ```
 
 对比基线时，从 `7cba882` 用 `git archive` 导出普通源代码目录，把相同实验入口和 `[[bin]]` 声明复制进去并使用相同 `Cargo.lock` 构建；旧、新构建使用独立 `--target-dir`，以免两个同名可执行文件被 Cargo 共用输出路径覆盖。用旧版播种后交替打开同一合成数据；本实验未创建 git worktree。构建哈希和具体样本以结果文件为准。
+
+## 9. 初始管理员显式角色与权限边界
+
+使用 [AdminRoleProbe.java](../scripts/AdminRoleProbe.java) 及 [admin_role_probe.py](../scripts/admin_role_probe.py)，复用已有隔离服务/容器生命周期；不挂载真实数据，不连接或修改现有 MO 容器。实验创建合成账号，使用官方测试器锁定的 Connector/J 比较默认角色、`accountadmin`、`public`、大写身份和错误凭据，并尝试 `SELECT 1` 与建库。2026-11-11 在 MO 4.2.8 镜像与 mors 实测，完整结果及镜像/代码/驱动摘要见[记录](results/2026-11-11-admin-role-macos-arm64.json)；参考镜像与固定源码是否同版 **Unverified**。
+
+两端均允许初始管理员默认及显式 `accountadmin`，拒绝未知角色/用户和错误密码。参考镜像允许 `public` 登录和常量查询但拒绝建库；mors 尚无低权限会话，因此拒绝该登录，不能把它当作一致。镜像拒绝大写账号名，而 mors 沿用已有的小写账号查找，两者差异也未解决。详情、源码依据和原始回归见 [ADR 0022](../docs/adr/0022-explicit-account-admin-role.md)；此探针不替代官方用例。
+
+已安装本地参考镜像及 `make mo-tester` 后可复现：
+
+```sh
+make build
+python3 scripts/admin_role_probe.py --mo-source /path/to/matrixone --reference-image matrixorigin/matrixone:4.2.8 --output target/admin-role-probe-new
+```

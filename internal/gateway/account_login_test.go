@@ -81,13 +81,28 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 	}
 	for _, tc := range []struct{ user, password string }{
 		{"alpha:admin", "wrong"}, {"alpha:different", "synthetic-c"},
-		{"missing:admin", "synthetic-a"}, {"alpha:admin:accountadmin", "synthetic-a"},
+		{"missing:admin", "synthetic-a"}, {"alpha:admin:accountadmin", "wrong"},
+		{"alpha:different:accountadmin", "synthetic-a"},
+		{"alpha:admin:public", "synthetic-a"}, {"alpha:admin:ACCOUNTADMIN", "synthetic-a"},
+		{"alpha:admin:no_such_role", "synthetic-a"}, {"alpha:admin:", "synthetic-a"},
+		{"alpha:admin:accountadmin:extra", "synthetic-a"},
 		{"suspended:admin", "synthetic"},
 		{"hidden:admin", "synthetic"}, {"multiple:admin", "synthetic"},
 	} {
 		db := connect(addr, tc.user, tc.password, "default")
 		if err := db.Ping(); err == nil {
 			t.Fatalf("unexpected login for %s", tc.user)
+		}
+		db.Close()
+	}
+	for _, user := range []string{"alpha:admin:accountadmin", "alpha#admin#accountadmin"} {
+		db := connect(addr, user, "synthetic-a", "default")
+		var one int
+		if err := db.QueryRow("SELECT 1").Scan(&one); err != nil || one != 1 {
+			t.Fatalf("explicit account administrator login %s: %d %v", user, one, err)
+		}
+		if _, err := db.Exec("CREATE ACCOUNT illicit_role ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic'"); err == nil {
+			t.Fatal("explicit account administrator created a system account")
 		}
 		db.Close()
 	}
@@ -131,6 +146,12 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 	defer stop()
 	a = connect(addr, "alpha:admin", "synthetic-a", "private_a")
 	defer a.Close()
+	roleAdmin := connect(addr, "alpha:admin:accountadmin", "synthetic-a", "default")
+	defer roleAdmin.Close()
+	var one int
+	if err := roleAdmin.QueryRow("SELECT 1").Scan(&one); err != nil || one != 1 {
+		t.Fatalf("explicit administrator before deletion: %d %v", one, err)
+	}
 	var current string
 	if err := a.QueryRow("SELECT DATABASE()").Scan(&current); err != nil || current != "private_a" {
 		t.Fatalf("authenticated initial database after restart: %q %v", current, err)
@@ -147,6 +168,9 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 	if err := a.QueryRow("SELECT 1").Scan(&value); err == nil {
 		t.Fatal("deleted account retained access on an existing connection")
 	}
+	if err := roleAdmin.QueryRow("SELECT 1").Scan(&value); err == nil {
+		t.Fatal("deleted account retained access on an explicit administrator connection")
+	}
 	oldLogin := connect(addr, "alpha:admin", "synthetic-a", "default")
 	if err := oldLogin.Ping(); err == nil {
 		t.Fatal("deleted account could reconnect")
@@ -160,6 +184,9 @@ func TestAccountAdminLoginAndIsolation(t *testing.T) {
 	}
 	if err := a.QueryRow("SELECT 1").Scan(&value); err == nil {
 		t.Fatal("old session revived after account recreation")
+	}
+	if err := roleAdmin.QueryRow("SELECT 1").Scan(&value); err == nil {
+		t.Fatal("old explicit administrator session revived after account recreation")
 	}
 }
 
