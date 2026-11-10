@@ -1,0 +1,103 @@
+{
+  "status": "passed",
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+  "baseline_revision": "7cba8821cb84069c4e47df01c0ff99b5863a6780",
+  "baseline_accounts_source_sha256": "9884a287ca39b4342e535a8111208066ed51e4ffd85f5d1000525ccc0dddd24e",
+  "candidate_accounts_source_sha256": "2058bc52ce7ef7acc4ed234b060eb8ad3a4d7324b68ac91b04cc3fcafbc0fb49",
+  "probe_source_sha256": "ea9e3be569f6482082eb4854b3d718e8dad98e9b4d7c490a68b66354373e67a4",
+  "cargo_lock_sha256": "2cc1813e00380e384f564baab594a215c41bc2cb6bf75b9ebf853ad24f18d24f",
+  "binary_sha256": {
+    "baseline": "ebc73ef3c7e143be3de395e717d6dfaa4327ee06890a321874711fd7483ce091",
+    "candidate": "dca05b1fbe632fe09767aa01ed08bcd9c07dc61ef795c17a1a061764cd7506a0"
+  },
+  "method": "Separate locked release builds; synthetic v8 data seeded by baseline in a new directory; alternate three opens per binary on same warmed fixture; /usr/bin/time -l peak RSS; file bytes are logical size; no MO or concurrent workload.",
+  "datasets": [
+    {
+      "accounts": 100000,
+      "initial_file_bytes": 33689600,
+      "samples": [
+        {
+          "variant": "baseline",
+          "open_ms": 115,
+          "peak_rss_bytes": 16449536,
+          "file_bytes": 33689600
+        },
+        {
+          "variant": "candidate",
+          "open_ms": 157,
+          "peak_rss_bytes": 14270464,
+          "file_bytes": 33689600
+        },
+        {
+          "variant": "baseline",
+          "open_ms": 91,
+          "peak_rss_bytes": 16433152,
+          "file_bytes": 33689600
+        },
+        {
+          "variant": "candidate",
+          "open_ms": 131,
+          "peak_rss_bytes": 14352384,
+          "file_bytes": 33689600
+        },
+        {
+          "variant": "baseline",
+          "open_ms": 92,
+          "peak_rss_bytes": 16449536,
+          "file_bytes": 33689600
+        },
+        {
+          "variant": "candidate",
+          "open_ms": 130,
+          "peak_rss_bytes": 14336000,
+          "file_bytes": 33689600
+        }
+      ]
+    },
+    {
+      "accounts": 1000000,
+      "initial_file_bytes": 269488128,
+      "samples": [
+        {
+          "variant": "baseline",
+          "open_ms": 1196,
+          "peak_rss_bytes": 52494336,
+          "file_bytes": 269488128
+        },
+        {
+          "variant": "candidate",
+          "open_ms": 1286,
+          "peak_rss_bytes": 15155200,
+          "file_bytes": 269488128
+        },
+        {
+          "variant": "baseline",
+          "open_ms": 932,
+          "peak_rss_bytes": 52477952,
+          "file_bytes": 269488128
+        },
+        {
+          "variant": "candidate",
+          "open_ms": 1278,
+          "peak_rss_bytes": 15073280,
+          "file_bytes": 269488128
+        },
+        {
+          "variant": "baseline",
+          "open_ms": 947,
+          "peak_rss_bytes": 52461568,
+          "file_bytes": 269488128
+        },
+        {
+          "variant": "candidate",
+          "open_ms": 1317,
+          "peak_rss_bytes": 15187968,
+          "file_bytes": 269488128
+        }
+      ]
+    }
+  ],
+  "limitations": "Synthetic lookup/validation only; not complete process memory bounds, power loss, disk full, Linux, workload performance or MO resource comparison."
+}

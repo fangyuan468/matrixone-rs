@@ -62,7 +62,7 @@ crates/kernel/src/
   vector_ops.rs                 向量运算类型推导、逐元素/标量计算与比较
   variables.rs                  当前 alpha 系统变量读取和直接投影命名，未知变量拒绝
   types.rs                      值、schema、错误、预算与取消的共享类型
-  bin/*_lab.rs                  可选存储/向量组件实验
+  bin/*_lab.rs                  可选存储、向量和账号启动实验
 crates/kernel/tests/local_sql.rs Rust SQL/事务/向量/边界验收
 crates/kernel/tests/catalog_queries.rs 目录查询、失败边界、重新建表和重启验收
 crates/kernel/tests/autocommit.rs 自动提交、事务 DDL、断连及删库预算验收

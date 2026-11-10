@@ -2,11 +2,12 @@ mod common;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
-use redb::{Database, ReadableDatabase, TableDefinition};
+use redb::{Database, ReadableDatabase, TableDefinition, TableHandle};
 
 const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts_v1");
 const ADMINS: TableDefinition<&str, &[u8]> = TableDefinition::new("account_admins_v1");
 const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
+const VALIDATION_IDS: TableDefinition<u64, ()> = TableDefinition::new("account_validation_ids_tmp");
 
 #[test]
 fn account_directory_persists_isolated_namespaces_and_skips_existing_ids() {
@@ -96,6 +97,14 @@ fn account_directory_persists_isolated_namespaces_and_skips_existing_ids() {
             .create_internal_account("third", "admin", [9; 20])
             .unwrap(),
         4
+    );
+    fixture.engine.take();
+    let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_read().unwrap();
+    assert!(
+        !tx.list_tables()
+            .unwrap()
+            .any(|table| table.name() == VALIDATION_IDS.name())
     );
 }
 
@@ -225,6 +234,9 @@ fn corrupt_directory_is_rejected_without_silent_repair() {
         "oversized_record",
         "bad_tenant",
         "duplicate_tenant",
+        "duplicate_tenant_distinct_admins",
+        "duplicate_tenant_and_orphan_admin",
+        "persisted_scratch_table",
         "missing_admin",
         "bad_verifier",
         "orphan_admin",
@@ -275,6 +287,32 @@ fn corrupt_directory_is_rejected_without_silent_repair() {
                     tx.open_table(ACCOUNTS)
                         .unwrap()
                         .insert("other", &b"{\"tenant\":1,\"admin\":\"admin\"}"[..])
+                        .unwrap();
+                }
+                "duplicate_tenant_distinct_admins" => {
+                    tx.open_table(ACCOUNTS)
+                        .unwrap()
+                        .insert("other", &b"{\"tenant\":1,\"admin\":\"other\"}"[..])
+                        .unwrap();
+                    tx.open_table(ADMINS)
+                        .unwrap()
+                        .insert("\x010000000000000001/other", &[8; 20][..])
+                        .unwrap();
+                }
+                "duplicate_tenant_and_orphan_admin" => {
+                    tx.open_table(ACCOUNTS)
+                        .unwrap()
+                        .insert("other", &b"{\"tenant\":1,\"admin\":\"admin\"}"[..])
+                        .unwrap();
+                    tx.open_table(ADMINS)
+                        .unwrap()
+                        .insert("\x010000000000000002/orphan", &[8; 20][..])
+                        .unwrap();
+                }
+                "persisted_scratch_table" => {
+                    tx.open_table(VALIDATION_IDS)
+                        .unwrap()
+                        .insert(1, ())
                         .unwrap();
                 }
                 "missing_admin" => {

@@ -25,3 +25,8 @@ required-features = ["experiments"]
 name = "vector-lab"
 path = "src/bin/vector_lab.rs"
 required-features = ["experiments"]
+
+[[bin]]
+name = "account-open-lab"
+path = "src/bin/account_open_lab.rs"
+required-features = ["experiments"]

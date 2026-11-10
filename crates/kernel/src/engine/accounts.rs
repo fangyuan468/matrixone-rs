@@ -2,10 +2,10 @@
 use super::*;
 use redb::{ReadableTableMetadata, TableDefinition};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 
 const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts_v1");
 const ADMINS: TableDefinition<&str, &[u8]> = TableDefinition::new("account_admins_v1");
+const VALIDATION_IDS: TableDefinition<u64, ()> = TableDefinition::new("account_validation_ids_tmp");
 // Accommodates 300 UTF-8 characters plus JSON framing, while rejecting a
 // corrupt record before serde allocates an unbounded admin string.
 const MAX_ACCOUNT_RECORD: usize = 2048;
@@ -198,6 +198,7 @@ pub(super) fn validate_directory(tx: &WriteTransaction) -> Result<()> {
         .collect();
     if !tables.iter().any(|name| name == ACCOUNTS.name())
         || !tables.iter().any(|name| name == ADMINS.name())
+        || tables.iter().any(|name| name == VALIDATION_IDS.name())
     {
         return Err(storage("missing internal account metadata"));
     }
@@ -210,7 +211,9 @@ pub(super) fn validate_directory(tx: &WriteTransaction) -> Result<()> {
         .map_err(storage)?
         .map(|value| value.value())
         .ok_or_else(|| storage("missing account ID high-water mark"))?;
-    let mut ids = HashSet::new();
+    // Use the existing transaction as a temporary uniqueness index. Its table
+    // is removed before commit; failed validation rolls back the whole transaction.
+    let mut ids = tx.open_table(VALIDATION_IDS).map_err(storage)?;
     for item in accounts.iter().map_err(storage)? {
         let (name, data) = item.map_err(storage)?;
         let account = decode_account(data.value())?;
@@ -218,7 +221,7 @@ pub(super) fn validate_directory(tx: &WriteTransaction) -> Result<()> {
             || !valid_admin(&account.admin)
             || account.tenant == 0
             || account.tenant > high_water
-            || !ids.insert(account.tenant)
+            || ids.insert(account.tenant, ()).map_err(storage)?.is_some()
             || tenants
                 .get(account.tenant)
                 .map_err(storage)?
@@ -227,6 +230,8 @@ pub(super) fn validate_directory(tx: &WriteTransaction) -> Result<()> {
         {
             return Err(storage("invalid internal account metadata"));
         }
+        #[cfg(test)]
+        checkpoint("validation_ids")?;
         let key = tenant_key(account.tenant, &account.admin);
         if admins
             .get(key.as_str())
@@ -237,9 +242,15 @@ pub(super) fn validate_directory(tx: &WriteTransaction) -> Result<()> {
             return Err(storage("invalid internal account admin"));
         }
     }
-    if ids.is_empty() || admins.len().map_err(storage)? != ids.len() as u64 {
+    if ids.is_empty().map_err(storage)?
+        || admins.len().map_err(storage)? != ids.len().map_err(storage)?
+    {
         return Err(storage("invalid internal account admin count"));
     }
+    drop(ids);
+    tx.delete_table(VALIDATION_IDS).map_err(storage)?;
+    #[cfg(test)]
+    checkpoint("validation_deleted")?;
     Ok(())
 }
 
@@ -282,6 +293,87 @@ mod tests {
             assert!(engine.stopped.load(Ordering::Acquire));
         } else {
             panic!("crash checkpoint unexpectedly returned");
+        }
+    }
+
+    #[test]
+    fn validation_child() {
+        let Ok(path) = std::env::var("MORS_TEST_VALIDATION_PATH") else {
+            return;
+        };
+        let result = Engine::open(Path::new(&path));
+        if std::env::var("MORS_TEST_ACCOUNT_FAIL").is_ok() {
+            assert!(result.is_err());
+        } else {
+            panic!("validation crash checkpoint unexpectedly returned");
+        }
+    }
+
+    #[test]
+    fn validation_failure_and_crash_do_not_persist_scratch_data() {
+        let exe = std::env::current_exe().unwrap();
+        for mode in ["fail", "crash"] {
+            for stage in ["validation_ids", "validation_deleted"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-account-validation-{}-{mode}-{stage}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                engine
+                    .create_internal_account("test", "admin", [7; 20])
+                    .unwrap();
+                drop(engine);
+                let log_path = path.join("child.log");
+                let log = fs::File::create(&log_path).unwrap();
+                let mut child = Command::new(&exe)
+                    .args([
+                        "--exact",
+                        "engine::accounts::tests::validation_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_TEST_VALIDATION_PATH", &path)
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_ACCOUNT_FAIL"
+                        } else {
+                            "MORS_TEST_ACCOUNT_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(log))
+                    .spawn()
+                    .unwrap();
+                if mode == "fail" {
+                    assert!(child.wait().unwrap().success());
+                } else {
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    loop {
+                        if fs::read_to_string(&log_path)
+                            .unwrap()
+                            .contains(&format!("account-checkpoint:{stage}"))
+                        {
+                            break;
+                        }
+                        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            panic!("child did not reach {stage}");
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                }
+                let engine = Engine::open(&path).unwrap();
+                let identity = engine
+                    .internal_account_admin("test", "admin")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((identity.tenant, identity.verifier), (1, [7; 20]));
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
         }
     }
 

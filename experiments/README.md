@@ -175,3 +175,20 @@ go-sql-driver/mysql v1.10.1，仅使用监听在 loopback 随机端口的临时�
 本实验未将 Vitess 添加为生产依赖。
 
 2026-11-11 补充[预处理长参数](mysql-auth-probe/long_data_probe.go)和[声明长度分配](mysql-auth-probe/allocation_probe.go)实验：真实驱动发送 3 个 64 KiB 长参数分片后，Vitess 执行回调一次收到 192 KiB；只发送声明 8 MiB 的包头时，尽管 socket 实际读取限制为 128 KiB，进程堆仍至少增长 4 MiB。两者表明单包读取限制不能约束跨命令缓冲或协议库预分配；此实验不是完整服务的 CPU/RSS 比较。现有 go-mysql 存在同类源码路径，正式网关已校验包头和单语句长参数累计；不同于完整进程内存上限，见 [ADR 0017](../docs/adr/0017-mysql-packet-budget.md)。
+
+## 8. 账号目录启动内存实验
+
+实验入口为 [account-open-lab](../crates/kernel/src/bin/account_open_lab.rs)，直接在**新建**临时目录写入合成 v8 目录，启动时要求合成数据标记；不得对真实数据库使用。`make experiments` 对 1000 个账号做功能 smoke。锁定依赖的独立 release 构建在 macOS arm64 上，按 10 万及 100 万条合成账号分别对同一热缓存文件交替运行旧/新版本各三次；记录 `/usr/bin/time -l` 的峰值 RSS 和 `Engine::open` 耗时。[完整数据与构建摘要](results/2026-11-11-account-open-macos-arm64.json)。
+
+100 万账号的峰值 RSS 中位数从 52,477,952 降到 15,155,200 字节，打开时间中位数从 947 增至 1286 ms；实验文件逻辑大小在交替打开时保持 269,488,128 字节。10 万账号分别为 16,449,536 → 14,336,000 字节、92 → 131 ms。结果不代表其他账号分布、冷缓存、整个进程的严格内存上限或与 MO 的同负载比较。临时表可能需要额外空间和写入；磁盘满和断电未验证。采用和取舍见 [ADR 0016](../docs/adr/0016-internal-account-directory.md)。
+
+在 macOS 从当前代码复现单版本测量（`seed` 的目录必须不存在）：
+
+```sh
+cargo build --release --locked -p mors-kernel --features experiments --bin account-open-lab
+lab_dir=$(mktemp -d)
+target/release/account-open-lab seed "$lab_dir/accounts" 1000000
+/usr/bin/time -l target/release/account-open-lab open "$lab_dir/accounts"
+```
+
+对比基线时，从 `7cba882` 用 `git archive` 导出普通源代码目录，把相同实验入口和 `[[bin]]` 声明复制进去并使用相同 `Cargo.lock` 构建；旧、新构建使用独立 `--target-dir`，以免两个同名可执行文件被 Cargo 共用输出路径覆盖。用旧版播种后交替打开同一合成数据；本实验未创建 git worktree。构建哈希和具体样本以结果文件为准。

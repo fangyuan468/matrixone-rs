@@ -212,6 +212,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix="mors-experiments-") as name:
             directory = Path(name)
             report["storage"] = storage_experiments(directory)
+            print("Opening a synthetic account directory", flush=True)
+            account_dir = directory / "accounts"
+            account_lab = ROOT / "target/release/account-open-lab"
+            seed = command([account_lab, "seed", account_dir, "1000"])
+            opened = command([account_lab, "open", account_dir])
+            report["account_open"] = {"seed": seed.stdout.strip(), "open": opened.stdout.strip(),
+                                      "scope": "synthetic startup smoke; not a resource benchmark"}
             print("Running vector ground truth, tenant-filter, reload and delete experiments", flush=True)
             report["vectors"] = [json.loads(command([ROOT / "target/release/vector-lab",
                                                     directory / f"vectors-{i}"]).stdout)
