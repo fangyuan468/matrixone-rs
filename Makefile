@@ -40,4 +40,5 @@ experiments:
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 	cargo test --workspace --all-features --locked
+	cd experiments/mysql-auth-probe && go run -mod=readonly .
 	python3 experiments/run.py $(if $(MO_SOURCE),--mo-source "$(MO_SOURCE)")

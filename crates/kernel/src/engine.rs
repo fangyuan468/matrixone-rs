@@ -1,8 +1,8 @@
 use crate::sequences::Sequences;
-use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, View};
+use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};
 pub use crate::types::{Cell, Column, Error, MAX_REQUEST, MAX_RESULT, Reply, Result};
 use crate::types::{EvalContext, Kind, check_cancel, storage};
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, WriteTransaction};
+use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableHandle, WriteTransaction};
 use std::{
     path::Path,
     sync::{
@@ -25,6 +25,7 @@ impl Drop for Permit {
 }
 pub struct Session {
     engine: Arc<Engine>,
+    tenant: u64,
     pub(crate) database: String,
     transaction: Option<WriteTransaction>,
     permit: Option<Permit>,
@@ -53,17 +54,20 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=6) {
+            if !matches!(version, 1..=7) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
-            tx.open_table(CATALOG).map_err(storage)?;
-            tx.open_table(ROWS).map_err(storage)?;
-            tx.open_table(DATABASES)
-                .map_err(storage)?
-                .insert("default", 1)
-                .map_err(storage)?;
         }
+        if version == 7 {
+            validate_tenant_format(&tx)?;
+        }
+        tx.open_table(CATALOG).map_err(storage)?;
+        tx.open_table(ROWS).map_err(storage)?;
+        tx.open_table(DATABASES)
+            .map_err(storage)?
+            .insert("default", 1)
+            .map_err(storage)?;
         let sequences = Sequences::open(path, crate::sequences::expected(&tx, version)?)?;
         tx.commit().map_err(storage)?;
         Ok(Arc::new(Self {
@@ -74,8 +78,12 @@ impl Engine {
         }))
     }
     pub fn session(self: &Arc<Self>) -> Session {
+        self.new_session(0)
+    }
+    fn new_session(self: &Arc<Self>, tenant: u64) -> Session {
         Session {
             engine: self.clone(),
+            tenant,
             database: "default".into(),
             transaction: None,
             permit: None,
@@ -83,6 +91,81 @@ impl Engine {
             cancel: Arc::new(AtomicBool::new(false)),
             last_insert_id: 0,
         }
+    }
+    /// Creates only an internal storage namespace. Authentication and account
+    /// lifecycle are not implemented; never expose this directly to clients.
+    pub fn create_tenant_namespace(self: &Arc<Self>, tenant: u64) -> Result<()> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(storage("engine stopped; reopen after storage failure"));
+        }
+        let result = self.create_tenant_namespace_inner(tenant);
+        if result.as_ref().is_err_and(|error| error.fatal) {
+            self.stopped.store(true, Ordering::Release);
+        }
+        result
+    }
+    fn create_tenant_namespace_inner(self: &Arc<Self>, tenant: u64) -> Result<()> {
+        if tenant == 0 {
+            return Err(Error::unsupported("system tenant already exists"));
+        }
+        let (tx, _permit) = self.write()?;
+        {
+            let mut tenants = tx.open_table(TENANTS).map_err(storage)?;
+            if tenants.get(tenant).map_err(storage)?.is_some() {
+                return Err(Error::new(1007, "HY000", "tenant namespace already exists"));
+            }
+            tenants.insert(tenant, 1).map_err(storage)?;
+            #[cfg(test)]
+            namespace_checkpoint("marker")?;
+            tx.open_table(DATABASES)
+                .map_err(storage)?
+                .insert(tenant_key(tenant, "default").as_str(), 1)
+                .map_err(storage)?;
+            #[cfg(test)]
+            namespace_checkpoint("database")?;
+            let mut format = tx.open_table(FORMAT).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map(|value| value.value())
+                .unwrap_or(1);
+            format.insert("version", version.max(7)).map_err(storage)?;
+        }
+        #[cfg(test)]
+        namespace_checkpoint("before_commit")?;
+        tx.commit()
+            .map_err(|e| storage(format!("tenant commit outcome unknown: {e}")))?;
+        #[cfg(test)]
+        namespace_checkpoint("after_commit")?;
+        Ok(())
+    }
+    /// Opens a previously registered namespace. A trusted caller must bind the
+    /// authenticated principal to this id; the SQL gateway does not expose it.
+    pub fn session_for_tenant(self: &Arc<Self>, tenant: u64) -> Result<Session> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(storage("engine stopped; reopen after storage failure"));
+        }
+        if tenant == 0 {
+            return Ok(self.new_session(0));
+        }
+        let tx = self.db.begin_read().map_err(storage)?;
+        let format = tx.open_table(FORMAT).map_err(storage)?;
+        if format
+            .get("version")
+            .map_err(storage)?
+            .map(|v| v.value())
+            .unwrap_or(1)
+            < 7
+        {
+            return Err(Error::new(1045, "28000", "unknown tenant namespace"));
+        }
+        let tenants = tx.open_table(TENANTS).map_err(storage)?;
+        match tenants.get(tenant).map_err(storage)?.map(|v| v.value()) {
+            Some(1) => {}
+            Some(_) => return Err(storage("invalid tenant namespace marker")),
+            None => return Err(Error::new(1045, "28000", "unknown tenant namespace")),
+        }
+        Ok(self.new_session(tenant))
     }
     fn write(self: &Arc<Self>) -> Result<(WriteTransaction, Permit)> {
         // ponytail: one immediate writer; return contention instead of blocking native cancellation.
@@ -100,6 +183,41 @@ impl Engine {
         tx.set_durability(Durability::Immediate).map_err(storage)?;
         Ok((tx, permit))
     }
+}
+
+fn validate_tenant_format(tx: &WriteTransaction) -> Result<()> {
+    let tables: Vec<_> = tx
+        .list_tables()
+        .map_err(storage)?
+        .map(|table| table.name().to_owned())
+        .collect();
+    if !tables.iter().any(|name| name == TENANTS.name())
+        || !tables.iter().any(|name| name == DATABASES.name())
+    {
+        return Err(storage("missing tenant namespace metadata"));
+    }
+    let tenants = tx.open_table(TENANTS).map_err(storage)?;
+    let databases = tx.open_table(DATABASES).map_err(storage)?;
+    let mut count = 0;
+    for entry in tenants.iter().map_err(storage)? {
+        let (id, marker) = entry.map_err(storage)?;
+        let id = id.value();
+        if id == 0
+            || marker.value() != 1
+            || databases
+                .get(tenant_key(id, "default").as_str())
+                .map_err(storage)?
+                .map(|v| v.value())
+                != Some(1)
+        {
+            return Err(storage("invalid tenant namespace metadata"));
+        }
+        count += 1;
+    }
+    if count == 0 {
+        return Err(storage("missing tenant namespace marker"));
+    }
+    Ok(())
 }
 
 impl Session {
@@ -138,6 +256,7 @@ impl Session {
         }
         let context = EvalContext {
             database: &self.database,
+            tenant: self.tenant,
             last_insert_id: self.last_insert_id,
             autocommit: self.autocommit,
         };
@@ -276,10 +395,10 @@ impl Session {
     }
     fn with_view<T>(&self, f: impl FnOnce(View<'_>) -> Result<T>) -> Result<T> {
         match &self.transaction {
-            Some(tx) => f(View::Write(tx)),
+            Some(tx) => f(View::Write(tx, self.tenant)),
             None => {
                 let tx = self.engine.db.begin_read().map_err(storage)?;
-                f(View::Read(&tx))
+                f(View::Read(&tx, self.tenant))
             }
         }
     }
@@ -310,5 +429,122 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.transaction.take();
         self.permit.take();
+    }
+}
+
+// Fault hooks exist only in the Rust unit-test binary, never in the service.
+#[cfg(test)]
+fn namespace_checkpoint(stage: &str) -> Result<()> {
+    use std::io::Write;
+    if std::env::var("MORS_TEST_NAMESPACE_FAIL").as_deref() == Ok(stage) {
+        return Err(storage("injected namespace initialization failure"));
+    }
+    if std::env::var("MORS_TEST_NAMESPACE_CRASH").as_deref() == Ok(stage) {
+        println!("namespace-checkpoint:{stage}");
+        std::io::stdout().flush().unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod namespace_tests {
+    use super::*;
+    use std::{
+        fs,
+        process::{Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn fault_child() {
+        let Ok(path) = std::env::var("MORS_TEST_NAMESPACE_PATH") else {
+            return;
+        };
+        let engine = Engine::open(Path::new(&path)).unwrap();
+        let result = engine.create_tenant_namespace(5);
+        if std::env::var("MORS_TEST_NAMESPACE_FAIL").is_ok() {
+            assert!(result.is_err());
+            assert!(engine.stopped.load(Ordering::Acquire));
+        } else {
+            panic!("crash checkpoint unexpectedly returned");
+        }
+    }
+
+    #[test]
+    fn namespace_failure_and_crash_are_atomic() {
+        let exe = std::env::current_exe().unwrap();
+        for (mode, stages) in [
+            ("fail", &["marker", "database", "before_commit"][..]),
+            (
+                "crash",
+                &["marker", "database", "before_commit", "after_commit"][..],
+            ),
+        ] {
+            for stage in stages {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-namespace-fault-{}-{mode}-{stage}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let log_path = path.join("child.log");
+                let log = fs::File::create(&log_path).unwrap();
+                let mut child = Command::new(&exe)
+                    .args([
+                        "--exact",
+                        "engine::namespace_tests::fault_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_TEST_NAMESPACE_PATH", &path)
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_NAMESPACE_FAIL"
+                        } else {
+                            "MORS_TEST_NAMESPACE_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(log))
+                    .spawn()
+                    .unwrap();
+                if mode == "fail" {
+                    assert!(child.wait().unwrap().success());
+                } else {
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    loop {
+                        if fs::read_to_string(&log_path)
+                            .unwrap()
+                            .contains(&format!("namespace-checkpoint:{stage}"))
+                        {
+                            break;
+                        }
+                        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            panic!("child did not reach {stage}");
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                }
+                let engine = Engine::open(&path).unwrap();
+                let exists = engine.session_for_tenant(5).is_ok();
+                assert_eq!(exists, mode == "crash" && *stage == "after_commit");
+                if !exists {
+                    engine.create_tenant_namespace(5).unwrap();
+                }
+                let mut session = engine.session_for_tenant(5).unwrap();
+                session
+                    .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+                    .unwrap();
+                drop(session);
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
     }
 }

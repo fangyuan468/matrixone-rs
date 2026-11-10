@@ -16,7 +16,7 @@ pub(crate) fn execute(
     sequences: &crate::sequences::Sequences,
 ) -> Result<Reply> {
     let database = context.database;
-    let view = View::Write(tx);
+    let view = View::Write(tx, context.tenant);
     match command {
         Command::DropDatabase(name, if_exists) => {
             if name == "default" {
@@ -42,8 +42,8 @@ pub(crate) fn execute(
             let mut data = tx.open_table(ROWS).map_err(storage)?;
             let mut keys = Vec::new();
             let mut size = 0usize;
-            let start = format!("{name}.");
-            let end = format!("{name}/");
+            let start = view.key(&format!("{name}."));
+            let end = view.key(&format!("{name}/"));
             for entry in data.range(start.as_str()..end.as_str()).map_err(storage)? {
                 check_cancel(cancel)?;
                 let (key, value) = entry.map_err(storage)?;
@@ -66,30 +66,32 @@ pub(crate) fn execute(
             let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
             for table in tables {
                 catalog
-                    .remove(format!("{name}.{table}").as_str())
+                    .remove(view.key(&format!("{name}.{table}")).as_str())
                     .map_err(storage)?;
             }
             drop(catalog);
             tx.open_table(DATABASES)
                 .map_err(storage)?
-                .remove(name.as_str())
+                .remove(view.key(&name).as_str())
                 .map_err(storage)?;
             Ok(Reply::default())
         }
         Command::CreateDatabase(name, if_not_exists) => {
             // Database metadata is part of the same durable redb transaction.
             let mut dbs = tx.open_table(DATABASES).map_err(storage)?;
-            if dbs.get(name.as_str()).map_err(storage)?.is_some() && !if_not_exists {
+            let key = view.key(&name);
+            if dbs.get(key.as_str()).map_err(storage)?.is_some() && !if_not_exists {
                 return Err(Error::new(1007, "HY000", "database already exists"));
             }
-            dbs.insert(name.as_str(), 1).map_err(storage)?;
+            dbs.insert(key.as_str(), 1).map_err(storage)?;
             Ok(Reply::default())
         }
         Command::Create(create) => {
             let name = table_name(&create.name, database)?;
             view.database_exists(name.split('.').next().unwrap())?;
             let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
-            if catalog.get(name.as_str()).map_err(storage)?.is_some() {
+            let key = view.key(&name);
+            if catalog.get(key.as_str()).map_err(storage)?.is_some() {
                 if create.if_not_exists {
                     return Ok(Reply::default());
                 }
@@ -130,7 +132,7 @@ pub(crate) fn execute(
                     .map_err(storage)?;
             }
             catalog
-                .insert(name.as_str(), data.as_slice())
+                .insert(key.as_str(), data.as_slice())
                 .map_err(storage)?;
             Ok(Reply::default())
         }
@@ -145,7 +147,7 @@ pub(crate) fn execute(
             let rows = view.rows(&name, cancel, None)?;
             tx.open_table(CATALOG)
                 .map_err(storage)?
-                .remove(name.as_str())
+                .remove(view.key(&name).as_str())
                 .map_err(storage)?;
             let mut data = tx.open_table(ROWS).map_err(storage)?;
             for (key, _) in rows {
@@ -200,7 +202,7 @@ pub(crate) fn execute(
                         return Err(bad("duplicate INSERT column"));
                     }
                     let mut hidden = if schema.primary.is_none() {
-                        Some(next_row_id(tx, &name)?)
+                        Some(next_row_id(tx, &view.key(&name))?)
                     } else {
                         None
                     };
@@ -253,7 +255,7 @@ pub(crate) fn execute(
                             hidden = id.checked_add(1);
                             id
                         };
-                        let key = row_key(&name, id);
+                        let key = row_key(&view.key(&name), id);
                         if !keys.insert(key.clone())
                             || data.get(key.as_str()).map_err(storage)?.is_some()
                         {

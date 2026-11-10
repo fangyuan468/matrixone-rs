@@ -2,6 +2,7 @@
 
 最终目标是 MO 的对外能力对齐；以下分期顺序不构成永久删减。
 当前有真实 MySQL 客户端可连接的本地 SQL/事务/精确向量子集，**不能替代 MO**。
+领域缺口、原始 case、依赖与竞品取舍见[全功能缺口账本](full-capability-gaps.md)。
 尚无通过完整业务验收的可切换应用；源码/用例复用与数据库切换分别评估，见 [MO 复用与拓扑评估](mo-reuse-and-topology-assessment.md)。
 最终争取已验收应用只调整连接配置，但已有数据/权限/历史仍需迁移。旧 CN/TN/LogService 混跑、磁盘格式和原集群滚动升级不属于内部兼容目标。
 
@@ -50,7 +51,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 | 事务与隔离、锁、取消 | `pkg/vm/engine/tae/`；`optimistic`、`pessimistic_transaction`、`disttae` | 本地单写者自动提交、隐式事务与部分事务 DDL 子集 Verified；MO 隔离/锁 Gap | 自动提交关闭时 SELECT 也占用唯一写者，事务内删库有 16 MiB/10 万行总扫描预算；自动提交开启时显式事务 DDL 拒绝；并发历史、死锁和未知提交结果仍待验证；P1/P2/P6 |
 | 连接、聚合、子查询、CTE、窗口 | `join`、`subquery`、`cte`、`recursive_cte`、`window`、`union`、`time_window` | Planned | 结果多重集、NULL、相关查询、内存压力与 spill；P3 |
 | 优化器、统计、EXPLAIN、计划缓存 | `optimizer`、`analyze`、`hint`、`plan_cache` | Planned | 语义等价、失效、真实计划、关键业务性能；P3 |
-| 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | Planned | 所有对象与旁路隔离、撤权、重绑定、恢复后权限；P2 |
+| 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | 外部能力 Gap；仅有内部存储空间隔离 | 内部命名空间未接 Go/ABI、没有账号登录/SQL/授权；所有对象与旁路隔离、撤权、重绑定、恢复后权限待实现；P2 |
 | 数组、向量类型/函数及检索 | `pkg/vectorindex/`；`array`、`vector` | VECF32/VECF64、CAST、算术/比较、向量 abs/sqrt、切片、距离、范数、余弦、负内积与归一化子集已实现；完整向量/ANN Gap | array 795/1272、vector 352/974 语句匹配，整体失败；标量重载、余弦批处理及部分输入/错误仍有差异；P4 完整 SQL/融合验收 |
 | 全文与融合查询 | `pkg/fulltext/`；`fulltext` | Planned | 分词/评分/DDL、事务新写入、标量过滤与关联；P4 |
 | JSON、地理与扩展函数 | `function`、`geo`、`dtype` | Planned | 函数、返回类型和异常；函数清单需逐项提取；P2/P5 |
@@ -96,7 +97,8 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 | FLOAT 列、有限值舍入、比较、加减乘、文本/预处理与向量标量运算子集 | Rust/Go 测试、SQL 强杀恢复；[隔离 MO 差分](../compatibility/results/2026-11-10-scalar-float-macos-arm64.json) | 43 步中 37 步完全一致，余下为建库影响行数和 INT 字段 metadata；`FLOAT(n)`/`REAL`、非有限值、全部隐式转换、算术边界、标量除法及完整错误契约仍缺失或未验证。参考镜像与固定源码是否同版 Unverified；P2 |
 | VARCHAR(1..65535)、省略长度默认 65535、Unicode 标量计数、NULL/空串/尾空格、严格超长拒绝 | crates/kernel/tests/varchar.rs；internal/gateway/varchar_test.go；三个 SQL 强杀边界；[原始回归](mo-regression.md#varchar-增量复测) | 原始 varchar 35/113，整体失败；VARCHAR(0)/长度单位/显式字符集排序规则/字符串主键、隐式数字转换、CAST/LIKE/字符串函数/非 NULL 默认值仍缺失；MO cast 错误与本地 1406/22001 不同，不能声明完整错误兼容；P2 |
 | 提交/回滚、读己之写、其他读者看已提交、重复键语句原子性 | Rust SQL、驱动、会话关闭测试；[自动提交差分](mo-regression.md#自动提交与事务-ddl-差分) | 隐式事务亦占单写者、冲突即 1205；无死锁/savepoint，自动提交开启时显式事务内 DDL 拒绝；P2 |
-| redb v1–v6 读取门禁、重启与三个 SQL/native 进程强杀边界 | local_sql.rs、varchar.rs、vector_slice.rs、scalar_float.rs；internal/kernel/recovery_test.go；真实旧/新二进制 CLI 实验 | 首个 f64/自增/VARCHAR 表分别至少提升到 v2/v3/v4，首次写入长度与声明不同的类型化向量同事务提升到 v5，首次创建 FLOAT 表提升到 v6，不降级；旧二进制拒绝 v6，新二进制重启可读。无自增 v4–v6 无需 sidecar，自增身份缺失/部分缺失及 sidecar 缺失/错配/未知格式/损坏头拒绝。启用自增后两个文件需整体保留，无在线备份，不能识别同身份旧快照回退；短写/满盘/fsync/断电及 MO/通用迁移未验证；P1/P7 |
+| redb v1–v7 读取门禁、重启与 SQL/native 进程强杀边界 | local_sql.rs、varchar.rs、vector_slice.rs、scalar_float.rs、tenant_namespaces.rs；internal/kernel/recovery_test.go；真实旧/新二进制 CLI 实验 | 首个 f64/自增/VARCHAR 表分别至少提升到 v2/v3/v4，首次写入长度与声明不同的类型化向量同事务提升到 v5，首次创建 FLOAT 表提升到 v6；首次创建非系统内部租户空间同事务提升到 v7，格式不降级，旧二进制拒绝 v7。无自增 v4–v7 无需 sidecar，自增身份缺失/部分缺失及 sidecar 缺失/错配/未知格式/损坏头拒绝。启用自增后两个文件需整体保留，无在线备份，不能识别同身份旧快照回退；短写/满盘/fsync/断电及 MO/通用迁移未验证；P1/P7 |
+| 内部租户对象隔离（不可由 SQL 客户端访问） | tenant_namespaces.rs、engine.rs 强杀及故障注入；[ADR 0014](adr/0014-tenant-storage-isolation.md) | 数字空间在库表、行、事务、自增与重启上覆盖测试；不是账号、权限或 CPU/内存隔离，不能作为多租户兼容验收；P2 |
 | VECF32/VECF64(1..4096)、CAST、L2/L2²、vector_dims、过滤排序、向量随行事务/恢复 | Rust SQL、真实驱动、SQL 恢复测试；[原始回归增量](mo-regression.md#vecf64-增量复测) | MO 上限为 65535；完整类型推导/浮点舍入、其他函数/ANN DDL/全文融合未对齐；P4 |
 | 向量求和、L1/L2 范数、负内积、余弦相似度/距离和 L2 归一化 | Rust/Go 测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-metrics-macos-arm64.json)；[最新对照](../compatibility/results/2026-11-10-vector-literal-macos-arm64.json) | 34 个探针步骤现有 8 处与参考不同；批处理余弦值及零向量行为、整数字段 metadata 未对齐；非有限结果显式报错；P4 |
 | 向量四则运算、数字标量运算、六种比较与排序子集 | Rust/Go 测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-operators-macos-arm64.json)；[最新对照](../compatibility/results/2026-11-10-vector-literal-macos-arm64.json) | 83 个探针步骤中 82 个与参考完全一致；建库影响行数、其他类型组合及非有限结果仍有差异或未验证；向量列字段改为 VARCHAR（始于 ABI 1.8）；P4 |

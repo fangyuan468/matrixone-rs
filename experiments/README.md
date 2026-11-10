@@ -148,3 +148,19 @@ CI 已增加组件实验与结果归档，远端运行未验证；此前 CI 启�
 2026-11-10 本机 mysql CLI 9.7.1 验证返回距离 0/5；3 秒空库服务静止样本 RSS 13,744 → 10,096 KiB，CPU time 未增长到 ps 采样精度。
 这是空服务短样本，不是吞吐、工作集峰值、长时稳定性或与 MO 同功能资源比较，不据此宣称性能收益。
 服务实现与正常测试门禁说明见 README 和 ADR 0003。
+
+## 7. 使用密码摘要进行 MySQL 认证的最小实验
+
+代码：[mysql-auth-probe](mysql-auth-probe/main.go)；独立 Go 模块锁定 Vitess v0.22.4 与
+go-sql-driver/mysql v1.10.1，仅使用监听在 loopback 随机端口的临时服务及合成身份。
+执行 `cd experiments/mysql-auth-probe && go run -mod=readonly .`，也包含在 `make experiments`。
+静态账号只保存 `mysql_native_password` 所需的双重 SHA-1 摘要，两个 `account:user` 身份分别完成
+真实握手并返回身份，错误密码和不存在的身份被拒绝。使用驱动的 `NewConnector` 保留用户名中的冒号；
+首次使用 DSN 格式化时，冒号被解释为凭据分隔符、握手失败，修正后通过。
+
+**Partially confirmed：** Vitess 的认证接口能覆盖此样例的摘要认证；它不证明 MO 账号/权限语义、持久
+账号目录、用户撤销、TLS、预处理及结果元数据兼容，也不证明服务资源更低。探针二进制为 16,500,674 字节，
+依赖图含 299 个 Go 包；它不是完整服务，不能与现有二进制直接比较资源。正式切换协议库前必须在真实 gateway
+验证现有连接、结果、取消、并发和资源边界；当前仍使用 go-mysql v1.13.0。密码协议行为源代码参见锁定版本的
+[`go/mysql/auth_server.go`](https://github.com/vitessio/vitess/blob/v0.22.4/go/mysql/auth_server.go)；
+本实验未将 Vitess 添加为生产依赖。

@@ -42,7 +42,7 @@ crates/bridge/src/
   experiments.rs                可选 FFI 组件实验
 crates/kernel/src/
   lib.rs                        模块与已验收子集能力位
-  engine.rs                     引擎/会话、事务生命周期、用例编排
+  engine.rs                     引擎/会话、事务与内部租户生命周期、用例编排
   catalog_query.rs              从事务目录视图生成 DESC/SHOW 元数据和建表文本
   sql.rs                        单一 parser、参数绑定、支持范围校验
   bind.rs                       名称/表达式类型与函数形状校验
@@ -50,7 +50,7 @@ crates/kernel/src/
   expr.rs                       标量求值、NULL/比较、保守主键定位选择
   query.rs                      过滤、投影、排序、LIMIT
   write.rs                      DDL/DML 校验、写集合与原子应用
-  storage.rs                    redb 视图、目录读取、行定位/扫描
+  storage.rs                    redb 租户键与视图、目录读取、行定位/扫描
   sequences.rs                  独立序号存储生命周期、格式身份、对象及批量分配
   vector.rs                     f32/f64 文本解析、向量解码/转换、切片、维度/有限值、abs/sqrt 与 L2/L2²
   vector_metrics.rs             精确指标与归一化、输入精度和数值边界
@@ -63,6 +63,7 @@ crates/kernel/tests/catalog_queries.rs 目录查询、失败边界、重新建�
 crates/kernel/tests/autocommit.rs 自动提交、事务 DDL、断连及删库预算验收
 crates/kernel/tests/varchar.rs   VARCHAR 写入/事务、读取版本和身份损坏验收
 crates/kernel/tests/scalar_float.rs FLOAT 精度、混合计算、写入/恢复与读取版本门禁
+crates/kernel/tests/tenant_namespaces.rs 内部租户目录/行隔离、事务、格式门禁与重启
 crates/kernel/tests/vector_metrics.rs 指标/归一化、精度、事务及重启验收
 crates/kernel/tests/vector_ops.rs 算术/比较、参数、错误原子性及回滚重启验收
 crates/kernel/tests/vector_unary.rs abs/sqrt 精度、负零、NULL 与结果字段验收
@@ -95,6 +96,7 @@ scripts/CheckConnect.java        临时参考容器 SQL 就绪探针
 scripts/TesterMetadataCheck.java 列数不同必须返回不相等，保留元数据比较
 upstream/mo-tester-metadata.patch 官方比较器列数越界修补，不修改 case/result
 experiments/run.py               组件实验；service_smoke.py 为独立 CLI 验收
+experiments/mysql-auth-probe/     不进入生产构建的摘要认证握手实验
 ```
 
 `target/`、`bin/` 和临时数据库为生成物。测试只使用合成数据，不连接现有 MO。

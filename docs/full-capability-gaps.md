@@ -1,0 +1,60 @@
+# MO 全功能缺口账本
+
+目标是固定版本 MO 的完整对外能力，而非现有应用 SQL 的子集。能力状态和已经实现的细节以
+[兼容矩阵](compatibility.md)为准；阶段门禁见[路线图](roadmap.md)，原始回归记录见
+[mo-regression](mo-regression.md)。本表是实施队列，不代表任何整类能力已验收。
+
+基准为 `matrixorigin/matrixone@f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方
+`mo-tester@309a0ca650e0c55e90292767fd61e4976818d66d`；以下用例路径均相对其
+`test/distributed/cases/`，同目录 `.result` 是原始预期。列出的文件是入口和代表样例，
+不是限定范围；每项实施时须跑受影响的原始 case/result，记录失败、上游忽略和未执行，
+不改预期或把自写测试当作替代。源码与本机 4.2.8 镜像是否同版仍为 Unverified。
+
+## 当前最大的执行阻塞
+
+**Confirmed：** 早期 72 领域回归选中 1009 个文件，汇总为 5544 success、24706 failed、
+1179 ignored、64873 abnormal，649 个文件没有比较结果；这些数字来自旧二进制，不能当作当前覆盖率，
+也不能把 abnormal 或无结果文件逐条算成 SQL 缺陷。`database/config_1.sql:2` 建账号之后即切换身份，
+当前建账号失败；官方测试器 `ConnectionManager.getConnection` 在新连接失败后将 `isServerUp`
+设为 false，后续连接直接返回空。因此这类后续结果首先标记为**连接/租户阻塞，原因待解除后复测**，
+还需逐个区分其余 abnormal 原因，不能宣称上述全部数字都是账号导致。
+
+**Confirmed：** Go `internal/gateway/server.go` 只为 `NewConn` 配置一个身份。Rust 新增内部租户
+命名空间和数据库、目录及行键隔离，但尚未绑定 Go/ABI 的认证身份，也没有账号 SQL 或权限。
+不能以伪造登录或成功占位来解除阻塞。账号生命周期、认证、租户隔离、授权、断连/撤销和持久性应作为
+贯穿真实连接的纵向能力交付，未支持的操作继续明确报错。
+
+## 领域与依赖
+
+“前置”表示阻断其他领域的真实验证或替换；“可并行”表示可独立开发，不表示可跳过其自身的事务、
+安全、恢复门禁。路径前缀 `R1`–`R8` 对应下方真实来源及取舍，均为候选或已有基础，
+不是未经实验就决定引入的依赖。
+
+| 能力 / 次序 | 对外影响与现状 | 代表性 MO 原始用例 | 阻塞与借鉴 |
+|---|---|---|---|
+| 租户、账号、登录 | 只有一个进程配置身份；`CREATE/DROP/ALTER ACCOUNT`、租户登录和目录隔离缺失，跨租户用例连接中断 | `database/config_1.sql`、`system_variable/lower_case_table_names.sql`、`tenant/privilege/create_account_case_sensitive.sql` | **前置**：先完成持久身份、认证和隔离，再做用户/角色；参考 R1/R2/R3。 |
+| 用户、角色、权限 | 用户、角色、授权/撤销与管理语义缺失；不能安全暴露多身份 | `tenant/privilege/role.test`、`tenant/privilege/owner.sql`、`tenant/privilege/alter_user_password.sql` | **前置**：按资源、会话与缓存统一验证授权，覆盖跨账号和撤销；R1/R2。 |
+| 协议与客户端 | MySQL 握手、二进制预处理、结果元数据和初始化只有子集；SQL `PREPARE`、完整能力协商/TLS 未完成 | `prepare/prepare.test`、`prepare/prepare_transaction.sql`、`dml/show/show.test` | 登录与结果正确性是**前置**；其他客户端能力可并行。评估 R2，复用现有 go-mysql，除非真实实验表明其接口无法满足安全和资源要求。 |
+| 类型、转换和 DDL | 字符/数值/时间/JSON/向量等只有部分类型，ALTER、默认值、排序规则等会影响建表和读取 | `dtype/char.test`、`dtype/decimal_256.test`、`ddl/alter_table_change_column.sql` | 类型和目录是查询/迁移**前置**，可分类型并行；R4 的列式类型可复用，但转换/错误须按 MO 验证。 |
+| DML、约束、索引 | 基础行写入存在，复合/外键/二级索引、多表 DML 等缺口影响数据完整性和执行 | `dml/insert/on_duplicate_key_edge.sql`、`dml/update/update_index.test`、`ddl/desc_table_with_foreign_key.sql` | 完整约束、索引事务和恢复是**前置**；各类型可并行，存储以 R5 为基础，不照搬 MO 物理格式。 |
+| 事务与隔离 | 当前单写者及事务子集无法保证 MO 所有并发、savepoint、DDL 和隔离语义 | `optimistic/isolation_1.sql`、`optimistic/isolation_2.sql`、`prepare/prepare_transaction.sql` | **前置**：事务历史、错误原子性、冲突、崩溃恢复；R5 只提供存储事务，不替代 MO 语义验证。 |
+| IN、连接、聚合、子查询、窗口、优化 | 多表与分析查询、NULL 语义、相关子查询和计划选择缺失 | `join/join.sql`、`subquery/subquery-with-in.sql`、`window/window.sql`、`optimizer/joinorder.test` | 可与账号开发**并行**，正式组合查询依赖类型/快照/授权；先实验 R4 的 planner、内存和取消，避免重写成熟算子。 |
+| 向量、ANN、全文融合 | 当前是部分 f32/f64 精确距离，无索引、全文或事务一致的融合检索 | `vector/vector_ivf.sql`、`vector/vector_index.sql`、`fulltext/fulltext.sql`、`fulltext/fulltext_bm25.sql` | 可**并行**实验，交付依赖行版本、授权和恢复；R6 已有本地实验，R7 为全文候选。验证过滤召回、更新/删除/回滚和重建，不能只测搜索速度。 |
+| JSON 与扩展函数 | JSON 类型/路径/函数、文本/时间及其他扩展函数缺失 | `dtype/json.test`、`function/func_json_length2.test`、`function/func_upper_lower.sql` | 可**并行**；R4/已有 Rust 库只处理通用部分，路径、类型、NULL 和错误须经原始结果验证。 |
+| 导入、导出、备份恢复 | CSV/JSONL/Parquet 导入、快照和一致恢复缺失；不能安全搬运或恢复数据 | `load_data/load_data.sql`、`load_data/load_data_parquet.sql`、`snapshot/snapshot_restore_table_level.sql` | **替换前置**；R4 的格式 reader/writer、R8 的一致快照思路可评估，恢复须覆盖目录、索引、权限和版本。 |
+| 迁移、校验与回退 | 现有 redb 和自增 sidecar 无 MO 数据迁移或新库写后回传；直接换镜像会丢失原有数据语义 | `load_data/load_data.sql`、`snapshot/snapshot_database_level.sql`；迁移/回退没有单个原始 case 可完全覆盖 | **替换前置**；原 case 验证相关能力，另在隔离数据上演练一致导出、schema/数据/索引/权限校验与写后回退；参考 R8，不假设 MO 支持 MySQL 专属锁语义。 |
+| 同负载资源验收 | 只有组件/空服务测量，没有与 MO 同数据、功能和持久性下的 CPU/RSS、吞吐和尾延迟对比 | 使用已通过的上述原始 case 作为正确性门槛；无单一原始 case 能证明资源目标 | **替换前置**；测冷启动、空闲、读写/向量混合及恢复，固定版本、并发、预算和原始数据；不以关闭功能或降低召回换取资源数字。 |
+| 快照/PITR、分支、发布订阅、CDC、过程/UDF、集群 | 历史、共享、扩展及分布式能力尚未完整实现或验证；单机子集不代表全功能替代 | `snapshot/snapshot.sql`、`git4data/branch/privilege/branch_privilege.sql`、`tenant/pub_sub.sql` | 与单机基础可**并行**设计；正式能力依赖事务、权限和恢复；单机不强制启动 MO 的 CN/TN/LogService 拓扑。 |
+
+## 来源、复用与取舍
+
+- **R1 MO：** [`pkg/frontend/authenticate.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/authenticate.go) 的 `GetTenantInfo`、`TenantInfo` 和权限检查，以及 [`pkg/frontend/session.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/session.go) 的身份绑定，是登录输入和权限行为的参考；不复制与原 CN/TN 耦合的前端、系统表和服务拓扑。
+- **R2 MySQL 服务认证：** 已依赖 [go-mysql v1.13.0 `server/credential_provider.go`](https://github.com/go-mysql-org/go-mysql/blob/v1.13.0/server/credential_provider.go) 要求提供明文密码；[v1.16.0 `server/authentication_provider.go`](https://github.com/go-mysql-org/go-mysql/blob/v1.16.0/server/authentication_provider.go) 虽有 provider，但其 `Conn.salt` 不公开、默认 `Credential` 仍保存原始密码，不能仅升级就声称支持持久摘要认证。候选 [Vitess `go/mysql/auth_server.go`](https://github.com/vitessio/vitess/blob/main/go/mysql/auth_server.go) 的认证接口需通过真实握手、依赖、资源和许可证实验后决定；不为接口便利持久化明文密码，也不预先切换整个协议栈。
+- **R3 租户键：** [CockroachDB `pkg/keys/sql.go`](https://github.com/cockroachdb/cockroach/blob/master/pkg/keys/sql.go) 的 SQL codec/租户前缀值得借鉴：身份必须进入所有对象访问的存储边界；具体是否使用键前缀、独立存储或其他方式须实验并覆盖已有格式升级。无需引入其分布式集群来支持本地模式。
+- **R4 查询：** [Apache DataFusion `datafusion/core/src/physical_planner.rs`](https://github.com/apache/datafusion/blob/main/datafusion/core/src/physical_planner.rs) 与 [`physical-plan/src/windows/window_agg_exec.rs`](https://github.com/apache/datafusion/blob/main/datafusion/physical-plan/src/windows/window_agg_exec.rs) 提供成熟执行计划/窗口算子；优先评估嵌入而非重写。其默认 SQL 方言、资源、授权、事务和取消不自动等同 MO，必须先实验并补齐适配。
+- **R5 存储：** [redb](https://github.com/cberner/redb) 是当前已接入的事务组件；[已有 COW/WAL 与进程强杀实验](../experiments/README.md#3-本地事务是否要先自研-wal)支持先复用，不证明完整故障模型、并发语义或在线备份。SQLite 是实验比较，不是拟将 Rust SQL 内核整体替换为 SQLite。
+- **R6 向量：** [USearch `rust/lib.rs`](https://github.com/unum-cloud/usearch/blob/main/rust/lib.rs) 的过滤搜索已有[可运行实验](../experiments/README.md#4-向量索引标量过滤与事务可见性)；MO `pkg/vectorindex/hnsw/model.go` 亦使用 USearch。参考 [pgvector `src/ivfbuild.c`](https://github.com/pgvector/pgvector/blob/master/src/ivfbuild.c) 比较 IVF 构建与召回；已有实验不等于生产可见性、恢复或 IVF 已完成。
+- **R7 全文：** [Tantivy `src/indexer/index_writer.rs`](https://github.com/quickwit-oss/tantivy/blob/main/src/indexer/index_writer.rs) 是可评估的索引组件，不假定其分词/评分、事务可见性及 MO 行为相同；须对照 MO 原始全文 case 及更新/恢复场景后选型。
+- **R8 导出与备份：** [MyDumper 一致快照设计](https://github.com/mydumper/mydumper#how-does-consistent-snapshot-work) 展示并行导出需要共同一致点；不假设其 MySQL 锁协议可原样用于 MO 或本内核。实际工具选型还要验证许可证、类型、权限、错误和双向回退。
+
+外部链接指向查询时的上游源码位置；正式引入依赖前应固定版本、记录许可证和本地实验结果。

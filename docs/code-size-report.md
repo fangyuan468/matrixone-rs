@@ -16,31 +16,33 @@
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 218 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 314 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 550 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 358 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 30 |
 | [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 290 |
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 304 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 255 |
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 472 |
-| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 141 |
-| [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 136 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 184 |
+| [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 137 |
 | [crates/kernel/src/variables.rs](../crates/kernel/src/variables.rs) | 74 |
 | [crates/kernel/src/vector.rs](../crates/kernel/src/vector.rs) | 355 |
 | [crates/kernel/src/vector_metrics.rs](../crates/kernel/src/vector_metrics.rs) | 192 |
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 202 |
-| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 382 |
+| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 384 |
 | [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 249 |
 | [crates/kernel/tests/catalog_queries.rs](../crates/kernel/tests/catalog_queries.rs) | 186 |
 | [crates/kernel/tests/common/mod.rs](../crates/kernel/tests/common/mod.rs) | 44 |
 | [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 899 |
 | [crates/kernel/tests/scalar_float.rs](../crates/kernel/tests/scalar_float.rs) | 208 |
+| [crates/kernel/tests/tenant_namespaces.rs](../crates/kernel/tests/tenant_namespaces.rs) | 290 |
 | [crates/kernel/tests/varchar.rs](../crates/kernel/tests/varchar.rs) | 216 |
 | [crates/kernel/tests/vector_literal.rs](../crates/kernel/tests/vector_literal.rs) | 187 |
 | [crates/kernel/tests/vector_metrics.rs](../crates/kernel/tests/vector_metrics.rs) | 233 |
 | [crates/kernel/tests/vector_ops.rs](../crates/kernel/tests/vector_ops.rs) | 157 |
 | [crates/kernel/tests/vector_slice.rs](../crates/kernel/tests/vector_slice.rs) | 202 |
 | [crates/kernel/tests/vector_unary.rs](../crates/kernel/tests/vector_unary.rs) | 127 |
+| [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 102 |
 | [experiments/run.py](../experiments/run.py) | 230 |
 | [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
 | [internal/gateway/autocommit_test.go](../internal/gateway/autocommit_test.go) | 131 |
@@ -87,6 +89,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 80 个代码文件，12849 行。
+合计 82 个代码文件，13523 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

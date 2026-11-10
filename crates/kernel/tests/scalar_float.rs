@@ -197,7 +197,7 @@ fn float32_format_upgrade_is_transactional_and_monotonic() {
     let tx = db.begin_write().unwrap();
     tx.open_table(TableDefinition::<&str, u64>::new("format"))
         .unwrap()
-        .insert("version", 7)
+        .insert("version", 8)
         .unwrap();
     tx.commit().unwrap();
     drop(db);

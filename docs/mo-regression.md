@@ -15,6 +15,26 @@
 [可移植结果](../compatibility/results/2026-11-10-macos-arm64.json)保存固定版本、输入摘要、1009 个文件的统计、每个领域第一处差异及原始日志摘要。
 完整原始报告在本机 `target/mo-regression/domains-hidden-identity-*`，汇总在 `target/mo-regression/domains-hidden-identity/`；`error.txt` 含每条失败的文件、行号、SQL、预期和实际结果。
 
+## 租户存储空间阶段复测
+
+此阶段未实现账号 SQL 和多身份连接；因此账号用例用于确认阻塞是否仍在，并非宣称外部能力已通过。
+固定 case/result 与官方测试器，测试二进制 SHA-256
+`58628e9ede99ce7d6b0dbd4c646605f5161262ed8b749f735850e2def48eb9d5`：
+
+| 原始范围 | 通过 | 不一致 | 上游忽略 | 异常 | 预备/清理错误 |
+|---|---:|---:|---:|---:|---:|
+| `tenant/privilege/create_account_case_sensitive.sql` | 0 | 9 | 0 | 0 | 1 |
+| `database/config_1.sql` | 0 | 1 | 0 | 52 | 1 |
+| `optimistic/autocommit_1.sql` | 202 | 80 | 0 | 0 | 1 |
+| `vector`（16 个文件） | 352 | 620 | 2 | 0 | 5 |
+
+四条 `scripts/mo_regression.py` 均返回 1；无超时、报告缺失或解析诊断。`config_1.sql` 建账号失败后
+切换身份，连接失败令官方测试器停止后续连接；异常项需要解除阻塞后逐条复测，不能当作独立 SQL 缺陷，
+也不能无证据把所有异常都断定为同一原因。测试器文件级 `unexecuted_files` 为 0，不代表 52 个异常项
+都执行过。事务与向量的 `success.txt` 与上一轮逐字节一致；其余领域未重跑。
+原始日志保存在 `target/mo-regression/account-namespace-*`，基线在 `account-base-*` 和 `float4-*`；
+[可移植摘要](../compatibility/results/2026-11-10-tenant-namespace-macos-arm64.json)记录输入摘要和结果。
+
 ## FLOAT 与向量场景增量复测
 
 二进制由 `cabb4a21acb06997c402a23859c8d7e4928120575e11d0828c359f967e0b13ad`

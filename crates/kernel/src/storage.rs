@@ -6,25 +6,54 @@ pub(crate) const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("c
 pub(crate) const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("rows_v1");
 pub(crate) const DATABASES: TableDefinition<&str, u8> = TableDefinition::new("databases_v1");
 pub(crate) const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
+pub(crate) const TENANTS: TableDefinition<u64, u8> = TableDefinition::new("tenants_v1");
+
+// SQL identifiers cannot contain the marker. The system tenant keeps existing
+// keys, while every other tenant has a disjoint, fixed-width numeric prefix.
+fn prefix(tenant: u64) -> String {
+    if tenant == 0 {
+        String::new()
+    } else {
+        format!("\x01{tenant:016x}/")
+    }
+}
+pub(crate) fn tenant_key(tenant: u64, name: &str) -> String {
+    format!("{}{name}", prefix(tenant))
+}
 pub(crate) enum View<'a> {
-    Read(&'a ReadTransaction),
-    Write(&'a WriteTransaction),
+    Read(&'a ReadTransaction, u64),
+    Write(&'a WriteTransaction, u64),
 }
 impl View<'_> {
+    pub(crate) fn key(&self, name: &str) -> String {
+        let tenant = match self {
+            Self::Read(_, tenant) | Self::Write(_, tenant) => *tenant,
+        };
+        tenant_key(tenant, name)
+    }
     pub(crate) fn schema(&self, name: &str) -> Result<Schema> {
         fn get(
             table: &impl ReadableTable<&'static str, &'static [u8]>,
             name: &str,
+            key: &str,
         ) -> Result<Schema> {
             let bytes = table
-                .get(name)
+                .get(key)
                 .map_err(storage)?
                 .ok_or_else(|| Error::new(1146, "42S02", format!("table {name} does not exist")))?;
             serde_json::from_slice(bytes.value()).map_err(storage)
         }
         match self {
-            Self::Read(tx) => get(&tx.open_table(CATALOG).map_err(storage)?, name),
-            Self::Write(tx) => get(&tx.open_table(CATALOG).map_err(storage)?, name),
+            Self::Read(tx, _) => get(
+                &tx.open_table(CATALOG).map_err(storage)?,
+                name,
+                &self.key(name),
+            ),
+            Self::Write(tx, _) => get(
+                &tx.open_table(CATALOG).map_err(storage)?,
+                name,
+                &self.key(name),
+            ),
         }
     }
     pub(crate) fn rows(
@@ -65,21 +94,35 @@ impl View<'_> {
             }
             Ok(result)
         }
+        let name = self.key(name);
         match self {
-            Self::Read(tx) => scan(&tx.open_table(ROWS).map_err(storage)?, name, cancel, point),
-            Self::Write(tx) => scan(&tx.open_table(ROWS).map_err(storage)?, name, cancel, point),
+            Self::Read(tx, _) => scan(&tx.open_table(ROWS).map_err(storage)?, &name, cancel, point),
+            Self::Write(tx, _) => {
+                scan(&tx.open_table(ROWS).map_err(storage)?, &name, cancel, point)
+            }
         }
     }
     pub(crate) fn databases(&self) -> Result<Vec<String>> {
-        fn list(t: &impl ReadableTable<&'static str, u8>) -> Result<Vec<String>> {
+        fn list(t: &impl ReadableTable<&'static str, u8>, tenant: u64) -> Result<Vec<String>> {
+            let prefix = prefix(tenant);
             t.iter()
                 .map_err(storage)?
-                .map(|x| x.map(|(k, _)| k.value().into()).map_err(storage))
+                .filter_map(|x| match x {
+                    Err(e) => Some(Err(storage(e))),
+                    Ok((key, _)) => {
+                        let value = key.value();
+                        if tenant == 0 && value.starts_with('\x01') {
+                            None
+                        } else {
+                            value.strip_prefix(&prefix).map(|name| Ok(name.to_owned()))
+                        }
+                    }
+                })
                 .collect()
         }
         match self {
-            Self::Read(tx) => list(&tx.open_table(DATABASES).map_err(storage)?),
-            Self::Write(tx) => list(&tx.open_table(DATABASES).map_err(storage)?),
+            Self::Read(tx, tenant) => list(&tx.open_table(DATABASES).map_err(storage)?, *tenant),
+            Self::Write(tx, tenant) => list(&tx.open_table(DATABASES).map_err(storage)?, *tenant),
         }
     }
     pub(crate) fn database_exists(&self, name: &str) -> Result<()> {
@@ -107,10 +150,10 @@ impl View<'_> {
             }
             Ok(names)
         }
-        let prefix = format!("{database}.");
+        let prefix = self.key(&format!("{database}."));
         match self {
-            Self::Read(tx) => list(&tx.open_table(CATALOG).map_err(storage)?, &prefix),
-            Self::Write(tx) => list(&tx.open_table(CATALOG).map_err(storage)?, &prefix),
+            Self::Read(tx, _) => list(&tx.open_table(CATALOG).map_err(storage)?, &prefix),
+            Self::Write(tx, _) => list(&tx.open_table(CATALOG).map_err(storage)?, &prefix),
         }
     }
 }
