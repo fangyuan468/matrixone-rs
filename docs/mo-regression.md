@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 用户锁定阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140`。数字为匹配/不一致/忽略/异常；预备和清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 134/44/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 95/105/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 109/18/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 37/0/0/0 | 11 | 预备/清理阻塞 |
+| `tenant/privilege/owner1.sql` | fixture | 21/0/0/0 | 6 | 预备/清理阻塞 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 118/0/0/0 | 2 | 预备/清理阻塞 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 23/0/0/0 | 3 | 预备/清理阻塞 |
+| `tenant/privilege/alter_user_password.sql` | root | 57/13/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 5/12/0/0 | 0 | 失败 |
+| `zz_accesscontrol/password_management/password_retry.sql` | root | 29/7/0/0 | 8 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | root | 8/23/0/0 | 2 | 失败 |
+
+十一条包装命令均返回 1。四份阻塞文件的 SQL 全匹配且测试器返回 0，但 `mo_ctl` 预备/清理失败；其他七份测试器返回 1。无超时、文件级未执行、未报告或解析诊断，忽略和异常为 0。前九份与上一阶段比较成功 SQL 多重集，`alter_user_password.sql` 增加 5，其余不变，均无丢失；新加的密码策略文件本阶段首次运行，没有前次基线。两份策略文件首处差异分别是 `connection_control_failed_connections_threshold` 和 `validate_password` 未实现；不能把异常为零理解为完整连接或策略兼容。
+
+隔离 MO 4.2.8/JDBC 用户锁定实验 60 步从 28 处差异降至 2，剩余是 `mo_catalog.mo_user` 查询；无未执行，仅比较首值、状态、错误码和 SQLSTATE，镜像与固定源码是否同版 Unverified。[机器记录](../experiments/results/2026-11-11-user-lock-macos-arm64.json)含前后原始摘要及实验；完整 MO 测试集和其他领域未重跑。
+
 ## OWNERSHIP 授撤阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，原始 case/result 未改；二进制 SHA-256 `39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：

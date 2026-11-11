@@ -1,0 +1,1562 @@
+{
+  "date": "2026-11-11",
+  "note": "Unchanged official cases/results are primary. Blocked files have matching SQL but failed mo_ctl setup/cleanup. Probe compares status, first value and error codes, not full results; image/source equivalence unverified.",
+  "official": [
+    {
+      "scope": "tenant/privilege/role.test",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role.test",
+        "case_files": 1,
+        "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.309609167277813,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 178,
+          "success": 134,
+          "failed": 44,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role.test",
+            "total": 178,
+            "success": 134,
+            "failed": 44,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role.test",
+        "case_files": 1,
+        "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.9063009172677994,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 178,
+          "success": 134,
+          "failed": 44,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role.test",
+            "total": 178,
+            "success": 134,
+            "failed": 44,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/tenant/privilege/role.test",
+          "row": 47,
+          "sql": "grant create view on database * to role_r1;",
+          "expected": "null",
+          "actual": "role or privilege statement is not implemented"
+        }
+      ]
+    },
+    {
+      "scope": "tenant/privilege/role3.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role3.sql",
+        "case_files": 1,
+        "case_result_sha256": "256cf27ff2957c7716f97bc1bfffb5ad3f5cfd01797884ceb23bcc515cad926c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.301993959583342,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 200,
+          "success": 95,
+          "failed": 105,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role3.sql",
+            "total": 200,
+            "success": 95,
+            "failed": 105,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role3.sql",
+        "case_files": 1,
+        "case_result_sha256": "256cf27ff2957c7716f97bc1bfffb5ad3f5cfd01797884ceb23bcc515cad926c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.7224404998123646,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 200,
+          "success": 95,
+          "failed": 105,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role3.sql",
+            "total": 200,
+            "success": 95,
+            "failed": 105,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/tenant/privilege/role3.sql",
+          "row": 32,
+          "sql": "revoke if exists create view on database * from role_r1,rx;",
+          "expected": "null",
+          "actual": "role or privilege statement is not implemented"
+        }
+      ]
+    },
+    {
+      "scope": "tenant/privilege/create_user_default_role.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_default_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.0873015401884913,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 127,
+          "success": 109,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_default_role.sql",
+            "total": 127,
+            "success": 109,
+            "failed": 18,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_default_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.493088584393263,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 127,
+          "success": 109,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_default_role.sql",
+            "total": 127,
+            "success": 109,
+            "failed": 18,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/tenant/privilege/create_user_default_role.sql",
+          "row": 19,
+          "sql": "show tables;",
+          "expected": "➤ No database selected[12,0,0]",
+          "actual": "➤ Tables_in_default[12,1048576,0]"
+        }
+      ]
+    },
+    {
+      "scope": "tenant/privilege/owner.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.852646166458726,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 37,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 37,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.3195025408640504,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 37,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 37,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": []
+    },
+    {
+      "scope": "tenant/privilege/owner1.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.7223144164308906,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 21,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 21,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.3424439998343587,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 21,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 21,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": []
+    },
+    {
+      "scope": "tenant/privilege/role5_inherit.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role5_inherit.sql",
+        "case_files": 1,
+        "case_result_sha256": "d311b56b64340d6f2e936357f9e05791dad8f162008ab032bca728137f8014fe",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 2.219271999783814,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 118,
+          "success": 118,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role5_inherit.sql",
+            "total": 118,
+            "success": 118,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role5_inherit.sql",
+        "case_files": 1,
+        "case_result_sha256": "d311b56b64340d6f2e936357f9e05791dad8f162008ab032bca728137f8014fe",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.9537496669217944,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 118,
+          "success": 118,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role5_inherit.sql",
+            "total": 118,
+            "success": 118,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": []
+    },
+    {
+      "scope": "tenant/privilege/role6_createuser.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role6_createuser.sql",
+        "case_files": 1,
+        "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.579033457674086,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role6_createuser.sql",
+            "total": 23,
+            "success": 23,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role6_createuser.sql",
+        "case_files": 1,
+        "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.2934838337823749,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role6_createuser.sql",
+            "total": 23,
+            "success": 23,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": []
+    },
+    {
+      "scope": "tenant/privilege/alter_user_password.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/alter_user_password.sql",
+        "case_files": 1,
+        "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.7659362917765975,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 70,
+          "success": 52,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/alter_user_password.sql",
+            "total": 70,
+            "success": 52,
+            "failed": 18,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/alter_user_password.sql",
+        "case_files": 1,
+        "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.150510000064969,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 70,
+          "success": 57,
+          "failed": 13,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/alter_user_password.sql",
+            "total": 70,
+            "success": 57,
+            "failed": 13,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 5,
+        "lost": 0
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/tenant/privilege/alter_user_password.sql",
+          "row": 14,
+          "sql": "alter user 'root' identified by '111' PASSWORD HISTORY DEFAULT;",
+          "expected": "➤ internal error: not support operation: password history default[12,0,0]",
+          "actual": "ALTER USER option is not implemented"
+        }
+      ]
+    },
+    {
+      "scope": "tenant/privilege/create_user_case_sensitive.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_case_sensitive.sql",
+        "case_files": 1,
+        "case_result_sha256": "07877670607a66b9aa9fbc28d97a426b44f4ad7778695c0d6cd270f710ff212c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.8420104580000043,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 5,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_case_sensitive.sql",
+            "total": 17,
+            "success": 5,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_case_sensitive.sql",
+        "case_files": 1,
+        "case_result_sha256": "07877670607a66b9aa9fbc28d97a426b44f4ad7778695c0d6cd270f710ff212c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.50593070872128,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 5,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_case_sensitive.sql",
+            "total": 17,
+            "success": 5,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/tenant/privilege/create_user_case_sensitive.sql",
+          "row": 2,
+          "sql": "drop user if exists `oE2JKXe7OpQ65ktaAu5C5X`,`LtIFN`,`_De4$6Rj`;",
+          "expected": "null",
+          "actual": "user or role name is not supported"
+        }
+      ]
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_retry.sql",
+      "before": null,
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_retry.sql",
+        "case_files": 1,
+        "case_result_sha256": "77e2420fa676bfb78b1549dbd5c742bb3214b6b4b4d508a934dbc30286543a95",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.49544225074350834,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 36,
+          "success": 29,
+          "failed": 7,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_retry.sql",
+            "total": 36,
+            "success": 29,
+            "failed": 7,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": null,
+      "first_mismatches": [
+        {
+          "file": "cases/zz_accesscontrol/password_management/password_retry.sql",
+          "row": 1,
+          "sql": "set global connection_control_failed_connections_threshold = 3;",
+          "expected": "null",
+          "actual": "sql parser error: Expected: equals sign or TO, found: connection_control_failed_connections_threshold at Line: 1, Column: 12"
+        }
+      ]
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_management_alter_user.sql",
+      "before": null,
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_management_alter_user.sql",
+        "case_files": 1,
+        "case_result_sha256": "090b9ce9bcf3f22995255ee4fae56ef880a981d613808e4732f41c15f2a354f2",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.5445048334077001,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 31,
+          "success": 8,
+          "failed": 23,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_management_alter_user.sql",
+            "total": 31,
+            "success": 8,
+            "failed": 23,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": null,
+      "first_mismatches": [
+        {
+          "file": "cases/zz_accesscontrol/password_management/password_management_alter_user.sql",
+          "row": 4,
+          "sql": "SET GLOBAL validate_password = on;",
+          "expected": "null",
+          "actual": "sql parser error: Expected: equals sign or TO, found: validate_password at Line: 1, Column: 12"
+        }
+      ]
+    }
+  ],
+  "probe_before": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "cffd25fe157be9ab913d97129eed7dfc64fa30d556e54ec860abe025f7b3094c",
+    "reference": {
+      "bootstrap-initial": "OK",
+      "create-a": "OK",
+      "create-b": "OK",
+      "admin-a-initial": "OK",
+      "admin-b-initial": "OK",
+      "create-alice": "OK",
+      "create-b-alice": "OK",
+      "create-operator": "OK",
+      "create-role": "OK",
+      "grant-alter": "OK",
+      "grant-role": "OK",
+      "alice-initial": "OK",
+      "operator-initial": "OK",
+      "password-plus-lock": "ERROR 20101 HY000",
+      "alice-after-rejected-combination": "OK",
+      "alice-new-after-rejected-combination": "ERROR 1045 28000",
+      "empty-password-plus-lock": "OK",
+      "alice-after-empty-password-lock": "ERROR 20101 HY000",
+      "unlock-after-empty-password-lock": "OK",
+      "alice-lock": "OK",
+      "alice-lock-again": "OK",
+      "alice-status-locked": "forbid",
+      "alice-locked": "ERROR 20101 HY000",
+      "alice-locked-explicit-public": "ERROR 20101 HY000",
+      "other-tenant-alice": "OK",
+      "alice-existing-session": "1",
+      "unlock-with-password": "OK",
+      "alice-status-unlocked": "unlock",
+      "alice-old-after-combo-unlock": "OK",
+      "alice-new-after-combo-unlock": "ERROR 1045 28000",
+      "alice-unlock-again": "OK",
+      "operator-lock-alice": "OK",
+      "change-while-locked": "OK",
+      "alice-locked-after-change-old": "ERROR 20101 HY000",
+      "alice-locked-after-change-new": "ERROR 20101 HY000",
+      "operator-unlock-alice": "OK",
+      "alice-old-after-change": "ERROR 1045 28000",
+      "alice-new-after-change": "OK",
+      "operator-lock-admin": "ERROR 20101 HY000",
+      "admin-after-operator-attempt": "OK",
+      "missing-lock": "ERROR 20101 HY000",
+      "missing-if-exists": "OK",
+      "admin-lock-self": "OK",
+      "admin-locked-implicit": "ERROR 20101 HY000",
+      "admin-locked-explicit": "ERROR 20101 HY000",
+      "admin-existing-session": "1",
+      "admin-unlock-self": "OK",
+      "admin-unlocked": "OK",
+      "alice-lock-before-drop": "OK",
+      "alice-drop-locked": "OK",
+      "alice-recreate": "OK",
+      "alice-recreated": "OK",
+      "bootstrap-lock-self": "OK",
+      "bootstrap-locked-plain": "ERROR 20101 HY000",
+      "bootstrap-locked-system": "ERROR 20101 HY000",
+      "bootstrap-existing-session": "1",
+      "bootstrap-unlock-self": "OK",
+      "bootstrap-unlocked": "OK",
+      "drop-a": "OK",
+      "drop-b": "OK"
+    },
+    "mors": {
+      "bootstrap-initial": "OK",
+      "create-a": "OK",
+      "create-b": "OK",
+      "admin-a-initial": "OK",
+      "admin-b-initial": "OK",
+      "create-alice": "OK",
+      "create-b-alice": "OK",
+      "create-operator": "OK",
+      "create-role": "OK",
+      "grant-alter": "OK",
+      "grant-role": "OK",
+      "alice-initial": "OK",
+      "operator-initial": "OK",
+      "password-plus-lock": "ERROR 1235 0A000",
+      "alice-after-rejected-combination": "OK",
+      "alice-new-after-rejected-combination": "ERROR 1045 28000",
+      "empty-password-plus-lock": "ERROR 1235 0A000",
+      "alice-after-empty-password-lock": "OK",
+      "unlock-after-empty-password-lock": "ERROR 1235 0A000",
+      "alice-lock": "ERROR 1235 0A000",
+      "alice-lock-again": "ERROR 1235 0A000",
+      "alice-status-locked": "ERROR 1146 42S02",
+      "alice-locked": "OK",
+      "alice-locked-explicit-public": "OK",
+      "other-tenant-alice": "OK",
+      "alice-existing-session": "1",
+      "unlock-with-password": "ERROR 1235 0A000",
+      "alice-status-unlocked": "ERROR 1146 42S02",
+      "alice-old-after-combo-unlock": "OK",
+      "alice-new-after-combo-unlock": "ERROR 1045 28000",
+      "alice-unlock-again": "ERROR 1235 0A000",
+      "operator-lock-alice": "ERROR 1235 0A000",
+      "change-while-locked": "OK",
+      "alice-locked-after-change-old": "ERROR 1045 28000",
+      "alice-locked-after-change-new": "OK",
+      "operator-unlock-alice": "ERROR 1235 0A000",
+      "alice-old-after-change": "ERROR 1045 28000",
+      "alice-new-after-change": "OK",
+      "operator-lock-admin": "ERROR 1235 0A000",
+      "admin-after-operator-attempt": "OK",
+      "missing-lock": "ERROR 1235 0A000",
+      "missing-if-exists": "ERROR 1235 0A000",
+      "admin-lock-self": "ERROR 1235 0A000",
+      "admin-locked-implicit": "OK",
+      "admin-locked-explicit": "OK",
+      "admin-existing-session": "1",
+      "admin-unlock-self": "ERROR 1235 0A000",
+      "admin-unlocked": "OK",
+      "alice-lock-before-drop": "ERROR 1235 0A000",
+      "alice-drop-locked": "OK",
+      "alice-recreate": "OK",
+      "alice-recreated": "OK",
+      "bootstrap-lock-self": "ERROR 1235 0A000",
+      "bootstrap-locked-plain": "OK",
+      "bootstrap-locked-system": "OK",
+      "bootstrap-existing-session": "1",
+      "bootstrap-unlock-self": "ERROR 1235 0A000",
+      "bootstrap-unlocked": "OK",
+      "drop-a": "OK",
+      "drop-b": "OK"
+    },
+    "differences": {
+      "admin-lock-self": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "admin-locked-explicit": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "admin-locked-implicit": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "admin-unlock-self": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "alice-after-empty-password-lock": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "alice-lock": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "alice-lock-again": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "alice-lock-before-drop": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "alice-locked": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "alice-locked-after-change-new": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "alice-locked-after-change-old": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1045 28000"
+      },
+      "alice-locked-explicit-public": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "alice-status-locked": {
+        "reference": "forbid",
+        "mors": "ERROR 1146 42S02"
+      },
+      "alice-status-unlocked": {
+        "reference": "unlock",
+        "mors": "ERROR 1146 42S02"
+      },
+      "alice-unlock-again": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "bootstrap-lock-self": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "bootstrap-locked-plain": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "bootstrap-locked-system": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "bootstrap-unlock-self": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "empty-password-plus-lock": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "missing-if-exists": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "missing-lock": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1235 0A000"
+      },
+      "operator-lock-admin": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1235 0A000"
+      },
+      "operator-lock-alice": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "operator-unlock-alice": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "password-plus-lock": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1235 0A000"
+      },
+      "unlock-after-empty-password-lock": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "unlock-with-password": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      }
+    }
+  },
+  "probe_after": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "cffd25fe157be9ab913d97129eed7dfc64fa30d556e54ec860abe025f7b3094c",
+    "reference": {
+      "bootstrap-initial": "OK",
+      "create-a": "OK",
+      "create-b": "OK",
+      "admin-a-initial": "OK",
+      "admin-b-initial": "OK",
+      "create-alice": "OK",
+      "create-b-alice": "OK",
+      "create-operator": "OK",
+      "create-role": "OK",
+      "grant-alter": "OK",
+      "grant-role": "OK",
+      "alice-initial": "OK",
+      "operator-initial": "OK",
+      "password-plus-lock": "ERROR 20101 HY000",
+      "alice-after-rejected-combination": "OK",
+      "alice-new-after-rejected-combination": "ERROR 1045 28000",
+      "empty-password-plus-lock": "OK",
+      "alice-after-empty-password-lock": "ERROR 20101 HY000",
+      "unlock-after-empty-password-lock": "OK",
+      "alice-lock": "OK",
+      "alice-lock-again": "OK",
+      "alice-status-locked": "forbid",
+      "alice-locked": "ERROR 20101 HY000",
+      "alice-locked-explicit-public": "ERROR 20101 HY000",
+      "other-tenant-alice": "OK",
+      "alice-existing-session": "1",
+      "unlock-with-password": "OK",
+      "alice-status-unlocked": "unlock",
+      "alice-old-after-combo-unlock": "OK",
+      "alice-new-after-combo-unlock": "ERROR 1045 28000",
+      "alice-unlock-again": "OK",
+      "operator-lock-alice": "OK",
+      "change-while-locked": "OK",
+      "alice-locked-after-change-old": "ERROR 20101 HY000",
+      "alice-locked-after-change-new": "ERROR 20101 HY000",
+      "operator-unlock-alice": "OK",
+      "alice-old-after-change": "ERROR 1045 28000",
+      "alice-new-after-change": "OK",
+      "operator-lock-admin": "ERROR 20101 HY000",
+      "admin-after-operator-attempt": "OK",
+      "missing-lock": "ERROR 20101 HY000",
+      "missing-if-exists": "OK",
+      "admin-lock-self": "OK",
+      "admin-locked-implicit": "ERROR 20101 HY000",
+      "admin-locked-explicit": "ERROR 20101 HY000",
+      "admin-existing-session": "1",
+      "admin-unlock-self": "OK",
+      "admin-unlocked": "OK",
+      "alice-lock-before-drop": "OK",
+      "alice-drop-locked": "OK",
+      "alice-recreate": "OK",
+      "alice-recreated": "OK",
+      "bootstrap-lock-self": "OK",
+      "bootstrap-locked-plain": "ERROR 20101 HY000",
+      "bootstrap-locked-system": "ERROR 20101 HY000",
+      "bootstrap-existing-session": "1",
+      "bootstrap-unlock-self": "OK",
+      "bootstrap-unlocked": "OK",
+      "drop-a": "OK",
+      "drop-b": "OK"
+    },
+    "mors": {
+      "bootstrap-initial": "OK",
+      "create-a": "OK",
+      "create-b": "OK",
+      "admin-a-initial": "OK",
+      "admin-b-initial": "OK",
+      "create-alice": "OK",
+      "create-b-alice": "OK",
+      "create-operator": "OK",
+      "create-role": "OK",
+      "grant-alter": "OK",
+      "grant-role": "OK",
+      "alice-initial": "OK",
+      "operator-initial": "OK",
+      "password-plus-lock": "ERROR 20101 HY000",
+      "alice-after-rejected-combination": "OK",
+      "alice-new-after-rejected-combination": "ERROR 1045 28000",
+      "empty-password-plus-lock": "OK",
+      "alice-after-empty-password-lock": "ERROR 20101 HY000",
+      "unlock-after-empty-password-lock": "OK",
+      "alice-lock": "OK",
+      "alice-lock-again": "OK",
+      "alice-status-locked": "ERROR 1146 42S02",
+      "alice-locked": "ERROR 20101 HY000",
+      "alice-locked-explicit-public": "ERROR 20101 HY000",
+      "other-tenant-alice": "OK",
+      "alice-existing-session": "1",
+      "unlock-with-password": "OK",
+      "alice-status-unlocked": "ERROR 1146 42S02",
+      "alice-old-after-combo-unlock": "OK",
+      "alice-new-after-combo-unlock": "ERROR 1045 28000",
+      "alice-unlock-again": "OK",
+      "operator-lock-alice": "OK",
+      "change-while-locked": "OK",
+      "alice-locked-after-change-old": "ERROR 20101 HY000",
+      "alice-locked-after-change-new": "ERROR 20101 HY000",
+      "operator-unlock-alice": "OK",
+      "alice-old-after-change": "ERROR 1045 28000",
+      "alice-new-after-change": "OK",
+      "operator-lock-admin": "ERROR 20101 HY000",
+      "admin-after-operator-attempt": "OK",
+      "missing-lock": "ERROR 20101 HY000",
+      "missing-if-exists": "OK",
+      "admin-lock-self": "OK",
+      "admin-locked-implicit": "ERROR 20101 HY000",
+      "admin-locked-explicit": "ERROR 20101 HY000",
+      "admin-existing-session": "1",
+      "admin-unlock-self": "OK",
+      "admin-unlocked": "OK",
+      "alice-lock-before-drop": "OK",
+      "alice-drop-locked": "OK",
+      "alice-recreate": "OK",
+      "alice-recreated": "OK",
+      "bootstrap-lock-self": "OK",
+      "bootstrap-locked-plain": "ERROR 20101 HY000",
+      "bootstrap-locked-system": "ERROR 20101 HY000",
+      "bootstrap-existing-session": "1",
+      "bootstrap-unlock-self": "OK",
+      "bootstrap-unlocked": "OK",
+      "drop-a": "OK",
+      "drop-b": "OK"
+    },
+    "differences": {
+      "alice-status-locked": {
+        "reference": "forbid",
+        "mors": "ERROR 1146 42S02"
+      },
+      "alice-status-unlocked": {
+        "reference": "unlock",
+        "mors": "ERROR 1146 42S02"
+      }
+    }
+  }
+}

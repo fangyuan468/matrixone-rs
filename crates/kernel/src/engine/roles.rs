@@ -11,7 +11,7 @@ mod inheritance;
 mod rename;
 
 const ROLES: TableDefinition<&str, &[u8]> = TableDefinition::new("roles_v1");
-const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
+pub(super) const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
 const RETIRED_ROLES: TableDefinition<u64, u64> = TableDefinition::new("retired_role_ids_v1");
 const MEMBERSHIPS: TableDefinition<&str, bool> = TableDefinition::new("role_memberships_v1");
 const VALIDATION_IDS: TableDefinition<u64, u64> = TableDefinition::new("role_validation_ids_tmp");
@@ -534,6 +534,104 @@ fn remove_memberships(
 }
 
 impl Engine {
+    pub(super) fn reject_password_and_lock(
+        self: &Arc<Self>,
+        tenant: u64,
+        actor: Actor<'_>,
+    ) -> Result<()> {
+        let (tx, _permit) = self.write()?;
+        check_management(
+            &tx,
+            tenant,
+            actor,
+            crate::account_privileges::Privilege::AlterUser,
+        )?;
+        Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: not support identified with lock operation, use `alter user xx lock` instead",
+        ))
+    }
+
+    pub(super) fn alter_user_lock(
+        self: &Arc<Self>,
+        tenant: u64,
+        name: &str,
+        locked: bool,
+        if_exists: bool,
+        actor: Actor<'_>,
+    ) -> Result<()> {
+        let (tx, _permit) = self.write()?;
+        check_management(
+            &tx,
+            tenant,
+            actor,
+            crate::account_privileges::Privilege::AlterUser,
+        )?;
+        let version = tx
+            .open_table(FORMAT)
+            .map_err(storage)?
+            .get("version")
+            .map_err(storage)?
+            .map_or(1, |v| v.value());
+        let key = tenant_key(tenant, name);
+        let bootstrap = tenant == 0 && version >= 17 && super::bootstrap::matches(&tx, name)?;
+        let admin = tenant != 0
+            && version >= 8
+            && tx
+                .open_table(accounts::ADMINS)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some();
+        let user = version >= if tenant == 0 { 12 } else { 10 }
+            && tx
+                .open_table(USERS)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some();
+        if (bootstrap || admin) && actor.is_some() {
+            return Err(denied());
+        }
+        if !bootstrap && !admin && !user {
+            return if if_exists && tenant == 0 && version < 17 {
+                Err(Error::unsupported(
+                    "ALTER USER IF EXISTS for an unknown system user is not implemented",
+                ))
+            } else if if_exists {
+                Ok(())
+            } else {
+                Err(Error::new(
+                    20101,
+                    "HY000",
+                    format!(
+                        "internal error: Operation ALTER USER failed for '{name}'@'%', user does't exist"
+                    ),
+                ))
+            };
+        }
+        if !locked && version < 31 {
+            return Ok(());
+        }
+        if version < 31 {
+            prepare_account_options_format(&tx)?;
+            tx.open_table(FORMAT)
+                .map_err(storage)?
+                .insert("version", 31)
+                .map_err(storage)?;
+        }
+        super::user_locks::set(&tx, tenant, name, bootstrap, locked)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("user_lock_record")?;
+        #[cfg(test)]
+        lifecycle_checkpoint("user_lock_before_commit")?;
+        commit(tx)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("user_lock_after_commit")?;
+        Ok(())
+    }
+
     pub(super) fn reject_multiple_user_alter(
         self: &Arc<Self>,
         tenant: u64,
@@ -1853,6 +1951,9 @@ impl Engine {
                 .map_err(storage)?
                 .remove(key.as_str())
                 .map_err(storage)?;
+            if !is_role {
+                super::user_locks::remove_user(&tx, version, tenant, name)?;
+            }
             changed = true;
             #[cfg(test)]
             lifecycle_checkpoint("drop_record")?;
@@ -1954,6 +2055,7 @@ impl Engine {
             return Ok(None);
         };
         let record: User = decode(value.value())?;
+        super::user_locks::check_user(&tx, tenant, user)?;
         let selected_role = requested_role.unwrap_or(&record.role);
         let role_id = if selected_role == "public" {
             PUBLIC_ROLE_ID

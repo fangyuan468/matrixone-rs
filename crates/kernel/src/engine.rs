@@ -22,6 +22,7 @@ mod roles;
 mod session_prepare;
 mod session_roles;
 mod session_vars;
+mod user_locks;
 pub use accounts::InternalAccountIdentity;
 pub use roles::{InternalUserIdentity, UserSessionIdentity};
 
@@ -82,7 +83,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=30) {
+            if !matches!(version, 1..=31) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -100,6 +101,7 @@ impl Engine {
         if version >= 17 {
             bootstrap::validate(&tx)?;
         }
+        user_locks::validate(&tx, version)?;
         let privilege_cache_globals = privilege_cache::load(&tx, version)?;
         tx.open_table(CATALOG).map_err(storage)?;
         tx.open_table(ROWS).map_err(storage)?;

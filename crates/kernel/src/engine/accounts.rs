@@ -212,6 +212,7 @@ impl Engine {
         #[cfg(test)]
         checkpoint("drop_catalog")?;
         crate::ownership::remove_tenant(&tx, account.tenant, cancel)?;
+        super::user_locks::remove_tenant(&tx, account.tenant, cancel)?;
         super::roles::delete_tenant(&tx, account.tenant, cancel)?;
         super::privilege_cache::remove_tenant(&tx, account.tenant)?;
         tx.open_table(ADMINS)
@@ -277,6 +278,7 @@ impl Engine {
         }
         let admins = tx.open_table(ADMINS).map_err(storage)?;
         let key = tenant_key(account.tenant, admin);
+        super::user_locks::check_user(&tx, account.tenant, admin)?;
         let digest = admins
             .get(key.as_str())
             .map_err(storage)?

@@ -144,7 +144,7 @@ func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, err
 	if len(parts) == 2 || parts[2] == "accountadmin" {
 		identity, err := a.engine.LookupAccountAdmin(account, parts[1])
 		if err != nil {
-			return server.Credential{}, false, err
+			return server.Credential{}, false, protocolError(err)
 		}
 		if identity != nil {
 			a.tenant = identity.Tenant
@@ -169,7 +169,7 @@ func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, err
 func (a *handshakeAuth) bootstrapCredential() (server.Credential, bool, error) {
 	verifier, err := a.engine.BootstrapVerifier()
 	if err != nil {
-		return server.Credential{}, false, err
+		return server.Credential{}, false, protocolError(err)
 	}
 	return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{verifier}}, true, nil
 }

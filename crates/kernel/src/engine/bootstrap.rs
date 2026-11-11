@@ -41,6 +41,20 @@ pub(super) fn matches_if_present(tx: &WriteTransaction, name: &str) -> Result<bo
     }
 }
 
+pub(super) fn initialized(tx: &WriteTransaction) -> Result<bool> {
+    let version = version(tx)?;
+    if version < 17 {
+        return Ok(false);
+    }
+    Ok(version < 18
+        || tx
+            .open_table(BOOTSTRAP)
+            .map_err(storage)?
+            .get(UNINITIALIZED)
+            .map_err(storage)?
+            .is_none())
+}
+
 pub(super) fn set_verifier(tx: &WriteTransaction, verifier: &[u8; 20]) -> Result<()> {
     tx.open_table(BOOTSTRAP)
         .map_err(storage)?
@@ -193,6 +207,7 @@ impl Engine {
             return Err(storage("engine stopped; reopen after storage failure"));
         }
         let tx = self.db.begin_read().map_err(storage)?;
+        super::user_locks::check_bootstrap(&tx)?;
         let table = tx.open_table(BOOTSTRAP).map_err(storage)?;
         let value = table
             .get("verifier")

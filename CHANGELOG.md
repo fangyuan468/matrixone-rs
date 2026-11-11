@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 用户永久锁定子集
+
+#### Added / Changed
+
+- 支持普通用户、租户初始管理员及系统启动用户的 `ALTER USER ... LOCK/UNLOCK`，锁定拒绝新连接而保留已有连接；授权检查、密码组合、身份删除及租户隔离见 [ADR 0057](docs/adr/0057-user-lock.md)。非空密码与 LOCK 组合拒绝，UNLOCK 组合仅解锁。
+- 首次永久锁定升级 redb 目录到 v31，真实 v30 程序拒读；升级前需一致备份，不支持在线降级。无新增依赖或 ABI。
+
+#### Validation / Limitations
+
+- 未改的 `alter_user_password.sql` 从 52/18/0/0 改为 57/13/0/0，仍失败；两份新增密码策略原始文件为 29/7/0/0 与 8/23/0/0，均失败。四份原始文件 SQL 全匹配但被 `mo_ctl` 预备/清理阻塞；详见[原始回归](docs/mo-regression.md#用户锁定阶段复测)。
+- 隔离 MO/JDBC 60 步差异从 28 降为 2，剩余系统用户目录；镜像与固定源码是否同版 Unverified。三种身份锁定/解锁的故障注入、提交前后强杀、重启和跨租户隔离，损坏/孤儿拒读及真实 v30 数据升级/旧程序拒读 v31 已验证；真实断电、满盘及跨进程握手并发未测。
+- `make check`、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone`、`make inventory` 已执行；除单独执行的 v30 旧读取器外，默认忽略的其他历史读取器和 Go 浮点 oracle 本阶段未单独重跑。临时锁、重试计数、用户系统目录和其他 ALTER USER 选项仍缺失。
+
 ### 2026-11-11 — 库表 OWNERSHIP 授撤子集
 
 #### Added / Changed

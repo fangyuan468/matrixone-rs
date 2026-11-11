@@ -158,7 +158,7 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 		t.Error(failure)
 	}
 	stop()
-	addr, _ = start()
+	addr, stop = start()
 	check(addr, "fixture", "fixture-only", false)
 	check(addr, "fixture", "synthetic-bootstrap-new", true)
 	check(addr, "sys:fixture", "synthetic-bootstrap-new", true)
@@ -167,4 +167,32 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	check(addr, "a:member", "synthetic-user-new", true)
 	check(addr, "sys:sysuser", "synthetic-sys-new", true)
 	check(addr, "b:admin", "synthetic-admin-old", true)
+
+	// Locking is checked by each authentication path, not by existing sessions.
+	system = connect(addr, "fixture", "synthetic-bootstrap-new")
+	admin = connect(addr, "a:admin", "synthetic-admin-new")
+	member = connect(addr, "a:member", "synthetic-user-new")
+	if err := member.Ping(); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, admin, "ALTER USER member LOCK")
+	execSQL(t, admin, "ALTER USER admin LOCK")
+	execSQL(t, system, "ALTER USER fixture LOCK")
+	check(addr, "a:member", "synthetic-user-new", false)
+	check(addr, "a:admin:accountadmin", "synthetic-admin-new", false)
+	check(addr, "sys:fixture", "synthetic-bootstrap-new", false)
+	check(addr, "b:admin", "synthetic-admin-old", true)
+	execSQL(t, member, "SELECT 1")
+	execSQL(t, admin, "SELECT 1")
+	execSQL(t, system, "ALTER USER fixture UNLOCK")
+	stop()
+	addr, _ = start()
+	check(addr, "a:member", "synthetic-user-new", false)
+	check(addr, "a:admin", "synthetic-admin-new", false)
+	check(addr, "fixture", "synthetic-bootstrap-new", true)
+	check(addr, "b:admin", "synthetic-admin-old", true)
+	system = connect(addr, "fixture", "synthetic-bootstrap-new")
+	execSQL(t, system, "DROP ACCOUNT a")
+	execSQL(t, system, "CREATE ACCOUNT a ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-recreated'")
+	check(addr, "a:admin", "synthetic-recreated", true)
 }

@@ -62,6 +62,8 @@
 
 库表 OWNERSHIP 已支持向普通角色及 public 按具体对象和通配范围授撤、继承与有限转授；账户和函数对象拒绝、视图尚不支持。权限和角色状态以 v30 redb 原子持久化，升级后旧程序拒读；[ADR 0056](adr/0056-ownership-grants.md)和[原始回归](mo-regression.md#ownership-授撤阶段复测)列出边界及仍失败的用例。
 
+用户永久锁定已覆盖普通用户、租户管理员和系统启动用户的认证及事务状态；临时锁、密码策略、系统用户目录和完整认证仍是缺口。首次写入永久锁定升级到 v31，参考、旧版拒读及原始回归见 [ADR 0057](adr/0057-user-lock.md)。
+
 补齐类型/函数、DDL、系统目录、预处理、变量、索引、约束、角色/权限和多租户。库级建表授权、普通用户副角色和 CONNECT/SHOW 授权已实现有限子集，见 [ADR 0035](adr/0035-database-create-table-grants.md)、[ADR 0036](adr/0036-secondary-roles.md) 和 [ADR 0037](adr/0037-connect-and-show-grants.md)；系统启动用户改密见 [ADR 0038](adr/0038-system-bootstrap-credentials.md)，表数据授权和有限条件撤权见 [ADR 0039](adr/0039-table-data-grants.md)、[ADR 0040](adr/0040-revoke-if-exists.md)；完整副角色、管理及其他通用授权、转授及启动用户显式 public 登录仍待完成。
 根据 MO 差分确定隔离、锁、DDL 提交、savepoint、错误后的事务状态和权限撤销语义。
 

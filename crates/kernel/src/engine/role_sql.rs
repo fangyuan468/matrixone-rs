@@ -223,30 +223,69 @@ pub(super) fn execute(
             }
             token => name(token)?,
         };
-        if tokens.len() != index + 4
-            || !keyword(tokens.get(index + 1), "identified")
-            || !keyword(tokens.get(index + 2), "by")
+        if tokens.len() == index + 2
+            && (keyword(tokens.get(index + 1), "lock") || keyword(tokens.get(index + 1), "unlock"))
         {
-            return Err(Error::unsupported("ALTER USER option is not implemented"));
-        }
-        let password = match tokens.get(index + 3) {
-            Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value))
-                if !value.is_empty() =>
+            session.engine.alter_user_lock(
+                session.tenant,
+                &user,
+                keyword(tokens.get(index + 1), "lock"),
+                if_exists,
+                actor,
+            )?;
+        } else {
+            if !(tokens.len() == index + 4 || tokens.len() == index + 5)
+                || !keyword(tokens.get(index + 1), "identified")
+                || !keyword(tokens.get(index + 2), "by")
             {
-                value
+                return Err(Error::unsupported("ALTER USER option is not implemented"));
             }
-            _ => {
-                return Err(Error::new(
-                    20101,
-                    "HY000",
-                    "internal error: password is empty or invalid",
-                ));
+            let password = match tokens.get(index + 3) {
+                Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value)) => value,
+                _ => {
+                    return Err(Error::new(
+                        20101,
+                        "HY000",
+                        "internal error: password is empty or invalid",
+                    ));
+                }
+            };
+            if tokens.len() == index + 5 {
+                let lock = keyword(tokens.get(index + 4), "lock");
+                if !lock && !keyword(tokens.get(index + 4), "unlock") {
+                    return Err(Error::unsupported("ALTER USER option is not implemented"));
+                }
+                if lock && !password.is_empty() {
+                    session
+                        .engine
+                        .reject_password_and_lock(session.tenant, actor)?;
+                } else {
+                    session.engine.alter_user_lock(
+                        session.tenant,
+                        &user,
+                        lock,
+                        if_exists,
+                        actor,
+                    )?;
+                }
+            } else {
+                if password.is_empty() {
+                    return Err(Error::new(
+                        20101,
+                        "HY000",
+                        "internal error: password is empty or invalid",
+                    ));
+                }
+                let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
+                session.engine.alter_user_password(
+                    session.tenant,
+                    &user,
+                    verifier,
+                    if_exists,
+                    actor,
+                )?;
             }
-        };
-        let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
-        session
-            .engine
-            .alter_user_password(session.tenant, &user, verifier, if_exists, actor)?;
+        }
     } else if drop_role || drop_user {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };

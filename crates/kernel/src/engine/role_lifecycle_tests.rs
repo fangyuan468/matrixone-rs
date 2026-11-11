@@ -144,7 +144,9 @@ fn fault_child() {
         assert!(engine.initialize_bootstrap("root", [7; 20]).is_err());
         return;
     }
-    let mut system = if object.as_deref() == Ok("password_admin") {
+    let mut system = if matches!(object.as_deref(), Ok("lock_admin" | "unlock_admin")) {
+        engine.session_for_tenant(1).unwrap()
+    } else if object.as_deref() == Ok("password_admin") {
         let tenant = engine
             .internal_account_admin("a", "admin")
             .unwrap()
@@ -227,6 +229,12 @@ fn fault_child() {
         Ok("password_user") => "ALTER USER u IDENTIFIED BY 'synthetic-new'",
         Ok("password_admin") => "ALTER USER admin IDENTIFIED BY 'synthetic-new'",
         Ok("password_bootstrap") => "ALTER USER root IDENTIFIED BY 'synthetic-new'",
+        Ok("lock_user") => "ALTER USER u LOCK",
+        Ok("unlock_user") => "ALTER USER u UNLOCK",
+        Ok("lock_admin") => "ALTER USER admin LOCK",
+        Ok("unlock_admin") => "ALTER USER admin UNLOCK",
+        Ok("lock_bootstrap") => "ALTER USER root LOCK",
+        Ok("unlock_bootstrap") => "ALTER USER root UNLOCK",
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
@@ -1418,6 +1426,75 @@ fn batch_memberships_survive_failure_and_crash_atomically() {
                         );
                     }
                 }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn user_locks_survive_failure_and_crash_atomically() {
+    for object in [
+        "lock_user",
+        "unlock_user",
+        "lock_admin",
+        "unlock_admin",
+        "lock_bootstrap",
+        "unlock_bootstrap",
+    ] {
+        for stage in [
+            "user_lock_record",
+            "user_lock_before_commit",
+            "user_lock_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-user-lock-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut system = if object.ends_with("admin") {
+                    engine
+                        .create_internal_account("a", "admin", [7; 20])
+                        .unwrap();
+                    engine.session_for_tenant(1).unwrap()
+                } else if object.ends_with("bootstrap") {
+                    engine.initialize_bootstrap("root", [7; 20]).unwrap();
+                    engine.session()
+                } else {
+                    let mut system = engine.session();
+                    sql(&mut system, "CREATE USER u IDENTIFIED BY 'synthetic'");
+                    system
+                };
+                if object.starts_with("unlock") {
+                    let name = if object.ends_with("admin") {
+                        "admin"
+                    } else if object.ends_with("bootstrap") {
+                        "root"
+                    } else {
+                        "u"
+                    };
+                    sql(&mut system, &format!("ALTER USER {name} LOCK"));
+                }
+                drop((system, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let available = if object.ends_with("admin") {
+                    matches!(engine.internal_account_admin("a", "admin"), Ok(Some(_)))
+                } else if object.ends_with("bootstrap") {
+                    engine.bootstrap_verifier().is_ok()
+                } else {
+                    matches!(engine.internal_account_user("sys", "u", None), Ok(Some(_)))
+                };
+                let committed = stage.ends_with("after_commit");
+                let expected_available = if object.starts_with("lock") {
+                    !committed
+                } else {
+                    committed
+                };
+                assert_eq!(available, expected_available, "{object} {stage} {mode}");
                 drop(engine);
                 fs::remove_dir_all(path).unwrap();
             }
