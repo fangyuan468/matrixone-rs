@@ -1,5 +1,38 @@
 # MO 原始用例回归与缺口
 
+## 账号与角色目录阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，保留元数据比较。改密和密码策略文件使用 root 合成夹具，其他使用 fixture，前后相同；以下为匹配/不一致/忽略/异常。
+
+| 原始文件 | 上阶段或基线 | 本阶段 | 状态 |
+| --- | --- | --- | --- |
+| `tenant/privilege/alter_user_password.sql` | 64/6/0/0 | 64/6/0/0 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+| `zz_accesscontrol/password_management/password_management_create_user.sql` | 47/12/0/0 | 47/12/0/0 | 失败 |
+| `zz_accesscontrol/create_account.sql` | 77/73/0/0 | 96/54/0/0 | 失败 |
+| `zz_accesscontrol/create_role.sql` | 46/59/0/0 | 48/57/0/0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 111/16/0/0 | 111/16/0/0 | 失败 |
+| `zz_accesscontrol/drop_account.sql` | 51/14/0/0 | 54/11/0/0 | 失败 |
+| `zz_accesscontrol/drop_role.sql` | 28/9/0/0 | 32/5/0/0 | 失败 |
+| `zz_accesscontrol/grant_view.sql` | 48/8/0/0 | 48/8/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | 18/13/0/0 | 18/13/0/0 | 失败 |
+| `zz_accesscontrol/grant_view_nested_security.sql` | 65/2/0/0 | 65/2/0/0 | 失败 |
+| `tenant/privilege/operate_catalog.sql` | 未运行 | 63/54/2/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `zz_accesscontrol/password_management/password_retry.sql` | 35/1/0/0 | 35/1/0/0 | 失败 |
+| `tenant/privilege/role.test` | 152/26/0/0 | 152/26/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 104/96/0/0 | 104/96/0/0 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/role.test` | 10/1/0/0 | 11/0/0/0 | 通过 |
+| `zz_accesscontrol/password_management/password_management_system_variable.sql` | 48/0/0/0 | 48/0/0/0 | 通过 |
+| `view/view.test` | 62/39/0/0 | 62/39/0/0 | 失败 |
+
+七份通过文件的测试器及包装命令均返回 0，十五份失败文件均返回 1；22 份文件的异常、超时、文件级未执行、未报告和预备/清理错误均为 0。`operate_catalog.sql` 中两条语句由原用例 `@bvt:issue#16438` 标记忽略，不计为通过；其他文件忽略为 0。账号创建文件中故障注入相关 SQL 的不一致是用例结果，并非预备/清理基础设施错误。21 份有基线的文件按成功 SQL 多重集比较无匹配丢失；多重集不是唯一 case 身份。
+
+`create_user_default_role.sql` 首处仍为不完整系统表列表与元数据；`role.test` 和 `role3.sql` 首处仍为 ALTER TABLE 权限；`password_retry.sql` 的 RANDOM PASSWORD 拒绝语义仍未对齐。完整目录、密码历史、视图和其他失败仍未完成。隔离 MO 28 步目录探针、v37 修复与 v38 升级、物理冲突库和故障边界见 [ADR 0068](adr/0068-account-role-catalog.md)；[机器记录](../experiments/results/2026-11-11-account-role-catalog-macos-arm64.json)保存摘要，完整日志位于 `target/mo-regression/catalog-ship-*`。完整 MO 回归、真实断电、满盘和通用迁移回退未执行。
+
 ## 认证重试阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，元数据比较开启。以下为匹配/不一致/忽略/异常。改密、重试及改密策略文件使用 root 合成夹具，其余使用 fixture，前后保持一致。

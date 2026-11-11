@@ -18,9 +18,9 @@
 | [crates/kernel/src/bin/storage_lab.rs](../crates/kernel/src/bin/storage_lab.rs) | 299 |
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 273 |
-| [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 174 |
+| [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 175 |
 | [crates/kernel/src/database_privileges.rs](../crates/kernel/src/database_privileges.rs) | 605 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 879 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 884 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 211 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 754 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 222 |
@@ -29,17 +29,17 @@
 | [crates/kernel/src/engine/privilege_cache.rs](../crates/kernel/src/engine/privilege_cache.rs) | 281 |
 | [crates/kernel/src/engine/role_grant_options.rs](../crates/kernel/src/engine/role_grant_options.rs) | 170 |
 | [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 643 |
-| [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 1970 |
+| [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 2039 |
 | [crates/kernel/src/engine/role_rename.rs](../crates/kernel/src/engine/role_rename.rs) | 247 |
 | [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 1015 |
-| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 2963 |
+| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 2980 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 279 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 99 |
 | [crates/kernel/src/engine/session_vars.rs](../crates/kernel/src/engine/session_vars.rs) | 156 |
 | [crates/kernel/src/engine/sync_commit.rs](../crates/kernel/src/engine/sync_commit.rs) | 108 |
-| [crates/kernel/src/engine/system_catalog.rs](../crates/kernel/src/engine/system_catalog.rs) | 153 |
+| [crates/kernel/src/engine/system_catalog.rs](../crates/kernel/src/engine/system_catalog.rs) | 230 |
 | [crates/kernel/src/engine/user_locks.rs](../crates/kernel/src/engine/user_locks.rs) | 159 |
-| [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 616 |
+| [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 621 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 408 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 36 |
 | [crates/kernel/src/ownership.rs](../crates/kernel/src/ownership.rs) | 474 |
@@ -49,8 +49,8 @@
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 305 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 255 |
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 513 |
-| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 268 |
-| [crates/kernel/src/table_privileges.rs](../crates/kernel/src/table_privileges.rs) | 471 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 317 |
+| [crates/kernel/src/table_privileges.rs](../crates/kernel/src/table_privileges.rs) | 488 |
 | [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 146 |
 | [crates/kernel/src/variables.rs](../crates/kernel/src/variables.rs) | 123 |
 | [crates/kernel/src/vector.rs](../crates/kernel/src/vector.rs) | 355 |
@@ -140,12 +140,12 @@
 | [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 237 |
 | [internal/gateway/password_policy_test.go](../internal/gateway/password_policy_test.go) | 65 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 233 |
-| [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 192 |
+| [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 231 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
 | [internal/gateway/server.go](../internal/gateway/server.go) | 316 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 353 |
 | [internal/gateway/sync_commit_test.go](../internal/gateway/sync_commit_test.go) | 72 |
-| [internal/gateway/system_catalog_test.go](../internal/gateway/system_catalog_test.go) | 25 |
+| [internal/gateway/system_catalog_test.go](../internal/gateway/system_catalog_test.go) | 39 |
 | [internal/gateway/system_role_test.go](../internal/gateway/system_role_test.go) | 82 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
 | [internal/gateway/vector_literal_test.go](../internal/gateway/vector_literal_test.go) | 40 |
@@ -232,6 +232,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 225 个代码文件，44836 行。
+合计 225 个代码文件，45129 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

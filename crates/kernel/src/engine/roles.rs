@@ -10,7 +10,7 @@ mod inheritance;
 #[path = "role_rename.rs"]
 mod rename;
 
-const ROLES: TableDefinition<&str, &[u8]> = TableDefinition::new("roles_v1");
+pub(super) const ROLES: TableDefinition<&str, &[u8]> = TableDefinition::new("roles_v1");
 pub(super) const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
 const RETIRED_ROLES: TableDefinition<u64, u64> = TableDefinition::new("retired_role_ids_v1");
 const MEMBERSHIPS: TableDefinition<&str, bool> = TableDefinition::new("role_memberships_v1");
@@ -1691,9 +1691,14 @@ impl Engine {
         let (tx, _permit) = self.write()?;
         initialize(&tx, tenant)?;
         let mut is_view = view_object;
+        let mut system_scope = false;
         if scope != "*" {
             let (database, table) = scope.split_once('.').ok_or_else(denied)?;
             let view = View::Write(&tx, tenant);
+            system_scope = view.virtual_system_database(database)?;
+            if system_scope && tenant != 0 && scope == crate::storage::SYSTEM_ACCOUNT_TABLE {
+                return Err(denied());
+            }
             match view.database_exists(database) {
                 Ok(()) => (),
                 Err(error) if error.code == 1049 => return Err(denied()),
@@ -1739,6 +1744,18 @@ impl Engine {
         };
         if ids.is_empty() {
             return Ok(());
+        }
+        if system_scope && !is_view {
+            // Older readers validate grant targets only against physical tables.
+            // Initialize all earlier format tables before raising the reader gate.
+            prepare_view_objects_format(&tx)?;
+            super::login_control::initialize(&tx)?;
+            let mut format = tx.open_table(FORMAT).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            format.insert("version", version.max(38)).map_err(storage)?;
         }
         if is_view {
             prepare_view_objects_format(&tx)?;

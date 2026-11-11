@@ -6,7 +6,8 @@ use sqlparser::ast::ObjectName;
 
 fn resolve(view: &View<'_>, name: &ObjectName, database: &str) -> Result<(String, Schema)> {
     let qualified = table_name(name, database)?;
-    if view.virtual_user_table(&qualified)? {
+    view.check_system_table_visibility(&qualified)?;
+    if view.virtual_system_table(&qualified)?.is_some() {
         return Err(Error::unsupported(
             "complete system table metadata is not implemented",
         ));

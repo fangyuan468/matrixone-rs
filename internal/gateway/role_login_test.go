@@ -123,9 +123,48 @@ func TestRoleLoginAndLiveRevocation(t *testing.T) {
 		t.Fatal("prepared catalog query bypassed revocation")
 	}
 	preparedCatalog.Close()
+	execSQL(t, admin, "CREATE ROLE catalog_private")
+	roleQuery := "SELECT role_name FROM mo_catalog.mo_role WHERE role_name='catalog_private'"
+	if err := admin.QueryRow(roleQuery).Scan(&name); err != nil || name != "catalog_private" {
+		t.Fatalf("tenant role projection: %s %v", name, err)
+	}
+	if err := otherAdmin.QueryRow(roleQuery).Scan(&name); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("other tenant saw private role: %v", err)
+	}
+	if err := member.QueryRow(roleQuery).Scan(&name); err == nil {
+		t.Fatal("role catalog read without SELECT succeeded")
+	}
+	execSQL(t, admin, "GRANT SELECT ON TABLE mo_catalog.mo_role TO r1")
+	preparedRole, err := member.Prepare(roleQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := preparedRole.QueryRow().Scan(&name); err != nil || name != "catalog_private" {
+		t.Fatalf("granted role catalog read: %s %v", name, err)
+	}
+	execSQL(t, admin, "REVOKE SELECT ON TABLE mo_catalog.mo_role FROM r1")
+	if err := preparedRole.QueryRow().Scan(&name); err == nil {
+		t.Fatal("prepared role catalog query bypassed revocation")
+	}
+	preparedRole.Close()
+	if err := system.QueryRow("SELECT account_name FROM mo_catalog.mo_account WHERE account_name='a'").Scan(&name); err != nil || name != "a" {
+		t.Fatalf("system account projection: %s %v", name, err)
+	}
+	for _, db := range []*sql.DB{admin, member} {
+		var mysqlErr *driver.MySQLError
+		err := db.QueryRow("SELECT account_name FROM mo_catalog.mo_account WHERE account_name='b'").Scan(&name)
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1064 {
+			t.Fatalf("tenant accessed system account catalog: %v", err)
+		}
+	}
+	if _, err := admin.Exec("GRANT SELECT ON TABLE mo_catalog.mo_account TO r1"); err == nil {
+		t.Fatal("tenant granted access to system account catalog")
+	}
 	execSQL(t, admin, "REVOKE CONNECT ON ACCOUNT * FROM r1")
 	for _, query := range []string{
 		"SELECT * FROM mo_catalog.mo_user",
+		"SELECT * FROM mo_catalog.mo_role",
+		"SELECT * FROM mo_catalog.mo_account",
 		"SELECT authentication_string FROM mo_catalog.mo_user",
 		"DESCRIBE mo_catalog.mo_user",
 	} {

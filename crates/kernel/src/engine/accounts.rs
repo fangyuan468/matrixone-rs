@@ -3,7 +3,7 @@ use super::*;
 use redb::{ReadableTableMetadata, TableDefinition};
 use serde::{Deserialize, Serialize};
 
-const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts_v1");
+pub(super) const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts_v1");
 pub(super) const ADMINS: TableDefinition<&str, &[u8]> = TableDefinition::new("account_admins_v1");
 const VALIDATION_IDS: TableDefinition<u64, ()> = TableDefinition::new("account_validation_ids_tmp");
 // Accommodates 300 UTF-8 characters plus JSON framing, while rejecting a

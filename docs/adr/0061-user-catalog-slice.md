@@ -1,5 +1,7 @@
 # ADR 0061：租户用户目录读取子集
 
+后续账号/角色目录、虚拟授权的重启修复及 v38 版本门禁见 [ADR 0068](0068-account-role-catalog.md)。
+
 日期：2026-11-11。状态：已实施有限子集。
 
 固定 MO 的 [`mo_user` 定义](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/predefined.go#L27-L43)包含用户名、锁定状态、认证摘要及其他字段；[外部直接写系统库的权限检查](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/authenticate2.go#L49-L81)阻止普通目录写入。[PostgreSQL `pg_authid`/`pg_roles`](https://www.postgresql.org/docs/current/catalog-pg-authid.html)分别限制认证凭据表并提供屏蔽密码的公开视图；[MySQL 的账号表](https://dev.mysql.com/doc/refman/8.0/en/grant-tables.html)也将锁定状态与认证信息存入账号目录。采用现有授权检查与受保护的只读派生视图，不复制身份数据、不公开尚未实现的凭据字段；不能把 PostgreSQL 的权限模型当成 MO 的对外契约。

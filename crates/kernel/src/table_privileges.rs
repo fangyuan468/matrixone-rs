@@ -435,20 +435,37 @@ pub(crate) fn validate(
                 true
             } else if let Some((database, table)) = scope.split_once('.') {
                 let valid_db = ident(database).is_ok_and(|name| name == database);
+                // Reuse the already-open validation handle: redb does not
+                // permit a second handle to the same table in this write tx.
+                let virtual_database = database == crate::storage::SYSTEM_DATABASE
+                    && databases
+                        .get(tenant_key(tenant, database).as_str())
+                        .map_err(storage)?
+                        .is_none();
                 if table == "*" {
                     valid_db
-                        && databases
-                            .get(tenant_key(tenant, database).as_str())
-                            .map_err(storage)?
-                            .map(|v| v.value())
-                            == Some(1)
+                        && (virtual_database
+                            || databases
+                                .get(tenant_key(tenant, database).as_str())
+                                .map_err(storage)?
+                                .map(|v| v.value())
+                                == Some(1))
                 } else {
                     valid_db
                         && ident(table).is_ok_and(|name| name == table)
-                        && catalog
+                        && (catalog
                             .get(tenant_key(tenant, scope).as_str())
                             .map_err(storage)?
                             .is_some()
+                            || (virtual_database
+                                && match scope {
+                                    crate::storage::SYSTEM_USER_TABLE => true,
+                                    crate::storage::SYSTEM_ROLE_TABLE => version >= 38,
+                                    crate::storage::SYSTEM_ACCOUNT_TABLE => {
+                                        version >= 38 && tenant == 0
+                                    }
+                                    _ => false,
+                                }))
                 }
             } else {
                 false

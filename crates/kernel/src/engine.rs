@@ -90,7 +90,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=37) {
+            if !matches!(version, 1..=38) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -508,8 +508,13 @@ impl Session {
                     reply
                 } else {
                     self.with_view_epoch(|view, epoch| {
+                        let command = crate::sql::Command::Select(query.clone(), parameters);
+                        if let Some((name, _)) =
+                            crate::table_privileges::target(&command, &self.database)?
+                        {
+                            view.check_system_table_visibility(&name)?;
+                        }
                         if let Some(principal) = &self.principal {
-                            let command = crate::sql::Command::Select(query.clone(), parameters);
                             let cache_key = if !prepare
                                 && self.privilege_cache_enabled
                                 && crate::table_privileges::target(&command, &self.database)?

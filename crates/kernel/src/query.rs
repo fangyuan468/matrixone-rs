@@ -28,7 +28,7 @@ where
         .transpose()?;
     let schema = name.as_ref().map(|name| view.schema(name)).transpose()?;
     if let Some(name) = &name
-        && view.virtual_user_table(name)?
+        && view.virtual_system_table(name)?.is_some()
         && select.projection.iter().any(|item| {
             matches!(
                 item,
@@ -37,7 +37,7 @@ where
         })
     {
         return Err(Error::unsupported(
-            "complete system user columns are not implemented",
+            "complete system table columns are not implemented",
         ));
     }
     let mut expressions = Vec::new();

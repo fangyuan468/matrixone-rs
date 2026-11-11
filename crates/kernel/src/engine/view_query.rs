@@ -179,8 +179,13 @@ fn execute(
                     .map(|row| (String::new(), row))
                     .collect(),
             )
-        } else if view.virtual_user_table(name)? {
-            Some(system_catalog::users(view, cancel)?)
+        } else if let Some(table) = view.virtual_system_table(name)? {
+            view.check_system_table_visibility(name)?;
+            Some(match table {
+                crate::storage::SystemTable::User => system_catalog::users(view, cancel)?,
+                crate::storage::SystemTable::Role => system_catalog::roles(view, cancel)?,
+                crate::storage::SystemTable::Account => system_catalog::accounts(view, cancel)?,
+            })
         } else {
             if view.schema(name)?.view {
                 return Err(storage("missing view definition"));

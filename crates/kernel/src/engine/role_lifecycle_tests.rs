@@ -231,6 +231,8 @@ fn fault_child() {
         Ok("display_revoke") => "REVOKE CONNECT ON ACCOUNT * FROM r,s",
         Ok("table_grant") => "GRANT SELECT,INSERT ON TABLE d.t TO r,s",
         Ok("table_revoke") => "REVOKE SELECT,INSERT ON TABLE d.t FROM r,s",
+        Ok("catalog_grant") => "GRANT SELECT ON TABLE mo_catalog.mo_role TO r,s",
+        Ok("catalog_revoke") => "REVOKE SELECT ON TABLE mo_catalog.mo_role FROM r,s",
         Ok("password_user") => "ALTER USER u IDENTIFIED BY 'synthetic-new'",
         Ok("password_admin") => "ALTER USER admin IDENTIFIED BY 'synthetic-new'",
         Ok("password_bootstrap") => "ALTER USER root IDENTIFIED BY 'synthetic-new'",
@@ -1290,6 +1292,73 @@ fn table_grants_survive_failures_and_crashes_atomically() {
                     }
                 }
                 drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn system_catalog_grants_and_reader_gate_commit_atomically() {
+    for object in ["catalog_grant", "catalog_revoke"] {
+        for stage in [
+            "table_grant_record",
+            "table_grant_before_commit",
+            "table_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-catalog-grant-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s",
+                    "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+                    "CREATE USER v IDENTIFIED BY 'synthetic' DEFAULT ROLE s",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object == "catalog_revoke" {
+                    sql(
+                        &mut admin,
+                        "GRANT SELECT ON TABLE mo_catalog.mo_role TO r,s",
+                    );
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object == "catalog_grant" {
+                    committed
+                } else {
+                    !committed
+                };
+                for (user, role) in [("u", "r"), ("v", "s")] {
+                    let identity = engine
+                        .internal_account_user("sys", user, Some(role))
+                        .unwrap()
+                        .unwrap();
+                    let mut session = engine.session_for_user(identity.session).unwrap();
+                    assert_eq!(
+                        session
+                            .execute("SELECT role_name FROM mo_catalog.mo_role", &[], false)
+                            .is_ok(),
+                        expected,
+                        "{object} {stage} {mode} {role}"
+                    );
+                }
+                let tx = engine.db.begin_read().unwrap();
+                let format = tx.open_table(FORMAT).unwrap();
+                let version = format.get("version").unwrap().unwrap().value();
+                assert_eq!(
+                    version >= 38,
+                    object == "catalog_revoke" || committed,
+                    "{object} {stage} {mode}"
+                );
+                drop((format, tx, engine));
                 fs::remove_dir_all(path).unwrap();
             }
         }

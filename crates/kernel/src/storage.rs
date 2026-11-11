@@ -9,6 +9,15 @@ pub(crate) const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("form
 pub(crate) const TENANTS: TableDefinition<u64, u8> = TableDefinition::new("tenants_v1");
 pub(crate) const SYSTEM_DATABASE: &str = "mo_catalog";
 pub(crate) const SYSTEM_USER_TABLE: &str = "mo_catalog.mo_user";
+pub(crate) const SYSTEM_ROLE_TABLE: &str = "mo_catalog.mo_role";
+pub(crate) const SYSTEM_ACCOUNT_TABLE: &str = "mo_catalog.mo_account";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SystemTable {
+    User,
+    Role,
+    Account,
+}
 
 // SQL identifiers cannot contain the marker. The system tenant keeps existing
 // keys, while every other tenant has a disjoint, fixed-width numeric prefix.
@@ -51,8 +60,29 @@ impl View<'_> {
         Ok(!exists)
     }
 
-    pub(crate) fn virtual_user_table(&self, name: &str) -> Result<bool> {
-        Ok(name == SYSTEM_USER_TABLE && self.virtual_system_database(SYSTEM_DATABASE)?)
+    pub(crate) fn virtual_system_table(&self, name: &str) -> Result<Option<SystemTable>> {
+        let table = match name {
+            SYSTEM_USER_TABLE => SystemTable::User,
+            SYSTEM_ROLE_TABLE => SystemTable::Role,
+            SYSTEM_ACCOUNT_TABLE => SystemTable::Account,
+            _ => return Ok(None),
+        };
+        Ok(self
+            .virtual_system_database(SYSTEM_DATABASE)?
+            .then_some(table))
+    }
+
+    pub(crate) fn check_system_table_visibility(&self, name: &str) -> Result<()> {
+        if matches!(self, Self::Read(_, tenant) | Self::Write(_, tenant) if *tenant != 0)
+            && self.virtual_system_table(name)? == Some(SystemTable::Account)
+        {
+            return Err(Error::new(
+                1064,
+                "42000",
+                "system account catalog is not accessible",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn check_tenant(&self) -> Result<()> {
@@ -81,9 +111,10 @@ impl View<'_> {
         tenant_key(tenant, name)
     }
     pub(crate) fn schema(&self, name: &str) -> Result<Schema> {
-        if self.virtual_user_table(name)? {
-            return Ok(Schema {
-                fields: vec![
+        self.check_system_table_visibility(name)?;
+        if let Some(table) = self.virtual_system_table(name)? {
+            let fields = match table {
+                SystemTable::User => vec![
                     Field {
                         name: "user_name".into(),
                         kind: Kind::Varchar(300),
@@ -103,6 +134,20 @@ impl View<'_> {
                         auto_increment: false,
                     },
                 ],
+                SystemTable::Role | SystemTable::Account => vec![Field {
+                    name: if table == SystemTable::Role {
+                        "role_name"
+                    } else {
+                        "account_name"
+                    }
+                    .into(),
+                    kind: Kind::Varchar(300),
+                    nullable: true,
+                    auto_increment: false,
+                }],
+            };
+            return Ok(Schema {
+                fields,
                 primary: None,
                 sequence: None,
                 view: false,
@@ -219,7 +264,11 @@ impl View<'_> {
     }
     pub(crate) fn tables(&self, database: &str) -> Result<Vec<String>> {
         if self.virtual_system_database(database)? {
-            return Ok(vec!["mo_user".into()]);
+            let mut names = vec!["mo_role".into(), "mo_user".into()];
+            if matches!(self, Self::Read(_, 0) | Self::Write(_, 0)) {
+                names.insert(0, "mo_account".into());
+            }
+            return Ok(names);
         }
         fn list(
             t: &impl ReadableTable<&'static str, &'static [u8]>,

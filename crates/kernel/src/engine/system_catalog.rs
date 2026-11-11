@@ -28,16 +28,93 @@ fn append_names(
         let name = key
             .value()
             .strip_prefix(&prefix)
-            .ok_or_else(|| storage("invalid user namespace"))?;
+            .ok_or_else(|| storage("invalid identity namespace"))?;
         *bytes = bytes.saturating_add(name.len());
         if *bytes > MAX_SCAN || names.len() >= 100_000 {
             return Err(Error::resource(
-                "user catalog scan exceeds local-alpha budget",
+                "identity catalog scan exceeds local-alpha budget",
             ));
         }
         names.push((name.to_owned(), false));
     }
     Ok(())
+}
+
+pub(super) fn roles(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
+    macro_rules! collect {
+        ($tx:expr, $tenant:expr) => {{
+            let tenant = *$tenant;
+            let version = $tx
+                .open_table(FORMAT)
+                .map_err(storage)?
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            let mut names = vec![
+                (
+                    if tenant == 0 {
+                        "moadmin"
+                    } else {
+                        "accountadmin"
+                    }
+                    .to_owned(),
+                    false,
+                ),
+                ("public".to_owned(), false),
+            ];
+            let mut bytes = names.iter().map(|(name, _)| name.len()).sum();
+            if version >= 10 {
+                append_names(
+                    &$tx.open_table(roles::ROLES).map_err(storage)?,
+                    tenant,
+                    &mut names,
+                    &mut bytes,
+                    cancel,
+                )?;
+            }
+            Ok(names
+                .into_iter()
+                .map(|(name, _)| (String::new(), vec![Cell::Text(name)]))
+                .collect())
+        }};
+    }
+    match view {
+        View::Read(tx, tenant) => collect!(tx, tenant),
+        View::Write(tx, tenant) => collect!(tx, tenant),
+    }
+}
+
+pub(super) fn accounts(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
+    view.check_system_table_visibility(crate::storage::SYSTEM_ACCOUNT_TABLE)?;
+    macro_rules! collect {
+        ($tx:expr) => {{
+            let version = $tx
+                .open_table(FORMAT)
+                .map_err(storage)?
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            let mut names = vec![("sys".to_owned(), false)];
+            let mut bytes = 3;
+            if version >= 8 {
+                append_names(
+                    &$tx.open_table(accounts::ACCOUNTS).map_err(storage)?,
+                    0,
+                    &mut names,
+                    &mut bytes,
+                    cancel,
+                )?;
+            }
+            Ok(names
+                .into_iter()
+                .map(|(name, _)| (String::new(), vec![Cell::Text(name)]))
+                .collect())
+        }};
+    }
+    match view {
+        View::Read(tx, _) => collect!(tx),
+        View::Write(tx, _) => collect!(tx),
+    }
 }
 
 pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
