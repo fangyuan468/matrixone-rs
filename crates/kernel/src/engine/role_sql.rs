@@ -62,7 +62,10 @@ pub(super) fn execute(
         && keyword(tokens.get(2), "table")
         && keyword(tokens.get(3), "on")
         && keyword(tokens.get(4), "database");
-    if session.principal.is_some() && (revoke || (grant && !create_table_grant)) {
+    let role_grant = grant
+        && tokens.iter().any(|token| keyword(Some(token), "to"))
+        && !tokens.iter().any(|token| keyword(Some(token), "on"));
+    if session.principal.is_some() && (revoke || (grant && !create_table_grant && !role_grant)) {
         return Err(Error::new(
             20101,
             "HY000",
@@ -83,7 +86,7 @@ pub(super) fn execute(
     if if_exists {
         tokens.drain(1..3);
     }
-    let with_option = create_table_grant
+    let with_option = (create_table_grant || role_grant)
         && tokens.len() >= 3
         && keyword(tokens.get(tokens.len() - 3), "with")
         && keyword(tokens.get(tokens.len() - 2), "grant")
@@ -435,6 +438,8 @@ pub(super) fn execute(
             &roles,
             grant,
             if_exists,
+            with_option,
+            actor,
             &session.cancel,
         )?;
     } else {

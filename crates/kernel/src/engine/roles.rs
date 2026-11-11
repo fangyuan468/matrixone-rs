@@ -3,6 +3,8 @@ use super::*;
 use redb::{ReadTransaction, TableDefinition};
 use serde::{Deserialize, Serialize};
 
+#[path = "role_grant_options.rs"]
+mod grant_options;
 #[path = "role_inheritance.rs"]
 mod inheritance;
 
@@ -111,6 +113,52 @@ fn check_create_table_grant(
         }
     }
     Err(denied())
+}
+
+fn check_role_grants(
+    tx: &WriteTransaction,
+    tenant: u64,
+    actor: Actor<'_>,
+    roles: &[(u64, String)],
+) -> Result<()> {
+    let Some((identity, secondary, cancel)) = actor else {
+        return Ok(());
+    };
+    let view = View::Write(tx, tenant);
+    view.check_tenant()?;
+    if identity.tenant != tenant {
+        return Err(denied());
+    }
+    check(&view, identity, false, secondary, cancel)?;
+    let version = tx
+        .open_table(FORMAT)
+        .map_err(storage)?
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |v| v.value());
+    if version < 21 {
+        return Err(denied());
+    }
+    let mut active = vec![identity.role_id];
+    if secondary {
+        active.extend(
+            direct_roles(&view, identity, cancel)?
+                .into_iter()
+                .map(|role| role.role_id),
+        );
+    }
+    active.sort_unstable();
+    active.dedup();
+    for (role, _) in roles {
+        check_cancel(cancel)?;
+        if active.contains(role) && grant_options::direct(tx, tenant, identity.user_id, *role)? {
+            continue;
+        }
+        if !inheritance::can_grant_role(tx, tenant, &active, *role, cancel)? {
+            return Err(denied());
+        }
+    }
+    Ok(())
 }
 
 fn valid_name(name: &str) -> bool {
@@ -908,6 +956,7 @@ impl Engine {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_user_roles(
         self: &Arc<Self>,
         tenant: u64,
@@ -915,6 +964,8 @@ impl Engine {
         names: &[String],
         granted: bool,
         if_exists: bool,
+        with_option: bool,
+        actor: Actor<'_>,
         cancel: &AtomicBool,
     ) -> Result<()> {
         if user_names
@@ -980,6 +1031,12 @@ impl Engine {
             }
             ids
         };
+        if actor.is_some() {
+            if !granted {
+                return Err(denied());
+            }
+            check_role_grants(&tx, tenant, actor, &role_ids)?;
+        }
         if targets.is_empty() {
             return Ok(());
         }
@@ -990,6 +1047,9 @@ impl Engine {
         if has_role_targets {
             inheritance::initialize(&tx)?;
         }
+        if with_option {
+            grant_options::initialize(&tx)?;
+        }
         {
             let mut memberships = tx.open_table(MEMBERSHIPS).map_err(storage)?;
             for target in targets {
@@ -999,17 +1059,35 @@ impl Engine {
                         Target::User(user_id) => {
                             let key = membership_key(tenant, *user_id, *role_id);
                             memberships.insert(key.as_str(), granted).map_err(storage)?;
+                            grant_options::set(
+                                &tx,
+                                tenant,
+                                *user_id,
+                                *role_id,
+                                false,
+                                granted && with_option,
+                            )?;
                             #[cfg(test)]
                             lifecycle_checkpoint("membership_record")?;
                         }
-                        Target::Role(id, name) => inheritance::set(
-                            &tx,
-                            tenant,
-                            (*role_id, role_name),
-                            (*id, name),
-                            granted,
-                            cancel,
-                        )?,
+                        Target::Role(id, name) => {
+                            inheritance::set(
+                                &tx,
+                                tenant,
+                                (*role_id, role_name),
+                                (*id, name),
+                                granted,
+                                cancel,
+                            )?;
+                            grant_options::set(
+                                &tx,
+                                tenant,
+                                *id,
+                                *role_id,
+                                true,
+                                granted && with_option,
+                            )?;
+                        }
                     }
                 }
             }
@@ -1107,6 +1185,7 @@ impl Engine {
             lifecycle_checkpoint("drop_record")?;
             if is_role {
                 let role: Role = decode(&value)?;
+                grant_options::remove_role(&tx, tenant, role.id)?;
                 if version >= 14 {
                     inheritance::remove_role(&tx, tenant, role.id)?;
                     #[cfg(test)]
@@ -1139,6 +1218,7 @@ impl Engine {
                     .map_err(storage)?;
             } else if version >= 13 {
                 let user: User = decode(&value)?;
+                grant_options::remove_user(&tx, tenant, user.id)?;
                 remove_memberships(&tx, tenant, Some(user.id), None)?;
                 #[cfg(test)]
                 lifecycle_checkpoint("drop_memberships")?;
@@ -1621,6 +1701,9 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
     if version >= 19 {
         crate::account_privileges::remove_tenant(tx, tenant)?;
     }
+    if version >= 21 {
+        grant_options::remove_tenant(tx, tenant, cancel)?;
+    }
     if version >= 12 {
         tx.open_table(RETIRED_ROLES)
             .map_err(storage)?
@@ -1647,6 +1730,8 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         || (version >= 12 && !tables.iter().any(|n| n == RETIRED_ROLES.name()))
         || (version >= 13 && !tables.iter().any(|n| n == MEMBERSHIPS.name()))
         || (version >= 14 && !inheritance::table_present(&tables))
+        || (version >= 21 && !grant_options::table_present(&tables))
+        || (version < 21 && grant_options::any_table_present(&tables))
     {
         return Err(storage("missing role catalog metadata"));
     }
@@ -1750,6 +1835,9 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     }
     if version >= 19 {
         crate::account_privileges::validate(tx, &role_ids)?;
+    }
+    if version >= 21 {
+        grant_options::validate(tx)?;
     }
     if version >= 11 {
         crate::ownership::validate_catalog(tx, &role_ids, version)?;

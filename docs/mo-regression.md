@@ -1,5 +1,23 @@
 # MO 原始用例回归与缺口
 
+## 角色转授阶段复测
+
+2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `5655fdcaff87c096bcf4f94206df581ebd1296f32d2d7bf5b4aad837320832c7`。匹配包含预期错误。
+
+| 原始范围 | 夹具 | 匹配/不一致/忽略/异常 | 测试器预备/清理错误 | 结果 |
+|---|---|---:|---:|---|
+| `tenant/privilege/role.test` | fixture | 101/77/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 54/146/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 90/37/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 28/9/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | fixture | 18/3/0/0 | 6 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 65/53/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 20/3/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 38/32/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 3/14/0/0 | 0 | 失败 |
+
+`role5_inherit.sql` 上阶段为 40/78/0/0，其他范围汇总不变。九条命令均返回 1，无超时、文件级未执行、未报告或解析诊断；预备/清理 `mo_ctl` 未实现单独计数。隔离 MO/JDBC 角色转授 31 步、建表和角色转授 38 步均无差异及未执行；只比较首行和错误码/状态，不替代原始 case。首次角色转授实验因测试角色标识符触发解析错误而中途终止，修正后重新执行；镜像与固定源码是否同版 Unverified。[机器记录](../experiments/results/2026-11-11-role-grant-option-macos-arm64.json)保存结果，本机日志位于 `target/mo-regression/role-grant-release-*`。全套及其他范围未运行。
+
 ## 库级建表转授阶段复测
 
 2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `1b6e8b063161d74dd3697ec5b382d65c5e841a9b4fb8344cfc0de2cb9123e0b9`。匹配包含预期错误。

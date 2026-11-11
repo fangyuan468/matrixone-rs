@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-const EDGES: TableDefinition<&str, &str> = TableDefinition::new("role_inheritance_v1");
+pub(super) const EDGES: TableDefinition<&str, &str> = TableDefinition::new("role_inheritance_v1");
 const MAX_EDGES: usize = 4096;
 
 fn tenant_range(tenant: u64) -> (String, String) {
@@ -46,6 +46,54 @@ fn walk(
         }
     }
     Ok(found)
+}
+
+pub(super) fn can_grant_role(
+    tx: &WriteTransaction,
+    tenant: u64,
+    active: &[u64],
+    target: u64,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    let edges = tx.open_table(EDGES).map_err(storage)?;
+    let options = tx
+        .open_table(super::grant_options::ROLE_OPTIONS)
+        .map_err(storage)?;
+    let mut seen = BTreeSet::new();
+    let mut pending = active.to_vec();
+    while let Some(id) = pending.pop() {
+        check_cancel(cancel)?;
+        if !seen.insert(id) {
+            continue;
+        }
+        if seen.len() > MAX_EDGES + 1 {
+            return Err(Error::resource("role grant traversal exceeds budget"));
+        }
+        let prefix = tenant_key(tenant, &format!("{id:016x}/"));
+        let end = tenant_key(tenant, &format!("{id:016x}0"));
+        for item in edges
+            .range(prefix.as_str()..end.as_str())
+            .map_err(storage)?
+        {
+            check_cancel(cancel)?;
+            let (key, value) = item.map_err(storage)?;
+            let (edge_tenant, grantee, granted) = parse_membership_key(key.value())?;
+            if edge_tenant != tenant || grantee != id || !valid_name(value.value()) {
+                return Err(storage("invalid role inheritance metadata"));
+            }
+            if options
+                .get(key.value())
+                .map_err(storage)?
+                .is_some_and(|v| v.value())
+            {
+                if granted == target {
+                    return Ok(true);
+                }
+                pending.push(granted);
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
