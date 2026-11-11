@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 权限拒绝错误对齐
+
+#### Changed
+
+- 将已实现权限检查的通用拒绝消息对齐 MO，保留 20101/HY000 及原有鉴权范围；具体错误仍按各自路径返回。参考 MO 与竞品错误约定及实验边界见 [ADR 0054](docs/adr/0054-privilege-denial.md)。无新增依赖、存储格式或 ABI。
+
+#### Validation / Limitations
+
+- 未改的 `owner.sql`、`owner1.sql`、`role5_inherit.sql` 原始 SQL 对照分别为 37/0/0/0、21/0/0/0、118/0/0/0，官方测试器返回 0；但预备/清理有 11、6、2 个 `mo_ctl` 错误，包装命令返回 1 并标记阻塞，不能算完整通过。其余六个原始权限文件仍失败，详见[原始回归](docs/mo-regression.md#权限拒绝错误阶段复测)。
+- 隔离 MO/JDBC 实验由 10 处差异降为 1 处，剩余 `SET ROLE` 的专用错误；比较首列及错误码、SQLSTATE 和文案，镜像与固定源码是否同版 Unverified。
+- `make check`、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone`、`make inventory` 通过；默认忽略的历史读取器和 Go 浮点 oracle 本阶段未单独重跑。
+
 ### 2026-11-11 — 账号管理权限转授子集
 
 #### Added / Changed

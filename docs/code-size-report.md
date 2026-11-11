@@ -29,14 +29,14 @@
 | [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 591 |
 | [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 1690 |
 | [crates/kernel/src/engine/role_rename.rs](../crates/kernel/src/engine/role_rename.rs) | 247 |
-| [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 814 |
-| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 2475 |
+| [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 810 |
+| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 2479 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 276 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 99 |
 | [crates/kernel/src/engine/session_vars.rs](../crates/kernel/src/engine/session_vars.rs) | 128 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 406 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 34 |
-| [crates/kernel/src/ownership.rs](../crates/kernel/src/ownership.rs) | 303 |
+| [crates/kernel/src/ownership.rs](../crates/kernel/src/ownership.rs) | 307 |
 | [crates/kernel/src/ownership/tests.rs](../crates/kernel/src/ownership/tests.rs) | 215 |
 | [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 290 |
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 304 |
@@ -157,6 +157,7 @@
 | [scripts/CheckConnect.java](../scripts/CheckConnect.java) | 9 |
 | [scripts/DatabaseAllProbe.java](../scripts/DatabaseAllProbe.java) | 92 |
 | [scripts/DatabaseGrantProbe.java](../scripts/DatabaseGrantProbe.java) | 78 |
+| [scripts/DenialProbe.java](../scripts/DenialProbe.java) | 53 |
 | [scripts/DisplayGrantProbe.java](../scripts/DisplayGrantProbe.java) | 93 |
 | [scripts/DropGrantOptionProbe.java](../scripts/DropGrantOptionProbe.java) | 88 |
 | [scripts/GrantOptionProbe.java](../scripts/GrantOptionProbe.java) | 58 |
@@ -205,6 +206,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 198 个代码文件，37964 行。
+合计 199 个代码文件，38021 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

@@ -56,7 +56,11 @@ pub struct InternalUserIdentity {
 }
 
 pub(super) fn denied() -> Error {
-    Error::new(20101, "HY000", "internal error: insufficient privilege")
+    Error::new(
+        20101,
+        "HY000",
+        "internal error: do not have privilege to execute the statement",
+    )
 }
 
 pub(super) type Actor<'a> = Option<(&'a UserSessionIdentity, bool, &'a AtomicBool)>;

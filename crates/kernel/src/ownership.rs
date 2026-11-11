@@ -15,7 +15,11 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
 }
 
 fn denied() -> Error {
-    Error::new(20101, "HY000", "internal error: insufficient privilege")
+    Error::new(
+        20101,
+        "HY000",
+        "internal error: do not have privilege to execute the statement",
+    )
 }
 
 fn key(tenant: u64, object: &str, role: u64) -> String {

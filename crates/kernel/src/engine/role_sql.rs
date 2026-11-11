@@ -133,11 +133,7 @@ pub(super) fn execute(
                 && !account_grant
                 && !table_grant))
     {
-        return Err(Error::new(
-            20101,
-            "HY000",
-            "internal error: insufficient privilege",
-        ));
+        return Err(roles::denied());
     }
     if prepare
         || !params.is_empty()
