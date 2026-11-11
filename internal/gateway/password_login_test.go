@@ -141,6 +141,14 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	}
 	check(addr, "a:batch_good", "synthetic-batch-good", false)
 	check(addr, "a:batch_bad", "short", false)
+	execSQL(t, admin, "SET GLOBAL password_history=2")
+	execSQL(t, admin, "CREATE USER 'reuse'@'localhost' IDENTIFIED BY 'synthetic-reuse-old'")
+	execSQL(t, admin, "ALTER USER 'reuse'@'other' IDENTIFIED BY 'synthetic-reuse-new'")
+	if _, err := admin.Exec("ALTER USER reuse IDENTIFIED BY 'synthetic-reuse-old'"); err == nil {
+		t.Fatal("password history did not reject reuse")
+	}
+	check(addr, "a:reuse", "synthetic-reuse-old", false)
+	check(addr, "a:reuse", "synthetic-reuse-new", true)
 	execSQL(t, system, "CREATE USER sysuser IDENTIFIED BY 'synthetic-sys-old'")
 	execSQL(t, system, "ALTER USER sysuser IDENTIFIED BY 'synthetic-sys-new'")
 	check(addr, "sys:sysuser", "synthetic-sys-old", false)
@@ -195,6 +203,7 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	check(addr, "a:admin", "synthetic-admin-new", true)
 	check(addr, "a:member", "synthetic-user-new", true)
 	check(addr, "a:policy_user", "synthetic-policy-new", true)
+	check(addr, "a:reuse", "synthetic-reuse-new", true)
 	check(addr, "a:batch_good", "synthetic-batch-good", false)
 	check(addr, "sys:sysuser", "synthetic-sys-new", true)
 	check(addr, "sysuser", "synthetic-sys-new", true)
@@ -203,6 +212,10 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	// Locking is checked by each authentication path, not by existing sessions.
 	system = connect(addr, "fixture", "synthetic-bootstrap-new")
 	admin = connect(addr, "a:admin", "synthetic-admin-new")
+	if _, err := admin.Exec("ALTER USER reuse IDENTIFIED BY 'synthetic-reuse-old'"); err == nil {
+		t.Fatal("password history did not survive restart")
+	}
+	check(addr, "a:reuse", "synthetic-reuse-new", true)
 	member = connect(addr, "a:member", "synthetic-user-new")
 	if err := member.Ping(); err != nil {
 		t.Fatal(err)

@@ -13,7 +13,7 @@
 1. **固定目标和业务范围。** 本机 MO 镜像为 `matrixorigin/matrixone:4.2.8`、linux/arm64，digest `sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6`，已用同镜像隔离实例与合成数据验证部分目录和错误行为。继续确认应用驱动、启动参数及所需库表、SQL 和权限类别，不复制业务数据或凭证。镜像无 OCI revision 标签，源码 `f964de9b…` 与 4.2.8 是否对应仍为 Unverified。
 2. **先解除连接和租户阻塞。** 基于原始账号与多会话用例，连通持久身份、认证、租户对象隔离和所需权限；覆盖错误密码、跨身份访问、撤销、事务及重启，不能用成功占位解除阻塞。账号失败导致的未执行项单列，修复后再重新分类。
 
-   租户密码强度变量及创建/改密校验已有[有限子集](adr/0066-password-validation.md)，失败次数和临时锁已有[单机子集](adr/0067-login-retry.md)；历史/重用、有效期、完整认证和余下原始密码用例仍需实施和验收。
+   租户密码强度变量及创建/改密校验已有[有限子集](adr/0066-password-validation.md)，失败次数和临时锁已有[单机子集](adr/0067-login-retry.md)；历史次数与重用间隔已有[租户级子集](adr/0069-password-history.md)；敏感历史目录、有效期、完整认证和余下原始密码用例仍需实施和验收。
 3. **补齐 SQL、事务与客户端。** 按原始 case 推进建表、常用类型、SQL PREPARE、过滤、连接/聚合、索引、约束、并发冲突和隔离；覆盖客户端初始化、结果/NULL/metadata、错误、事务可见性和失败原子性。SQL PREPARE 和用户变量已有[会话子集](adr/0018-session-sql-prepare.md)，标量与行值 IN 列表已有[有限子集](adr/0024-in-list.md)，完整能力与权限仍缺失。现在目录未保存标识符原始大小写，需单独解决。
 4. **向量与融合查询并行推进。** 按 MO 对外能力补向量类型精度/维度、函数、标量过滤和事务读写，实现 ANN/全文及组合查询。向量 abs/sqrt 不包含同名标量重载；`subvector` 和空向量的已验证子集已支持，其他转换与错误仍需对齐。验收区分精确结果和 ANN 召回，覆盖过滤、更新/删除、回滚、重启及索引恢复；目前 VECF32/VECF64 仅是精确扫描子集。
 5. **本地替换门禁。** 对目标镜像运行隔离差分和真实应用的合成/脱敏回放；交付容器启动、健康检查、数据迁移与回退方案，验证故障恢复和数据一致性。用相同语义、持久性、数据量及负载比较冷启动、空闲/峰值 RSS、CPU、延迟与吞吐；没有这些证据不声明更省资源或可替换。
@@ -77,7 +77,7 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 
 普通表事务截表及自增重置已有[有限切片](adr/0051-truncate-table.md)，单独截表授权、完整 DDL 与相关原始 case 仍未完成。
 
-账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐；四个原始权限文件连同预备/清理完整通过，但 [mo_ctl 单机屏障子集](adr/0060-single-node-synccommit.md)的返回值仍与 MO 时间戳不同。`mo_catalog.mo_user`、`mo_role` 和系统租户 `mo_account` 有[有限只读投影](adr/0068-account-role-catalog.md)；完整系统目录、字段元数据及冲突旧库迁移仍缺失，其余状态见[最新回归](mo-regression.md#账号与角色目录阶段复测)。
+账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐；四个原始权限文件连同预备/清理完整通过，但 [mo_ctl 单机屏障子集](adr/0060-single-node-synccommit.md)的返回值仍与 MO 时间戳不同。`mo_catalog.mo_user`、`mo_role` 和系统租户 `mo_account` 有[有限只读投影](adr/0068-account-role-catalog.md)；完整系统目录、字段元数据及冲突旧库迁移仍缺失，`mo_user.user_host` 也有真实只读投影；其余状态见[最新回归](mo-regression.md#密码历史与-host-阶段复测)。
 
 门禁：细粒度 MO 回归清单、并发事务历史、跨租户负向测试、视图/过程依赖授权、目录变更导致重绑定、恢复后数据与权限一致。
 所有客户端实际使用的变量和协议能力必须识别，不支持时明确拒绝。

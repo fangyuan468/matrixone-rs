@@ -168,6 +168,7 @@ fn fault_child() {
         }
         Ok("users") => "DROP USER u,v",
         Ok("create_public_user") => "CREATE USER u IDENTIFIED BY 'synthetic'",
+        Ok("create_host_user") => "CREATE USER u@'elsewhere' IDENTIFIED BY 'synthetic'",
         Ok("grant") => "GRANT r,s TO u",
         Ok("revoke") => "REVOKE r,s FROM u",
         Ok("grant_batch") => "GRANT r,s TO u,v,v",
@@ -1744,6 +1745,100 @@ fn password_changes_survive_failure_and_crash_atomically() {
                 drop(engine);
                 fs::remove_dir_all(path).unwrap();
             }
+        }
+    }
+}
+
+#[test]
+fn password_history_and_verifier_survive_failures_and_crashes_atomically() {
+    use sha1::{Digest, Sha1};
+    let digest = |password: &[u8]| -> [u8; 20] { Sha1::digest(Sha1::digest(password)).into() };
+    for stage in [
+        "password_record",
+        "password_before_commit",
+        "password_after_commit",
+    ] {
+        for mode in ["fail", "crash"] {
+            let path = std::env::temp_dir().join(format!(
+                "mors-password-history-{}-{stage}-{mode}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
+            let mut session = engine.session();
+            sql(&mut session, "SET GLOBAL password_history=3");
+            sql(&mut session, "CREATE USER u IDENTIFIED BY 'synthetic-old'");
+            drop((session, engine));
+            run_injected(&path, "password_user", stage, mode);
+            let engine = Engine::open(&path).unwrap();
+            let committed = stage == "password_after_commit";
+            let actual = engine
+                .internal_account_user("sys", "u", None)
+                .unwrap()
+                .unwrap()
+                .verifier;
+            assert_eq!(
+                actual,
+                digest(if committed {
+                    b"synthetic-new"
+                } else {
+                    b"synthetic-old"
+                })
+            );
+            let mut session = engine.session();
+            assert_eq!(
+                session
+                    .execute("ALTER USER u IDENTIFIED BY 'synthetic-old'", &[], false)
+                    .unwrap_err()
+                    .code,
+                20301
+            );
+            assert_eq!(
+                session
+                    .execute("ALTER USER u IDENTIFIED BY 'synthetic-new'", &[], false)
+                    .is_err(),
+                committed
+            );
+            drop((session, engine));
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn user_host_upgrade_is_atomic_across_failures_and_crashes() {
+    for stage in [
+        "user_create_record",
+        "user_before_commit",
+        "user_after_commit",
+    ] {
+        for mode in ["fail", "crash"] {
+            let path = std::env::temp_dir().join(format!(
+                "mors-user-host-{}-{stage}-{mode}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
+            sql(&mut engine.session(), "CREATE ROLE keep_role");
+            drop(engine);
+            run_injected(&path, "create_host_user", stage, mode);
+            let engine = Engine::open(&path).unwrap();
+            let rows = engine
+                .session()
+                .execute(
+                    "SELECT user_host FROM mo_catalog.mo_user WHERE user_name='u'",
+                    &[],
+                    false,
+                )
+                .unwrap()
+                .rows;
+            if stage == "user_after_commit" {
+                assert_eq!(rows, vec![vec![Cell::Text("elsewhere".into())]]);
+            } else {
+                assert!(rows.is_empty());
+            }
+            drop(engine);
+            fs::remove_dir_all(path).unwrap();
         }
     }
 }

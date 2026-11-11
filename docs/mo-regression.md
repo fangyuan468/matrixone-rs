@@ -1,5 +1,40 @@
 # MO 原始用例回归与缺口
 
+## 密码历史与 host 阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，元数据比较开启，夹具与对照阶段一致。数字为匹配/不一致/忽略/异常：
+
+| 原始文件 | 上阶段或基线 | 本阶段 | 状态 |
+| --- | --- | --- | --- |
+| `tenant/privilege/alter_user_password.sql` | 64/6/0/0 | 65/5/0/0 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+| `zz_accesscontrol/password_management/password_management_create_user.sql` | 47/12/0/0 | 47/12/0/0 | 失败 |
+| `zz_accesscontrol/create_account.sql` | 96/54/0/0 | 96/54/0/0 | 失败 |
+| `zz_accesscontrol/create_role.sql` | 48/57/0/0 | 48/57/0/0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 111/16/0/0 | 111/16/0/0 | 失败 |
+| `zz_accesscontrol/drop_account.sql` | 54/11/0/0 | 54/11/0/0 | 失败 |
+| `zz_accesscontrol/drop_role.sql` | 32/5/0/0 | 32/5/0/0 | 失败 |
+| `zz_accesscontrol/grant_view.sql` | 48/8/0/0 | 48/8/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | 18/13/0/0 | 18/13/0/0 | 失败 |
+| `zz_accesscontrol/grant_view_nested_security.sql` | 65/2/0/0 | 65/2/0/0 | 失败 |
+| `tenant/privilege/operate_catalog.sql` | 63/54/2/0 | 63/54/2/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `zz_accesscontrol/password_management/password_retry.sql` | 35/1/0/0 | 35/1/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_reuse.sql` | 5/102/0/0 | 83/24/0/0 | 失败 |
+| `tenant/privilege/role.test` | 152/26/0/0 | 152/26/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 104/96/0/0 | 104/96/0/0 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/role.test` | 11/0/0/0 | 11/0/0/0 | 通过 |
+| `zz_accesscontrol/password_management/password_management_system_variable.sql` | 48/0/0/0 | 48/0/0/0 | 通过 |
+| `view/view.test` | 62/39/0/0 | 62/39/0/0 | 失败 |
+
+23 份文件中七份通过、十六份失败；`operate_catalog.sql` 两条为上游 issue 标记忽略，其他忽略为 0；异常、超时、文件级未执行、未报告和预备/清理错误均为 0。`password_reuse.sql` 的 24 次失败均返回未实现的敏感 `mo_user.password_history` 列不存在，不等价于 24 个独立策略缺陷；`alter_user_password.sql` 剩余 ALTER USER 选项等差异。按成功 SQL 多重集对照，重用文件增加 78 次，改密文件增加 1 次，其他不变、无丢失；多重集不是唯一 case 身份。
+
+隔离 MO/JDBC 密码历史 26 步差异从 16 降至 0，host 19 步为 0；仅比较状态、错误码、SQLSTATE 和首值，镜像与固定源码是否同版 Unverified。[ADR 0069](adr/0069-password-history.md)记录实现、敏感数据取舍和升级；[机器证据](../experiments/results/2026-11-11-password-reuse-macos-arm64.json)保存原始摘要，完整日志位于 `target/mo-regression/history-final-*`。完整 MO 套件、真实断电、满盘和通用迁移回退未执行。
+
+
 ## 账号与角色目录阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，保留元数据比较。改密和密码策略文件使用 root 合成夹具，其他使用 fixture，前后相同；以下为匹配/不一致/忽略/异常。

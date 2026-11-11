@@ -133,6 +133,12 @@ impl View<'_> {
                         nullable: true,
                         auto_increment: false,
                     },
+                    Field {
+                        name: "user_host".into(),
+                        kind: Kind::Varchar(100),
+                        nullable: true,
+                        auto_increment: false,
+                    },
                 ],
                 SystemTable::Role | SystemTable::Account => vec![Field {
                     name: if table == SystemTable::Role {

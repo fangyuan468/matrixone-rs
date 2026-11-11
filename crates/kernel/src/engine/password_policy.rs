@@ -94,7 +94,14 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         let valid = SPECS
             .get(index)
             .is_some_and(|spec| value.value() <= spec.max);
-        if version < if index < 8 { 36 } else { 37 }
+        if version
+            < if index < 8 {
+                36
+            } else if index < 10 {
+                37
+            } else {
+                39
+            }
             || key(tenant, index) != stored_key.value()
             || !valid
             || (tenant != 0
@@ -189,6 +196,8 @@ pub(super) fn execute(
     if !first.eq_ignore_ascii_case("validate_password")
         && !first.eq_ignore_ascii_case("connection_control_failed_connections_threshold")
         && !first.eq_ignore_ascii_case("connection_control_max_connection_delay")
+        && !first.eq_ignore_ascii_case("password_history")
+        && !first.eq_ignore_ascii_case("password_reuse_interval")
     {
         return Ok(None);
     }
@@ -260,6 +269,9 @@ pub(super) fn execute(
     if setting >= 8 {
         super::login_control::initialize(&tx)?;
     }
+    if setting >= 10 {
+        super::password_history::initialize(&tx)?;
+    }
     {
         let mut format = tx.open_table(FORMAT).map_err(storage)?;
         format
@@ -270,7 +282,16 @@ pub(super) fn execute(
             .map_err(storage)?
             .map_or(1, |v| v.value());
         format
-            .insert("version", version.max(if setting < 8 { 36 } else { 37 }))
+            .insert(
+                "version",
+                version.max(if setting < 8 {
+                    36
+                } else if setting < 10 {
+                    37
+                } else {
+                    39
+                }),
+            )
             .map_err(storage)?;
     }
     #[cfg(test)]
@@ -423,7 +444,9 @@ mod tests {
             return;
         };
         let engine = Engine::open(std::path::Path::new(&path)).unwrap();
-        let statement = if std::env::var("MORS_TEST_RETRY_POLICY").is_ok() {
+        let statement = if std::env::var("MORS_TEST_HISTORY_POLICY").is_ok() {
+            "SET GLOBAL password_history = 3"
+        } else if std::env::var("MORS_TEST_RETRY_POLICY").is_ok() {
             "SET GLOBAL connection_control_max_connection_delay = 3000"
         } else {
             "SET GLOBAL validate_password = on"
@@ -433,11 +456,11 @@ mod tests {
 
     #[test]
     fn policy_commit_and_format_upgrade_survive_faults_and_crashes_atomically() {
-        for retry in [false, true] {
+        for policy in ["validation", "retry", "history"] {
             for stage in ["before_commit", "after_commit"] {
                 for crash in [false, true] {
                     let path = std::env::temp_dir().join(format!(
-                        "mors-policy-fault-{}-{retry}-{stage}-{crash}",
+                        "mors-policy-fault-{}-{policy}-{stage}-{crash}",
                         std::process::id()
                     ));
                     drop(Engine::open(&path).unwrap());
@@ -459,8 +482,10 @@ mod tests {
                             stage,
                         )
                         .stdout(Stdio::from(fs::File::create(&log).unwrap()));
-                    if retry {
+                    if policy == "retry" {
                         command.env("MORS_TEST_RETRY_POLICY", "1");
+                    } else if policy == "history" {
+                        command.env("MORS_TEST_HISTORY_POLICY", "1");
                     }
                     let mut child = command.spawn().unwrap();
                     if crash {
@@ -485,12 +510,20 @@ mod tests {
                     }
                     let engine = Engine::open(&path).unwrap();
                     let mut session = engine.session();
-                    let query = if retry {
+                    let query = if policy == "retry" {
                         "SELECT @@global.connection_control_max_connection_delay"
+                    } else if policy == "history" {
+                        "SELECT @@global.password_history"
                     } else {
                         "SELECT @@global.validate_password"
                     };
-                    let value = if retry { 3000 } else { 1 };
+                    let value = if policy == "retry" {
+                        3000
+                    } else if policy == "history" {
+                        3
+                    } else {
+                        1
+                    };
                     assert_eq!(
                         sql(&mut session, query).rows,
                         vec![vec![Cell::Int(value * i64::from(stage == "after_commit"))]]

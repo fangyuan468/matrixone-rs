@@ -167,6 +167,11 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
             } else {
                 None
             };
+            let users = if version >= 10 {
+                Some($tx.open_table(roles::USERS).map_err(storage)?)
+            } else {
+                None
+            };
             let mut seen = BTreeSet::new();
             let mut rows = Vec::with_capacity(names.len());
             for (name, bootstrap) in names {
@@ -202,6 +207,22 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
                 } else {
                     login_control::State::default()
                 };
+                let host = if let Some(users) = &users {
+                    users
+                        .get(tenant_key(tenant, &name).as_str())
+                        .map_err(storage)?
+                        .map(|value| serde_json::from_slice::<roles::User>(value.value()))
+                        .transpose()
+                        .map_err(storage)?
+                        .and_then(|user| user.host)
+                        .unwrap_or_else(|| "localhost".to_owned())
+                } else {
+                    "localhost".to_owned()
+                };
+                bytes = bytes.saturating_add(host.len());
+                if bytes > MAX_SCAN {
+                    return Err(Error::resource("system catalog scan exceeds limit"));
+                }
                 rows.push((
                     String::new(),
                     vec![
@@ -217,6 +238,7 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
                             .into(),
                         ),
                         Cell::Int(state.attempts as i64),
+                        Cell::Text(host),
                     ],
                 ));
             }

@@ -2,9 +2,56 @@ use super::{Cell, Error, MAX_REQUEST, Reply, Result, Session, roles};
 use crate::types::bad;
 use sha1::{Digest, Sha1};
 use sqlparser::{
-    dialect::MySqlDialect,
+    dialect::{Dialect, MySqlDialect},
     tokenizer::{Token, Tokenizer, Whitespace},
 };
+
+// MySQL's generic tokenizer treats an unspaced @ followed by a quoted host
+// as part of an identifier. User DDL needs @ to be its own token.
+#[derive(Debug)]
+struct UserDialect;
+impl Dialect for UserDialect {
+    fn dialect(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<MySqlDialect>()
+    }
+    fn is_identifier_start(&self, ch: char) -> bool {
+        ch != '@' && MySqlDialect {}.is_identifier_start(ch)
+    }
+    fn is_identifier_part(&self, ch: char) -> bool {
+        ch != '@' && MySqlDialect {}.is_identifier_part(ch)
+    }
+    fn is_delimited_identifier_start(&self, ch: char) -> bool {
+        MySqlDialect {}.is_delimited_identifier_start(ch)
+    }
+    fn supports_string_literal_backslash_escape(&self) -> bool {
+        true
+    }
+}
+
+fn strip_user_hosts(tokens: &mut Vec<Token>, start: usize) -> Vec<(usize, String)> {
+    let mut hosts = Vec::new();
+    let mut index = start;
+    while index < tokens.len() {
+        let host = match tokens.get(index + 2) {
+            Some(Token::Word(word)) => Some(word.value.clone()),
+            Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value)) => {
+                Some(value.clone())
+            }
+            _ => None,
+        };
+        if tokens.get(index + 1) == Some(&Token::AtSign)
+            && let Some(host) = host
+        {
+            hosts.push((index, host));
+            tokens.drain(index + 1..index + 3);
+        }
+        let Some(next) = tokens[index..].iter().position(|t| *t == Token::Comma) else {
+            break;
+        };
+        index += next + 1;
+    }
+    hosts
+}
 
 // Only these account-admin statements are implemented. Unsupported grants do
 // not create a partial privilege record or turn a regular user into an admin.
@@ -28,7 +75,18 @@ pub(super) fn execute(
     if sql.len() > MAX_REQUEST {
         return Err(Error::resource("SQL exceeds 64 KiB"));
     }
-    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+    let mut words = sql.split_whitespace();
+    let user_ddl = words.next().is_some_and(|w| {
+        ["create", "alter", "drop"]
+            .iter()
+            .any(|verb| w.eq_ignore_ascii_case(verb))
+    }) && words.next().is_some_and(|w| w.eq_ignore_ascii_case("user"));
+    let dialect: &dyn Dialect = if user_ddl {
+        &UserDialect
+    } else {
+        &MySqlDialect {}
+    };
+    let Ok(raw) = Tokenizer::new(dialect, sql).tokenize() else {
         return Ok(None);
     };
     let comments = raw.iter().any(|t| {
@@ -54,6 +112,21 @@ pub(super) fn execute(
     let alter_role = keyword(tokens.first(), "alter") && keyword(tokens.get(1), "role");
     let grant = keyword(tokens.first(), "grant");
     let revoke = keyword(tokens.first(), "revoke");
+    let mut hosts = Vec::new();
+    if create_user || alter_user || drop_user {
+        let start = if keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists") {
+            4
+        } else if create_user
+            && keyword(tokens.get(2), "if")
+            && keyword(tokens.get(3), "not")
+            && keyword(tokens.get(4), "exists")
+        {
+            5
+        } else {
+            2
+        };
+        hosts = strip_user_hosts(&mut tokens, start);
+    }
     if !create_role
         && !create_user
         && !drop_role
@@ -238,6 +311,20 @@ pub(super) fn execute(
                 if_exists,
                 actor,
             )?;
+        } else if tokens.len() == index + 7
+            && keyword(tokens.get(index + 1), "identified")
+            && keyword(tokens.get(index + 2), "by")
+            && matches!(
+                tokens.get(index + 3),
+                Some(Token::SingleQuotedString(_) | Token::DoubleQuotedString(_))
+            )
+            && keyword(tokens.get(index + 4), "password")
+            && keyword(tokens.get(index + 5), "history")
+            && keyword(tokens.get(index + 6), "default")
+        {
+            session
+                .engine
+                .reject_password_history_default(session.tenant, actor)?;
         } else {
             if !(tokens.len() == index + 4 || tokens.len() == index + 5)
                 || !keyword(tokens.get(index + 1), "identified")
@@ -334,7 +421,12 @@ pub(super) fn execute(
                 _ => return Err(bad("expected nonempty user password")),
             };
             let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
-            users.push((user, verifier, password.to_owned()));
+            let host = hosts
+                .iter()
+                .find(|(position, _)| *position == index)
+                .map(|(_, host)| host.clone())
+                .filter(|host| !host.is_empty() && host != "%" && host != "localhost");
+            users.push((user, verifier, password.to_owned(), host));
             index += 4;
             if tokens.get(index) != Some(&Token::Comma) {
                 break;

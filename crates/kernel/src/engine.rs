@@ -17,6 +17,7 @@ mod account_sql;
 mod accounts;
 mod bootstrap;
 mod login_control;
+mod password_history;
 mod password_policy;
 mod privilege_cache;
 mod role_sql;
@@ -90,7 +91,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=38) {
+            if !matches!(version, 1..=39) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -113,6 +114,7 @@ impl Engine {
         user_locks::validate(&tx, version)?;
         password_policy::validate_catalog(&tx, version)?;
         login_control::validate(&tx, version)?;
+        password_history::validate(&tx, version)?;
         let privilege_cache_globals = privilege_cache::load(&tx, version)?;
         tx.open_table(CATALOG).map_err(storage)?;
         tx.open_table(ROWS).map_err(storage)?;
@@ -376,6 +378,8 @@ impl Session {
         }
         let password_policy = if sql.to_ascii_lowercase().contains("validate_password")
             || sql.to_ascii_lowercase().contains("connection_control_")
+            || sql.to_ascii_lowercase().contains("password_history")
+            || sql.to_ascii_lowercase().contains("password_reuse_interval")
         {
             self.with_view(|view| password_policy::read(&view))?
         } else {

@@ -36,6 +36,8 @@ pub(super) struct User {
     role: String,
     role_id: u64,
     pub(super) verifier: [u8; 20],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) host: Option<String>,
 }
 
 /// Trusted internal identity, never accepted directly from an SQL client.
@@ -560,6 +562,25 @@ fn remove_memberships(
 }
 
 impl Engine {
+    pub(super) fn reject_password_history_default(
+        self: &Arc<Self>,
+        tenant: u64,
+        actor: Actor<'_>,
+    ) -> Result<()> {
+        let (tx, _permit) = self.write()?;
+        check_management(
+            &tx,
+            tenant,
+            actor,
+            crate::account_privileges::Privilege::AlterUser,
+        )?;
+        Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: not support operation: password history default",
+        ))
+    }
+
     pub(super) fn reject_password_and_lock(
         self: &Arc<Self>,
         tenant: u64,
@@ -712,6 +733,7 @@ impl Engine {
                 return Err(denied());
             }
             super::password_policy::validate(policy, password, name, &actor_name)?;
+            super::password_history::change(&tx, tenant, name, true, verifier, policy, false)?;
             super::bootstrap::set_verifier(&tx, &verifier)?;
             found = true;
         }
@@ -722,6 +744,7 @@ impl Engine {
                     return Err(denied());
                 }
                 super::password_policy::validate(policy, password, name, &actor_name)?;
+                super::password_history::change(&tx, tenant, name, false, verifier, policy, false)?;
                 admins
                     .insert(key.as_str(), verifier.as_slice())
                     .map_err(storage)?;
@@ -737,6 +760,7 @@ impl Engine {
                 .transpose()?;
             if let Some(mut user) = record {
                 super::password_policy::validate(policy, password, name, &actor_name)?;
+                super::password_history::change(&tx, tenant, name, false, verifier, policy, false)?;
                 user.verifier = verifier;
                 let value = serde_json::to_vec(&user).map_err(storage)?;
                 users
@@ -866,7 +890,7 @@ impl Engine {
     ) -> Result<()> {
         self.create_users_if_absent(
             tenant,
-            &[(name.to_owned(), verifier, String::new())],
+            &[(name.to_owned(), verifier, String::new(), None)],
             role_name,
             false,
             None,
@@ -876,7 +900,7 @@ impl Engine {
     pub(super) fn create_users_if_absent(
         self: &Arc<Self>,
         tenant: u64,
-        users: &[(String, [u8; 20], String)],
+        users: &[(String, [u8; 20], String, Option<String>)],
         role_name: &str,
         if_not_exists: bool,
         actor: Actor<'_>,
@@ -884,9 +908,12 @@ impl Engine {
         if users.is_empty() || !valid_name(role_name) {
             return Err(Error::unsupported("user or role name is not supported"));
         }
-        for (name, _, _) in users {
+        for (name, _, _, host) in users {
             if !valid_user_name(name) {
                 return Err(invalid_user_name(name));
+            }
+            if host.as_ref().is_some_and(|host| host.chars().count() > 100) {
+                return Err(Error::unsupported("user host exceeds 100 characters"));
             }
         }
         let (tx, _permit) = self.write()?;
@@ -933,7 +960,7 @@ impl Engine {
             decode::<Role>(value.value())?.id
         };
         let mut changed = false;
-        for (name, verifier, password) in users {
+        for (name, verifier, password, host) in users {
             let key = tenant_key(tenant, name);
             let user_exists = tx
                 .open_table(accounts::ADMINS)
@@ -979,17 +1006,30 @@ impl Engine {
                     .map_or(1, |v| v.value());
                 format.insert("version", version.max(32)).map_err(storage)?;
             }
+            if host.is_some() {
+                prepare_view_objects_format(&tx)?;
+                super::login_control::initialize(&tx)?;
+                super::password_history::initialize(&tx)?;
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |v| v.value());
+                format.insert("version", version.max(39)).map_err(storage)?;
+            }
             let user = User {
                 id: next_id(&tx)?,
                 role: role_name.to_owned(),
                 role_id,
                 verifier: *verifier,
+                host: host.clone(),
             };
             let bytes = serde_json::to_vec(&user).map_err(storage)?;
             tx.open_table(USERS)
                 .map_err(storage)?
                 .insert(key.as_str(), bytes.as_slice())
                 .map_err(storage)?;
+            super::password_history::change(&tx, tenant, name, false, *verifier, policy, true)?;
             changed = true;
             #[cfg(test)]
             lifecycle_checkpoint("user_create_record")?;
@@ -2052,6 +2092,7 @@ impl Engine {
             if !is_role {
                 super::user_locks::remove_user(&tx, version, tenant, name)?;
                 super::login_control::remove_user(&tx, version, tenant, name, false)?;
+                super::password_history::remove_user(&tx, version, tenant, name)?;
             }
             changed = true;
             #[cfg(test)]
@@ -2707,6 +2748,13 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         let role = roles.get(role_key.as_str()).map_err(storage)?;
         let public = version >= 13 && user.role == "public" && user.role_id == PUBLIC_ROLE_ID;
         if !valid_name(&user.role)
+            || user.host.as_ref().is_some_and(|host| {
+                version < 39
+                    || host.is_empty()
+                    || host == "%"
+                    || host == "localhost"
+                    || host.chars().count() > 100
+            })
             || (reserved_role(&user.role) && !public)
             || user.id == 0
             || user.id > high_water
