@@ -1,0 +1,114 @@
+{
+  "date": "2026-11-11",
+  "scope": "Disposable MO 4.2.8 and current mors, synthetic fixtures; compares status, errors, SQLSTATE, column labels and small complete result rows, not full JDBC metadata or error text. MO image/source equivalence is unverified.",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "probe": {
+    "reference": {
+      "create-db": "OK",
+      "create-pk": "OK",
+      "create-nopk": "OK",
+      "create-view": "OK",
+      "keyed": "account_id,att_database,att_relname,attname,attnum,att_is_hidden:0,colprobe,keyed,id,1,0;0,colprobe,keyed,a,2,0;0,colprobe,keyed,b,3,0;0,colprobe,keyed,__mo_rowid,4,1;",
+      "plain": "attname,attnum,att_is_hidden:a,1,0;b,2,0;__mo_fake_pk_col,3,1;__mo_rowid,4,1;",
+      "view": "attname,attnum,att_is_hidden:id,1,0;a,2,0;__mo_rowid,3,1;",
+      "known-system-columns": "att_relname,attname,attnum,att_is_hidden:mo_account,account_id,1,0;mo_account,account_name,2,0;mo_account,status,4,0;mo_columns,account_id,2,0;mo_columns,attname,7,0;mo_database,datname,2,0;mo_database,account_id,8,0;mo_role,role_name,2,0;mo_tables,relname,2,0;mo_tables,account_id,12,0;mo_user,user_name,3,0;mo_user,status,5,0;",
+      "alter-add": "OK",
+      "after-alter": "attname,attnum,att_is_hidden:id,1,0;c,2,0;a,3,0;b,4,0;__mo_rowid,5,1;",
+      "create-account": "OK",
+      "create-role": "OK",
+      "grant-direct": "OK",
+      "revoke-direct": "OK",
+      "tenant-db": "OK",
+      "tenant-table": "OK",
+      "tenant-columns": "account_id,att_database,att_relname,attname,attnum,att_is_hidden:1,colprobe,t,id,1,0;1,colprobe,t,__mo_rowid,2,1;",
+      "tenant-role": "OK",
+      "tenant-grant-direct": "ERROR 20101 HY000",
+      "tenant-grant-wildcard": "OK",
+      "tenant-user": "OK",
+      "tenant-user-columns": "attname,attnum:id,1;__mo_rowid,2;",
+      "sys-cross-tenant": "account_id,att_relname,attname:1,t,__mo_rowid;1,t,id;",
+      "drop-db": "OK",
+      "after-drop": "attname:"
+    },
+    "mors": {
+      "create-db": "OK",
+      "create-pk": "OK",
+      "create-nopk": "OK",
+      "create-view": "OK",
+      "keyed": "ERROR 1146 42S02",
+      "plain": "ERROR 1146 42S02",
+      "view": "ERROR 1146 42S02",
+      "known-system-columns": "ERROR 1146 42S02",
+      "alter-add": "OK",
+      "after-alter": "ERROR 1146 42S02",
+      "create-account": "OK",
+      "create-role": "OK",
+      "grant-direct": "ERROR 20101 HY000",
+      "revoke-direct": "ERROR 20101 HY000",
+      "tenant-db": "OK",
+      "tenant-table": "OK",
+      "tenant-columns": "ERROR 1146 42S02",
+      "tenant-role": "OK",
+      "tenant-grant-direct": "ERROR 20101 HY000",
+      "tenant-grant-wildcard": "OK",
+      "tenant-user": "OK",
+      "tenant-user-columns": "ERROR 1146 42S02",
+      "sys-cross-tenant": "ERROR 1146 42S02",
+      "drop-db": "OK",
+      "after-drop": "ERROR 1146 42S02"
+    },
+    "differences": {
+      "revoke-direct": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "after-alter": {
+        "reference": "attname,attnum,att_is_hidden:id,1,0;c,2,0;a,3,0;b,4,0;__mo_rowid,5,1;",
+        "mors": "ERROR 1146 42S02"
+      },
+      "after-drop": {
+        "reference": "attname:",
+        "mors": "ERROR 1146 42S02"
+      },
+      "tenant-user-columns": {
+        "reference": "attname,attnum:id,1;__mo_rowid,2;",
+        "mors": "ERROR 1146 42S02"
+      },
+      "keyed": {
+        "reference": "account_id,att_database,att_relname,attname,attnum,att_is_hidden:0,colprobe,keyed,id,1,0;0,colprobe,keyed,a,2,0;0,colprobe,keyed,b,3,0;0,colprobe,keyed,__mo_rowid,4,1;",
+        "mors": "ERROR 1146 42S02"
+      },
+      "plain": {
+        "reference": "attname,attnum,att_is_hidden:a,1,0;b,2,0;__mo_fake_pk_col,3,1;__mo_rowid,4,1;",
+        "mors": "ERROR 1146 42S02"
+      },
+      "grant-direct": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000"
+      },
+      "tenant-columns": {
+        "reference": "account_id,att_database,att_relname,attname,attnum,att_is_hidden:1,colprobe,t,id,1,0;1,colprobe,t,__mo_rowid,2,1;",
+        "mors": "ERROR 1146 42S02"
+      },
+      "sys-cross-tenant": {
+        "reference": "account_id,att_relname,attname:1,t,__mo_rowid;1,t,id;",
+        "mors": "ERROR 1146 42S02"
+      },
+      "view": {
+        "reference": "attname,attnum,att_is_hidden:id,1,0;a,2,0;__mo_rowid,3,1;",
+        "mors": "ERROR 1146 42S02"
+      },
+      "known-system-columns": {
+        "reference": "att_relname,attname,attnum,att_is_hidden:mo_account,account_id,1,0;mo_account,account_name,2,0;mo_account,status,4,0;mo_columns,account_id,2,0;mo_columns,attname,7,0;mo_database,datname,2,0;mo_database,account_id,8,0;mo_role,role_name,2,0;mo_tables,relname,2,0;mo_tables,account_id,12,0;mo_user,user_name,3,0;mo_user,status,5,0;",
+        "mors": "ERROR 1146 42S02"
+      }
+    },
+    "probe_sha256": "30cb16ec6dddef255548f2f20d099b5e2cafc465dca4443ecfe7dee871ce4d48",
+    "binary_sha256": "ee449c5f8d841d80583af7d95f5bbeb295b869bedc25f71dea245eae7c95b039"
+  },
+  "synthetic_probe_source": "import java.sql.*;\n\npublic class ColumnsProbe {\n  static void q(String label,Connection c,String sql){CatalogProbe.query(label,c,sql);}\n  static void s(String label,Connection c,String sql){OwnershipProbe.step(label,c,sql);}\n  public static void main(String[] args)throws Exception{\n    OwnershipProbe.port=args[0];\n    try(Connection sys=OwnershipProbe.connect(args[1],System.getenv(\"PROBE_PASSWORD\"),\"\")){\n      s(\"create-db\",sys,\"create database colprobe\");\n      s(\"create-pk\",sys,\"create table colprobe.keyed(id int primary key, a varchar(32), b float)\");\n      s(\"create-nopk\",sys,\"create table colprobe.plain(a int, b varchar(10))\");\n      s(\"create-view\",sys,\"create view colprobe.v as select id,a from colprobe.keyed\");\n      q(\"keyed\",sys,\"select account_id,att_database,att_relname,attname,attnum,att_is_hidden from mo_catalog.mo_columns where att_database='colprobe' and att_relname='keyed' order by attnum\");\n      q(\"plain\",sys,\"select attname,attnum,att_is_hidden from mo_catalog.mo_columns where att_database='colprobe' and att_relname='plain' order by attnum\");\n      q(\"view\",sys,\"select attname,attnum,att_is_hidden from mo_catalog.mo_columns where att_database='colprobe' and att_relname='v' order by attnum\");\n      q(\"known-system-columns\",sys,\"select att_relname,attname,attnum,att_is_hidden from mo_catalog.mo_columns where att_database='mo_catalog' and att_relname in ('mo_user','mo_role','mo_account','mo_database','mo_tables','mo_columns') and attname in ('user_name','status','role_name','account_name','datname','relname','account_id','attname') order by att_relname,attnum\");\n      s(\"alter-add\",sys,\"alter table colprobe.keyed add column c int after id\");\n      q(\"after-alter\",sys,\"select attname,attnum,att_is_hidden from mo_catalog.mo_columns where att_database='colprobe' and att_relname='keyed' order by attnum\");\n      s(\"create-account\",sys,\"create account colacct admin_name admin identified by 'synthetic-admin'\");\n      s(\"create-role\",sys,\"create role colrole\");\n      s(\"grant-direct\",sys,\"grant select on table mo_catalog.mo_columns to colrole\");\n      s(\"revoke-direct\",sys,\"revoke select on table mo_catalog.mo_columns from colrole\");\n      try(Connection admin=OwnershipProbe.connect(\"colacct:admin\",\"synthetic-admin\",\"\")){\n        s(\"tenant-db\",admin,\"create database colprobe\");\n        s(\"tenant-table\",admin,\"create table colprobe.t(id int primary key)\");\n        q(\"tenant-columns\",admin,\"select account_id,att_database,att_relname,attname,attnum,att_is_hidden from mo_catalog.mo_columns where att_database='colprobe' and att_relname='t' order by attnum\");\n        s(\"tenant-role\",admin,\"create role colrole\");\n        s(\"tenant-grant-direct\",admin,\"grant select on table mo_catalog.mo_columns to colrole\");\n        s(\"tenant-grant-wildcard\",admin,\"grant select on table mo_catalog.* to colrole\");\n        s(\"tenant-user\",admin,\"create user coluser identified by 'synthetic-user' default role colrole\");\n        try(Connection u=OwnershipProbe.connect(\"colacct:coluser:colrole\",\"synthetic-user\",\"\")){\n          q(\"tenant-user-columns\",u,\"select attname,attnum from mo_catalog.mo_columns where att_database='colprobe' and att_relname='t' order by attnum\");\n        }\n      }\n      q(\"sys-cross-tenant\",sys,\"select account_id,att_relname,attname from mo_catalog.mo_columns where att_database='colprobe' and att_relname='t' order by account_id,attname\");\n      s(\"drop-db\",sys,\"drop database colprobe\");\n      q(\"after-drop\",sys,\"select attname from mo_catalog.mo_columns where att_database='colprobe' and att_relname='keyed'\");\n    }\n  }\n}\n",
+  "unexecuted_steps": 0,
+  "original_cases": "tenant/tenant.test, tenant/privilege/create_user_default_role.sql, zz_accesscontrol/inner_object.sql and their unmodified results remain the primary acceptance; their latest summaries are in the quoted-roles evidence",
+  "conclusion": "mo_columns unimplemented; the reference exposes __mo_rowid and, for tables without a primary key, __mo_fake_pk_col. The current schema stores a storage-only row identity, not an SQL-projectable MO column. Do not silently omit or fabricate them."
+}

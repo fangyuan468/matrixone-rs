@@ -83,6 +83,8 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 
 数据库及关系目录也有[真实只读子集](adr/0071-relation-catalog.md)，按系统/普通租户和实际角色授权限制可见范围；`mo_columns`、大部分系统表、完整元数据和冲突旧物理库迁移仍待实现。`create_user_default_role.sql` 的系统表清单仍失败，不将新增目录项等同于完整对齐，见[库表目录阶段回归](mo-regression.md#库表目录阶段复测)。
 
+`mo_columns` 的[隔离实验](adr/0071-relation-catalog.md#列目录后续实验)确认 MO 包含隐藏行身份列和真实列序；当前存储行标识尚不是 SQL 列。需先建立可验证的行身份及列目录语义，不能伪造或静默漏列。
+
 带引号 ASCII 角色名已有[有限实现](adr/0072-quoted-roles.md)，使 `inner_object.sql` 的 52 条连接异常进入实际比较；原文件、完整角色标识符、系统目录及权限能力仍有差异，见[回归记录](mo-regression.md#带引号角色阶段复测)。
 
 门禁：细粒度 MO 回归清单、并发事务历史、跨租户负向测试、视图/过程依赖授权、目录变更导致重绑定、恢复后数据与权限一致。
