@@ -343,6 +343,7 @@ pub(super) fn can_grant_table(
     view: &View<'_>,
     identity: &UserSessionIdentity,
     scope: &str,
+    bit: u8,
     cancel: &AtomicBool,
 ) -> Result<bool> {
     let roles = std::iter::once(identity.role_id).chain(
@@ -354,6 +355,8 @@ pub(super) fn can_grant_table(
         check_cancel(cancel)?;
         if crate::table_privileges::allows_all(view, identity.tenant, scope, role, true)?
             || crate::ownership::owns_table(view, identity.tenant, scope, role)?
+            || (bit != crate::table_privileges::ALL
+                && crate::table_privileges::allows_option(view, identity.tenant, scope, role, bit)?)
         {
             return Ok(true);
         }

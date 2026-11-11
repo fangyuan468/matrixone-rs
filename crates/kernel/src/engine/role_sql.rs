@@ -728,11 +728,6 @@ pub(super) fn execute(
                 "combined ALL table privilege is not implemented",
             ));
         }
-        if with_option && bits != crate::table_privileges::ALL {
-            return Err(Error::unsupported(
-                "individual table grant options are not implemented",
-            ));
-        }
         let first = tokens.get(on + 2);
         let (scope, local, separator) = if first == Some(&Token::Mul) {
             if tokens.get(on + 3) == Some(&Token::Period) && tokens.get(on + 4) == Some(&Token::Mul)

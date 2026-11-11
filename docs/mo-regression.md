@@ -1,5 +1,28 @@
 # MO 原始用例回归与缺口
 
+## 单项表权限转授阶段复测
+
+2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，开启元数据比较，同一文件前后使用相同 root 或 fixture 合成夹具。数字为匹配/不一致/忽略/异常：
+
+| 原始文件 | 基线 | 本阶段 | 状态 |
+| --- | --- | --- | --- |
+| `zz_accesscontrol/grant_privs_role.sql` | 156/70/0/0 | 160/66/0/0 | 失败 |
+| `tenant/privilege/role_inherited_table_view_wgo.sql` | 21/5/0/0 | 24/2/0/0 | 失败 |
+| `zz_accesscontrol/drop_account.sql` | 54/11/0/0 | 55/10/0/0 | 失败 |
+| `tenant/privilege/role.test` | 158/20/0/0 | 158/20/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 112/88/0/0 | 112/88/0/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+
+本阶段 29 份文件共 7 份通过、22 份失败；匹配 1853、不一致 856、上游忽略 24、异常 0。忽略项为 `inner_object.sql` 16、`operate_catalog.sql` 2 和 `alter_table_AddDrop_column.sql` 6；文件未执行或漏报、预备/清理错误、超时和结果解析异常均为 0；失败文件的测试器及包装命令返回 1。相对于前一轮 28 文件，此处新增一份视图继承转授原始文件；成功 SQL 多重集中上述前三份分别新增 4、3、1 条，其余无变化或丢失，多重集不是唯一 case 身份。
+
+视图继承转授文件的两个剩余差异来自视图自身转授；`grant_privs_role.sql` 首差转为未实现的 `mo_catalog.mo_role_privs`，不能伪造目录。`role.test` 首差 INDEX 权限、`role3.sql` 首差 REFERENCE 权限，对应真实索引或约束能力也尚未实现。全部 29 份前后摘要、首差、隔离对照与升级证据见[机器记录](../experiments/results/2026-11-11-individual-grant-options-macos-arm64.json)，日志位于 `target/mo-regression/individual-grant-ship-*`。
+
+补充隔离 MO/JDBC 的 40 步对照由 17 差异降至 0，另一组作用域、角色组合与副角色的 26 步无差异，均无未执行；只比较执行状态、首值、错误码及 SQLSTATE。镜像与固定源码是否同版 Unverified。真实 v42→v43 升级、旧程序拒读、混合授权提交前后故障注入及进程强杀通过；真实断电、满盘、完整 MO 套件、迁移回退及同负载资源对比未执行。[ADR 0074](adr/0074-individual-table-grant-option.md)记录参考、实现边界和风险。
+
 ## 单项截表授权阶段复测
 
 2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，元数据比较开启。各文件前后使用相同的 root 或 fixture 合成夹具。数字为匹配/不一致/忽略/异常：

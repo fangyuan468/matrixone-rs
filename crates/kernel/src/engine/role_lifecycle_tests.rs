@@ -236,6 +236,8 @@ fn fault_child() {
         Ok("table_revoke") => "REVOKE SELECT,INSERT ON TABLE d.t FROM r,s",
         Ok("truncate_grant") => "GRANT SELECT,TRUNCATE ON TABLE d.t TO r,s",
         Ok("truncate_revoke") => "REVOKE SELECT,TRUNCATE ON TABLE d.t FROM r,s",
+        Ok("option_grant") => "GRANT SELECT,TRUNCATE ON TABLE d.t TO r,s WITH GRANT OPTION",
+        Ok("option_revoke") => "REVOKE SELECT,TRUNCATE ON TABLE d.t FROM r,s",
         Ok("catalog_grant") => "GRANT SELECT ON TABLE mo_catalog.mo_role TO r,s",
         Ok("catalog_revoke") => "REVOKE SELECT ON TABLE mo_catalog.mo_role FROM r,s",
         Ok("relation_catalog_grant") => "GRANT SELECT ON TABLE mo_catalog.mo_tables TO r,s",
@@ -1269,6 +1271,8 @@ fn table_grants_survive_failures_and_crashes_atomically() {
         "table_revoke",
         "truncate_grant",
         "truncate_revoke",
+        "option_grant",
+        "option_revoke",
     ] {
         for stage in [
             "table_grant_record",
@@ -1284,7 +1288,7 @@ fn table_grants_survive_failures_and_crashes_atomically() {
                 let engine = Engine::open(&path).unwrap();
                 let mut admin = engine.session();
                 for statement in [
-                    "CREATE ROLE r,s",
+                    "CREATE ROLE r,s,target",
                     "CREATE USER u IDENTIFIED BY 'synthetic', v IDENTIFIED BY 'synthetic'",
                     "GRANT r TO u",
                     "GRANT s TO v",
@@ -1294,7 +1298,9 @@ fn table_grants_survive_failures_and_crashes_atomically() {
                     sql(&mut admin, statement);
                 }
                 if object.ends_with("revoke") {
-                    let grant = if object.starts_with("truncate_") {
+                    let grant = if object.starts_with("option_") {
+                        "GRANT SELECT,TRUNCATE ON TABLE d.t TO r,s WITH GRANT OPTION"
+                    } else if object.starts_with("truncate_") {
                         "GRANT SELECT,TRUNCATE ON TABLE d.t TO r,s"
                     } else {
                         "GRANT SELECT,INSERT ON TABLE d.t TO r,s"
@@ -1316,16 +1322,26 @@ fn table_grants_survive_failures_and_crashes_atomically() {
                         .unwrap()
                         .unwrap();
                     let mut session = engine.session_for_user(identity.session).unwrap();
-                    let statements = if object.starts_with("truncate_") {
-                        ["SELECT * FROM d.t", "TRUNCATE TABLE d.t"]
-                    } else {
-                        ["SELECT * FROM d.t", "INSERT INTO d.t VALUES (1)"]
-                    };
+                    let statements =
+                        if object.starts_with("truncate_") || object.starts_with("option_") {
+                            ["SELECT * FROM d.t", "TRUNCATE TABLE d.t"]
+                        } else {
+                            ["SELECT * FROM d.t", "INSERT INTO d.t VALUES (1)"]
+                        };
                     for statement in statements {
                         assert_eq!(
                             session.execute(statement, &[], false).is_ok(),
                             expected,
                             "{object} {stage} {mode} {role} {statement}"
+                        );
+                    }
+                    if object.starts_with("option_") {
+                        assert_eq!(
+                            session
+                                .execute("GRANT SELECT,TRUNCATE ON TABLE d.t TO target", &[], false)
+                                .is_ok(),
+                            expected,
+                            "{object} {stage} {mode} {role} delegation"
                         );
                     }
                 }

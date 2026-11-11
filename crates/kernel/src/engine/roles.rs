@@ -269,6 +269,7 @@ fn check_table_grant(
     tenant: u64,
     actor: Actor<'_>,
     scope: &str,
+    bits: u8,
 ) -> Result<()> {
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(());
@@ -279,23 +280,35 @@ fn check_table_grant(
         return Err(denied());
     }
     check(&view, identity, false, secondary, cancel)?;
-    if inheritance::can_grant_table(&view, identity, scope, cancel)? {
-        return Ok(());
-    }
-    if secondary {
-        if identity.role_id != PUBLIC_ROLE_ID {
-            let public = select(&view, identity, "public", cancel)?;
-            if inheritance::can_grant_table(&view, &public, scope, cancel)? {
-                return Ok(());
+    for bit in [
+        crate::table_privileges::SELECT,
+        crate::table_privileges::INSERT,
+        crate::table_privileges::UPDATE,
+        crate::table_privileges::DELETE,
+        crate::table_privileges::TRUNCATE,
+        crate::table_privileges::ALL,
+    ] {
+        if bits & bit == 0 {
+            continue;
+        }
+        let mut permitted = inheritance::can_grant_table(&view, identity, scope, bit, cancel)?;
+        if secondary && !permitted {
+            if identity.role_id != PUBLIC_ROLE_ID {
+                let public = select(&view, identity, "public", cancel)?;
+                permitted = inheritance::can_grant_table(&view, &public, scope, bit, cancel)?;
+            }
+            for role in direct_roles(&view, identity, cancel)? {
+                if permitted {
+                    break;
+                }
+                permitted = inheritance::can_grant_table(&view, &role, scope, bit, cancel)?;
             }
         }
-        for role in direct_roles(&view, identity, cancel)? {
-            if inheritance::can_grant_table(&view, &role, scope, cancel)? {
-                return Ok(());
-            }
+        if !permitted {
+            return Err(denied());
         }
     }
-    Err(denied())
+    Ok(())
 }
 
 fn check_role_grants(
@@ -1785,7 +1798,7 @@ impl Engine {
             if !granted {
                 return Err(denied());
             }
-            check_table_grant(&tx, tenant, actor, scope)?;
+            check_table_grant(&tx, tenant, actor, scope, bits)?;
         }
         let ids = {
             let roles = tx.open_table(ROLES).map_err(storage)?;
@@ -1858,17 +1871,25 @@ impl Engine {
                 .map_or(1, |v| v.value());
             format.insert("version", version.max(28)).map_err(storage)?;
         }
-        if bits & crate::table_privileges::TRUNCATE != 0 {
+        if bits & crate::table_privileges::TRUNCATE != 0
+            || (with_option && bits != crate::table_privileges::ALL)
+        {
             prepare_view_objects_format(&tx)?;
             super::login_control::initialize(&tx)?;
             super::password_history::initialize(&tx)?;
             crate::table_privileges::initialize_extended(&tx)?;
+            if with_option && bits != crate::table_privileges::ALL {
+                crate::table_privileges::initialize_options(&tx)?;
+            }
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let version = format
                 .get("version")
                 .map_err(storage)?
                 .map_or(1, |v| v.value());
-            format.insert("version", version.max(42)).map_err(storage)?;
+            let required = if with_option { 43 } else { 42 };
+            format
+                .insert("version", version.max(required))
+                .map_err(storage)?;
         }
         for id in ids {
             check_cancel(cancel)?;
@@ -1883,7 +1904,16 @@ impl Engine {
                     with_option,
                 )?;
             } else {
-                crate::table_privileges::set(&tx, tenant, scope, local, id, bits, granted)?;
+                crate::table_privileges::set(
+                    &tx,
+                    tenant,
+                    scope,
+                    local,
+                    id,
+                    bits,
+                    granted,
+                    with_option,
+                )?;
             }
             #[cfg(test)]
             lifecycle_checkpoint("table_grant_record")?;

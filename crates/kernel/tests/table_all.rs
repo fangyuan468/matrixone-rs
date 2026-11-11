@@ -99,11 +99,14 @@ fn scoped_delegation_and_ownership_survive_restart_without_escalation() {
         "GRANT ALL ON TABLE d.t TO recipient WITH GRANT OPTION",
     );
     sql(&mut actor, "GRANT SELECT ON TABLE d.t TO base");
+    sql(
+        &mut actor,
+        "GRANT SELECT ON TABLE d.t TO base WITH GRANT OPTION",
+    );
     for statement in [
         "GRANT ALL ON TABLE d.* TO recipient",
         "GRANT ALL ON TABLE d.other TO recipient",
         "REVOKE ALL ON TABLE d.t FROM recipient",
-        "GRANT SELECT ON TABLE d.t TO base WITH GRANT OPTION",
     ] {
         assert!(actor.execute(statement, &[], false).is_err(), "{statement}");
     }

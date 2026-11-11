@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-11-11 — 单项表权限转授子集
+
+- 普通角色可在具体表、当前库/指定库及全局范围，基于单项 SELECT/INSERT/UPDATE/DELETE/TRUNCATE 的 `WITH GRANT OPTION` 转授；支持角色继承、副角色和混合权限，作用域不足或缺少任何一项时拒绝。重新无选项授权会去掉选项，上游撤权不级联已转授权限。视图自身转授、非管理员撤权及完整权限仍缺失，见 [ADR 0074](docs/adr/0074-individual-table-grant-option.md)。
+- 新增的选项记录与实际授权在同一事务提交，启动拒绝损坏或孤儿选项；首次有效单项转授选项升级 redb v43，真实 v42 数据升级、重启及旧 reader 拒读通过。升级前需一致备份，暂不支持在线降级；故障注入、进程强杀、跨租户和对象清理已覆盖，真实断电、满盘及完整迁移回退未测；无新增依赖或 ABI。
+- 未修改 `grant_privs_role.sql` 从 156/70/0/0 到 160/66/0/0，`role_inherited_table_view_wgo.sql` 从 21/5/0/0 到 24/2/0/0，均仍失败。29 文件共 7 通过、22 失败、24 条上游忽略、0 异常、0 文件级未执行；五份既有通过的权限及用户名文件继续通过，详见[原始回归](docs/mo-regression.md#单项表权限转授阶段复测)和[机器证据](experiments/results/2026-11-11-individual-grant-options-macos-arm64.json)。
+- 隔离 MO/JDBC 40 步差异从 17 降至 0，另 26 步边界无差异，均无未执行；仅比较执行状态、首值、错误码及 SQLSTATE，镜像和固定源码是否同版 Unverified。首次定向测试因测试辅助函数接收 `&Engine` 而编译失败，改为 `&Arc<Engine>` 后通过；边界实验脚本把步骤数误写为 27，修正为 26 后重跑。
+- `make check`（含 Rust 格式、clippy、默认测试及 Go race/vet）和 `make inventory` 通过；默认忽略的其他历史读取器与 Go 浮点 oracle 未全部单独运行。
+
 ### 2026-11-11 — 单项截表权限授撤子集
 
 - 普通角色可按具体表、当前库/指定库或全局范围授撤 `TRUNCATE`，与现有表数据权限混合授权；真实截表判权检查当前及继承角色，撤权生效，对象或角色删除清理对应记录。单项转授选项、视图权限和完整授权仍未实现。[ADR 0073](docs/adr/0073-truncate-privilege.md)记录 MO、PostgreSQL/MySQL 参考与取舍。
