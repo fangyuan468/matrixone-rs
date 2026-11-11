@@ -37,6 +37,8 @@ fn description_columns(names: &[&str]) -> Vec<Column> {
 
 fn type_name(kind: &Kind, show_create: bool) -> String {
     match (kind, show_create) {
+        (Kind::Bool, true) => "bool".into(),
+        (Kind::Bool, false) => "BOOL(0)".into(),
         (Kind::Int, true) => "bigint".into(),
         (Kind::Int32 | Kind::Int24, true) => "int".into(),
         (Kind::Uint32 | Kind::Uint24, true) => "int unsigned".into(),

@@ -1,0 +1,401 @@
+{
+  "binary_sha256": "7699510ce4fe171332c0227342eaf14de2c60e8fc02f7c2d4f9ba820d77225fe",
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "steps": 86,
+  "same_steps": 32,
+  "differences": {
+    "BoolProbe/two-negative": {
+      "reference": "text INSERT INTO vals VALUES(3,2,-1)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolProbe/negative-two": {
+      "reference": "text INSERT INTO vals VALUES(4,-2,42)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolProbe/select-text": {
+      "reference": "text SELECT id,a,b FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false][b,-7,1,false]{1,0,1}{2,1,0}{3,0,1}{4,1,0}{5,1,0}{6,1,0}{8,0,1}{9,null,null}",
+      "actual": "text SELECT id,a,b FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false][b,-7,1,false]{1,0,1}{2,1,0}{5,1,0}{6,1,0}{8,0,1}{9,null,null}"
+    },
+    "BoolProbe/select-prepared": {
+      "reference": "prepared SELECT id,a,b FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false][b,-7,1,false]{1,0,1}{2,1,0}{3,0,1}{4,1,0}{5,1,0}{6,1,0}{8,0,1}{9,null,null}",
+      "actual": "prepared SELECT id,a,b FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false][b,-7,1,false]{1,0,1}{2,1,0}{5,1,0}{6,1,0}{8,0,1}{9,null,null}"
+    },
+    "BoolProbe/where-column": {
+      "reference": "text SELECT id FROM vals WHERE a ORDER BY id\t[id,4,32,true]{2}{4}{5}{6}",
+      "actual": "text SELECT id FROM vals WHERE a ORDER BY id\t[id,4,32,true]{2}{5}{6}"
+    },
+    "BoolProbe/compare-one": {
+      "reference": "text SELECT id FROM vals WHERE a=1 ORDER BY id\t[id,4,32,true]{2}{4}{5}{6}",
+      "actual": "text SELECT id FROM vals WHERE a=1 ORDER BY id\t[id,4,32,true]{2}{5}{6}"
+    },
+    "BoolProbe/compare-two": {
+      "reference": "text SELECT id FROM vals WHERE a=2 ORDER BY id\t[id,4,32,true]{2}{4}{5}{6}",
+      "actual": "text SELECT id FROM vals WHERE a=2 ORDER BY id\t[id,4,32,true]{2}{5}{6}"
+    },
+    "BoolProbe/compare-true": {
+      "reference": "text SELECT id FROM vals WHERE a=true ORDER BY id\t[id,4,32,true]{2}{4}{5}{6}",
+      "actual": "text SELECT id FROM vals WHERE a=true ORDER BY id\t[id,4,32,true]{2}{5}{6}"
+    },
+    "BoolProbe/group": {
+      "reference": "text SELECT a,COUNT(*) FROM vals GROUP BY a ORDER BY a\t[a,-7,1,false][COUNT(*),-5,64,true]{null,1}{0,3}{1,4}",
+      "actual": "text SELECT a,COUNT(*) FROM vals GROUP BY a ORDER BY a\t[a,-7,1,false][COUNT(*),-5,64,true]{null,1}{0,2}{1,3}"
+    },
+    "BoolProbe/pk-duplicate": {
+      "reference": "ERR 1062 23000 Duplicate entry 'false' for key 'a'",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/literal--5": {
+      "reference": "text INSERT INTO vals VALUES(5,-5)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/literal--4": {
+      "reference": "text INSERT INTO vals VALUES(6,-4)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/literal--3": {
+      "reference": "text INSERT INTO vals VALUES(7,-3)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/literal--2": {
+      "reference": "text INSERT INTO vals VALUES(8,-2)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/literal--1": {
+      "reference": "text INSERT INTO vals VALUES(9,-1)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/literal-2": {
+      "reference": "text INSERT INTO vals VALUES(12,2)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/literal-3": {
+      "reference": "text INSERT INTO vals VALUES(13,3)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/literal-4": {
+      "reference": "text INSERT INTO vals VALUES(14,4)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/literal-5": {
+      "reference": "text INSERT INTO vals VALUES(15,5)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/literal-6": {
+      "reference": "text INSERT INTO vals VALUES(16,6)\tok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/prepared--5": {
+      "reference": "ok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/prepared--4": {
+      "reference": "ok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/prepared--3": {
+      "reference": "ok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/prepared--2": {
+      "reference": "ok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/prepared--1": {
+      "reference": "ok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/prepared-2": {
+      "reference": "ok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/prepared-3": {
+      "reference": "ok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/prepared-4": {
+      "reference": "ok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/prepared-5": {
+      "reference": "ok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/prepared-6": {
+      "reference": "ok",
+      "actual": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance"
+    },
+    "BoolCoercionProbe/values": {
+      "reference": "text SELECT id,a FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false]{5,1}{6,1}{7,1}{8,1}{9,1}{10,0}{11,1}{12,0}{13,0}{14,0}{15,0}{16,0}{25,1}{26,1}{27,1}{28,1}{29,1}{30,0}{31,1}{32,1}{33,1}{34,1}{35,1}{36,1}",
+      "actual": "text SELECT id,a FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false]{10,0}{11,1}{30,0}{31,1}"
+    },
+    "BoolCoercionProbe/cast--2": {
+      "reference": "text SELECT CAST(-2 AS BOOL)\t[cast(-2 as bool),-7,1,false]{1}",
+      "actual": "text SELECT CAST(-2 AS BOOL)\t[CAST(-2 AS BOOL),-7,1,false]{1}"
+    },
+    "BoolCoercionProbe/compare--2": {
+      "reference": "text SELECT id FROM vals WHERE a=-2 AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+      "actual": "text SELECT id FROM vals WHERE a=-2 AND id<30 ORDER BY id\t[id,4,32,true]{11}"
+    },
+    "BoolCoercionProbe/cast--1": {
+      "reference": "text SELECT CAST(-1 AS BOOL)\t[cast(-1 as bool),-7,1,false]{1}",
+      "actual": "text SELECT CAST(-1 AS BOOL)\t[CAST(-1 AS BOOL),-7,1,false]{1}"
+    },
+    "BoolCoercionProbe/compare--1": {
+      "reference": "text SELECT id FROM vals WHERE a=-1 AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+      "actual": "text SELECT id FROM vals WHERE a=-1 AND id<30 ORDER BY id\t[id,4,32,true]{11}"
+    },
+    "BoolCoercionProbe/cast-0": {
+      "reference": "text SELECT CAST(0 AS BOOL)\t[cast(0 as bool),-7,1,false]{0}",
+      "actual": "text SELECT CAST(0 AS BOOL)\t[CAST(0 AS BOOL),-7,1,false]{0}"
+    },
+    "BoolCoercionProbe/compare-0": {
+      "reference": "text SELECT id FROM vals WHERE a=0 AND id<30 ORDER BY id\t[id,4,32,true]{10}{12}{13}{14}{15}{16}",
+      "actual": "text SELECT id FROM vals WHERE a=0 AND id<30 ORDER BY id\t[id,4,32,true]{10}"
+    },
+    "BoolCoercionProbe/cast-1": {
+      "reference": "text SELECT CAST(1 AS BOOL)\t[cast(1 as bool),-7,1,false]{1}",
+      "actual": "text SELECT CAST(1 AS BOOL)\t[CAST(1 AS BOOL),-7,1,false]{1}"
+    },
+    "BoolCoercionProbe/compare-1": {
+      "reference": "text SELECT id FROM vals WHERE a=1 AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+      "actual": "text SELECT id FROM vals WHERE a=1 AND id<30 ORDER BY id\t[id,4,32,true]{11}"
+    },
+    "BoolCoercionProbe/cast-2": {
+      "reference": "text SELECT CAST(2 AS BOOL)\t[cast(2 as bool),-7,1,false]{1}",
+      "actual": "text SELECT CAST(2 AS BOOL)\t[CAST(2 AS BOOL),-7,1,false]{1}"
+    },
+    "BoolCoercionProbe/compare-2": {
+      "reference": "text SELECT id FROM vals WHERE a=2 AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+      "actual": "text SELECT id FROM vals WHERE a=2 AND id<30 ORDER BY id\t[id,4,32,true]{11}"
+    },
+    "BoolCoercionProbe/cast-3": {
+      "reference": "text SELECT CAST(3 AS BOOL)\t[cast(3 as bool),-7,1,false]{1}",
+      "actual": "text SELECT CAST(3 AS BOOL)\t[CAST(3 AS BOOL),-7,1,false]{1}"
+    },
+    "BoolCoercionProbe/compare-3": {
+      "reference": "text SELECT id FROM vals WHERE a=3 AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+      "actual": "text SELECT id FROM vals WHERE a=3 AND id<30 ORDER BY id\t[id,4,32,true]{11}"
+    },
+    "BoolCoercionProbe/cast-0.5": {
+      "reference": "ERR 20203 HY000 invalid argument operator cast, bad value [DECIMAL64 BOOL]",
+      "actual": "ERR 1235 0A000 CAST to BOOL from this type is not implemented"
+    },
+    "BoolCoercionProbe/compare-0.5": {
+      "reference": "ERR 20203 HY000 invalid argument operator =, bad value [BOOL DECIMAL64]",
+      "actual": "ERR 1235 0A000 BOOL comparison type is not implemented"
+    },
+    "BoolCoercionProbe/cast--0.5": {
+      "reference": "ERR 20203 HY000 invalid argument operator cast, bad value [DECIMAL64 BOOL]",
+      "actual": "ERR 1235 0A000 CAST to BOOL from this type is not implemented"
+    },
+    "BoolCoercionProbe/compare--0.5": {
+      "reference": "ERR 20203 HY000 invalid argument operator =, bad value [BOOL DECIMAL64]",
+      "actual": "ERR 1235 0A000 BOOL comparison type is not implemented"
+    },
+    "BoolCoercionProbe/cast-'true'": {
+      "reference": "text SELECT CAST('true' AS BOOL)\t[cast(true as bool),-7,1,false]{1}",
+      "actual": "text SELECT CAST('true' AS BOOL)\t[CAST('true' AS BOOL),-7,1,false]{1}"
+    },
+    "BoolCoercionProbe/compare-'true'": {
+      "reference": "text SELECT id FROM vals WHERE a='true' AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+      "actual": "text SELECT id FROM vals WHERE a='true' AND id<30 ORDER BY id\t[id,4,32,true]{11}"
+    },
+    "BoolCoercionProbe/cast-'false'": {
+      "reference": "text SELECT CAST('false' AS BOOL)\t[cast(false as bool),-7,1,false]{0}",
+      "actual": "text SELECT CAST('false' AS BOOL)\t[CAST('false' AS BOOL),-7,1,false]{0}"
+    },
+    "BoolCoercionProbe/compare-'false'": {
+      "reference": "text SELECT id FROM vals WHERE a='false' AND id<30 ORDER BY id\t[id,4,32,true]{10}{12}{13}{14}{15}{16}",
+      "actual": "text SELECT id FROM vals WHERE a='false' AND id<30 ORDER BY id\t[id,4,32,true]{10}"
+    },
+    "BoolCoercionProbe/cast-'2'": {
+      "reference": "text SELECT CAST('2' AS BOOL)\t[cast(2 as bool),-7,1,false]{1}",
+      "actual": "text SELECT CAST('2' AS BOOL)\t[CAST('2' AS BOOL),-7,1,false]{1}"
+    },
+    "BoolCoercionProbe/compare-'2'": {
+      "reference": "text SELECT id FROM vals WHERE a='2' AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+      "actual": "text SELECT id FROM vals WHERE a='2' AND id<30 ORDER BY id\t[id,4,32,true]{11}"
+    },
+    "BoolCoercionProbe/auto": {
+      "reference": "ERR 20105 HY000 not supported: the auto_incr column is only support integer type now",
+      "actual": "ERR 1235 0A000 AUTO_INCREMENT requires an integer"
+    }
+  },
+  "actual": {
+    "BoolProbe/db": "text CREATE DATABASE boolprobe\tok",
+    "BoolProbe/use": "text USE boolprobe\tok",
+    "BoolProbe/create": "text CREATE TABLE vals(id INT PRIMARY KEY,a BOOL,b BOOLEAN)\tok",
+    "BoolProbe/describe": "text DESCRIBE vals\t[Field,1,0,false][Type,1,0,false][Null,1,0,false][Key,1,0,false][Default,1,0,false][Extra,1,0,false][Comment,1,0,false]{id,INT(32),NO,PRI,null,,}{a,BOOL(0),YES,,null,,}{b,BOOL(0),YES,,null,,}",
+    "BoolProbe/show": "text SHOW CREATE TABLE vals\t[Table,12,715827882,false][Create Table,12,715827882,false]{vals,CREATE TABLE `vals` (\n  `id` int NOT NULL,\n  `a` bool DEFAULT NULL,\n  `b` bool DEFAULT NULL,\n  PRIMARY KEY (`id`)\n)}",
+    "BoolProbe/zero-one": "text INSERT INTO vals VALUES(1,0,1)\tok",
+    "BoolProbe/true-false": "text INSERT INTO vals VALUES(2,true,false)\tok",
+    "BoolProbe/two-negative": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolProbe/negative-two": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolProbe/string-bool": "text INSERT INTO vals VALUES(5,'true','false')\tok",
+    "BoolProbe/string-digits": "text INSERT INTO vals VALUES(6,'1','0')\tok",
+    "BoolProbe/string-invalid": "ERR 20301 HY000 invalid input: 'abc' is not a valid bool expression",
+    "BoolProbe/floats": "text INSERT INTO vals VALUES(8,0.0,0.5)\tok",
+    "BoolProbe/nulls": "text INSERT INTO vals VALUES(9,NULL,NULL)\tok",
+    "BoolProbe/select-text": "text SELECT id,a,b FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false][b,-7,1,false]{1,0,1}{2,1,0}{5,1,0}{6,1,0}{8,0,1}{9,null,null}",
+    "BoolProbe/select-prepared": "prepared SELECT id,a,b FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false][b,-7,1,false]{1,0,1}{2,1,0}{5,1,0}{6,1,0}{8,0,1}{9,null,null}",
+    "BoolProbe/unary-signs": "ERR 20203 HY000 invalid argument operator unary_minus, bad value [BOOL]",
+    "BoolProbe/unary-minus": "ERR 20203 HY000 invalid argument operator unary_minus, bad value [BOOL]",
+    "BoolProbe/unary-plus": "ERR 20203 HY000 invalid argument operator unary_plus, bad value [BOOL]",
+    "BoolProbe/where-column": "text SELECT id FROM vals WHERE a ORDER BY id\t[id,4,32,true]{2}{5}{6}",
+    "BoolProbe/compare-one": "text SELECT id FROM vals WHERE a=1 ORDER BY id\t[id,4,32,true]{2}{5}{6}",
+    "BoolProbe/compare-two": "text SELECT id FROM vals WHERE a=2 ORDER BY id\t[id,4,32,true]{2}{5}{6}",
+    "BoolProbe/compare-true": "text SELECT id FROM vals WHERE a=true ORDER BY id\t[id,4,32,true]{2}{5}{6}",
+    "BoolProbe/group": "text SELECT a,COUNT(*) FROM vals GROUP BY a ORDER BY a\t[a,-7,1,false][COUNT(*),-5,64,true]{null,1}{0,2}{1,3}",
+    "BoolProbe/minmax": "text SELECT MIN(a),MAX(b) FROM vals\t[MIN(a),-7,1,false][MAX(b),-7,1,false]{0,1}",
+    "BoolProbe/pk": "text CREATE TABLE pk(a BOOL PRIMARY KEY)\tok",
+    "BoolProbe/pk-insert": "text INSERT INTO pk VALUES(0),(1)\tok",
+    "BoolProbe/pk-duplicate": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolProbe/default": "text ALTER TABLE vals ADD COLUMN x BOOL DEFAULT true\tok",
+    "BoolProbe/select-default": "text SELECT id,x FROM vals WHERE id=1\t[id,4,32,true][x,-7,1,false]{1,1}",
+    "BoolProbe/bind-bool": "ok",
+    "BoolProbe/get-bool": "true,false,1,0,-7,1",
+    "BoolCoercionProbe/db": "text CREATE DATABASE boolcoercion\tok",
+    "BoolCoercionProbe/use": "text USE boolcoercion\tok",
+    "BoolCoercionProbe/create": "text CREATE TABLE vals(id INT PRIMARY KEY,a BOOL)\tok",
+    "BoolCoercionProbe/literal--5": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/literal--4": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/literal--3": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/literal--2": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/literal--1": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/literal-0": "text INSERT INTO vals VALUES(10,0)\tok",
+    "BoolCoercionProbe/literal-1": "text INSERT INTO vals VALUES(11,1)\tok",
+    "BoolCoercionProbe/literal-2": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/literal-3": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/literal-4": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/literal-5": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/literal-6": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/prepared--5": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/prepared--4": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/prepared--3": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/prepared--2": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/prepared--1": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/prepared-0": "ok",
+    "BoolCoercionProbe/prepared-1": "ok",
+    "BoolCoercionProbe/prepared-2": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/prepared-3": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/prepared-4": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/prepared-5": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/prepared-6": "ERR 1235 0A000 BOOL integer assignment other than 0 or 1 requires parameter provenance",
+    "BoolCoercionProbe/values": "text SELECT id,a FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false]{10,0}{11,1}{30,0}{31,1}",
+    "BoolCoercionProbe/cast--2": "text SELECT CAST(-2 AS BOOL)\t[CAST(-2 AS BOOL),-7,1,false]{1}",
+    "BoolCoercionProbe/compare--2": "text SELECT id FROM vals WHERE a=-2 AND id<30 ORDER BY id\t[id,4,32,true]{11}",
+    "BoolCoercionProbe/cast--1": "text SELECT CAST(-1 AS BOOL)\t[CAST(-1 AS BOOL),-7,1,false]{1}",
+    "BoolCoercionProbe/compare--1": "text SELECT id FROM vals WHERE a=-1 AND id<30 ORDER BY id\t[id,4,32,true]{11}",
+    "BoolCoercionProbe/cast-0": "text SELECT CAST(0 AS BOOL)\t[CAST(0 AS BOOL),-7,1,false]{0}",
+    "BoolCoercionProbe/compare-0": "text SELECT id FROM vals WHERE a=0 AND id<30 ORDER BY id\t[id,4,32,true]{10}",
+    "BoolCoercionProbe/cast-1": "text SELECT CAST(1 AS BOOL)\t[CAST(1 AS BOOL),-7,1,false]{1}",
+    "BoolCoercionProbe/compare-1": "text SELECT id FROM vals WHERE a=1 AND id<30 ORDER BY id\t[id,4,32,true]{11}",
+    "BoolCoercionProbe/cast-2": "text SELECT CAST(2 AS BOOL)\t[CAST(2 AS BOOL),-7,1,false]{1}",
+    "BoolCoercionProbe/compare-2": "text SELECT id FROM vals WHERE a=2 AND id<30 ORDER BY id\t[id,4,32,true]{11}",
+    "BoolCoercionProbe/cast-3": "text SELECT CAST(3 AS BOOL)\t[CAST(3 AS BOOL),-7,1,false]{1}",
+    "BoolCoercionProbe/compare-3": "text SELECT id FROM vals WHERE a=3 AND id<30 ORDER BY id\t[id,4,32,true]{11}",
+    "BoolCoercionProbe/cast-0.5": "ERR 1235 0A000 CAST to BOOL from this type is not implemented",
+    "BoolCoercionProbe/compare-0.5": "ERR 1235 0A000 BOOL comparison type is not implemented",
+    "BoolCoercionProbe/cast--0.5": "ERR 1235 0A000 CAST to BOOL from this type is not implemented",
+    "BoolCoercionProbe/compare--0.5": "ERR 1235 0A000 BOOL comparison type is not implemented",
+    "BoolCoercionProbe/cast-'true'": "text SELECT CAST('true' AS BOOL)\t[CAST('true' AS BOOL),-7,1,false]{1}",
+    "BoolCoercionProbe/compare-'true'": "text SELECT id FROM vals WHERE a='true' AND id<30 ORDER BY id\t[id,4,32,true]{11}",
+    "BoolCoercionProbe/cast-'false'": "text SELECT CAST('false' AS BOOL)\t[CAST('false' AS BOOL),-7,1,false]{0}",
+    "BoolCoercionProbe/compare-'false'": "text SELECT id FROM vals WHERE a='false' AND id<30 ORDER BY id\t[id,4,32,true]{10}",
+    "BoolCoercionProbe/cast-'2'": "text SELECT CAST('2' AS BOOL)\t[CAST('2' AS BOOL),-7,1,false]{1}",
+    "BoolCoercionProbe/compare-'2'": "text SELECT id FROM vals WHERE a='2' AND id<30 ORDER BY id\t[id,4,32,true]{11}",
+    "BoolCoercionProbe/arithmetic": "text SELECT a,a+1 FROM vals WHERE id=11\t[a,-7,1,false][a + 1,-5,64,true]{1,2}",
+    "BoolCoercionProbe/auto": "ERR 1235 0A000 AUTO_INCREMENT requires an integer",
+    "BoolCoercionProbe/default-false": "text CREATE TABLE de(v BOOL DEFAULT false)\tok",
+    "BoolCoercionProbe/show-default": "text SHOW CREATE TABLE de\t[Table,12,715827882,false][Create Table,12,715827882,false]{de,CREATE TABLE `de` (\n  `v` bool DEFAULT false\n)}"
+  },
+  "reference": {
+    "BoolProbe/db": "text CREATE DATABASE boolprobe\tok",
+    "BoolProbe/use": "text USE boolprobe\tok",
+    "BoolProbe/create": "text CREATE TABLE vals(id INT PRIMARY KEY,a BOOL,b BOOLEAN)\tok",
+    "BoolProbe/describe": "text DESCRIBE vals\t[Field,1,0,false][Type,1,0,false][Null,1,0,false][Key,1,0,false][Default,1,0,false][Extra,1,0,false][Comment,1,0,false]{id,INT(32),NO,PRI,null,,}{a,BOOL(0),YES,,null,,}{b,BOOL(0),YES,,null,,}",
+    "BoolProbe/show": "text SHOW CREATE TABLE vals\t[Table,12,715827882,false][Create Table,12,715827882,false]{vals,CREATE TABLE `vals` (\n  `id` int NOT NULL,\n  `a` bool DEFAULT NULL,\n  `b` bool DEFAULT NULL,\n  PRIMARY KEY (`id`)\n)}",
+    "BoolProbe/zero-one": "text INSERT INTO vals VALUES(1,0,1)\tok",
+    "BoolProbe/true-false": "text INSERT INTO vals VALUES(2,true,false)\tok",
+    "BoolProbe/two-negative": "text INSERT INTO vals VALUES(3,2,-1)\tok",
+    "BoolProbe/negative-two": "text INSERT INTO vals VALUES(4,-2,42)\tok",
+    "BoolProbe/string-bool": "text INSERT INTO vals VALUES(5,'true','false')\tok",
+    "BoolProbe/string-digits": "text INSERT INTO vals VALUES(6,'1','0')\tok",
+    "BoolProbe/string-invalid": "ERR 20301 HY000 invalid input: 'abc' is not a valid bool expression",
+    "BoolProbe/floats": "text INSERT INTO vals VALUES(8,0.0,0.5)\tok",
+    "BoolProbe/nulls": "text INSERT INTO vals VALUES(9,NULL,NULL)\tok",
+    "BoolProbe/select-text": "text SELECT id,a,b FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false][b,-7,1,false]{1,0,1}{2,1,0}{3,0,1}{4,1,0}{5,1,0}{6,1,0}{8,0,1}{9,null,null}",
+    "BoolProbe/select-prepared": "prepared SELECT id,a,b FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false][b,-7,1,false]{1,0,1}{2,1,0}{3,0,1}{4,1,0}{5,1,0}{6,1,0}{8,0,1}{9,null,null}",
+    "BoolProbe/unary-signs": "ERR 20203 HY000 invalid argument operator unary_minus, bad value [BOOL]",
+    "BoolProbe/unary-minus": "ERR 20203 HY000 invalid argument operator unary_minus, bad value [BOOL]",
+    "BoolProbe/unary-plus": "ERR 20203 HY000 invalid argument operator unary_plus, bad value [BOOL]",
+    "BoolProbe/where-column": "text SELECT id FROM vals WHERE a ORDER BY id\t[id,4,32,true]{2}{4}{5}{6}",
+    "BoolProbe/compare-one": "text SELECT id FROM vals WHERE a=1 ORDER BY id\t[id,4,32,true]{2}{4}{5}{6}",
+    "BoolProbe/compare-two": "text SELECT id FROM vals WHERE a=2 ORDER BY id\t[id,4,32,true]{2}{4}{5}{6}",
+    "BoolProbe/compare-true": "text SELECT id FROM vals WHERE a=true ORDER BY id\t[id,4,32,true]{2}{4}{5}{6}",
+    "BoolProbe/group": "text SELECT a,COUNT(*) FROM vals GROUP BY a ORDER BY a\t[a,-7,1,false][COUNT(*),-5,64,true]{null,1}{0,3}{1,4}",
+    "BoolProbe/minmax": "text SELECT MIN(a),MAX(b) FROM vals\t[MIN(a),-7,1,false][MAX(b),-7,1,false]{0,1}",
+    "BoolProbe/pk": "text CREATE TABLE pk(a BOOL PRIMARY KEY)\tok",
+    "BoolProbe/pk-insert": "text INSERT INTO pk VALUES(0),(1)\tok",
+    "BoolProbe/pk-duplicate": "ERR 1062 23000 Duplicate entry 'false' for key 'a'",
+    "BoolProbe/default": "text ALTER TABLE vals ADD COLUMN x BOOL DEFAULT true\tok",
+    "BoolProbe/select-default": "text SELECT id,x FROM vals WHERE id=1\t[id,4,32,true][x,-7,1,false]{1,1}",
+    "BoolProbe/bind-bool": "ok",
+    "BoolProbe/get-bool": "true,false,1,0,-7,1",
+    "BoolCoercionProbe/db": "text CREATE DATABASE boolcoercion\tok",
+    "BoolCoercionProbe/use": "text USE boolcoercion\tok",
+    "BoolCoercionProbe/create": "text CREATE TABLE vals(id INT PRIMARY KEY,a BOOL)\tok",
+    "BoolCoercionProbe/literal--5": "text INSERT INTO vals VALUES(5,-5)\tok",
+    "BoolCoercionProbe/literal--4": "text INSERT INTO vals VALUES(6,-4)\tok",
+    "BoolCoercionProbe/literal--3": "text INSERT INTO vals VALUES(7,-3)\tok",
+    "BoolCoercionProbe/literal--2": "text INSERT INTO vals VALUES(8,-2)\tok",
+    "BoolCoercionProbe/literal--1": "text INSERT INTO vals VALUES(9,-1)\tok",
+    "BoolCoercionProbe/literal-0": "text INSERT INTO vals VALUES(10,0)\tok",
+    "BoolCoercionProbe/literal-1": "text INSERT INTO vals VALUES(11,1)\tok",
+    "BoolCoercionProbe/literal-2": "text INSERT INTO vals VALUES(12,2)\tok",
+    "BoolCoercionProbe/literal-3": "text INSERT INTO vals VALUES(13,3)\tok",
+    "BoolCoercionProbe/literal-4": "text INSERT INTO vals VALUES(14,4)\tok",
+    "BoolCoercionProbe/literal-5": "text INSERT INTO vals VALUES(15,5)\tok",
+    "BoolCoercionProbe/literal-6": "text INSERT INTO vals VALUES(16,6)\tok",
+    "BoolCoercionProbe/prepared--5": "ok",
+    "BoolCoercionProbe/prepared--4": "ok",
+    "BoolCoercionProbe/prepared--3": "ok",
+    "BoolCoercionProbe/prepared--2": "ok",
+    "BoolCoercionProbe/prepared--1": "ok",
+    "BoolCoercionProbe/prepared-0": "ok",
+    "BoolCoercionProbe/prepared-1": "ok",
+    "BoolCoercionProbe/prepared-2": "ok",
+    "BoolCoercionProbe/prepared-3": "ok",
+    "BoolCoercionProbe/prepared-4": "ok",
+    "BoolCoercionProbe/prepared-5": "ok",
+    "BoolCoercionProbe/prepared-6": "ok",
+    "BoolCoercionProbe/values": "text SELECT id,a FROM vals ORDER BY id\t[id,4,32,true][a,-7,1,false]{5,1}{6,1}{7,1}{8,1}{9,1}{10,0}{11,1}{12,0}{13,0}{14,0}{15,0}{16,0}{25,1}{26,1}{27,1}{28,1}{29,1}{30,0}{31,1}{32,1}{33,1}{34,1}{35,1}{36,1}",
+    "BoolCoercionProbe/cast--2": "text SELECT CAST(-2 AS BOOL)\t[cast(-2 as bool),-7,1,false]{1}",
+    "BoolCoercionProbe/compare--2": "text SELECT id FROM vals WHERE a=-2 AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+    "BoolCoercionProbe/cast--1": "text SELECT CAST(-1 AS BOOL)\t[cast(-1 as bool),-7,1,false]{1}",
+    "BoolCoercionProbe/compare--1": "text SELECT id FROM vals WHERE a=-1 AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+    "BoolCoercionProbe/cast-0": "text SELECT CAST(0 AS BOOL)\t[cast(0 as bool),-7,1,false]{0}",
+    "BoolCoercionProbe/compare-0": "text SELECT id FROM vals WHERE a=0 AND id<30 ORDER BY id\t[id,4,32,true]{10}{12}{13}{14}{15}{16}",
+    "BoolCoercionProbe/cast-1": "text SELECT CAST(1 AS BOOL)\t[cast(1 as bool),-7,1,false]{1}",
+    "BoolCoercionProbe/compare-1": "text SELECT id FROM vals WHERE a=1 AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+    "BoolCoercionProbe/cast-2": "text SELECT CAST(2 AS BOOL)\t[cast(2 as bool),-7,1,false]{1}",
+    "BoolCoercionProbe/compare-2": "text SELECT id FROM vals WHERE a=2 AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+    "BoolCoercionProbe/cast-3": "text SELECT CAST(3 AS BOOL)\t[cast(3 as bool),-7,1,false]{1}",
+    "BoolCoercionProbe/compare-3": "text SELECT id FROM vals WHERE a=3 AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+    "BoolCoercionProbe/cast-0.5": "ERR 20203 HY000 invalid argument operator cast, bad value [DECIMAL64 BOOL]",
+    "BoolCoercionProbe/compare-0.5": "ERR 20203 HY000 invalid argument operator =, bad value [BOOL DECIMAL64]",
+    "BoolCoercionProbe/cast--0.5": "ERR 20203 HY000 invalid argument operator cast, bad value [DECIMAL64 BOOL]",
+    "BoolCoercionProbe/compare--0.5": "ERR 20203 HY000 invalid argument operator =, bad value [BOOL DECIMAL64]",
+    "BoolCoercionProbe/cast-'true'": "text SELECT CAST('true' AS BOOL)\t[cast(true as bool),-7,1,false]{1}",
+    "BoolCoercionProbe/compare-'true'": "text SELECT id FROM vals WHERE a='true' AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+    "BoolCoercionProbe/cast-'false'": "text SELECT CAST('false' AS BOOL)\t[cast(false as bool),-7,1,false]{0}",
+    "BoolCoercionProbe/compare-'false'": "text SELECT id FROM vals WHERE a='false' AND id<30 ORDER BY id\t[id,4,32,true]{10}{12}{13}{14}{15}{16}",
+    "BoolCoercionProbe/cast-'2'": "text SELECT CAST('2' AS BOOL)\t[cast(2 as bool),-7,1,false]{1}",
+    "BoolCoercionProbe/compare-'2'": "text SELECT id FROM vals WHERE a='2' AND id<30 ORDER BY id\t[id,4,32,true]{5}{6}{7}{8}{9}{11}{25}{26}{27}{28}{29}",
+    "BoolCoercionProbe/arithmetic": "text SELECT a,a+1 FROM vals WHERE id=11\t[a,-7,1,false][a + 1,-5,64,true]{1,2}",
+    "BoolCoercionProbe/auto": "ERR 20105 HY000 not supported: the auto_incr column is only support integer type now",
+    "BoolCoercionProbe/default-false": "text CREATE TABLE de(v BOOL DEFAULT false)\tok",
+    "BoolCoercionProbe/show-default": "text SHOW CREATE TABLE de\t[Table,12,715827882,false][Create Table,12,715827882,false]{de,CREATE TABLE `de` (\n  `v` bool DEFAULT false\n)}"
+  }
+}

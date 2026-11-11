@@ -407,6 +407,12 @@ func parameter(value any) (Cell, error) {
 	case int:
 		value = int64(v)
 		kind = "int"
+	case int8:
+		value = int64(v)
+		kind = "int"
+	case int16:
+		value = int64(v)
+		kind = "int"
 	case int32:
 		value = int64(v)
 		kind = "int"
@@ -421,6 +427,12 @@ func parameter(value any) (Cell, error) {
 	case uint32:
 		value = int64(v)
 		kind = "int"
+	case uint8:
+		value = int64(v)
+		kind = "int"
+	case uint16:
+		value = int64(v)
+		kind = "int"
 	case bool:
 		value = int64(0)
 		if v {
@@ -431,6 +443,12 @@ func parameter(value any) (Cell, error) {
 		if math.IsInf(v, 0) || math.IsNaN(v) {
 			return Cell{}, errors.New("non-finite parameter")
 		}
+		kind = "float"
+	case float32:
+		if math.IsInf(float64(v), 0) || math.IsNaN(float64(v)) {
+			return Cell{}, errors.New("non-finite parameter")
+		}
+		value = float64(v)
 		kind = "float"
 	case string:
 		if !utf8.ValidString(v) {

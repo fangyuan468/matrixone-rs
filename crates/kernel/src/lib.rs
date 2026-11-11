@@ -3,6 +3,7 @@
 mod account_privileges;
 mod aggregate;
 mod bind;
+mod boolean;
 mod catalog_query;
 mod context;
 mod database_privileges;

@@ -8,6 +8,7 @@ pub(crate) fn is_vector(kind: &Kind) -> bool {
 
 pub(crate) fn type_name(kind: &Kind, expr: &Expr) -> &'static str {
     match kind {
+        Kind::Bool => "BOOL",
         Kind::Int => "BIGINT",
         Kind::Int32 | Kind::Int24 => "INT",
         Kind::Uint32 | Kind::Uint24 => "INT UNSIGNED",

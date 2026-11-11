@@ -52,6 +52,9 @@ fn comparison_value(
     row: &[Cell],
     context: EvalContext<'_>,
 ) -> Result<Cell> {
+    if matches!(crate::bind::validate_expr(other, schema)?, Kind::Bool) {
+        return crate::boolean::comparison(eval(expr, schema, row, context)?);
+    }
     if matches!(crate::bind::validate_expr(other, schema)?, Kind::Date) {
         return crate::date::comparison(eval(expr, schema, row, context)?);
     }
@@ -173,6 +176,8 @@ pub(crate) fn eval(
         } => {
             if *data_type == DataType::Date {
                 crate::date::cast(recurse(expr)?)
+            } else if matches!(data_type, DataType::Bool | DataType::Boolean) {
+                crate::boolean::comparison(recurse(expr)?)
             } else if let DataType::Datetime(scale) = data_type {
                 crate::datetime::cast(recurse(expr)?, crate::datetime::precision(*scale)?)
             } else {

@@ -158,6 +158,7 @@ fn alter_fault_child() {
         Ok("timestamp") => {
             "ALTER TABLE t ADD COLUMN n TIMESTAMP(3) DEFAULT '2024-01-01 12:00:00' FIRST"
         }
+        Ok("boolean") => "ALTER TABLE t ADD COLUMN n BOOL DEFAULT true FIRST",
         Ok("default") => "ALTER TABLE t ADD COLUMN n INT NOT NULL DEFAULT 9 FIRST",
         Ok("hyphen") => "ALTER TABLE t ADD COLUMN `n-x` INT FIRST",
         _ => "ALTER TABLE t ADD COLUMN n INT FIRST",
@@ -178,6 +179,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
         "date",
         "datetime",
         "timestamp",
+        "boolean",
         "default",
     ] {
         for transaction in [false, true] {
@@ -271,6 +273,8 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                     let committed = stage == "alter_after_commit";
                     let added = if kind == "default" {
                         Cell::Int(9)
+                    } else if kind == "boolean" {
+                        Cell::Int(1)
                     } else if kind == "timestamp" {
                         Cell::Timestamp("2024-01-01 04:00:00.000000".into())
                     } else {
@@ -306,6 +310,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "date" => "date",
                                     "datetime" => "datetime",
                                     "timestamp" => "timestamp",
+                                    "boolean" => "boolean",
                                     "hyphen" => "int32",
                                     "default" => "int32",
                                     _ => unreachable!(),
@@ -333,6 +338,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                 "INSERT INTO t(id) VALUES(7)",
                                 Cell::Timestamp("2024-01-01 04:00:00.000000".into()),
                             ),
+                            "boolean" => ("INSERT INTO t(id) VALUES(7)", Cell::Int(1)),
                             "hyphen" => ("INSERT INTO t(`n-x`,id) VALUES(5,7)", Cell::Int(5)),
                             "default" => ("INSERT INTO t(id) VALUES(7)", Cell::Int(9)),
                             _ => ("INSERT INTO t(n,id) VALUES(5,7)", Cell::Int(5)),
@@ -388,6 +394,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "date" => 51,
                                     "datetime" => 52,
                                     "timestamp" => 54,
+                                    "boolean" => 55,
                                     "hyphen" => 50,
                                     "default" => 53,
                                     _ => unreachable!(),

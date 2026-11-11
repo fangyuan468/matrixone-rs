@@ -56,6 +56,7 @@ pub enum Cell {
 pub(crate) type Row = Vec<Cell>;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) enum Kind {
+    Bool,
     Int,
     Int32,
     Uint32,
@@ -147,6 +148,7 @@ impl Column {
         Self {
             name,
             kind: match kind {
+                Kind::Bool => "boolean",
                 Kind::Int => "int",
                 Kind::Int32 | Kind::Int24 => "int32",
                 Kind::Uint32 | Kind::Uint24 => "uint32",

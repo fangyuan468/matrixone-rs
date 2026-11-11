@@ -48,6 +48,7 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
                     "ANY"
                 } else {
                     match kind {
+                        Kind::Bool => "BOOL",
                         Kind::Int => "BIGINT",
                         Kind::Int32 | Kind::Int24 => "INT",
                         Kind::Uint32 | Kind::Uint24 => "INT UNSIGNED",
@@ -96,6 +97,9 @@ fn null_literal(expr: &Expr) -> bool {
 fn comparable(left: &Kind, right: &Kind) -> bool {
     let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
     (left.is_number() && right.is_number())
+        || (matches!(left, Kind::Bool)
+            && (matches!(right, Kind::Bool) || right.is_integer() || text(right)))
+        || (matches!(right, Kind::Bool) && (left.is_integer() || text(left)))
         || (text(left) && text(right))
         || (matches!(left, Kind::Decimal(..)) && text(right))
         || (matches!(right, Kind::Decimal(..)) && text(left))
@@ -179,6 +183,19 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                     ));
                 }
                 Ok(Kind::Date)
+            } else if matches!(data_type, DataType::Bool | DataType::Boolean) {
+                if !null_literal(expr)
+                    && !input.is_integer()
+                    && !matches!(
+                        input,
+                        Kind::Bool | Kind::Text | Kind::Char(_) | Kind::Varchar(_)
+                    )
+                {
+                    return Err(Error::unsupported(
+                        "CAST to BOOL from this type is not implemented",
+                    ));
+                }
+                Ok(Kind::Bool)
             } else if let DataType::Datetime(scale) = data_type {
                 if input.is_integer() && !null_literal(expr) {
                     return Err(Error::new(
@@ -228,9 +245,24 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
             Ok(Kind::Int)
         }
         Expr::UnaryOp {
-            op: UnaryOperator::Minus | UnaryOperator::Plus,
+            op: op @ (UnaryOperator::Minus | UnaryOperator::Plus),
             expr,
-        } => validate_expr(expr, schema),
+        } => {
+            let kind = validate_expr(expr, schema)?;
+            if kind == Kind::Bool {
+                let name = if *op == UnaryOperator::Minus {
+                    "unary_minus"
+                } else {
+                    "unary_plus"
+                };
+                return Err(Error::new(
+                    20203,
+                    "HY000",
+                    format!("invalid argument operator {name}, bad value [BOOL]"),
+                ));
+            }
+            Ok(kind)
+        }
         Expr::UnaryOp {
             op: UnaryOperator::Not,
             expr,
@@ -283,6 +315,15 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                 | BinaryOperator::Lt
                 | BinaryOperator::GtEq
                 | BinaryOperator::LtEq => {
+                    if (matches!(l, Kind::Bool) || matches!(r, Kind::Bool))
+                        && !null_literal(left)
+                        && !null_literal(right)
+                        && !comparable(&l, &r)
+                    {
+                        return Err(Error::unsupported(
+                            "BOOL comparison type is not implemented",
+                        ));
+                    }
                     decimal_comparison(&l, right, &r)?;
                     decimal_comparison(&r, left, &l)?;
                     Ok(Kind::Int)

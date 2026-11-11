@@ -1,5 +1,22 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-12 BOOL 列子集及全量回归
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和冻结二进制 `7699510ce4fe171332c0227342eaf14de2c60e8fc02f7c2d4f9ba820d77225fe`，元数据比较开启，1009 对原 case/result 执行前后摘要一致。72 个领域各用独立临时服务/JVM，均有报告且无超时；再将其中 234 份含异常文件以同一二进制逐份隔离复跑，均有报告且无超时。领域回归因实际不一致返回 1，隔离复跑因清理写冲突返回 1。混合口径只替换对应领域文件的结果，不是一次跨领域端到端运行。
+
+| 口径 | 文件通过 | 失败 | 上游忽略 | 异常 | 未执行 | 语句匹配 / 不一致 / 上游忽略 / 异常 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 领域执行 | 19 | 755 | 7 | 227 | 1 | 24425 / 41257 / 1179 / 29441 |
+| 混合隔离报告 | 31 | 966 | 7 | 4 | 1 | 36649 / 56445 / 1179 / 2029 |
+
+状态优先记录不一致再记录异常；混合口径有 23 份文件含异常语句。9 份没有任何有效比较：7 份上游忽略，`function/udf.sql` 仅有注释而未执行，`git4data/clone/clone_dup.sql` 因其显式 root 会话与默认夹具不符而有 12 条异常；此前改用单文件显式 root 测试夹具的补充结果见下节，不覆盖本次领域结果。`system_variable/system_variables_same_acc.sql` 的领域清理及 `optimistic/ww_conflict.sql` 的隔离清理发生写事务冲突；这两份基础设施错误与文件状态重叠。`function/func_args_length.result` 没有对应原 case。逐文件输入、输出摘要及错误见[机器证据](../compatibility/results/2026-11-12-boolean-full-suite-macos-arm64.json)。
+
+此前 30 份通过项均保持：11 份复用领域结果、12 份复用本次异常文件隔离结果、7 份 TPC-H 文件保留 benchmark 领域前置状态。新增通过的是 `dtype/jdbc-type-compatibility.sql`，由 0/4 变为 4/4；同领域 `dtype/bool.test` 由 8/45 变为 35/45，仍失败。该文件仍依赖 IF、逻辑运算等未实现功能；完整 BOOL 转换及整数参数来源限制见 [ADR 0088](adr/0088-boolean-columns.md)。隔离 MO 4.2.8/Connector-J 的 86 步对照中 32 步完全一致，54 步存在差异或因前置差异产生连锁结果；[输入与输出](../compatibility/results/2026-11-12-boolean-probe-macos-arm64.json)保留全部步骤。镜像与固定源码是否同版 Unverified。
+
+当前混合报告中，建表/加列实际错误涉及表约束 697 条/158 份、ALTER 操作 576 条/74 份、BIGINT UNSIGNED 129 条/73 份、JSON 126 条/53 份；类别及文件可能重叠，不能当作修复后的通过数。表约束和 ALTER 均混合不同语义，上次的约束 AST 分类见[证据](../compatibility/results/2026-11-12-defaults-table-constraint-clusters-macos-arm64.json)，不当成新二进制的精确分类。
+
+此前 DATETIME、默认值、TIMESTAMP 三次完整运行分别有 72 次领域和 234 次隔离 JVM，报告中 tester 累计时间分别为 925.8、843.8、937.0 秒；这是累计工作量，不是墙钟耗时或 AI 工期。BOOL 的中间二进制曾另跑 23 份守护文件，本次最终二进制直接复用全量领域及所需隔离结果守护这些文件，并保留 benchmark 前置状态，避免再启动 23 次仅用于守护的 JVM；未测量墙钟收益。后续阶段优先按依赖聚类选相关原文件并复用有效守护证据，完整清单与全量结果仍需在能力里程碑重新执行。
+
 ## 2026-11-12 系统会话夹具补充回放
 
 固定 TIMESTAMP 阶段二进制 `55b7f855ad0bc4b89fdb18cd0c10de3e9bd0e20b45679b98eb0fa859cba1d9f3`，使用同一固定 MO、测试器、原 case/result 和元数据比较。官方测试器 `ConnectionManager.getConnection` 在一次连接失败后设置 `isServerUp=false`，后续连接返回空；不能将连锁异常计成独立 SQL 缺陷。固定 MO 源码 `pkg/frontend/authenticate.go` 将 `root` 和 `dump` 都列为系统超级用户，而本服务一次只能配置一个系统启动身份。

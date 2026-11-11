@@ -46,7 +46,10 @@ func TestSQLCrashWorker(t *testing.T) {
 	execute("INSERT INTO floats VALUES(1,0.1)")
 	execute("CREATE TABLE dates(id DATE PRIMARY KEY, d DATE)")
 	execute("INSERT INTO dates VALUES('2024-02-29','2020-01-01')")
+	execute("CREATE TABLE flags(id INT PRIMARY KEY, b BOOL)")
+	execute("INSERT INTO flags VALUES(1,false)")
 	execute("BEGIN")
+	execute("UPDATE flags SET b=true WHERE id=1")
 	execute("UPDATE dates SET d='2021-12-31' WHERE id='2024-02-29'")
 	execute("UPDATE floats SET x=1.5 WHERE id=1")
 	execute("UPDATE slices SET v=subvector(v,3) WHERE id=1")
@@ -110,6 +113,14 @@ func TestSQLProcessCrashRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer session.Close()
+			flags, err := session.Execute(context.Background(), "SELECT b FROM flags WHERE id=1")
+			wantFlag := "0"
+			if stage == "committed" {
+				wantFlag = "1"
+			}
+			if err != nil || len(flags.Rows) != 1 || flags.Columns[0].Kind != "boolean" || string(flags.Rows[0][0].Value) != wantFlag {
+				t.Fatalf("BOOL after %s: %+v %v", stage, flags, err)
+			}
 			dates, err := session.Execute(context.Background(), "SELECT id,d FROM dates")
 			wantDate := `"2020-01-01"`
 			if stage == "committed" {

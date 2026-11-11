@@ -238,6 +238,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::Bool => 55,
                     Kind::Timestamp(_) => 54,
                     Kind::DateTime(_) => 52,
                     Kind::Date => 51,
@@ -313,6 +314,7 @@ pub(crate) fn execute(
                 }
             };
             let required = match field.kind {
+                Kind::Bool => 55,
                 Kind::Timestamp(_) => 54,
                 Kind::DateTime(_) => 52,
                 Kind::Date => 51,
@@ -442,6 +444,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|field| match field.kind {
+                    Kind::Bool => 55,
                     Kind::Timestamp(_) => 54,
                     Kind::DateTime(_) => 52,
                     Kind::Date => 51,
@@ -678,8 +681,13 @@ pub(crate) fn execute(
                             || data.get(key.as_str()).map_err(storage)?.is_some()
                         {
                             let message = if let Some(primary) = schema.primary {
+                                let value = if schema.fields[primary].kind == Kind::Bool {
+                                    (id != 0).to_string()
+                                } else {
+                                    id.to_string()
+                                };
                                 format!(
-                                    "Duplicate entry '{id}' for key '{}'",
+                                    "Duplicate entry '{value}' for key '{}'",
                                     schema.fields[primary].name
                                 )
                             } else {

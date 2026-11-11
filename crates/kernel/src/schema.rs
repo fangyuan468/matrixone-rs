@@ -75,6 +75,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             return Err(Error::unsupported("column collation is not implemented"));
         }
         let kind = match &column.data_type {
+            DataType::Bool | DataType::Boolean => Kind::Bool,
             DataType::BigInt(width) if valid_integer_width(*width) => Kind::Int,
             DataType::Int(width) | DataType::Integer(width) if valid_integer_width(*width) => {
                 Kind::Int32
@@ -248,12 +249,13 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
     }
     if let Some(primary) = primary
         && !fields[primary].kind.is_integer()
+        && fields[primary].kind != Kind::Bool
         && fields[primary].kind != Kind::Date
         && !matches!(fields[primary].kind, Kind::DateTime(_))
         && !matches!(fields[primary].kind, Kind::Timestamp(_))
     {
         return Err(Error::unsupported(
-            "primary key must be an integer, DATE, DATETIME or TIMESTAMP",
+            "primary key must be BOOL, an integer, DATE, DATETIME or TIMESTAMP",
         ));
     }
     if create.auto_increment_offset.is_some() && !fields.iter().any(|f| f.auto_increment) {
@@ -420,6 +422,7 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
             crate::decimal::coerce(value, *precision, *scale)
         }
         (Kind::Date, value) => crate::date::assignment(value),
+        (Kind::Bool, value) => crate::boolean::assignment(value),
         (Kind::DateTime(scale), value) => crate::datetime::assignment(value, *scale),
         (kind, Cell::Int(v)) if kind.is_bounded_integer() => {
             let (in_range, name) = match kind {
