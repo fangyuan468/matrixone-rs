@@ -368,6 +368,7 @@ pub(super) fn can_grant_view(
     view: &View<'_>,
     identity: &UserSessionIdentity,
     scope: &str,
+    table_alias: bool,
     cancel: &AtomicBool,
 ) -> Result<bool> {
     let roles = std::iter::once(identity.role_id).chain(
@@ -377,7 +378,35 @@ pub(super) fn can_grant_view(
     );
     for role in roles {
         check_cancel(cancel)?;
-        if crate::views::allows_option(view, identity.tenant, scope, role)? {
+        if crate::views::allows_option(view, identity.tenant, scope, role)?
+            || (!table_alias
+                && crate::ownership::allows_view(view, identity.tenant, scope, role, false)?)
+            || crate::ownership::owns_view_as_table(view, identity.tenant, scope, role, false)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn can_grant_view_ownership(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    scope: &str,
+    table_alias: bool,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    let roles = std::iter::once(identity.role_id).chain(
+        inherited(view, identity, cancel)?
+            .into_iter()
+            .map(|(role, _)| role),
+    );
+    for role in roles {
+        check_cancel(cancel)?;
+        if (!table_alias
+            && crate::ownership::allows_view(view, identity.tenant, scope, role, true)?)
+            || crate::ownership::owns_view_as_table(view, identity.tenant, scope, role, true)?
+        {
             return Ok(true);
         }
     }
@@ -464,6 +493,43 @@ pub(super) fn may_create(
     if yes { Ok(()) } else { Err(denied()) }
 }
 
+/// MO also permits reading a supported single-source view when the active role
+/// owns, or holds ALL on, its ultimate base table. Ordinary SELECT is not enough.
+fn view_base_owner_or_all(
+    view: &View<'_>,
+    tenant: u64,
+    name: &str,
+    role: u64,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    let mut source = name.to_owned();
+    for _ in 0..32 {
+        check_cancel(cancel)?;
+        let Some(definition) = crate::views::definition(view, &source)? else {
+            return Ok(crate::ownership::owns_table(view, tenant, &source, role)?
+                || crate::table_privileges::allows_all(view, tenant, &source, role, false)?);
+        };
+        let command = crate::sql::compile(&definition.sql, &[], false)
+            .map_err(|_| storage("invalid stored view query"))?;
+        let crate::sql::Command::Select(query, _) = &command else {
+            return Ok(false);
+        };
+        let sqlparser::ast::SetExpr::Select(select) = query.body.as_ref() else {
+            return Ok(false);
+        };
+        if select.from.len() != 1 || !select.from[0].joins.is_empty() {
+            return Ok(false);
+        }
+        let Some((name, crate::table_privileges::SELECT)) =
+            crate::table_privileges::target(&command, &definition.database)?
+        else {
+            return Ok(false);
+        };
+        source = name;
+    }
+    Ok(false)
+}
+
 pub(super) fn authorize(
     view: &View<'_>,
     identity: &UserSessionIdentity,
@@ -476,9 +542,9 @@ pub(super) fn authorize(
             crate::table_privileges::target(command, database)?
             && crate::views::definition(view, &name)?.is_some()
         {
-            // TABLE wildcard grants do not authorize VIEW objects in MO.
-            return if crate::ownership::owns_exact(view, identity.tenant, &name, role)?
+            return if crate::ownership::allows_view(view, identity.tenant, &name, role, false)?
                 || crate::views::allows(view, identity.tenant, &name, role)?
+                || view_base_owner_or_all(view, identity.tenant, &name, role, cancel)?
             {
                 Ok(())
             } else {

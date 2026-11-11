@@ -271,6 +271,7 @@ fn check_table_grant(
     scope: &str,
     bits: u8,
     view_object: bool,
+    table_alias: bool,
 ) -> Result<()> {
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(());
@@ -283,7 +284,7 @@ fn check_table_grant(
     check(&view, identity, false, secondary, cancel)?;
     let can_grant = |identity: &UserSessionIdentity, bit| {
         if view_object {
-            inheritance::can_grant_view(&view, identity, scope, cancel)
+            inheritance::can_grant_view(&view, identity, scope, table_alias, cancel)
         } else {
             inheritance::can_grant_table(&view, identity, scope, bit, cancel)
         }
@@ -1570,21 +1571,37 @@ impl Engine {
         let (tx, _permit) = self.write()?;
         let view = View::Write(&tx, tenant);
         view.check_tenant()?;
+        let table_view_alias = object == OwnershipObject::Table
+            && scope != "*"
+            && !scope.ends_with(".*")
+            && view.schema(scope).is_ok_and(|schema| schema.view);
         if let Some((identity, secondary, actor_cancel)) = actor {
             if !grant || identity.tenant != tenant || object == OwnershipObject::Account {
                 return Err(denied());
             }
             check(&view, identity, false, secondary, actor_cancel)?;
             let table = object == OwnershipObject::Table;
-            let mut allowed =
-                inheritance::can_grant_ownership(&view, identity, scope, table, actor_cancel)?;
+            let can_grant = |identity: &UserSessionIdentity| {
+                if object == OwnershipObject::View || table_view_alias {
+                    inheritance::can_grant_view_ownership(
+                        &view,
+                        identity,
+                        scope,
+                        table_view_alias,
+                        actor_cancel,
+                    )
+                } else {
+                    inheritance::can_grant_ownership(&view, identity, scope, table, actor_cancel)
+                }
+            };
+            let mut allowed = can_grant(identity)?;
             if secondary && !allowed {
                 let mut active = direct_roles(&view, identity, actor_cancel)?;
                 if identity.role_id != PUBLIC_ROLE_ID {
                     active.push(select(&view, identity, "public", actor_cancel)?);
                 }
                 for role in active {
-                    if inheritance::can_grant_ownership(&view, &role, scope, table, actor_cancel)? {
+                    if can_grant(&role)? {
                         allowed = true;
                         break;
                     }
@@ -1640,9 +1657,6 @@ impl Engine {
                     "internal error: the object type \"account\" do not support the privilege \"ownership\"",
                 ));
             }
-            OwnershipObject::View => {
-                return Err(Error::unsupported("view ownership is not implemented"));
-            }
             OwnershipObject::Function => {
                 return Err(Error::new(
                     20101,
@@ -1663,7 +1677,7 @@ impl Engine {
                     Err(error) => return Err(error),
                 }
             }
-            OwnershipObject::Table if scope != "*" => {
+            OwnershipObject::Table | OwnershipObject::View if scope != "*" => {
                 let (database, table) = scope.split_once('.').ok_or_else(denied)?;
                 match view.database_exists(database) {
                     Ok(()) => (),
@@ -1678,6 +1692,9 @@ impl Engine {
                 }
                 if table != "*" {
                     match view.schema(scope) {
+                        Ok(schema) if object == OwnershipObject::View && !schema.view => {
+                            return Err(denied());
+                        }
                         Ok(_) => (),
                         Err(error) if error.code == 1146 => {
                             return Err(Error::new(
@@ -1697,27 +1714,55 @@ impl Engine {
         if ids.is_empty() {
             return Ok(());
         }
-        prepare_account_options_format(&tx)?;
+        if object == OwnershipObject::View || table_view_alias {
+            prepare_view_objects_format(&tx)?;
+            super::login_control::initialize(&tx)?;
+            super::password_history::initialize(&tx)?;
+            crate::table_privileges::initialize_extended(&tx)?;
+            crate::table_privileges::initialize_options(&tx)?;
+        } else {
+            prepare_account_options_format(&tx)?;
+        }
         {
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let version = format
                 .get("version")
                 .map_err(storage)?
                 .map_or(1, |v| v.value());
-            format.insert("version", version.max(30)).map_err(storage)?;
+            let minimum = if object == OwnershipObject::View || table_view_alias {
+                45
+            } else {
+                30
+            };
+            format
+                .insert("version", version.max(minimum))
+                .map_err(storage)?;
         }
         for id in ids {
             check_cancel(cancel)?;
-            crate::ownership::set(
-                &tx,
-                tenant,
-                scope,
-                object == OwnershipObject::Table,
-                local,
-                id,
-                grant,
-                with_option,
-            )?;
+            if object == OwnershipObject::View || table_view_alias {
+                crate::ownership::set_view(
+                    &tx,
+                    tenant,
+                    scope,
+                    table_view_alias,
+                    local,
+                    id,
+                    grant,
+                    with_option,
+                )?;
+            } else {
+                crate::ownership::set(
+                    &tx,
+                    tenant,
+                    scope,
+                    object == OwnershipObject::Table,
+                    local,
+                    id,
+                    grant,
+                    with_option,
+                )?;
+            }
             #[cfg(test)]
             lifecycle_checkpoint("ownership_grant_record")?;
         }
@@ -1801,7 +1846,15 @@ impl Engine {
             if !granted {
                 return Err(denied());
             }
-            check_table_grant(&tx, tenant, actor, scope, bits, is_view)?;
+            check_table_grant(
+                &tx,
+                tenant,
+                actor,
+                scope,
+                bits,
+                is_view,
+                is_view && !view_object,
+            )?;
         }
         let ids = {
             let roles = tx.open_table(ROLES).map_err(storage)?;

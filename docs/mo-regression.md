@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 视图所有权阶段复测
+
+2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未改原始 case/result，开启元数据比较，前后使用同一合成夹具。数字为匹配/不一致/忽略/异常：
+
+| 原始文件 | 变更前 | 变更后 | 测试器退出码 |
+| --- | --- | --- | --- |
+| `zz_accesscontrol/grant_view_complex.sql` | 25/12/0/0 | 26/11/0/0 | 1 |
+| `tenant/privilege/role.test` | 158/20/0/0 | 158/20/0/0 | 1 |
+| `tenant/privilege/role3.sql` | 112/88/0/0 | 112/88/0/0 | 1 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 0 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 0 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 0 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 0 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 0 |
+| `tenant/privilege/role_inherited_table_view_wgo.sql` | 26/0/0/0 | 26/0/0/0 | 0 |
+
+30 个文件共 8 个通过、22 个失败，合计 1881/865/24/0；24 条忽略为上游标记，异常、文件未执行或漏报、预备/清理错误及超时均为 0。相对上一阶段 29 文件，本次新增复杂视图文件，不能直接相减总数；在同一 30 文件前后比较中，成功 SQL 多重集仅复杂视图文件新增 1 条、无丢失。多重集不是唯一 case 身份，不能据此推断所有差异的根因。
+
+复杂视图文件首差为缺失 `mo_catalog.mo_role_privs`；`role.test` 首差 INDEX 授权，`role3.sql` 首差 REFERENCE 授权，实际索引和约束仍需实现；`grant_view.sql` 首差 `current_role()`，`view.test` 首差多表查询，嵌套视图文件首差结果元数据。不要将这些前置缺口导致的连锁不一致计为互不相关的独立 SQL 问题。完整摘要、原始日志索引、补充实验及升级证据见[机器记录](../experiments/results/2026-11-11-view-ownership-macos-arm64.json)，本机日志位于 `target/mo-regression/view-owner-release-v45-*`。
+
+隔离 MO/JDBC 的视图所有权范围 66 步差异由 32 降至 7，剩余为 `mo_role.role_id` 与 `current_role()` 未实现；创建者实验 22 步由 9 降至 2，剩余同属这两项。表所有权范围 38 步、跨库边界 25 步及底表权限 70 步分别由中间实现的 6、2、12 处差异降至 0；删除视图实验 21 步、TABLE/VIEW 目标类型与转授边界实验 23 步无差异。只比较状态、首值、错误码和 SQLSTATE，MO 镜像与固定源码是否同版 Unverified，不能替代原始 case。真实 v44→v45 升级、旧 reader 拒读、批量提交边界故障注入与强杀已验证；真实断电、满盘、完整 MO 套件、迁移回退及同负载资源对比未执行。[ADR 0076](adr/0076-view-ownership.md)记录参考、旧数据歧义和授权边界。
+
 ## 视图 SELECT 转授阶段复测
 
 2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，开启元数据比较，同一文件前后使用相同 root 或 fixture 合成夹具。数字为匹配/不一致/忽略/异常：

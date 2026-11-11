@@ -64,9 +64,9 @@
 
 ALTER TABLE 的数据库级授撤及单个可空列加列已有[有限子集](adr/0070-alter-table-add-column.md)，旧行与嵌套通配视图同事务更新；复合主键、其他加列选项、删除/修改列和在线大表变更仍是缺口，原始 DDL 及角色用例仍失败。
 
-CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges.md)已有持久化、继承和有限转授；[视图对象子集](adr/0064-definer-view-slice.md)支持定义者角色的动态查询及 SELECT 授撤，[调用者视图](adr/0065-invoker-views.md)检查同一角色的完整权限链。[视图 SELECT 转授子集](adr/0075-view-select-grant-option.md)支持角色继承、副角色、作用域和上游撤权；显式视图 OWNERSHIP、ALL、完整 SQL 和依赖变更后的完整重绑定仍缺失，三份视图原 case 仍失败。
+CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges.md)已有持久化、继承和有限转授；[视图对象子集](adr/0064-definer-view-slice.md)支持定义者角色的动态查询及 SELECT 授撤，[调用者视图](adr/0065-invoker-views.md)检查同一角色的完整权限链。[视图 SELECT 转授](adr/0075-view-select-grant-option.md)及[显式视图 OWNERSHIP](adr/0076-view-ownership.md)支持已验证的作用域与角色路径；视图 ALL、非管理员撤权、完整 SQL 和依赖变更后的完整重绑定仍缺失，视图原 case 仍失败。
 
-库表 OWNERSHIP 已支持向普通角色及 public 按具体对象和通配范围授撤、继承与有限转授；账户和函数对象拒绝、视图尚不支持。权限和角色状态以 v30 redb 原子持久化，升级后旧程序拒读；[ADR 0056](adr/0056-ownership-grants.md)和[原始回归](mo-regression.md#ownership-授撤阶段复测)列出边界及仍失败的用例。
+库表 OWNERSHIP 已支持向普通角色及 public 按具体对象和通配范围授撤、继承与有限转授；账户和函数对象按已验证边界拒绝，视图所有权子集见 [ADR 0076](adr/0076-view-ownership.md)。权限和角色状态由 redb 原子持久化，视图所有权使用 v45 门禁；[ADR 0056](adr/0056-ownership-grants.md)和[原始回归](mo-regression.md#ownership-授撤阶段复测)列出库表边界及仍失败的用例。
 
 用户永久锁定已覆盖普通用户、租户管理员和系统启动用户的认证及事务状态；密码强度和临时锁有有限子集，完整系统用户目录和完整认证仍是缺口。首次写入永久锁定升级到 v31，参考、旧版拒读及原始回归见 [ADR 0057](adr/0057-user-lock.md)和[ADR 0067](adr/0067-login-retry.md)。
 

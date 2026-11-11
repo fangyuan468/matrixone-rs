@@ -192,6 +192,8 @@ fn fault_child() {
         Ok("ownership_database_revoke") => "REVOKE OWNERSHIP ON DATABASE d FROM r,s",
         Ok("ownership_table_grant") => "GRANT OWNERSHIP ON TABLE d.t TO r,s WITH GRANT OPTION",
         Ok("ownership_table_revoke") => "REVOKE OWNERSHIP ON TABLE d.t FROM r,s",
+        Ok("ownership_view_grant") => "GRANT OWNERSHIP ON VIEW d.v TO r,s WITH GRANT OPTION",
+        Ok("ownership_view_revoke") => "REVOKE OWNERSHIP ON VIEW d.v FROM r,s",
         Ok("table_all_grant") => "GRANT ALL ON TABLE d.t TO r,s WITH GRANT OPTION",
         Ok("table_all_revoke") => "REVOKE ALL ON TABLE d.t FROM r,s",
         Ok("create_table_option_grant") => {
@@ -391,6 +393,8 @@ fn ownership_grants_survive_failures_and_crashes_atomically() {
         "ownership_database_revoke",
         "ownership_table_grant",
         "ownership_table_revoke",
+        "ownership_view_grant",
+        "ownership_view_revoke",
     ] {
         for stage in [
             "ownership_grant_record",
@@ -412,6 +416,7 @@ fn ownership_grants_survive_failures_and_crashes_atomically() {
                     "GRANT s TO v",
                     "CREATE DATABASE d",
                     "CREATE TABLE d.t (id INT)",
+                    "CREATE VIEW d.v AS SELECT id FROM d.t",
                 ] {
                     sql(&mut admin, statement);
                 }
@@ -420,6 +425,8 @@ fn ownership_grants_survive_failures_and_crashes_atomically() {
                         &mut admin,
                         if object.contains("database") {
                             "GRANT OWNERSHIP ON DATABASE d TO r,s WITH GRANT OPTION"
+                        } else if object.contains("view") {
+                            "GRANT OWNERSHIP ON VIEW d.v TO r,s WITH GRANT OPTION"
                         } else {
                             "GRANT OWNERSHIP ON TABLE d.t TO r,s WITH GRANT OPTION"
                         },
@@ -442,6 +449,8 @@ fn ownership_grants_survive_failures_and_crashes_atomically() {
                     let mut session = engine.session_for_user(identity.session).unwrap();
                     let statement = if object.contains("database") {
                         format!("CREATE TABLE d.{role} (id INT)")
+                    } else if object.contains("view") {
+                        "SELECT * FROM d.v".to_owned()
                     } else {
                         "SELECT * FROM d.t".to_owned()
                     };
@@ -452,6 +461,8 @@ fn ownership_grants_survive_failures_and_crashes_atomically() {
                     );
                     let delegation = if object.contains("database") {
                         "GRANT OWNERSHIP ON DATABASE d TO recipient"
+                    } else if object.contains("view") {
+                        "GRANT OWNERSHIP ON VIEW d.v TO recipient"
                     } else {
                         "GRANT OWNERSHIP ON TABLE d.t TO recipient"
                     };

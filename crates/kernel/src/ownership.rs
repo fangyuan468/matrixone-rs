@@ -135,8 +135,106 @@ pub(crate) fn owns_table(view: &View<'_>, tenant: u64, table: &str, role: u64) -
     allows(view, tenant, table, role, true, false)
 }
 
-pub(crate) fn owns_exact(view: &View<'_>, tenant: u64, object: &str, role: u64) -> Result<bool> {
-    let key = key(tenant, object, role);
+/// View ownership is distinct from both implicit creator records and table wildcards.
+pub(crate) fn allows_view(
+    view: &View<'_>,
+    tenant: u64,
+    scope: &str,
+    role: u64,
+    option: bool,
+) -> Result<bool> {
+    fn find(
+        owners: &impl ReadableTable<&'static str, u8>,
+        tenant: u64,
+        scope: &str,
+        role: u64,
+        option: bool,
+    ) -> Result<bool> {
+        let mut objects = vec![format!("@v:{scope}")];
+        if let Some((database, relation)) = scope.split_once('.')
+            && relation != "*"
+        {
+            objects.push(format!("@v:{database}.*"));
+        }
+        if scope != "*" {
+            objects.push("@v:*".to_owned());
+        }
+        for object in objects {
+            if has(owners, &key(tenant, &object, role), option)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    let version = match view {
+        View::Read(tx, _) => tx
+            .open_table(FORMAT)
+            .map_err(storage)?
+            .get("version")
+            .map_err(storage)?
+            .map_or(1, |v| v.value()),
+        View::Write(tx, _) => tx
+            .open_table(FORMAT)
+            .map_err(storage)?
+            .get("version")
+            .map_err(storage)?
+            .map_or(1, |v| v.value()),
+    };
+    if version < 45 {
+        return Ok(false);
+    }
+    match view {
+        View::Read(tx, _) => find(
+            &tx.open_table(OWNERS).map_err(storage)?,
+            tenant,
+            scope,
+            role,
+            option,
+        ),
+        View::Write(tx, _) => find(
+            &tx.open_table(OWNERS).map_err(storage)?,
+            tenant,
+            scope,
+            role,
+            option,
+        ),
+    }
+}
+
+/// A TABLE spelling for one actual view can delegate view privileges, but does not grant view SELECT.
+pub(crate) fn owns_view_as_table(
+    view: &View<'_>,
+    tenant: u64,
+    scope: &str,
+    role: u64,
+    option: bool,
+) -> Result<bool> {
+    if !scope.contains('.') || scope.ends_with(".*") {
+        return Ok(false);
+    }
+    let Some(definition) = crate::views::definition(view, scope)? else {
+        return Ok(false);
+    };
+    #[allow(clippy::too_many_arguments)]
+    fn check(
+        owners: &impl ReadableTable<&'static str, u8>,
+        version: u64,
+        tenant: u64,
+        scope: &str,
+        role: u64,
+        option: bool,
+        creator: Option<u64>,
+    ) -> Result<bool> {
+        if version >= 45 && has(owners, &key(tenant, &format!("@t:{scope}"), role), option)? {
+            return Ok(true);
+        }
+        // Pre-v45 creator records are indistinguishable from a TABLE grant to the creator.
+        // Do not turn such an ambiguous record into a new delegation right.
+        if creator != Some(role) {
+            return has(owners, &key(tenant, scope, role), option);
+        }
+        Ok(false)
+    }
     match view {
         View::Read(tx, _) => {
             let version = tx
@@ -145,11 +243,15 @@ pub(crate) fn owns_exact(view: &View<'_>, tenant: u64, object: &str, role: u64) 
                 .get("version")
                 .map_err(storage)?
                 .map_or(1, |v| v.value());
-            if version < 11 {
-                Ok(false)
-            } else {
-                has(&tx.open_table(OWNERS).map_err(storage)?, &key, false)
-            }
+            check(
+                &tx.open_table(OWNERS).map_err(storage)?,
+                version,
+                tenant,
+                scope,
+                role,
+                option,
+                definition.role,
+            )
         }
         View::Write(tx, _) => {
             let version = tx
@@ -158,11 +260,15 @@ pub(crate) fn owns_exact(view: &View<'_>, tenant: u64, object: &str, role: u64) 
                 .get("version")
                 .map_err(storage)?
                 .map_or(1, |v| v.value());
-            if version < 11 {
-                Ok(false)
-            } else {
-                has(&tx.open_table(OWNERS).map_err(storage)?, &key, false)
-            }
+            check(
+                &tx.open_table(OWNERS).map_err(storage)?,
+                version,
+                tenant,
+                scope,
+                role,
+                option,
+                definition.role,
+            )
         }
     }
 }
@@ -188,8 +294,44 @@ pub(crate) fn set(
     } else {
         scope.to_owned()
     };
+    set_object(tx, tenant, &object, local, role, grant, with_option)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn set_view(
+    tx: &WriteTransaction,
+    tenant: u64,
+    scope: &str,
+    table_alias: bool,
+    local: bool,
+    role: u64,
+    grant: bool,
+    with_option: bool,
+) -> Result<()> {
+    let object = format!("@{}:{scope}", if table_alias { 't' } else { 'v' });
+    set_object(tx, tenant, &object, local, role, grant, with_option)?;
+    if table_alias && !grant {
+        let view = View::Write(tx, tenant);
+        let creator = crate::views::definition(&view, scope)?.and_then(|v| v.role);
+        if creator != Some(role) {
+            set_object(tx, tenant, scope, local, role, false, false)?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_object(
+    tx: &WriteTransaction,
+    tenant: u64,
+    object: &str,
+    local: bool,
+    role: u64,
+    grant: bool,
+    with_option: bool,
+) -> Result<()> {
     let mut owners = tx.open_table(OWNERS).map_err(storage)?;
-    let key = key(tenant, &object, role);
+    let key = key(tenant, object, role);
     let old = owners
         .get(key.as_str())
         .map_err(storage)?
@@ -341,7 +483,12 @@ pub(crate) fn remove_table(
     cancel: &AtomicBool,
 ) -> Result<()> {
     let object = tenant_key(tenant, name);
-    remove_range(tx, &format!("{object}/"), &format!("{object}0"), cancel)
+    remove_range(tx, &format!("{object}/"), &format!("{object}0"), cancel)?;
+    for prefix in ["@v:", "@t:"] {
+        let object = tenant_key(tenant, &format!("{prefix}{name}"));
+        remove_range(tx, &format!("{object}/"), &format!("{object}0"), cancel)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn remove_database(
@@ -352,8 +499,11 @@ pub(crate) fn remove_database(
 ) -> Result<()> {
     let object = tenant_key(tenant, name);
     remove_range(tx, &format!("{object}."), &format!("{object}0"), cancel)?;
-    let wildcard = tenant_key(tenant, &format!("@t:{name}.*"));
-    remove_range(tx, &format!("{wildcard}/"), &format!("{wildcard}0"), cancel)
+    for prefix in ["@t:", "@v:"] {
+        let object = tenant_key(tenant, &format!("{prefix}{name}"));
+        remove_range(tx, &format!("{object}."), &format!("{object}0"), cancel)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
@@ -422,19 +572,23 @@ pub(crate) fn validate_catalog(
         } else {
             return Err(storage("invalid object ownership tenant"));
         };
-        let wildcard =
-            version >= 30 && (object == "@d:*" || object == "@t:*" || object.starts_with("@t:"));
+        let view_owner = object.starts_with("@v:");
         let target = object
             .strip_prefix("@t:")
             .or_else(|| object.strip_prefix("@d:"))
+            .or_else(|| object.strip_prefix("@v:"))
             .unwrap_or(object);
+        let table_view_alias =
+            object.starts_with("@t:") && target.contains('.') && !target.ends_with(".*");
+        let wildcard = version >= 30
+            && (object == "@d:*" || object == "@t:*" || object == "@v:*" || target.ends_with(".*"));
         let parts: Vec<_> = target.split('.').collect();
         let valid_name = parts.iter().all(|part| {
             (wildcard && *part == "*") || ident(part).is_ok_and(|normalized| normalized == *part)
         });
         let exists = match (wildcard, parts.as_slice()) {
             (true, ["*"]) => true,
-            (true, [database, "*"]) if object.starts_with("@t:") => {
+            (true, [database, "*"]) if object.starts_with("@t:") || view_owner => {
                 databases
                     .get(tenant_key(tenant, database).as_str())
                     .map_err(storage)?
@@ -448,13 +602,21 @@ pub(crate) fn validate_catalog(
                     .map(|v| v.value())
                     == Some(1)
             }
+            (false, [_, _]) if view_owner || table_view_alias => catalog
+                .get(tenant_key(tenant, target).as_str())
+                .map_err(storage)?
+                .map(|value| serde_json::from_slice::<crate::types::Schema>(value.value()))
+                .transpose()
+                .map_err(storage)?
+                .is_some_and(|schema| schema.view),
             (false, [_, _]) => catalog.get(object_key).map_err(storage)?.is_some(),
             _ => false,
         };
         let valid_marker = marker.value() & 1 != 0
             && marker.value() & !7 == 0
             && (version >= 30 || marker.value() == 1)
-            && (object != "@t:*" || marker.value() & 2 == 0);
+            && (!matches!(object, "@t:*" | "@v:*") || marker.value() & 2 == 0)
+            && (!(view_owner || table_view_alias) || version >= 45);
         let valid_tenant =
             tenant == 0 || tenants.get(tenant).map_err(storage)?.map(|v| v.value()) == Some(1);
         if format!("{role:016x}") != role_hex

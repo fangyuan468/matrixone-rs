@@ -259,17 +259,19 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     fs::remove_dir_all(path).unwrap();
                     continue;
                 }
-                let result = user.execute(
-                    if matches!(object, "view" | "invoker_view") {
-                        "SELECT id FROM mine.v"
-                    } else if object == "table" {
-                        "SELECT id FROM mine.t"
-                    } else {
-                        "CREATE TABLE owned.check_t(id INT)"
-                    },
-                    &[],
-                    false,
-                );
+                let result = if matches!(object, "view" | "invoker_view") {
+                    let admin_result = engine.session_for_tenant(tenant).unwrap().execute(
+                        "SELECT id FROM mine.v",
+                        &[],
+                        false,
+                    );
+                    assert_eq!(admin_result.is_ok(), stage == "after_commit");
+                    user.execute("SELECT id FROM mine.v", &[], false)
+                } else if object == "table" {
+                    user.execute("SELECT id FROM mine.t", &[], false)
+                } else {
+                    user.execute("CREATE TABLE owned.check_t(id INT)", &[], false)
+                };
                 assert_eq!(
                     result.is_ok(),
                     stage == "after_commit",
