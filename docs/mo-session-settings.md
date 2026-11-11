@@ -45,6 +45,8 @@
 
 ## 主线集成边界
 
+已验证代码提交：`1a55992a574e862d62459a3108999510c4378f5c`，基于总账提交 `3d11fac2110fae21882c262a1ebc2e590334177b`。上述官方回归使用该提交的内核代码构建的二进制；回归后只收紧了脚本对含忽略结果的退出码并补充单测，既有 39 份的分类和退出码不变。
+
 代码边界是 `crates/kernel/src/engine/session_vars.rs`、`session_prepare.rs` 与新测试 `crates/kernel/tests/session_setting_values.rs`；回归与探针为新建的 `scripts/cj_session_setting_regression.py`、`scripts/test_cj_session_setting_regression.py`、`scripts/CjSessionSettingProbe.java`。另有本说明、ADR、机器证据、兼容矩阵、代码清单和变更记录。没有改动用户列出的主线/A 禁止文件，也没有集成到主线。
 
 等主线当前轮结束后，由主线根据实际代码合并会话字段和设置分发，人工合并 `CHANGELOG.md`、兼容矩阵及代码清单；保留用户变量和设置各自资源预算、跨连接隔离、注释/AST/参数安全拒绝。然后串行复跑 19 份守护、相关原 case 及主线要求的完整守护回归；外键、全文、向量索引、hint 和全局设置必须各自实现真实消费者后才扩大声明。本证据只针对上述二进制及基线，不证明主线新提交或集成后的结果。
