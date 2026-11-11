@@ -71,6 +71,15 @@ pub(super) enum AccountPrivilege {
     Scoped(crate::database_privileges::Privilege),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwnershipObject {
+    Account,
+    Database,
+    Table,
+    View,
+    Function,
+}
+
 fn check_management(
     tx: &WriteTransaction,
     tenant: u64,
@@ -238,6 +247,12 @@ fn check_scoped_privilege_grant(
         return Ok(());
     }
     if secondary {
+        if identity.role_id != PUBLIC_ROLE_ID {
+            let public = select(&view, identity, "public", cancel)?;
+            if inheritance::can_grant_scoped_privilege(tx, &public, scope, privilege, cancel)? {
+                return Ok(());
+            }
+        }
         for role in direct_roles(&view, identity, cancel)? {
             if inheritance::can_grant_scoped_privilege(tx, &role, scope, privilege, cancel)? {
                 return Ok(());
@@ -266,6 +281,12 @@ fn check_table_grant(
         return Ok(());
     }
     if secondary {
+        if identity.role_id != PUBLIC_ROLE_ID {
+            let public = select(&view, identity, "public", cancel)?;
+            if inheritance::can_grant_table(&view, &public, scope, cancel)? {
+                return Ok(());
+            }
+        }
         for role in direct_roles(&view, identity, cancel)? {
             if inheritance::can_grant_table(&view, &role, scope, cancel)? {
                 return Ok(());
@@ -1297,6 +1318,191 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn set_ownership_grants(
+        self: &Arc<Self>,
+        tenant: u64,
+        object: OwnershipObject,
+        scope: &str,
+        local: bool,
+        names: &[String],
+        grant: bool,
+        if_exists: bool,
+        with_option: bool,
+        actor: Actor<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if names.len() > 4096 {
+            return Err(Error::resource(
+                "ownership grants exceed transaction budget",
+            ));
+        }
+        if names.iter().any(|name| !valid_name(name)) {
+            return Err(Error::unsupported("role name is not supported"));
+        }
+        let (tx, _permit) = self.write()?;
+        let view = View::Write(&tx, tenant);
+        view.check_tenant()?;
+        if let Some((identity, secondary, actor_cancel)) = actor {
+            if !grant || identity.tenant != tenant || object == OwnershipObject::Account {
+                return Err(denied());
+            }
+            check(&view, identity, false, secondary, actor_cancel)?;
+            let table = object == OwnershipObject::Table;
+            let mut allowed =
+                inheritance::can_grant_ownership(&view, identity, scope, table, actor_cancel)?;
+            if secondary && !allowed {
+                let mut active = direct_roles(&view, identity, actor_cancel)?;
+                if identity.role_id != PUBLIC_ROLE_ID {
+                    active.push(select(&view, identity, "public", actor_cancel)?);
+                }
+                for role in active {
+                    if inheritance::can_grant_ownership(&view, &role, scope, table, actor_cancel)? {
+                        allowed = true;
+                        break;
+                    }
+                }
+            }
+            if !allowed {
+                return Err(denied());
+            }
+        }
+        initialize(&tx, tenant)?;
+        let ids = {
+            let roles = tx.open_table(ROLES).map_err(storage)?;
+            let mut ids = Vec::with_capacity(names.len());
+            for name in names {
+                check_cancel(cancel)?;
+                if (tenant == 0 && name == "moadmin") || (tenant != 0 && name == "accountadmin") {
+                    if if_exists && !grant {
+                        return Err(denied());
+                    }
+                    return Err(Error::new(
+                        20101,
+                        "HY000",
+                        format!(
+                            "internal error: the privilege can not be {} the role {name}",
+                            if grant { "granted to" } else { "revoked from" },
+                        ),
+                    ));
+                }
+                if name == "public" {
+                    ids.push(PUBLIC_ROLE_ID);
+                    continue;
+                }
+                let key = tenant_key(tenant, name);
+                match roles.get(key.as_str()).map_err(storage)? {
+                    Some(value) => ids.push(decode::<Role>(value.value())?.id),
+                    None if if_exists => (),
+                    None => {
+                        return Err(Error::new(
+                            20101,
+                            "HY000",
+                            format!("internal error: there is no role {name}"),
+                        ));
+                    }
+                }
+            }
+            ids
+        };
+        match object {
+            OwnershipObject::Account => {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: the object type \"account\" do not support the privilege \"ownership\"",
+                ));
+            }
+            OwnershipObject::View => {
+                return Err(Error::unsupported("view ownership is not implemented"));
+            }
+            OwnershipObject::Function => {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: the object type \"function\" is unsupported",
+                ));
+            }
+            OwnershipObject::Database if scope != "*" && scope != "*.*" => {
+                match view.database_exists(scope) {
+                    Ok(()) => (),
+                    Err(error) if error.code == 1049 => {
+                        return Err(Error::new(
+                            20101,
+                            "HY000",
+                            format!("internal error: there is no database \"{scope}\""),
+                        ));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            OwnershipObject::Table if scope != "*" => {
+                let (database, table) = scope.split_once('.').ok_or_else(denied)?;
+                match view.database_exists(database) {
+                    Ok(()) => (),
+                    Err(error) if error.code == 1049 => {
+                        return Err(Error::new(
+                            20101,
+                            "HY000",
+                            format!("internal error: there is no database \"{database}\""),
+                        ));
+                    }
+                    Err(error) => return Err(error),
+                }
+                if table != "*" {
+                    match view.schema(scope) {
+                        Ok(_) => (),
+                        Err(error) if error.code == 1146 => {
+                            return Err(Error::new(
+                                20101,
+                                "HY000",
+                                format!(
+                                    "internal error: there is no table \"{table}\" in database \"{database}\""
+                                ),
+                            ));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            _ => (),
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        prepare_account_options_format(&tx)?;
+        {
+            let mut format = tx.open_table(FORMAT).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            format.insert("version", version.max(30)).map_err(storage)?;
+        }
+        for id in ids {
+            check_cancel(cancel)?;
+            crate::ownership::set(
+                &tx,
+                tenant,
+                scope,
+                object == OwnershipObject::Table,
+                local,
+                id,
+                grant,
+                with_option,
+            )?;
+            #[cfg(test)]
+            lifecycle_checkpoint("ownership_grant_record")?;
+        }
+        check_cancel(cancel)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("ownership_grant_before_commit")?;
+        commit(tx)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("ownership_grant_after_commit")?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_table_privileges(
         self: &Arc<Self>,
         tenant: u64,
@@ -2310,7 +2516,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         grant_options::validate(tx)?;
     }
     if version >= 11 {
-        crate::ownership::validate_catalog(tx, &role_ids, version)?;
+        crate::ownership::validate_catalog(tx, &role_ids, &tenants, version)?;
     }
     drop(role_ids);
     tx.delete_table(VALIDATION_ROLES).map_err(storage)?;

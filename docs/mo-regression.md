@@ -1,5 +1,25 @@
 # MO 原始用例回归与缺口
 
+## OWNERSHIP 授撤阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，原始 case/result 未改；二进制 SHA-256 `39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 134/44/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 95/105/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 109/18/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 37/0/0/0 | 11 | 预备/清理阻塞 |
+| `tenant/privilege/owner1.sql` | fixture | 21/0/0/0 | 6 | 预备/清理阻塞 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 118/0/0/0 | 2 | 预备/清理阻塞 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 23/0/0/0 | 3 | 预备/清理阻塞 |
+| `tenant/privilege/alter_user_password.sql` | root | 52/18/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 5/12/0/0 | 0 | 失败 |
+
+九条包装命令均返回 1。四份阻塞文件的原始 SQL 全部匹配、测试器返回 0，但 `mo_ctl` 预备/清理失败，不能算完整通过；其他五份测试器返回 1。无超时、文件级未执行、未报告或解析诊断，忽略和异常均为 0。对比上一阶段完整 SQL 成功多重集，`role.test` 增加 3、`role3.sql` 增加 22，其余无变化，均无丢失；这不能证明未覆盖行为无回退。前两份首处剩余差异分别是第 47 行授予 CREATE VIEW 和第 32 行撤销 CREATE VIEW；视图能力尚未实现。
+
+隔离 MO 4.2.8/JDBC 的 113 步所有权实验差异从 63 降为 4，剩余均涉及视图，前后无未执行。比较状态及错误码、SQLSTATE、文案，不替代原始用例；参考镜像与固定源码是否同版 Unverified。完整 MO 测试集及其他领域未重跑。[机器记录](../experiments/results/2026-11-11-ownership-grants-macos-arm64.json)包含两次摘要及实验，本机日志在 `target/mo-regression/ownership-final-*`。
+
 ## 用户 DDL 拒绝边界阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，原始 case/result 未改；二进制 SHA-256 `7da101e7d38682e6c61d4fc07b030b0703c411d38d01dec22cdbcbb26c4e1a06`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：

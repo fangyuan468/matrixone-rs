@@ -178,6 +178,10 @@ fn fault_child() {
         Ok("account_all_revoke") => "REVOKE ALL ON ACCOUNT * FROM r,s",
         Ok("database_all_grant") => "GRANT ALL ON DATABASE d TO r,s WITH GRANT OPTION",
         Ok("database_all_revoke") => "REVOKE ALL ON DATABASE d FROM r,s",
+        Ok("ownership_database_grant") => "GRANT OWNERSHIP ON DATABASE d TO r,s WITH GRANT OPTION",
+        Ok("ownership_database_revoke") => "REVOKE OWNERSHIP ON DATABASE d FROM r,s",
+        Ok("ownership_table_grant") => "GRANT OWNERSHIP ON TABLE d.t TO r,s WITH GRANT OPTION",
+        Ok("ownership_table_revoke") => "REVOKE OWNERSHIP ON TABLE d.t FROM r,s",
         Ok("table_all_grant") => "GRANT ALL ON TABLE d.t TO r,s WITH GRANT OPTION",
         Ok("table_all_revoke") => "REVOKE ALL ON TABLE d.t FROM r,s",
         Ok("create_table_option_grant") => {
@@ -226,6 +230,90 @@ fn fault_child() {
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn ownership_grants_survive_failures_and_crashes_atomically() {
+    for object in [
+        "ownership_database_grant",
+        "ownership_database_revoke",
+        "ownership_table_grant",
+        "ownership_table_revoke",
+    ] {
+        for stage in [
+            "ownership_grant_record",
+            "ownership_grant_before_commit",
+            "ownership_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-ownership-grant-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s,recipient",
+                    "CREATE USER u IDENTIFIED BY 'synthetic', v IDENTIFIED BY 'synthetic'",
+                    "GRANT r TO u",
+                    "GRANT s TO v",
+                    "CREATE DATABASE d",
+                    "CREATE TABLE d.t (id INT)",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object.ends_with("revoke") {
+                    sql(
+                        &mut admin,
+                        if object.contains("database") {
+                            "GRANT OWNERSHIP ON DATABASE d TO r,s WITH GRANT OPTION"
+                        } else {
+                            "GRANT OWNERSHIP ON TABLE d.t TO r,s WITH GRANT OPTION"
+                        },
+                    );
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object.ends_with("grant") {
+                    committed
+                } else {
+                    !committed
+                };
+                for (user, role) in [("u", "r"), ("v", "s")] {
+                    let identity = engine
+                        .internal_account_user("sys", user, Some(role))
+                        .unwrap()
+                        .unwrap();
+                    let mut session = engine.session_for_user(identity.session).unwrap();
+                    let statement = if object.contains("database") {
+                        format!("CREATE TABLE d.{role} (id INT)")
+                    } else {
+                        "SELECT * FROM d.t".to_owned()
+                    };
+                    assert_eq!(
+                        session.execute(&statement, &[], false).is_ok(),
+                        expected,
+                        "{object} {stage} {mode} {role}"
+                    );
+                    let delegation = if object.contains("database") {
+                        "GRANT OWNERSHIP ON DATABASE d TO recipient"
+                    } else {
+                        "GRANT OWNERSHIP ON TABLE d.t TO recipient"
+                    };
+                    assert_eq!(
+                        session.execute(delegation, &[], false).is_ok(),
+                        expected,
+                        "delegation {object} {stage} {mode} {role}"
+                    );
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]

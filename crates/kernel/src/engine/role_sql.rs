@@ -124,6 +124,8 @@ pub(super) fn execute(
             .iter()
             .position(|token| keyword(Some(token), "on"))
             .is_some_and(|index| keyword(tokens.get(index + 1), "table"));
+    let ownership_grant =
+        grant && keyword(tokens.get(1), "ownership") && keyword(tokens.get(2), "on");
     if session.principal.is_some()
         && ((revoke && !role_revoke)
             || (grant
@@ -131,7 +133,8 @@ pub(super) fn execute(
                 && !role_grant
                 && !manage_grant
                 && !account_grant
-                && !table_grant))
+                && !table_grant
+                && !ownership_grant))
     {
         return Err(roles::denied());
     }
@@ -149,7 +152,12 @@ pub(super) fn execute(
     if if_exists {
         tokens.drain(1..3);
     }
-    let with_option = (scoped_grant || role_grant || manage_grant || account_grant || table_grant)
+    let with_option = (scoped_grant
+        || role_grant
+        || manage_grant
+        || account_grant
+        || table_grant
+        || ownership_grant)
         && tokens.len() >= 3
         && keyword(tokens.get(tokens.len() - 3), "with")
         && keyword(tokens.get(tokens.len() - 2), "grant")
@@ -300,6 +308,77 @@ pub(super) fn execute(
             &role,
             if_not_exists,
             actor,
+        )?;
+    } else if (grant || revoke)
+        && keyword(tokens.get(1), "ownership")
+        && keyword(tokens.get(2), "on")
+    {
+        use roles::OwnershipObject;
+        let object = if keyword(tokens.get(3), "account") {
+            OwnershipObject::Account
+        } else if keyword(tokens.get(3), "database") {
+            OwnershipObject::Database
+        } else if keyword(tokens.get(3), "table") {
+            OwnershipObject::Table
+        } else if keyword(tokens.get(3), "view") {
+            OwnershipObject::View
+        } else if keyword(tokens.get(3), "function") {
+            OwnershipObject::Function
+        } else {
+            return Err(Error::unsupported("ownership object is not implemented"));
+        };
+        let (scope, local, separator) = if object == OwnershipObject::Account {
+            if tokens.get(4) != Some(&Token::Mul) {
+                return Err(Error::unsupported("ownership scope is not implemented"));
+            }
+            ("*".to_owned(), false, 5)
+        } else if object == OwnershipObject::Database {
+            if tokens.get(4) == Some(&Token::Mul) {
+                if tokens.get(5) == Some(&Token::Period) && tokens.get(6) == Some(&Token::Mul) {
+                    ("*.*".to_owned(), false, 7)
+                } else {
+                    ("*".to_owned(), true, 5)
+                }
+            } else {
+                (crate::schema::ident(&name(tokens.get(4))?)?, false, 5)
+            }
+        } else {
+            let first = tokens.get(4);
+            if first == Some(&Token::Mul) {
+                if tokens.get(5) == Some(&Token::Period) && tokens.get(6) == Some(&Token::Mul) {
+                    ("*".to_owned(), false, 7)
+                } else {
+                    (format!("{}.*", session.database), true, 5)
+                }
+            } else {
+                let first = crate::schema::ident(&name(first)?)?;
+                if tokens.get(5) == Some(&Token::Period) {
+                    let second = if tokens.get(6) == Some(&Token::Mul) {
+                        "*".to_owned()
+                    } else {
+                        crate::schema::ident(&name(tokens.get(6))?)?
+                    };
+                    (format!("{first}.{second}"), false, 7)
+                } else {
+                    (format!("{}.{first}", session.database), true, 5)
+                }
+            }
+        };
+        if !keyword(tokens.get(separator), if grant { "to" } else { "from" }) {
+            return Err(Error::unsupported("ownership syntax is not implemented"));
+        }
+        let names = names(tokens.get(separator + 1..).unwrap_or_default())?;
+        session.engine.set_ownership_grants(
+            session.tenant,
+            object,
+            &scope,
+            local,
+            &names,
+            grant,
+            if_exists,
+            with_option,
+            actor,
+            &session.cancel,
         )?;
     } else if mixed_account {
         mixed_account_privileges(session, &tokens, grant, if_exists, with_option, actor)?;

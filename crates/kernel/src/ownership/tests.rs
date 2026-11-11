@@ -168,7 +168,11 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                 }
                 if object == "drop_database" {
                     let committed = stage == "after_commit";
-                    assert_eq!(user.execute("USE mine", &[], false).is_err(), committed);
+                    assert_eq!(
+                        user.execute("CREATE TABLE mine.check_t(id INT)", &[], false)
+                            .is_err(),
+                        committed
+                    );
                     if committed {
                         sql(&mut user, "CREATE DATABASE mine");
                         sql(&mut user, "CREATE TABLE mine.t (id INT)");
@@ -197,7 +201,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     if object == "table" {
                         "SELECT id FROM mine.t"
                     } else {
-                        "USE owned"
+                        "CREATE TABLE owned.check_t(id INT)"
                     },
                     &[],
                     false,

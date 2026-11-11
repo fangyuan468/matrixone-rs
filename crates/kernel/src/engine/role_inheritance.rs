@@ -291,9 +291,16 @@ pub(super) fn can_grant_scoped_privilege(
     cancel: &AtomicBool,
 ) -> Result<bool> {
     let view = View::Write(tx, identity.tenant);
-    let permitted = |role| -> Result<bool> {
-        Ok(
-            crate::database_privileges::can_grant(&view, identity.tenant, scope, role, privilege)?
+    let permitted =
+        |role| -> Result<bool> {
+            Ok(crate::database_privileges::can_grant(
+                &view,
+                identity.tenant,
+                scope,
+                role,
+                privilege,
+            )? || (!privilege.is_account()
+                && crate::ownership::allows(&view, identity.tenant, scope, role, false, false)?)
                 || (privilege.is_account()
                     && crate::database_privileges::can_grant(
                         &view,
@@ -309,9 +316,8 @@ pub(super) fn can_grant_scoped_privilege(
                         scope,
                         role,
                         crate::database_privileges::Privilege::DatabaseAll,
-                    )?),
-        )
-    };
+                    )?))
+        };
     if permitted(identity.role_id)? {
         return Ok(true);
     }
@@ -347,10 +353,29 @@ pub(super) fn can_grant_table(
     for role in roles {
         check_cancel(cancel)?;
         if crate::table_privileges::allows_all(view, identity.tenant, scope, role, true)?
-            || (!scope.ends_with(".*")
-                && scope != "*"
-                && crate::ownership::owns_table(view, identity.tenant, scope, role)?)
+            || crate::ownership::owns_table(view, identity.tenant, scope, role)?
         {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn can_grant_ownership(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    scope: &str,
+    table: bool,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    let roles = std::iter::once(identity.role_id).chain(
+        inherited(view, identity, cancel)?
+            .into_iter()
+            .map(|(role, _)| role),
+    );
+    for role in roles {
+        check_cancel(cancel)?;
+        if crate::ownership::allows(view, identity.tenant, scope, role, table, true)? {
             return Ok(true);
         }
     }

@@ -48,9 +48,12 @@ fn ownership_is_role_scoped_transactional_and_removed_with_objects() {
     let mut peer = engine.session_for_user(identity(engine, "peer")).unwrap();
     let mut other = engine.session_for_user(outsider).unwrap();
     sql(&mut user, "CREATE DATABASE mine");
-    sql(&mut user, "USE mine");
-    sql(&mut user, "CREATE TABLE t(id INT)");
-    sql(&mut user, "INSERT INTO t VALUES (42)");
+    assert_eq!(
+        user.execute("USE mine", &[], false).unwrap_err().code,
+        20101
+    );
+    sql(&mut user, "CREATE TABLE mine.t(id INT)");
+    sql(&mut user, "INSERT INTO mine.t VALUES (42)");
     assert_eq!(
         sql(&mut peer, "SELECT id FROM mine.t").rows,
         vec![vec![Cell::Int(42)]]
@@ -111,10 +114,9 @@ fn ownership_is_role_scoped_transactional_and_removed_with_objects() {
     fixture.engine = Some(Engine::open(&fixture.path).unwrap());
     let engine = fixture.engine.as_ref().unwrap();
     let mut user = engine.session_for_user(owner).unwrap();
-    sql(&mut user, "USE mine");
-    sql(&mut user, "INSERT INTO after_revoke VALUES (12)");
+    sql(&mut user, "INSERT INTO mine.after_revoke VALUES (12)");
     assert_eq!(
-        sql(&mut user, "SELECT id FROM after_revoke").rows,
+        sql(&mut user, "SELECT id FROM mine.after_revoke").rows,
         vec![vec![Cell::Int(12)]]
     );
     sql(&mut user, "DROP TABLE mine.admin_t");
@@ -122,7 +124,9 @@ fn ownership_is_role_scoped_transactional_and_removed_with_objects() {
     let mut admin = engine.session_for_tenant(tenant).unwrap();
     sql(&mut admin, "CREATE DATABASE mine");
     assert_eq!(
-        user.execute("USE mine", &[], false).unwrap_err().code,
+        user.execute("CREATE TABLE mine.denied(id INT)", &[], false)
+            .unwrap_err()
+            .code,
         20101
     );
     let mut sys = engine.session();

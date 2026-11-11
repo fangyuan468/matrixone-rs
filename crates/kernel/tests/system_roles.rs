@@ -35,9 +35,8 @@ fn system_role_login_deletion_recreation_and_tenant_isolation() {
         );
     }
     sql(&mut user, "CREATE DATABASE mine");
-    sql(&mut user, "USE mine");
-    sql(&mut user, "CREATE TABLE t(id INT)");
-    sql(&mut user, "INSERT INTO t VALUES (42)");
+    sql(&mut user, "CREATE TABLE mine.t(id INT)");
+    sql(&mut user, "INSERT INTO mine.t VALUES (42)");
     sql(
         &mut sys,
         "CREATE ACCOUNT a ADMIN_NAME admin IDENTIFIED BY 'synthetic'",

@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 库表 OWNERSHIP 授撤子集
+
+#### Added / Changed
+
+- 支持对具体库表和通配范围向普通角色或 public 授撤 OWNERSHIP，参与实际操作、继承、副角色和有限转授；数据库所有权不再错误地赋予 CONNECT，也不包含他人表的数据权限。账户和函数对象按 MO 拒绝；视图仍明确不支持。[ADR 0056](docs/adr/0056-ownership-grants.md)记录源码参考、竞品取舍与范围。
+- 有效授撤升级 redb 目录到 v30，旧 v29 程序拒读；升级前需一致备份，不支持在线降级。无新增依赖或 ABI。
+
+#### Validation / Limitations
+
+- 未改的 `role.test` 从 131/47/0/0 改为 134/44/0/0，`role3.sql` 从 73/127/0/0 改为 95/105/0/0，均仍失败；其余七份原始文件和 `mo_ctl` 阻塞见[原始回归](docs/mo-regression.md#ownership-授撤阶段复测)。忽略、异常、文件级未执行均为 0。
+- 隔离 MO/JDBC 113 步实验差异从 63 降为 4，均涉及尚不支持的视图；镜像与固定源码是否同版 Unverified。真实 v29 数据升级、旧程序拒读、损坏目录、跨租户、删库重建及授撤多角色故障注入/强杀通过；实际断电和满盘未测。
+- `make check`、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone`、`make inventory` 已执行；除单独执行的 v29 旧读取器外，默认忽略的其他历史读取器和 Go 浮点 oracle 本阶段未单独重跑。初次故障测试发现启动时重复打开元数据表，首次 Clippy 发现表达式优先级及参数数目问题，均已修复并复测。
+
 ### 2026-11-11 — 用户 DDL 拒绝边界
 
 #### Changed

@@ -1,0 +1,1798 @@
+{
+  "date": "2026-11-11",
+  "note": "Unchanged official cases/results are primary. Blocked files have matching SQL but failed mo_ctl setup/cleanup. Probe compares status and errors, not full results; image/source equivalence unverified.",
+  "official": [
+    {
+      "scope": "tenant/privilege/role.test",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role.test",
+        "case_files": 1,
+        "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "7da101e7d38682e6c61d4fc07b030b0703c411d38d01dec22cdbcbb26c4e1a06",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.5384709993377328,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 178,
+          "success": 131,
+          "failed": 47,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role.test",
+            "total": 178,
+            "success": 131,
+            "failed": 47,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role.test",
+        "case_files": 1,
+        "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.309609167277813,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 178,
+          "success": 134,
+          "failed": 44,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role.test",
+            "total": 178,
+            "success": 134,
+            "failed": 44,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_multiset": {
+        "added": 3,
+        "lost": 0
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/tenant/privilege/role.test",
+          "row": 47,
+          "sql": "grant create view on database * to role_r1;",
+          "expected": "null",
+          "actual": "role or privilege statement is not implemented"
+        }
+      ]
+    },
+    {
+      "scope": "tenant/privilege/role3.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role3.sql",
+        "case_files": 1,
+        "case_result_sha256": "256cf27ff2957c7716f97bc1bfffb5ad3f5cfd01797884ceb23bcc515cad926c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "7da101e7d38682e6c61d4fc07b030b0703c411d38d01dec22cdbcbb26c4e1a06",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.516417209059,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 200,
+          "success": 73,
+          "failed": 127,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role3.sql",
+            "total": 200,
+            "success": 73,
+            "failed": 127,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role3.sql",
+        "case_files": 1,
+        "case_result_sha256": "256cf27ff2957c7716f97bc1bfffb5ad3f5cfd01797884ceb23bcc515cad926c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.301993959583342,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 200,
+          "success": 95,
+          "failed": 105,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role3.sql",
+            "total": 200,
+            "success": 95,
+            "failed": 105,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_multiset": {
+        "added": 22,
+        "lost": 0
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/tenant/privilege/role3.sql",
+          "row": 32,
+          "sql": "revoke if exists create view on database * from role_r1,rx;",
+          "expected": "null",
+          "actual": "role or privilege statement is not implemented"
+        }
+      ]
+    },
+    {
+      "scope": "tenant/privilege/create_user_default_role.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_default_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "7da101e7d38682e6c61d4fc07b030b0703c411d38d01dec22cdbcbb26c4e1a06",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.3462611250579357,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 127,
+          "success": 109,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_default_role.sql",
+            "total": 127,
+            "success": 109,
+            "failed": 18,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:01 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:02 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:02 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_default_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.0873015401884913,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 127,
+          "success": 109,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_default_role.sql",
+            "total": 127,
+            "success": 109,
+            "failed": 18,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/tenant/privilege/create_user_default_role.sql",
+          "row": 19,
+          "sql": "show tables;",
+          "expected": "➤ No database selected[12,0,0]",
+          "actual": "➤ Tables_in_default[12,1048576,0]"
+        }
+      ]
+    },
+    {
+      "scope": "tenant/privilege/owner.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "7da101e7d38682e6c61d4fc07b030b0703c411d38d01dec22cdbcbb26c4e1a06",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.767800834029913,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 37,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 37,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.852646166458726,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 37,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 37,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": []
+    },
+    {
+      "scope": "tenant/privilege/owner1.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "7da101e7d38682e6c61d4fc07b030b0703c411d38d01dec22cdbcbb26c4e1a06",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.6406815825030208,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 21,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 21,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.7223144164308906,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 21,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 21,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": []
+    },
+    {
+      "scope": "tenant/privilege/role5_inherit.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role5_inherit.sql",
+        "case_files": 1,
+        "case_result_sha256": "d311b56b64340d6f2e936357f9e05791dad8f162008ab032bca728137f8014fe",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "7da101e7d38682e6c61d4fc07b030b0703c411d38d01dec22cdbcbb26c4e1a06",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.92073520924896,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 118,
+          "success": 118,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role5_inherit.sql",
+            "total": 118,
+            "success": 118,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:16:10 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role5_inherit.sql",
+        "case_files": 1,
+        "case_result_sha256": "d311b56b64340d6f2e936357f9e05791dad8f162008ab032bca728137f8014fe",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 2.219271999783814,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 118,
+          "success": 118,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role5_inherit.sql",
+            "total": 118,
+            "success": 118,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": []
+    },
+    {
+      "scope": "tenant/privilege/role6_createuser.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role6_createuser.sql",
+        "case_files": 1,
+        "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "7da101e7d38682e6c61d4fc07b030b0703c411d38d01dec22cdbcbb26c4e1a06",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.392987665720284,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role6_createuser.sql",
+            "total": 23,
+            "success": 23,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:15:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role6_createuser.sql",
+        "case_files": 1,
+        "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.579033457674086,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role6_createuser.sql",
+            "total": 23,
+            "success": 23,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": []
+    },
+    {
+      "scope": "tenant/privilege/alter_user_password.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/alter_user_password.sql",
+        "case_files": 1,
+        "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "7da101e7d38682e6c61d4fc07b030b0703c411d38d01dec22cdbcbb26c4e1a06",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.5637578750029206,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 70,
+          "success": 52,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/alter_user_password.sql",
+            "total": 70,
+            "success": 52,
+            "failed": 18,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:15:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:15:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/alter_user_password.sql",
+        "case_files": 1,
+        "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.7659362917765975,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 70,
+          "success": 52,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/alter_user_password.sql",
+            "total": 70,
+            "success": 52,
+            "failed": 18,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 13:56:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 13:56:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/tenant/privilege/alter_user_password.sql",
+          "row": 13,
+          "sql": "alter user 'root' identified by '111' LOCK;",
+          "expected": "➤ internal error: not support identified with lock operation, use `alter user xx lock` instead[12,0,0]",
+          "actual": "ALTER USER option is not implemented"
+        }
+      ]
+    },
+    {
+      "scope": "tenant/privilege/create_user_case_sensitive.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_case_sensitive.sql",
+        "case_files": 1,
+        "case_result_sha256": "07877670607a66b9aa9fbc28d97a426b44f4ad7778695c0d6cd270f710ff212c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "7da101e7d38682e6c61d4fc07b030b0703c411d38d01dec22cdbcbb26c4e1a06",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.41251891665160656,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 5,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_case_sensitive.sql",
+            "total": 17,
+            "success": 5,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_case_sensitive.sql",
+        "case_files": 1,
+        "case_result_sha256": "07877670607a66b9aa9fbc28d97a426b44f4ad7778695c0d6cd270f710ff212c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.8420104580000043,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 5,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_case_sensitive.sql",
+            "total": 17,
+            "success": 5,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_multiset": {
+        "added": 0,
+        "lost": 0
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/tenant/privilege/create_user_case_sensitive.sql",
+          "row": 2,
+          "sql": "drop user if exists `oE2JKXe7OpQ65ktaAu5C5X`,`LtIFN`,`_De4$6Rj`;",
+          "expected": "null",
+          "actual": "user or role name is not supported"
+        }
+      ]
+    }
+  ],
+  "probe_before": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "7b650b7fd570680a3f37e4780bd07f1abb87f98f34f0eb68c537c9fc2c8895c3",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "5d9dbe15014e9bb5d0058cae1e90d8883ea56ce1d1bfcb0588c8dfc0add04d89",
+    "reference": {
+      "account": "OK",
+      "roles": "OK",
+      "user": "OK",
+      "recipient-user": "OK",
+      "public-user": "OK",
+      "db1": "OK",
+      "db2": "OK",
+      "table1": "OK",
+      "table2": "OK",
+      "table3": "OK",
+      "view": "OK",
+      "use-d1": "OK",
+      "account-grant": "ERROR 20101 HY000 internal error: the object type \"account\" do not support the privilege \"ownership\"",
+      "account-revoke": "ERROR 20101 HY000 internal error: the object type \"account\" do not support the privilege \"ownership\"",
+      "account-missing-role": "ERROR 20101 HY000 internal error: there is no role missing",
+      "function-grant": "ERROR 20101 HY000 internal error: the object type \"function\" is unsupported",
+      "function-revoke": "ERROR 20101 HY000 internal error: the object type \"function\" is unsupported",
+      "db-missing": "ERROR 20101 HY000 internal error: there is no database \"missingdb\"",
+      "table-missing": "ERROR 20101 HY000 internal error: there is no table \"missing\" in database \"d1\"",
+      "admin-role": "ERROR 20101 HY000 internal error: the privilege can not be granted to the role accountadmin",
+      "public": "OK",
+      "public-revoke": "OK",
+      "public-grant-again": "OK",
+      "public-default-create": "OK",
+      "public-other-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "public-secondary-enable": "OK",
+      "public-secondary-create": "OK",
+      "public-secondary-disable": "OK",
+      "public-revoke-again": "OK",
+      "public-default-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-before-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-grant-specific": "OK",
+      "db-use": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-create": "OK",
+      "db-read-existing": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-drop-existing": "OK",
+      "db-other-denied": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-delegate-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-delegate-create": "OK",
+      "db-delegate-all": "OK",
+      "db-revoke-actor": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-recipient-create": "OK",
+      "db-grant-option": "OK",
+      "db-delegate-option": "OK",
+      "db-clear-option": "OK",
+      "db-option-cleared": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-revoke-recipient": "OK",
+      "db-revoke-specific": "OK",
+      "db-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-all-option-grant": "OK",
+      "db-all-option-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-all-option-revoke": "OK",
+      "db-star": "OK",
+      "db-star-create-d2": "OK",
+      "db-star-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-star-mismatch-revoke": "OK",
+      "db-star-after-mismatch": "OK",
+      "db-star-revoke": "OK",
+      "db-star-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-star-option": "OK",
+      "db-star-option-delegate": "OK",
+      "db-star-option-revoke": "OK",
+      "table-before": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-grant-specific": "OK",
+      "table-select": "OK",
+      "table-insert": "OK",
+      "table-other-denied": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-delegate-select": "OK",
+      "table-recipient": "OK",
+      "table-option": "OK",
+      "table-delegate-option": "OK",
+      "table-clear-option": "OK",
+      "table-option-cleared": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-revoke-specific": "OK",
+      "table-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-all-option-grant": "OK",
+      "table-all-option-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-all-option-revoke": "OK",
+      "table-local": "OK",
+      "table-qualified-revoke": "OK",
+      "table-local-after-mismatch": "OK",
+      "table-local-revoke": "OK",
+      "table-local-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star": "OK",
+      "table-db-star-select": "OK",
+      "table-db-star-other": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star-mismatch": "OK",
+      "table-db-star-after-mismatch": "OK",
+      "table-db-star-revoke": "OK",
+      "table-db-star-option": "OK",
+      "table-db-star-option-delegate": "OK",
+      "table-db-star-option-revoke": "OK",
+      "table-global": "OK",
+      "table-global-select": "OK",
+      "table-global-revoke": "OK",
+      "table-global-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "view-grant": "OK",
+      "view-select": "OK",
+      "view-revoke": "OK",
+      "create-table-base": "OK",
+      "base-to-worker": "OK",
+      "switch-base": "OK",
+      "actor-base": "OK",
+      "base-create": "OK",
+      "base-creator-ownership-grant": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "actor-worker": "OK",
+      "inherited-owner-read": "OK",
+      "inherited-owner-grant": "OK",
+      "creator-revoke": "OK",
+      "creator-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "drop-account": "OK"
+    },
+    "mors": {
+      "account": "OK",
+      "roles": "OK",
+      "user": "OK",
+      "recipient-user": "OK",
+      "public-user": "OK",
+      "db1": "OK",
+      "db2": "OK",
+      "table1": "OK",
+      "table2": "OK",
+      "table3": "OK",
+      "view": "ERROR 1235 0A000 SQL statement is not implemented",
+      "use-d1": "OK",
+      "account-grant": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "account-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "account-missing-role": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "function-grant": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "function-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "db-missing": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-missing": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "admin-role": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "public": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "public-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "public-grant-again": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "public-default-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "public-other-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "public-secondary-enable": "OK",
+      "public-secondary-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "public-secondary-disable": "OK",
+      "public-revoke-again": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "public-default-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-before-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-grant-specific": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "db-use": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-read-existing": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-drop-existing": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-other-denied": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-delegate-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-delegate-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-delegate-all": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-revoke-actor": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-recipient-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-grant-option": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "db-delegate-option": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-clear-option": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "db-option-cleared": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-revoke-recipient": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "db-revoke-specific": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "db-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-all-option-grant": "OK",
+      "db-all-option-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-all-option-revoke": "OK",
+      "db-star": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "db-star-create-d2": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-star-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-star-mismatch-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "db-star-after-mismatch": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-star-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "db-star-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-star-option": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "db-star-option-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-star-option-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-before": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-grant-specific": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-select": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-insert": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-other-denied": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-delegate-select": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-recipient": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-option": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-delegate-option": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-clear-option": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-option-cleared": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-revoke-specific": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-all-option-grant": "OK",
+      "table-all-option-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-all-option-revoke": "OK",
+      "table-local": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-qualified-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-local-after-mismatch": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-local-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-local-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-db-star-select": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star-other": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star-mismatch": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-db-star-after-mismatch": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-db-star-option": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-db-star-option-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star-option-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-global": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-global-select": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-global-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "table-global-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "view-grant": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "view-select": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "view-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "create-table-base": "OK",
+      "base-to-worker": "OK",
+      "switch-base": "OK",
+      "actor-base": "OK",
+      "base-create": "OK",
+      "base-creator-ownership-grant": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "actor-worker": "OK",
+      "inherited-owner-read": "OK",
+      "inherited-owner-grant": "OK",
+      "creator-revoke": "ERROR 1235 0A000 role or privilege statement is not implemented",
+      "creator-after-revoke": "OK",
+      "drop-account": "OK"
+    },
+    "differences": {
+      "account-grant": {
+        "reference": "ERROR 20101 HY000 internal error: the object type \"account\" do not support the privilege \"ownership\"",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "account-missing-role": {
+        "reference": "ERROR 20101 HY000 internal error: there is no role missing",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "account-revoke": {
+        "reference": "ERROR 20101 HY000 internal error: the object type \"account\" do not support the privilege \"ownership\"",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "admin-role": {
+        "reference": "ERROR 20101 HY000 internal error: the privilege can not be granted to the role accountadmin",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "creator-after-revoke": {
+        "reference": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+        "mors": "OK"
+      },
+      "creator-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "db-clear-option": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "db-create": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "db-delegate-all": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "db-delegate-create": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "db-delegate-option": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "db-drop-existing": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "db-grant-option": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "db-grant-specific": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "db-missing": {
+        "reference": "ERROR 20101 HY000 internal error: there is no database \"missingdb\"",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "db-recipient-create": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "db-revoke-recipient": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "db-revoke-specific": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "db-star": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "db-star-after-mismatch": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "db-star-create-d2": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "db-star-mismatch-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "db-star-option": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "db-star-option-delegate": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "db-star-option-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "db-star-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "function-grant": {
+        "reference": "ERROR 20101 HY000 internal error: the object type \"function\" is unsupported",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "function-revoke": {
+        "reference": "ERROR 20101 HY000 internal error: the object type \"function\" is unsupported",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "public": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "public-default-create": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "public-grant-again": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "public-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "public-revoke-again": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "public-secondary-create": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "table-clear-option": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-db-star": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-db-star-after-mismatch": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "table-db-star-mismatch": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-db-star-option": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-db-star-option-delegate": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "table-db-star-option-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-db-star-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-db-star-select": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "table-delegate-option": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "table-delegate-select": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "table-global": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-global-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-global-select": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "table-grant-specific": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-insert": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "table-local": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-local-after-mismatch": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "table-local-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-missing": {
+        "reference": "ERROR 20101 HY000 internal error: there is no table \"missing\" in database \"d1\"",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-option": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-qualified-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-recipient": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "table-revoke-specific": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "table-select": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      },
+      "view": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 SQL statement is not implemented"
+      },
+      "view-grant": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "view-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or privilege statement is not implemented"
+      },
+      "view-select": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      }
+    }
+  },
+  "probe_after": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "39613c1c5f2c2bcb8b9c9e5735a4299a9e1f6b4e195dc478f4e448d98f3d0d8b",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "5d9dbe15014e9bb5d0058cae1e90d8883ea56ce1d1bfcb0588c8dfc0add04d89",
+    "reference": {
+      "account": "OK",
+      "roles": "OK",
+      "user": "OK",
+      "recipient-user": "OK",
+      "public-user": "OK",
+      "db1": "OK",
+      "db2": "OK",
+      "table1": "OK",
+      "table2": "OK",
+      "table3": "OK",
+      "view": "OK",
+      "use-d1": "OK",
+      "account-grant": "ERROR 20101 HY000 internal error: the object type \"account\" do not support the privilege \"ownership\"",
+      "account-revoke": "ERROR 20101 HY000 internal error: the object type \"account\" do not support the privilege \"ownership\"",
+      "account-missing-role": "ERROR 20101 HY000 internal error: there is no role missing",
+      "function-grant": "ERROR 20101 HY000 internal error: the object type \"function\" is unsupported",
+      "function-revoke": "ERROR 20101 HY000 internal error: the object type \"function\" is unsupported",
+      "db-missing": "ERROR 20101 HY000 internal error: there is no database \"missingdb\"",
+      "table-missing": "ERROR 20101 HY000 internal error: there is no table \"missing\" in database \"d1\"",
+      "admin-role": "ERROR 20101 HY000 internal error: the privilege can not be granted to the role accountadmin",
+      "public": "OK",
+      "public-revoke": "OK",
+      "public-grant-again": "OK",
+      "public-default-create": "OK",
+      "public-other-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "public-secondary-enable": "OK",
+      "public-secondary-create": "OK",
+      "public-secondary-disable": "OK",
+      "public-revoke-again": "OK",
+      "public-default-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-before-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-grant-specific": "OK",
+      "db-use": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-create": "OK",
+      "db-read-existing": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-drop-existing": "OK",
+      "db-other-denied": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-delegate-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-delegate-create": "OK",
+      "db-delegate-all": "OK",
+      "db-revoke-actor": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-recipient-create": "OK",
+      "db-grant-option": "OK",
+      "db-delegate-option": "OK",
+      "db-clear-option": "OK",
+      "db-option-cleared": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-revoke-recipient": "OK",
+      "db-revoke-specific": "OK",
+      "db-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-all-option-grant": "OK",
+      "db-all-option-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-all-option-revoke": "OK",
+      "db-star": "OK",
+      "db-star-create-d2": "OK",
+      "db-star-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-star-mismatch-revoke": "OK",
+      "db-star-after-mismatch": "OK",
+      "db-star-revoke": "OK",
+      "db-star-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-star-option": "OK",
+      "db-star-option-delegate": "OK",
+      "db-star-option-revoke": "OK",
+      "table-before": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-grant-specific": "OK",
+      "table-select": "OK",
+      "table-insert": "OK",
+      "table-other-denied": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-delegate-select": "OK",
+      "table-recipient": "OK",
+      "table-option": "OK",
+      "table-delegate-option": "OK",
+      "table-clear-option": "OK",
+      "table-option-cleared": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-revoke-specific": "OK",
+      "table-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-all-option-grant": "OK",
+      "table-all-option-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-all-option-revoke": "OK",
+      "table-local": "OK",
+      "table-qualified-revoke": "OK",
+      "table-local-after-mismatch": "OK",
+      "table-local-revoke": "OK",
+      "table-local-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star": "OK",
+      "table-db-star-select": "OK",
+      "table-db-star-other": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star-mismatch": "OK",
+      "table-db-star-after-mismatch": "OK",
+      "table-db-star-revoke": "OK",
+      "table-db-star-option": "OK",
+      "table-db-star-option-delegate": "OK",
+      "table-db-star-option-revoke": "OK",
+      "table-global": "OK",
+      "table-global-select": "OK",
+      "table-global-revoke": "OK",
+      "table-global-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "view-grant": "OK",
+      "view-select": "OK",
+      "view-revoke": "OK",
+      "create-table-base": "OK",
+      "base-to-worker": "OK",
+      "switch-base": "OK",
+      "actor-base": "OK",
+      "base-create": "OK",
+      "base-creator-ownership-grant": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "actor-worker": "OK",
+      "inherited-owner-read": "OK",
+      "inherited-owner-grant": "OK",
+      "creator-revoke": "OK",
+      "creator-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "drop-account": "OK"
+    },
+    "mors": {
+      "account": "OK",
+      "roles": "OK",
+      "user": "OK",
+      "recipient-user": "OK",
+      "public-user": "OK",
+      "db1": "OK",
+      "db2": "OK",
+      "table1": "OK",
+      "table2": "OK",
+      "table3": "OK",
+      "view": "ERROR 1235 0A000 SQL statement is not implemented",
+      "use-d1": "OK",
+      "account-grant": "ERROR 20101 HY000 internal error: the object type \"account\" do not support the privilege \"ownership\"",
+      "account-revoke": "ERROR 20101 HY000 internal error: the object type \"account\" do not support the privilege \"ownership\"",
+      "account-missing-role": "ERROR 20101 HY000 internal error: there is no role missing",
+      "function-grant": "ERROR 20101 HY000 internal error: the object type \"function\" is unsupported",
+      "function-revoke": "ERROR 20101 HY000 internal error: the object type \"function\" is unsupported",
+      "db-missing": "ERROR 20101 HY000 internal error: there is no database \"missingdb\"",
+      "table-missing": "ERROR 20101 HY000 internal error: there is no table \"missing\" in database \"d1\"",
+      "admin-role": "ERROR 20101 HY000 internal error: the privilege can not be granted to the role accountadmin",
+      "public": "OK",
+      "public-revoke": "OK",
+      "public-grant-again": "OK",
+      "public-default-create": "OK",
+      "public-other-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "public-secondary-enable": "OK",
+      "public-secondary-create": "OK",
+      "public-secondary-disable": "OK",
+      "public-revoke-again": "OK",
+      "public-default-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-before-create": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-grant-specific": "OK",
+      "db-use": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-create": "OK",
+      "db-read-existing": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-drop-existing": "OK",
+      "db-other-denied": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-delegate-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-delegate-create": "OK",
+      "db-delegate-all": "OK",
+      "db-revoke-actor": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-recipient-create": "OK",
+      "db-grant-option": "OK",
+      "db-delegate-option": "OK",
+      "db-clear-option": "OK",
+      "db-option-cleared": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-revoke-recipient": "OK",
+      "db-revoke-specific": "OK",
+      "db-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-all-option-grant": "OK",
+      "db-all-option-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-all-option-revoke": "OK",
+      "db-star": "OK",
+      "db-star-create-d2": "OK",
+      "db-star-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-star-mismatch-revoke": "OK",
+      "db-star-after-mismatch": "OK",
+      "db-star-revoke": "OK",
+      "db-star-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "db-star-option": "OK",
+      "db-star-option-delegate": "OK",
+      "db-star-option-revoke": "OK",
+      "table-before": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-grant-specific": "OK",
+      "table-select": "OK",
+      "table-insert": "OK",
+      "table-other-denied": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-delegate-select": "OK",
+      "table-recipient": "OK",
+      "table-option": "OK",
+      "table-delegate-option": "OK",
+      "table-clear-option": "OK",
+      "table-option-cleared": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-revoke-specific": "OK",
+      "table-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-all-option-grant": "OK",
+      "table-all-option-ownership": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-all-option-revoke": "OK",
+      "table-local": "OK",
+      "table-qualified-revoke": "OK",
+      "table-local-after-mismatch": "OK",
+      "table-local-revoke": "OK",
+      "table-local-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star": "OK",
+      "table-db-star-select": "OK",
+      "table-db-star-other": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star-delegate": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "table-db-star-mismatch": "OK",
+      "table-db-star-after-mismatch": "OK",
+      "table-db-star-revoke": "OK",
+      "table-db-star-option": "OK",
+      "table-db-star-option-delegate": "OK",
+      "table-db-star-option-revoke": "OK",
+      "table-global": "OK",
+      "table-global-select": "OK",
+      "table-global-revoke": "OK",
+      "table-global-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "view-grant": "ERROR 1235 0A000 view ownership is not implemented",
+      "view-select": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "view-revoke": "ERROR 1235 0A000 view ownership is not implemented",
+      "create-table-base": "OK",
+      "base-to-worker": "OK",
+      "switch-base": "OK",
+      "actor-base": "OK",
+      "base-create": "OK",
+      "base-creator-ownership-grant": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "actor-worker": "OK",
+      "inherited-owner-read": "OK",
+      "inherited-owner-grant": "OK",
+      "creator-revoke": "OK",
+      "creator-after-revoke": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement",
+      "drop-account": "OK"
+    },
+    "differences": {
+      "view": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 SQL statement is not implemented"
+      },
+      "view-grant": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 view ownership is not implemented"
+      },
+      "view-revoke": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 view ownership is not implemented"
+      },
+      "view-select": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: do not have privilege to execute the statement"
+      }
+    }
+  }
+}
