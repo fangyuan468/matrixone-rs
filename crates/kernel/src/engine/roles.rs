@@ -170,6 +170,50 @@ fn check_manage_grants_option(tx: &WriteTransaction, tenant: u64, actor: Actor<'
     Err(denied())
 }
 
+fn check_account_management_grant(
+    tx: &WriteTransaction,
+    tenant: u64,
+    actor: Actor<'_>,
+    privilege: crate::account_privileges::Privilege,
+) -> Result<()> {
+    let Some((identity, secondary, cancel)) = actor else {
+        return Ok(());
+    };
+    let view = View::Write(tx, tenant);
+    view.check_tenant()?;
+    if identity.tenant != tenant {
+        return Err(denied());
+    }
+    check(&view, identity, false, secondary, cancel)?;
+    match check_scoped_privilege_grant(
+        tx,
+        tenant,
+        actor,
+        "",
+        crate::database_privileges::Privilege::AccountAll,
+    ) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.code == 20101 && !error.fatal => (),
+        Err(error) => return Err(error),
+    }
+    let mut active = vec![identity.role_id];
+    if secondary {
+        active.extend(
+            direct_roles(&view, identity, cancel)?
+                .into_iter()
+                .map(|role| role.role_id),
+        );
+    }
+    let inherited = inheritance::grantable_roles(tx, tenant, &active, cancel)?;
+    for role in active.into_iter().chain(inherited) {
+        check_cancel(cancel)?;
+        if crate::account_privileges::can_grant(&view, tenant, role, privilege)? {
+            return Ok(());
+        }
+    }
+    Err(denied())
+}
+
 fn check_scoped_privilege_grant(
     tx: &WriteTransaction,
     tenant: u64,
@@ -350,6 +394,19 @@ pub(super) fn initialize_system_catalog(tx: &WriteTransaction) -> Result<()> {
 pub(super) fn prepare_privilege_cache_format(tx: &WriteTransaction) -> Result<()> {
     initialize(tx, 0)?;
     grant_options::initialize(tx)
+}
+
+fn prepare_account_options_format(tx: &WriteTransaction) -> Result<()> {
+    prepare_privilege_cache_format(tx)?;
+    crate::table_privileges::initialize_all(tx)?;
+    crate::account_privileges::initialize_options(tx)?;
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |v| v.value());
+    format.insert("version", version.max(29)).map_err(storage)?;
+    Ok(())
 }
 
 pub(super) fn system_name_conflict(tx: &WriteTransaction, name: &str) -> Result<bool> {
@@ -828,11 +885,21 @@ impl Engine {
         privileges: &[AccountPrivilege],
         grant: bool,
         if_exists: bool,
+        with_option: bool,
         actor: Actor<'_>,
         cancel: &AtomicBool,
     ) -> Result<()> {
         if names.len() > 4096 || privileges.len().saturating_mul(names.len()) > 4096 {
             return Err(Error::resource("account grants exceed transaction budget"));
+        }
+        if with_option
+            && privileges
+                .iter()
+                .any(|privilege| matches!(privilege, AccountPrivilege::Scoped(_)))
+        {
+            return Err(Error::unsupported(
+                "grant option for mixed scoped account privileges is not implemented",
+            ));
         }
         let (tx, _permit) = self.write()?;
         initialize(&tx, tenant)?;
@@ -841,13 +908,14 @@ impl Engine {
                 return Err(denied());
             }
             for privilege in privileges {
-                let required = match privilege {
-                    AccountPrivilege::Management(_) => {
-                        crate::database_privileges::Privilege::AccountAll
+                match privilege {
+                    AccountPrivilege::Management(privilege) => {
+                        check_account_management_grant(&tx, tenant, actor, *privilege)?;
                     }
-                    AccountPrivilege::Scoped(privilege) => *privilege,
-                };
-                check_scoped_privilege_grant(&tx, tenant, actor, "", required)?;
+                    AccountPrivilege::Scoped(privilege) => {
+                        check_scoped_privilege_grant(&tx, tenant, actor, "", *privilege)?;
+                    }
+                }
             }
         }
         let ids = {
@@ -913,13 +981,21 @@ impl Engine {
             .insert("version", version.max(minimum))
             .map_err(storage)?;
         drop(format);
+        if with_option {
+            prepare_account_options_format(&tx)?;
+        }
         for id in ids {
             for privilege in privileges {
                 check_cancel(cancel)?;
                 match privilege {
-                    AccountPrivilege::Management(privilege) => {
-                        crate::account_privileges::set(&tx, tenant, id, *privilege, grant, false)?
-                    }
+                    AccountPrivilege::Management(privilege) => crate::account_privileges::set(
+                        &tx,
+                        tenant,
+                        id,
+                        *privilege,
+                        grant,
+                        with_option,
+                    )?,
                     AccountPrivilege::Scoped(privilege) => crate::database_privileges::set(
                         &tx, tenant, "*", id, *privilege, grant, false,
                     )?,
@@ -1102,14 +1178,8 @@ impl Engine {
             }
             if privilege == Some(crate::account_privileges::Privilege::ManageGrants) {
                 check_manage_grants_option(&tx, tenant, actor)?;
-            } else {
-                check_scoped_privilege_grant(
-                    &tx,
-                    tenant,
-                    actor,
-                    "",
-                    crate::database_privileges::Privilege::AccountAll,
-                )?;
+            } else if let Some(privilege) = privilege {
+                check_account_management_grant(&tx, tenant, actor, privilege)?;
             }
         }
         let ids = {
@@ -1171,6 +1241,9 @@ impl Engine {
             .insert("version", version.max(minimum))
             .map_err(storage)?;
         drop(format);
+        if with_option && privilege != crate::account_privileges::Privilege::ManageGrants {
+            prepare_account_options_format(&tx)?;
+        }
         for id in ids {
             check_cancel(cancel)?;
             crate::account_privileges::set(&tx, tenant, id, privilege, grant, with_option)?;

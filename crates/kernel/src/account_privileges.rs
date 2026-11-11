@@ -4,6 +4,7 @@ use crate::types::{Result, storage};
 use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("account_management_grants_v1");
+const OPTIONS: TableDefinition<&str, u8> = TableDefinition::new("account_management_options_v1");
 const V19_BITS: u8 = 31;
 const V24_BITS: u8 = 63;
 const MANAGE_GRANTS_OPTION: u8 = 128;
@@ -54,6 +55,30 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn initialize_options(tx: &WriteTransaction) -> Result<()> {
+    if version(tx)? < 29 && options_present(tx)? {
+        return Err(storage(
+            "unexpected account management options in old format",
+        ));
+    }
+    tx.open_table(OPTIONS).map_err(storage)?;
+    Ok(())
+}
+
+fn options_present(tx: &WriteTransaction) -> Result<bool> {
+    Ok(tx
+        .list_tables()
+        .map_err(storage)?
+        .any(|table| table.name() == OPTIONS.name()))
+}
+
+pub(crate) fn validate_options_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+    if options_present(tx)? != (version >= 29) {
+        return Err(storage("invalid account management options version"));
+    }
+    Ok(())
+}
+
 pub(crate) fn set(
     tx: &WriteTransaction,
     tenant: u64,
@@ -75,6 +100,31 @@ pub(crate) fn set(
     {
         return Err(storage("invalid account management privilege"));
     }
+    if privilege != Privilege::ManageGrants {
+        if version < 29 && with_option {
+            return Err(storage("account management option requires format 29"));
+        }
+        if version >= 29 {
+            let mut options = tx.open_table(OPTIONS).map_err(storage)?;
+            let current = options
+                .get(key.as_str())
+                .map_err(storage)?
+                .map_or(0, |v| v.value());
+            if current & !V24_BITS != 0 || current & !old != 0 {
+                return Err(storage("invalid account management option"));
+            }
+            let next = if grant && with_option {
+                current | privilege as u8
+            } else {
+                current & !(privilege as u8)
+            };
+            if next == 0 {
+                options.remove(key.as_str()).map_err(storage)?;
+            } else {
+                options.insert(key.as_str(), next).map_err(storage)?;
+            }
+        }
+    }
     let mut next = if grant {
         old | privilege as u8
     } else {
@@ -93,6 +143,61 @@ pub(crate) fn set(
         grants.insert(key.as_str(), next).map_err(storage)?;
     }
     Ok(())
+}
+
+pub(crate) fn can_grant(
+    view: &View<'_>,
+    tenant: u64,
+    role: u64,
+    privilege: Privilege,
+) -> Result<bool> {
+    fn lookup(
+        format: &impl ReadableTable<&'static str, u64>,
+        grants: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        if format
+            .get("version")
+            .map_err(storage)?
+            .map_or(1, |v| v.value())
+            < 29
+        {
+            Ok(false)
+        } else {
+            grants()
+        }
+    }
+    fn find(
+        grants: &impl ReadableTable<&'static str, u8>,
+        options: &impl ReadableTable<&'static str, u8>,
+        key: &str,
+        privilege: Privilege,
+    ) -> Result<bool> {
+        let granted = grants.get(key).map_err(storage)?.map_or(0, |v| v.value());
+        let bits = options.get(key).map_err(storage)?.map_or(0, |v| v.value());
+        if !valid_marker(granted, 29) || bits & !V24_BITS != 0 || bits & !granted != 0 {
+            return Err(storage("invalid account management option"));
+        }
+        Ok(bits & privilege as u8 != 0)
+    }
+    let key = key(tenant, role);
+    match view {
+        View::Read(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
+            find(
+                &tx.open_table(GRANTS).map_err(storage)?,
+                &tx.open_table(OPTIONS).map_err(storage)?,
+                &key,
+                privilege,
+            )
+        }),
+        View::Write(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
+            find(
+                &tx.open_table(GRANTS).map_err(storage)?,
+                &tx.open_table(OPTIONS).map_err(storage)?,
+                &key,
+                privilege,
+            )
+        }),
+    }
 }
 
 pub(crate) fn allows(
@@ -149,8 +254,15 @@ pub(crate) fn allows(
 }
 
 pub(crate) fn remove_role(tx: &WriteTransaction, tenant: u64, role: u64) -> Result<()> {
-    if version(tx)? >= 19 {
+    let version = version(tx)?;
+    if version >= 19 {
         tx.open_table(GRANTS)
+            .map_err(storage)?
+            .remove(key(tenant, role).as_str())
+            .map_err(storage)?;
+    }
+    if version >= 29 {
+        tx.open_table(OPTIONS)
             .map_err(storage)?
             .remove(key(tenant, role).as_str())
             .map_err(storage)?;
@@ -159,7 +271,8 @@ pub(crate) fn remove_role(tx: &WriteTransaction, tenant: u64, role: u64) -> Resu
 }
 
 pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
-    if version(tx)? >= 19 {
+    let version = version(tx)?;
+    if version >= 19 {
         let start = tenant_key(tenant, "");
         let end = format!("\x01{tenant:016x}0");
         tx.open_table(GRANTS)
@@ -167,7 +280,35 @@ pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
             .retain_in(start.as_str()..end.as_str(), |_, _| false)
             .map_err(storage)?;
     }
+    if version >= 29 {
+        let start = tenant_key(tenant, "");
+        let end = format!("\x01{tenant:016x}0");
+        tx.open_table(OPTIONS)
+            .map_err(storage)?
+            .retain_in(start.as_str()..end.as_str(), |_, _| false)
+            .map_err(storage)?;
+    }
     Ok(())
+}
+
+fn parse_key(raw: &str) -> Result<(u64, u64)> {
+    let (tenant, role_hex) = if let Some(rest) = raw.strip_prefix('\x01') {
+        if rest.len() != 33 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+            return Err(storage("invalid account management privilege tenant"));
+        }
+        let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
+        if tenant == 0 || format!("{tenant:016x}") != rest[..16] {
+            return Err(storage("invalid account management privilege tenant"));
+        }
+        (tenant, &rest[17..])
+    } else {
+        (0, raw)
+    };
+    let role = u64::from_str_radix(role_hex, 16).map_err(storage)?;
+    if role == 0 || format!("{role:016x}") != role_hex {
+        return Err(storage("invalid account management role"));
+    }
+    Ok((tenant, role))
 }
 
 pub(crate) fn validate(
@@ -189,28 +330,37 @@ pub(crate) fn validate(
         .map_err(storage)?
     {
         let (key, value) = item.map_err(storage)?;
-        let raw = key.value();
-        let (tenant, role_hex) = if let Some(rest) = raw.strip_prefix('\x01') {
-            if rest.len() != 33 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
-                return Err(storage("invalid account management privilege tenant"));
-            }
-            let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
-            if tenant == 0 || format!("{tenant:016x}") != rest[..16] {
-                return Err(storage("invalid account management privilege tenant"));
-            }
-            (tenant, &rest[17..])
-        } else {
-            (0, raw)
-        };
-        let role = u64::from_str_radix(role_hex, 16).map_err(storage)?;
+        let (tenant, role) = parse_key(key.value())?;
         let bits = value.value();
-        if role == 0
-            || format!("{role:016x}") != role_hex
-            || bits == 0
+        if bits == 0
             || !valid_marker(bits, version)
             || roles.get(role).map_err(storage)?.map(|v| v.value()) != Some(tenant)
         {
             return Err(storage("invalid account management privilege metadata"));
+        }
+    }
+    if version >= 29 {
+        let grants = tx.open_table(GRANTS).map_err(storage)?;
+        for item in tx
+            .open_table(OPTIONS)
+            .map_err(storage)?
+            .iter()
+            .map_err(storage)?
+        {
+            let (key, value) = item.map_err(storage)?;
+            let (tenant, role) = parse_key(key.value())?;
+            let bits = value.value();
+            let granted = grants
+                .get(key.value())
+                .map_err(storage)?
+                .map_or(0, |v| v.value());
+            if bits == 0
+                || bits & !V24_BITS != 0
+                || bits & !granted != 0
+                || roles.get(role).map_err(storage)?.map(|v| v.value()) != Some(tenant)
+            {
+                return Err(storage("invalid account management option metadata"));
+            }
         }
     }
     Ok(())

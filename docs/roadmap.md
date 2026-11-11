@@ -67,7 +67,7 @@
 
 普通表事务截表及自增重置已有[有限切片](adr/0051-truncate-table.md)，单独截表授权、完整 DDL 与相关原始 case 仍未完成。
 
-账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户管理权限的单项转授及其他混合权限仍需补齐，原始权限文件仍全部失败。
+账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐，原始权限文件仍全部失败。
 
 门禁：细粒度 MO 回归清单、并发事务历史、跨租户负向测试、视图/过程依赖授权、目录变更导致重绑定、恢复后数据与权限一致。
 所有客户端实际使用的变量和协议能力必须识别，不支持时明确拒绝。

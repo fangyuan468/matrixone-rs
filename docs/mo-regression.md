@@ -1,5 +1,25 @@
 # MO 原始用例回归与缺口
 
+## 账号管理权限转授阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，原始 case/result 未改；二进制 SHA-256 `b2cfe6186ed8573128085a6950b78773248b6e981ae70b832b32dc78ff76b4a5`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 131/47/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 73/127/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 99/28/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 34/3/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | fixture | 20/1/0/0 | 6 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 83/35/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 22/1/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 45/25/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 5/12/0/0 | 0 | 失败 |
+
+九条命令均返回 1，没有超时、文件级未执行、未报告或结果解析诊断；忽略与异常均为 0，预备/清理错误均是未实现的 `mo_ctl`。逐文件比较完整 SQL 成功多重集，相对上一阶段均无增减；这不证明未覆盖行为没有回退，也不表示租户连接已全面兼容。其他领域、完整原始测试集未重跑。
+
+隔离 MO 4.2.8/JDBC 的账号权限转授实验 40 步从 19 处差异降至 0；混合账号授权 34 步剩余的 6 处差异降至 0，均无未执行。只比较执行状态与错误码/SQLSTATE，不比较完整文案；镜像和固定源码是否同版 Unverified。故障注入与进程强杀覆盖多权限、多角色授权和撤销的三个提交检查点；损坏元数据拒读、v28 数据升级保留及真实 v28 二进制拒读 v29 已验证，真实断电、满盘、在线降级未测。[机器记录](../experiments/results/2026-11-11-account-option-macos-arm64.json)含前后原始摘要和补充实验，本机完整日志在 `target/mo-regression/account-option-v1-*`。
+
 ## 账号混合权限阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；case/result 未改；二进制 SHA-256 `80e95c490569a96b0fdef70ae9871de4963b4409af14272a12f07abeecc4cdf5`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：

@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 账号管理权限转授子集
+
+#### Added / Changed
+
+- 普通角色支持账号级 `CREATE/DROP/ALTER USER/ROLE` 单项及混合 `WITH GRANT OPTION`；按发起者实际启用角色与带选项的继承路径检查，重复普通授权清除相应转授选项，来源撤权不级联已转出的独立授权。权限与选项在同一事务内修改，删除角色或租户时清理。范围、MO 与竞品参考和取舍见 [ADR 0053](docs/adr/0053-account-management-grant-option.md)。
+- 首次使用该转授选项升级 redb 存储至 v29，旧 v28 程序拒绝打开；升级前需一致备份，不支持在线降级。无新增依赖或 ABI。
+
+#### Validation / Limitations
+
+- 九个未修改 MO 原始权限文件仍全部失败，匹配数与上一阶段相同；忽略、异常、文件级未执行及预备/清理 `mo_ctl` 错误见[原始回归](docs/mo-regression.md#账号管理权限转授阶段复测)。
+- 40 步账号转授实验差异从 19 降为 0，34 步混合授权实验差异从 6 降为 0；仅比较执行状态及错误码/SQLSTATE，参考镜像与固定源码是否同版 Unverified。v28 数据升级、真实旧程序拒读、损坏目录拒读、故障注入和强杀通过；实际断电、满盘及完整测试集未测。
+- 包含 CONNECT/SHOW DATABASES 的混合授权仍拒绝 `WITH GRANT OPTION`，其他权限转授、内置角色和完整权限语义仍未完成。
+- `make check`、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone`、`make inventory` 通过；除单独执行的 v28 旧读取器外，默认忽略的历史读取器和 Go 浮点 oracle 未重跑。
+
 ### 2026-11-11 — 账号混合权限授撤子集
 
 #### Added / Changed

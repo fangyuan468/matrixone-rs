@@ -390,11 +390,6 @@ pub(super) fn execute(
             .iter()
             .any(|word| keyword(tokens.get(2), word))
     {
-        if with_option {
-            return Err(Error::unsupported(
-                "account management grant option is not implemented",
-            ));
-        }
         let verb = if keyword(tokens.get(1), "create") {
             "create"
         } else if keyword(tokens.get(1), "drop") {
@@ -455,7 +450,7 @@ pub(super) fn execute(
             privilege,
             grant,
             if_exists,
-            false,
+            with_option,
             actor,
             &session.cancel,
         )?;
@@ -693,11 +688,6 @@ fn mixed_account_privileges(
     };
     use roles::AccountPrivilege;
 
-    if with_option {
-        return Err(Error::unsupported(
-            "mixed account grant option is not implemented",
-        ));
-    }
     let on = tokens
         .iter()
         .position(|token| keyword(Some(token), "on"))
@@ -755,6 +745,15 @@ fn mixed_account_privileges(
             privileges.push(privilege);
         }
     }
+    if with_option
+        && privileges
+            .iter()
+            .any(|privilege| matches!(privilege, AccountPrivilege::Scoped(_)))
+    {
+        return Err(Error::unsupported(
+            "grant option for mixed scoped account privileges is not implemented",
+        ));
+    }
     if !keyword(tokens.get(on + 1), "account") {
         return Err(Error::new(
             20101,
@@ -784,6 +783,7 @@ fn mixed_account_privileges(
         &privileges,
         grant,
         if_exists,
+        with_option,
         actor,
         &session.cancel,
     )

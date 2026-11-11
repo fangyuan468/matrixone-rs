@@ -25,7 +25,7 @@ fn mixed_grants_are_atomic_and_change_real_account_operations() {
         "GRANT CONNECT,CREATE USER,DROP USER ON ACCOUNT * TO worker,missing",
         "GRANT CREATE USER,CREATE ACCOUNT ON ACCOUNT * TO worker",
         "GRANT CONNECT,CREATE USER ON DATABASE * TO worker",
-        "GRANT CREATE USER,DROP USER ON ACCOUNT * TO worker WITH GRANT OPTION",
+        "GRANT CONNECT,CREATE USER ON ACCOUNT * TO worker WITH GRANT OPTION",
     ] {
         assert!(admin.execute(grant, &[], false).is_err(), "{grant}");
         assert!(actor.execute(create, &[], false).is_err(), "{grant}");

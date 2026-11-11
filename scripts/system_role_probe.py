@@ -27,7 +27,7 @@ def main():
     parser.add_argument("--reference-image", required=True, help="existing local image; never pulled")
     parser.add_argument("--binary", type=Path, default=ROOT / "bin/mors")
     parser.add_argument("--tester", type=Path, default=ROOT / "target/mo-tester")
-    parser.add_argument("--probe", choices=["system", "batch", "membership", "batch-user", "password", "bootstrap-password", "role-graph", "role-switch", "database-grant", "secondary-role", "display-grant", "table-grant", "revoke-if-exists", "account-management", "grant-option", "role-grant-option", "drop-grant-option", "privilege-cache", "alter-role", "manage-grants", "account-all", "database-all", "table-all", "truncate", "mixed-account-grant"], default="system")
+    parser.add_argument("--probe", choices=["system", "batch", "membership", "batch-user", "password", "bootstrap-password", "role-graph", "role-switch", "database-grant", "secondary-role", "display-grant", "table-grant", "revoke-if-exists", "account-management", "grant-option", "role-grant-option", "drop-grant-option", "privilege-cache", "alter-role", "manage-grants", "account-all", "database-all", "table-all", "truncate", "mixed-account-grant", "account-option"], default="system")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
@@ -45,7 +45,8 @@ def main():
                   "privilege-cache": "PrivilegeCacheProbe", "alter-role": "AlterRoleProbe",
                   "manage-grants": "ManageGrantsProbe", "account-all": "AccountAllProbe",
                   "database-all": "DatabaseAllProbe", "table-all": "TableAllProbe",
-                  "truncate": "TruncateProbe", "mixed-account-grant": "MixedAccountGrantProbe"}[args.probe]
+                  "truncate": "TruncateProbe", "mixed-account-grant": "MixedAccountGrantProbe",
+                  "account-option": "AccountOptionProbe"}[args.probe]
     probe_source = ROOT / f"scripts/{class_name}.java"
     with tempfile.TemporaryDirectory(prefix="mors-system-role-classes-") as classes:
         classpath = os.pathsep.join([classes, str(jdbc)])

@@ -202,6 +202,12 @@ fn fault_child() {
         Ok("mixed_account_revoke") => {
             "REVOKE IF EXISTS CONNECT,CREATE USER,DROP USER ON ACCOUNT * FROM r,missing,s"
         }
+        Ok("account_option_grant") => {
+            "GRANT CREATE USER,DROP USER ON ACCOUNT * TO r,s WITH GRANT OPTION"
+        }
+        Ok("account_option_revoke") => {
+            "REVOKE IF EXISTS CREATE USER,DROP USER ON ACCOUNT * FROM r,missing,s"
+        }
         Ok("alter_role_grant") => "GRANT ALTER ROLE ON ACCOUNT * TO r,s",
         Ok("alter_role_revoke") => "REVOKE IF EXISTS ALTER ROLE ON ACCOUNT * FROM r,missing,s",
         Ok("manage_grants_grant") => "GRANT MANAGE GRANTS ON ACCOUNT * TO r,s WITH GRANT OPTION",
@@ -828,6 +834,68 @@ fn account_management_grants_survive_failures_and_crashes_atomically() {
                         expected,
                         "{object} {stage} {mode} {user}"
                     );
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn account_management_options_survive_failures_and_crashes_atomically() {
+    for object in ["account_option_grant", "account_option_revoke"] {
+        for stage in [
+            "mixed_account_grant_record",
+            "mixed_account_grant_before_commit",
+            "mixed_account_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-account-option-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s,recipient_u,recipient_v",
+                    "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+                    "CREATE USER v IDENTIFIED BY 'synthetic' DEFAULT ROLE s",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object == "account_option_revoke" {
+                    sql(
+                        &mut admin,
+                        "GRANT CREATE USER,DROP USER ON ACCOUNT * TO r,s WITH GRANT OPTION",
+                    );
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object == "account_option_grant" {
+                    committed
+                } else {
+                    !committed
+                };
+                for user in ["u", "v"] {
+                    let identity = engine
+                        .internal_account_user("sys", user, None)
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut actor = engine.session_for_user(identity).unwrap();
+                    for privilege in ["CREATE USER", "DROP USER"] {
+                        let statement =
+                            format!("GRANT {privilege} ON ACCOUNT * TO recipient_{user}");
+                        assert_eq!(
+                            actor.execute(&statement, &[], false).is_ok(),
+                            expected,
+                            "{object} {stage} {mode} {user} {statement}"
+                        );
+                    }
                 }
                 drop(engine);
                 fs::remove_dir_all(path).unwrap();
