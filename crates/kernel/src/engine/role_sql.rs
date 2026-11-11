@@ -67,8 +67,10 @@ pub(super) fn execute(
     }
     let scoped_grant = grant
         && keyword(tokens.get(3), "on")
-        && (((keyword(tokens.get(1), "create") || keyword(tokens.get(1), "drop"))
-            && keyword(tokens.get(2), "table")
+        && (((keyword(tokens.get(1), "create")
+            || keyword(tokens.get(1), "drop")
+            || keyword(tokens.get(1), "alter"))
+            && (keyword(tokens.get(2), "table") || keyword(tokens.get(2), "view"))
             && keyword(tokens.get(4), "database"))
             || (keyword(tokens.get(1), "show")
                 && keyword(tokens.get(2), "tables")
@@ -169,10 +171,16 @@ pub(super) fn execute(
         .principal
         .as_ref()
         .map(|p| (p, session.secondary_roles, session.cancel.as_ref()));
-    if (grant || revoke) && keyword(tokens.get(1), "drop") && keyword(tokens.get(3), "on") {
-        let expected = if keyword(tokens.get(2), "database") {
+    if (grant || revoke) && keyword(tokens.get(3), "on") {
+        let expected = if keyword(tokens.get(1), "create") && keyword(tokens.get(2), "view") {
+            Some(("create view", "database"))
+        } else if keyword(tokens.get(1), "drop") && keyword(tokens.get(2), "view") {
+            Some(("drop view", "database"))
+        } else if keyword(tokens.get(1), "alter") && keyword(tokens.get(2), "view") {
+            Some(("alter view", "database"))
+        } else if keyword(tokens.get(1), "drop") && keyword(tokens.get(2), "database") {
             Some(("drop database", "account"))
-        } else if keyword(tokens.get(2), "table") {
+        } else if keyword(tokens.get(1), "drop") && keyword(tokens.get(2), "table") {
             Some(("drop table", "database"))
         } else {
             None
@@ -673,6 +681,10 @@ pub(super) fn execute(
     } else if (grant || revoke)
         && (((keyword(tokens.get(1), "create") || keyword(tokens.get(1), "drop"))
             && keyword(tokens.get(2), "table"))
+            || ((keyword(tokens.get(1), "create")
+                || keyword(tokens.get(1), "drop")
+                || keyword(tokens.get(1), "alter"))
+                && keyword(tokens.get(2), "view"))
             || (keyword(tokens.get(1), "show") && keyword(tokens.get(2), "tables")))
         && keyword(tokens.get(3), "on")
         && keyword(tokens.get(4), "database")
@@ -692,7 +704,13 @@ pub(super) fn execute(
             ));
         }
         let roles = names(tokens.get(separator + 1..).unwrap_or_default())?;
-        let privilege = if keyword(tokens.get(1), "create") {
+        let privilege = if keyword(tokens.get(2), "view") && keyword(tokens.get(1), "create") {
+            crate::database_privileges::Privilege::CreateView
+        } else if keyword(tokens.get(2), "view") && keyword(tokens.get(1), "drop") {
+            crate::database_privileges::Privilege::DropView
+        } else if keyword(tokens.get(2), "view") {
+            crate::database_privileges::Privilege::AlterView
+        } else if keyword(tokens.get(1), "create") {
             crate::database_privileges::Privilege::CreateTable
         } else if keyword(tokens.get(1), "drop") {
             crate::database_privileges::Privilege::DropTable

@@ -1237,6 +1237,9 @@ impl Engine {
                     crate::database_privileges::Privilege::CreateTable
                         | crate::database_privileges::Privilege::DropDatabase
                         | crate::database_privileges::Privilege::DropTable
+                        | crate::database_privileges::Privilege::CreateView
+                        | crate::database_privileges::Privilege::DropView
+                        | crate::database_privileges::Privilege::AlterView
                         | crate::database_privileges::Privilege::Connect
                         | crate::database_privileges::Privilege::ShowDatabases
                         | crate::database_privileges::Privilege::AccountAll
@@ -1280,7 +1283,11 @@ impl Engine {
         } else {
             crate::database_privileges::initialize_display(&tx)?;
         }
-        if matches!(
+        if privilege.is_view() {
+            prepare_account_options_format(&tx)?;
+            super::user_locks::initialize(&tx)?;
+            crate::database_privileges::initialize_view(&tx)?;
+        } else if matches!(
             privilege,
             crate::database_privileges::Privilege::AccountAll
                 | crate::database_privileges::Privilege::DatabaseAll

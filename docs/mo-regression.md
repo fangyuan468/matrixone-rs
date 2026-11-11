@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 视图数据库权限阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，未修改原始 case/result；二进制 SHA-256 `3725320d9a15b651ab669d9fe2ae201eb137bea7b0884f51e1264af8cefef806`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 152/26/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 104/96/0/0 | 0 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 37/0/0/0 | 0 | 通过 |
+| `tenant/privilege/owner1.sql` | fixture | 21/0/0/0 | 0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 118/0/0/0 | 0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 23/0/0/0 | 0 | 通过 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 17/0/0/0 | 0 | 通过 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 111/16/0/0 | 0 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 64/6/0/0 | 0 | 失败 |
+| `zz_accesscontrol/password_management/password_retry.sql` | root | 29/7/0/0 | 0 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | root | 8/23/0/0 | 0 | 失败 |
+
+五份通过文件的测试器和包装命令均返回 0，其余六份均返回 1；忽略、异常、超时、文件级未执行、未报告、解析诊断及基础设施错误均为 0。相对上一阶段，`role.test` 从 134/44 改为 152/26，`role3.sql` 从 95/105 改为 104/96，其余文件数量不变。按完整 SQL 成功多重集比较，两份角色文件分别增加 18、9 次，其余无增减，均无丢失；这不是唯一 case 身份，也不能证明未覆盖行为无回退。两份角色原 case 的首处剩余差异现为 ALTER TABLE 权限；不能将计数变化当作完整视图兼容。
+
+32 步隔离 MO/JDBC 库级权限与转授对照无差异、无未执行；42 步视图对象实验是变更前基线，视图本体仍未实现。镜像与固定源码是否同版 Unverified，实验比较状态、错误码、SQLSTATE 和数据值，并不比较完整元数据。格式升级、错误夹具和恢复边界见 [ADR 0062](adr/0062-view-privileges.md)；[机器记录](../experiments/results/2026-11-11-view-ddl-grants-macos-arm64.json)含原始回归前后摘要与实验代码，完整日志在 `target/mo-regression/view-priv-ship-*`。完整 MO 测试集未运行。
+
 ## 租户用户目录阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `d7691716a828281f13851e4dfb895402d93bab6eb5ad5fee9177e89ffd3a51fd`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：

@@ -85,12 +85,13 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=32) {
+            if !matches!(version, 1..=33) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
         }
         crate::account_privileges::validate_options_version(&tx, version)?;
+        crate::database_privileges::validate_view_version(&tx, version)?;
         if version >= 7 {
             validate_tenant_format(&tx, version)?;
         }

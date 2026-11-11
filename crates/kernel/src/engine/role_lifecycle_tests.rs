@@ -179,6 +179,8 @@ fn fault_child() {
         Ok("role_option_revoke") => "REVOKE r FROM s,u",
         Ok("database_grant") => "GRANT CREATE TABLE ON DATABASE d TO r,s",
         Ok("database_revoke") => "REVOKE CREATE TABLE ON DATABASE d FROM r,s",
+        Ok("view_ddl_grant") => "GRANT CREATE VIEW ON DATABASE d TO r,s WITH GRANT OPTION",
+        Ok("view_ddl_revoke") => "REVOKE CREATE VIEW ON DATABASE d FROM r,s",
         Ok("account_all_grant") => "GRANT ALL ON ACCOUNT * TO r,s WITH GRANT OPTION",
         Ok("account_all_revoke") => "REVOKE ALL ON ACCOUNT * FROM r,s",
         Ok("database_all_grant") => "GRANT ALL ON DATABASE d TO r,s WITH GRANT OPTION",
@@ -241,6 +243,68 @@ fn fault_child() {
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn view_ddl_grants_and_format_upgrade_are_atomic_across_failures_and_crashes() {
+    for object in ["view_ddl_grant", "view_ddl_revoke"] {
+        for stage in [
+            "database_grant_record",
+            "database_grant_before_commit",
+            "database_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-view-ddl-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s,recipient",
+                    "CREATE USER u IDENTIFIED BY 'synthetic',v IDENTIFIED BY 'synthetic'",
+                    "GRANT r TO u",
+                    "GRANT s TO v",
+                    "CREATE DATABASE d",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object == "view_ddl_revoke" {
+                    sql(
+                        &mut admin,
+                        "GRANT CREATE VIEW ON DATABASE d TO r,s WITH GRANT OPTION",
+                    );
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object == "view_ddl_grant" {
+                    committed
+                } else {
+                    !committed
+                };
+                for (name, role) in [("u", "r"), ("v", "s")] {
+                    let identity = engine
+                        .internal_account_user("sys", name, Some(role))
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut session = engine.session_for_user(identity).unwrap();
+                    assert_eq!(
+                        session
+                            .execute("GRANT CREATE VIEW ON DATABASE d TO recipient", &[], false)
+                            .is_ok(),
+                        expected,
+                        "{object} {stage} {mode} {name}"
+                    );
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]
