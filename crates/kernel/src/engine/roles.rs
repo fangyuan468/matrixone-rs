@@ -1299,6 +1299,7 @@ impl Engine {
                         | crate::database_privileges::Privilege::CreateView
                         | crate::database_privileges::Privilege::DropView
                         | crate::database_privileges::Privilege::AlterView
+                        | crate::database_privileges::Privilege::AlterTable
                         | crate::database_privileges::Privilege::Connect
                         | crate::database_privileges::Privilege::ShowDatabases
                         | crate::database_privileges::Privilege::AccountAll
@@ -1342,10 +1343,21 @@ impl Engine {
         } else {
             crate::database_privileges::initialize_display(&tx)?;
         }
-        if privilege.is_view() {
+        if privilege.is_extended() {
             prepare_account_options_format(&tx)?;
             super::user_locks::initialize(&tx)?;
             crate::database_privileges::initialize_view(&tx)?;
+            if privilege == crate::database_privileges::Privilege::AlterTable {
+                prepare_view_objects_format(&tx)?;
+                super::login_control::initialize(&tx)?;
+                super::password_history::initialize(&tx)?;
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |v| v.value());
+                format.insert("version", version.max(40)).map_err(storage)?;
+            }
         } else if matches!(
             privilege,
             crate::database_privileges::Privilege::AccountAll

@@ -132,3 +132,156 @@ fn truncate_sequence_and_rows_recover_together_after_fault_or_kill() {
         }
     }
 }
+
+#[test]
+fn alter_fault_child() {
+    let Ok(path) = std::env::var("MORS_TEST_ALTER_PATH") else {
+        return;
+    };
+    let engine = Engine::open(Path::new(&path)).unwrap();
+    let mut session = engine.session();
+    if std::env::var_os("MORS_TEST_ALTER_TRANSACTION").is_some() {
+        session.execute("SET autocommit=0", &[], false).unwrap();
+    }
+    assert!(
+        session
+            .execute("ALTER TABLE t ADD COLUMN n INT FIRST", &[], false)
+            .is_err()
+    );
+}
+
+#[test]
+fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
+    let executable = std::env::current_exe().unwrap();
+    for transaction in [false, true] {
+        let stages: &[&str] = if transaction {
+            &["alter_catalog_written", "alter_rows_written"]
+        } else {
+            &[
+                "alter_catalog_written",
+                "alter_rows_written",
+                "alter_before_commit",
+                "alter_after_commit",
+            ]
+        };
+        for &stage in stages {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-alter-{}-{transaction}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut session = engine.session();
+                session
+                    .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+                    .unwrap();
+                session
+                    .execute("INSERT INTO t VALUES(42)", &[], false)
+                    .unwrap();
+                session
+                    .execute("CREATE VIEW v AS SELECT id AS extra, * FROM t", &[], false)
+                    .unwrap();
+                session
+                    .execute("CREATE VIEW v2 AS SELECT * FROM v", &[], false)
+                    .unwrap();
+                drop((session, engine));
+                let log_path = path.join("child.log");
+                let log = fs::File::create(&log_path).unwrap();
+                let mut command = Command::new(&executable);
+                command
+                    .args(["--exact", "write::tests::alter_fault_child", "--nocapture"])
+                    .env("MORS_TEST_ALTER_PATH", &path)
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_OWNERSHIP_FAIL"
+                        } else {
+                            "MORS_TEST_OWNERSHIP_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(log));
+                if transaction {
+                    command.env("MORS_TEST_ALTER_TRANSACTION", "1");
+                }
+                let mut child = command.spawn().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                if mode == "crash" {
+                    loop {
+                        if fs::read_to_string(&log_path)
+                            .unwrap()
+                            .contains(&format!("ownership-checkpoint:{stage}"))
+                        {
+                            break;
+                        }
+                        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            panic!("alter checkpoint not reached: {transaction} {stage}");
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                } else {
+                    while child.try_wait().unwrap().is_none() {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            panic!("alter fault child timed out");
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    assert!(
+                        child.wait().unwrap().success(),
+                        "{}",
+                        fs::read_to_string(&log_path).unwrap()
+                    );
+                }
+                let engine = Engine::open(&path).unwrap();
+                let mut session = engine.session();
+                let committed = stage == "alter_after_commit";
+                let result = session.execute("SELECT * FROM t", &[], false).unwrap();
+                assert_eq!(
+                    result.rows,
+                    if committed {
+                        vec![vec![Cell::Null, Cell::Int(42)]]
+                    } else {
+                        vec![vec![Cell::Int(42)]]
+                    }
+                );
+                let view = session.execute("SELECT * FROM v2", &[], false).unwrap();
+                assert_eq!(
+                    view.rows,
+                    if committed {
+                        vec![vec![Cell::Int(42), Cell::Null, Cell::Int(42)]]
+                    } else {
+                        vec![vec![Cell::Int(42), Cell::Int(42)]]
+                    }
+                );
+                if committed {
+                    session
+                        .execute("INSERT INTO t(n,id) VALUES(5,7)", &[], false)
+                        .unwrap();
+                    assert_eq!(
+                        session
+                            .execute("SELECT n FROM t WHERE id=7", &[], false)
+                            .unwrap()
+                            .rows,
+                        vec![vec![Cell::Int(5)]]
+                    );
+                } else {
+                    assert_eq!(
+                        session
+                            .execute("SELECT n FROM t", &[], false)
+                            .unwrap_err()
+                            .code,
+                        1054
+                    );
+                }
+                drop((session, engine));
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}

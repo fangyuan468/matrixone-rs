@@ -485,6 +485,13 @@ pub(super) fn authorize(
                     table.split('.').next().unwrap().to_owned(),
                 ))
             }
+            crate::sql::Command::AlterAddColumn(name, ..) => {
+                let table = crate::schema::table_name(name, database)?;
+                Some((
+                    Privilege::AlterTable,
+                    table.split('.').next().unwrap().to_owned(),
+                ))
+            }
             crate::sql::Command::CreateView(name, _) => {
                 let name = crate::schema::table_name(name, database)?;
                 Some((

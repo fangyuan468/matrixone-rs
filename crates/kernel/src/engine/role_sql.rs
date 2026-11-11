@@ -257,6 +257,8 @@ pub(super) fn execute(
             Some(("drop database", "account"))
         } else if keyword(tokens.get(1), "drop") && keyword(tokens.get(2), "table") {
             Some(("drop table", "database"))
+        } else if keyword(tokens.get(1), "alter") && keyword(tokens.get(2), "table") {
+            Some(("alter table", "database"))
         } else {
             None
         };
@@ -779,7 +781,9 @@ pub(super) fn execute(
             &session.cancel,
         )?;
     } else if (grant || revoke)
-        && (((keyword(tokens.get(1), "create") || keyword(tokens.get(1), "drop"))
+        && (((keyword(tokens.get(1), "create")
+            || keyword(tokens.get(1), "drop")
+            || keyword(tokens.get(1), "alter"))
             && keyword(tokens.get(2), "table"))
             || ((keyword(tokens.get(1), "create")
                 || keyword(tokens.get(1), "drop")
@@ -810,6 +814,8 @@ pub(super) fn execute(
             crate::database_privileges::Privilege::DropView
         } else if keyword(tokens.get(2), "view") {
             crate::database_privileges::Privilege::AlterView
+        } else if keyword(tokens.get(1), "alter") {
+            crate::database_privileges::Privilege::AlterTable
         } else if keyword(tokens.get(1), "create") {
             crate::database_privileges::Privilege::CreateTable
         } else if keyword(tokens.get(1), "drop") {

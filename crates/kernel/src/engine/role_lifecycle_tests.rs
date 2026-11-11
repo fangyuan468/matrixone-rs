@@ -182,6 +182,8 @@ fn fault_child() {
         Ok("database_revoke") => "REVOKE CREATE TABLE ON DATABASE d FROM r,s",
         Ok("view_ddl_grant") => "GRANT CREATE VIEW ON DATABASE d TO r,s WITH GRANT OPTION",
         Ok("view_ddl_revoke") => "REVOKE CREATE VIEW ON DATABASE d FROM r,s",
+        Ok("alter_ddl_grant") => "GRANT ALTER TABLE ON DATABASE d TO r,s WITH GRANT OPTION",
+        Ok("alter_ddl_revoke") => "REVOKE ALTER TABLE ON DATABASE d FROM r,s",
         Ok("account_all_grant") => "GRANT ALL ON ACCOUNT * TO r,s WITH GRANT OPTION",
         Ok("account_all_revoke") => "REVOKE ALL ON ACCOUNT * FROM r,s",
         Ok("database_all_grant") => "GRANT ALL ON DATABASE d TO r,s WITH GRANT OPTION",
@@ -249,8 +251,13 @@ fn fault_child() {
 }
 
 #[test]
-fn view_ddl_grants_and_format_upgrade_are_atomic_across_failures_and_crashes() {
-    for object in ["view_ddl_grant", "view_ddl_revoke"] {
+fn extended_ddl_grants_and_format_upgrade_are_atomic_across_failures_and_crashes() {
+    for object in [
+        "view_ddl_grant",
+        "view_ddl_revoke",
+        "alter_ddl_grant",
+        "alter_ddl_revoke",
+    ] {
         for stage in [
             "database_grant_record",
             "database_grant_before_commit",
@@ -273,17 +280,22 @@ fn view_ddl_grants_and_format_upgrade_are_atomic_across_failures_and_crashes() {
                 ] {
                     sql(&mut admin, statement);
                 }
-                if object == "view_ddl_revoke" {
+                let privilege = if object.starts_with("alter_") {
+                    "ALTER TABLE"
+                } else {
+                    "CREATE VIEW"
+                };
+                if object.ends_with("revoke") {
                     sql(
                         &mut admin,
-                        "GRANT CREATE VIEW ON DATABASE d TO r,s WITH GRANT OPTION",
+                        &format!("GRANT {privilege} ON DATABASE d TO r,s WITH GRANT OPTION"),
                     );
                 }
                 drop((admin, engine));
                 run_injected(&path, object, stage, mode);
                 let engine = Engine::open(&path).unwrap();
                 let committed = stage.ends_with("after_commit");
-                let expected = if object == "view_ddl_grant" {
+                let expected = if object.ends_with("grant") {
                     committed
                 } else {
                     !committed
@@ -297,7 +309,11 @@ fn view_ddl_grants_and_format_upgrade_are_atomic_across_failures_and_crashes() {
                     let mut session = engine.session_for_user(identity).unwrap();
                     assert_eq!(
                         session
-                            .execute("GRANT CREATE VIEW ON DATABASE d TO recipient", &[], false)
+                            .execute(
+                                &format!("GRANT {privilege} ON DATABASE d TO recipient"),
+                                &[],
+                                false
+                            )
                             .is_ok(),
                         expected,
                         "{object} {stage} {mode} {name}"

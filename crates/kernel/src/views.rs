@@ -6,7 +6,10 @@ use crate::types::*;
 use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{Expr, Query, SelectItem, SetExpr, WildcardAdditionalOptions};
-use std::{collections::HashSet, sync::atomic::AtomicBool};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::atomic::AtomicBool,
+};
 
 const DEFINITIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("view_definitions_v1");
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("view_select_grants_v1");
@@ -113,6 +116,139 @@ pub(crate) fn insert(
         .insert(tenant_key(tenant, name).as_str(), value.as_slice())
         .map_err(storage)?;
     Ok(())
+}
+
+/// Stage view schemas affected by a source column insertion. The caller writes
+/// these together with the source schema and rows in the same transaction.
+pub(crate) fn added_column_schemas(
+    view: &View<'_>,
+    tenant: u64,
+    source: &str,
+    field: &Field,
+    position: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    if version(view)? < 34 {
+        return Ok(Vec::new());
+    }
+    let View::Write(tx, _) = view else {
+        return Err(storage("ALTER TABLE requires a write transaction"));
+    };
+    let definitions = tx.open_table(DEFINITIONS).map_err(storage)?;
+    let start = if tenant == 0 {
+        "\x02".to_owned()
+    } else {
+        tenant_key(tenant, "")
+    };
+    let end = if tenant == 0 {
+        "\x7f".to_owned()
+    } else {
+        format!("\x01{tenant:016x}0")
+    };
+    let prefix = tenant_key(tenant, "");
+    let mut dependencies: HashMap<String, Vec<(String, usize, usize)>> = HashMap::new();
+    let mut bytes = 0usize;
+    let mut count = 0usize;
+    for entry in definitions
+        .range(start.as_str()..end.as_str())
+        .map_err(storage)?
+    {
+        check_cancel(cancel)?;
+        let (key, value) = entry.map_err(storage)?;
+        count += 1;
+        bytes = bytes
+            .saturating_add(key.value().len())
+            .saturating_add(value.value().len());
+        if count > 100_000 || bytes > MAX_SCAN {
+            return Err(Error::resource(
+                "view dependency scan exceeds local-alpha budget",
+            ));
+        }
+        let name = key
+            .value()
+            .strip_prefix(&prefix)
+            .ok_or_else(|| storage("invalid view tenant"))?;
+        let definition: Definition = serde_json::from_slice(value.value()).map_err(storage)?;
+        let command = crate::sql::compile(&definition.sql, &[], false)
+            .map_err(|_| storage("invalid stored view query"))?;
+        let crate::sql::Command::Select(query, 0) = command else {
+            return Err(storage("invalid stored view query"));
+        };
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            return Err(storage("invalid stored view query"));
+        };
+        let Some(offset) = select
+            .projection
+            .iter()
+            .position(|item| matches!(item, SelectItem::Wildcard(_)))
+        else {
+            continue;
+        };
+        let from = select
+            .from
+            .first()
+            .ok_or_else(|| storage("invalid wildcard view"))?;
+        let source = table_name(
+            relation(from).map_err(|_| storage("invalid stored view relation"))?,
+            &definition.database,
+        )
+        .map_err(|_| storage("invalid stored view source"))?;
+        dependencies.entry(source).or_default().push((
+            name.to_owned(),
+            offset,
+            select.projection.len() - 1,
+        ));
+    }
+    drop(definitions);
+    let mut queue = VecDeque::from([(source.to_owned(), position)]);
+    let mut visited = HashSet::from([source.to_owned()]);
+    let mut result = Vec::new();
+    while let Some((source, position)) = queue.pop_front() {
+        let Some(targets) = dependencies.get(&source) else {
+            continue;
+        };
+        let original = view.schema(&source)?;
+        for (name, offset, other_columns) in targets {
+            check_cancel(cancel)?;
+            if !visited.insert(name.clone()) {
+                return Err(Error::unsupported(
+                    "cyclic view dependency is not implemented",
+                ));
+            }
+            let mut schema = view.schema(name)?;
+            if !schema.view
+                || schema.fields.len() != original.fields.len() + other_columns
+                || *offset + original.fields.len() > schema.fields.len()
+                || schema.fields[*offset..*offset + original.fields.len()]
+                    .iter()
+                    .zip(&original.fields)
+                    .any(|(a, b)| a.name != b.name || a.kind != b.kind || a.nullable != b.nullable)
+            {
+                return Err(Error::unsupported(
+                    "view definition no longer matches its source columns",
+                ));
+            }
+            if schema.fields.len() >= 64 || schema.fields.iter().any(|old| old.name == field.name) {
+                return Err(Error::unsupported(
+                    "added column conflicts with a dependent view",
+                ));
+            }
+            let index = offset + position;
+            let mut view_field = field.clone();
+            view_field.auto_increment = false;
+            schema.fields.insert(index, view_field);
+            let value = serde_json::to_vec(&schema).map_err(storage)?;
+            bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
+            if bytes > MAX_SCAN {
+                return Err(Error::resource(
+                    "view dependency update exceeds local-alpha budget",
+                ));
+            }
+            result.push((view.key(name), value));
+            queue.push_back((name.clone(), index));
+        }
+    }
+    Ok(result)
 }
 
 pub(crate) fn schema(

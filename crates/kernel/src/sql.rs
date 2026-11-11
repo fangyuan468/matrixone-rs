@@ -15,6 +15,7 @@ pub(crate) enum Command {
     Describe(ObjectName, bool),
     ShowCreate(ObjectName),
     Create(CreateTable),
+    AlterAddColumn(ObjectName, Field, Option<MySQLColumnPosition>),
     CreateView(ObjectName, Query),
     CreateDatabase(String, bool),
     DropDatabase(String, bool),
@@ -37,6 +38,7 @@ impl Command {
         matches!(
             self,
             Self::Create(_)
+                | Self::AlterAddColumn(..)
                 | Self::CreateView(..)
                 | Self::CreateDatabase(..)
                 | Self::DropDatabase(..)
@@ -349,6 +351,44 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             )?;
             schema(create)?;
             Ok(Command::Create(create.clone()))
+        }
+        Statement::AlterTable {
+            name,
+            if_exists: false,
+            only: false,
+            operations,
+            location: None,
+            on_cluster: None,
+        } if operations.len() == 1 && count == 0 => {
+            let AlterTableOperation::AddColumn {
+                if_not_exists: false,
+                column_def,
+                column_position,
+                ..
+            } = &operations[0]
+            else {
+                return Err(Error::unsupported(
+                    "ALTER TABLE operation is not implemented",
+                ));
+            };
+            supported(&statement, format!("ALTER TABLE {name} {}", operations[0]))?;
+            let Statement::CreateTable(create) =
+                parse(&format!("CREATE TABLE __mors_add ({column_def})"))?
+            else {
+                return Err(bad("invalid column definition"));
+            };
+            let mut parsed = schema(&create)?;
+            let field = parsed.fields.remove(0);
+            if !field.nullable || field.auto_increment || parsed.primary.is_some() {
+                return Err(Error::unsupported(
+                    "ADD COLUMN only supports nullable columns without constraints",
+                ));
+            }
+            Ok(Command::AlterAddColumn(
+                name.clone(),
+                field,
+                column_position.clone(),
+            ))
         }
         Statement::CreateView { name, query, .. } if count == 0 => {
             supported(&statement, format!("CREATE VIEW {name} AS {query}"))?;

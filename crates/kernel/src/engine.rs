@@ -91,7 +91,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=39) {
+            if !matches!(version, 1..=40) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -669,6 +669,8 @@ impl Session {
                         );
                     #[cfg(test)]
                     let truncate = matches!(command, crate::sql::Command::Truncate(_));
+                    #[cfg(test)]
+                    let alter = matches!(command, crate::sql::Command::AlterAddColumn(..));
                     let reply = crate::write::execute(
                         command,
                         &tx,
@@ -686,6 +688,10 @@ impl Session {
                     if truncate {
                         crate::ownership::checkpoint("truncate_before_commit")?;
                     }
+                    #[cfg(test)]
+                    if alter {
+                        crate::ownership::checkpoint("alter_before_commit")?;
+                    }
                     tx.commit()
                         .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
                     #[cfg(test)]
@@ -695,6 +701,10 @@ impl Session {
                     #[cfg(test)]
                     if truncate {
                         crate::ownership::checkpoint("truncate_after_commit")?;
+                    }
+                    #[cfg(test)]
+                    if alter {
+                        crate::ownership::checkpoint("alter_after_commit")?;
                     }
                     Ok(reply)
                 }

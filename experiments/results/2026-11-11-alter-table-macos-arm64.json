@@ -1,0 +1,2860 @@
+{
+  "date": "2026-11-11",
+  "note": "Unmodified MO case/result and metadata are primary. JDBC core compares status, SQLSTATE, error code and first scalar; extended also compares column labels and all tiny-fixture rows. Reference image and source equivalence is unverified. SQL success multisets are not unique case identities.",
+  "official": [
+    {
+      "label": "alter",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/alter_user_password.sql",
+        "case_files": 1,
+        "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.6892720004543662,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 70,
+          "success": 65,
+          "failed": 5,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/alter_user_password.sql",
+            "total": 70,
+            "success": 65,
+            "failed": 5,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/alter_user_password.sql",
+        "case_files": 1,
+        "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.5692140404134989,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 70,
+          "success": 65,
+          "failed": 5,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/alter_user_password.sql",
+            "total": 70,
+            "success": 65,
+            "failed": 5,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "case",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_case_sensitive.sql",
+        "case_files": 1,
+        "case_result_sha256": "07877670607a66b9aa9fbc28d97a426b44f4ad7778695c0d6cd270f710ff212c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.6610797084867954,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 17,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_case_sensitive.sql",
+            "total": 17,
+            "success": 17,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_case_sensitive.sql",
+        "case_files": 1,
+        "case_result_sha256": "07877670607a66b9aa9fbc28d97a426b44f4ad7778695c0d6cd270f710ff212c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 2.321602917276323,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 17,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_case_sensitive.sql",
+            "total": 17,
+            "success": 17,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "create",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_management_create_user.sql",
+        "case_files": 1,
+        "case_result_sha256": "6f1df9700cbe96b1dff18743da22b3bb6c10194d1bd7a65dfb740cdf6515b42d",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.6222530417144299,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 59,
+          "success": 47,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_management_create_user.sql",
+            "total": 59,
+            "success": 47,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_management_create_user.sql",
+        "case_files": 1,
+        "case_result_sha256": "6f1df9700cbe96b1dff18743da22b3bb6c10194d1bd7a65dfb740cdf6515b42d",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.4082097504287958,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 59,
+          "success": 47,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_management_create_user.sql",
+            "total": 59,
+            "success": 47,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "create-account",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/create_account.sql",
+        "case_files": 1,
+        "case_result_sha256": "bde27177a86c9cd656eec3c104e9402790363e1bf2d24ceb59698a2f74f20ebb",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.0410124156624079,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 150,
+          "success": 96,
+          "failed": 54,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/create_account.sql",
+            "total": 150,
+            "success": 96,
+            "failed": 54,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/create_account.sql",
+        "case_files": 1,
+        "case_result_sha256": "bde27177a86c9cd656eec3c104e9402790363e1bf2d24ceb59698a2f74f20ebb",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.621232875622809,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 150,
+          "success": 96,
+          "failed": 54,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/create_account.sql",
+            "total": 150,
+            "success": 96,
+            "failed": 54,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "create-role",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/create_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "22ba06bd66e145562e970c7804dbe4a8dac737cabacb6df21a64d65458b5c0fd",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.8233872503042221,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 105,
+          "success": 48,
+          "failed": 57,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/create_role.sql",
+            "total": 105,
+            "success": 48,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/create_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "22ba06bd66e145562e970c7804dbe4a8dac737cabacb6df21a64d65458b5c0fd",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.8164600003510714,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 105,
+          "success": 48,
+          "failed": 57,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/create_role.sql",
+            "total": 105,
+            "success": 48,
+            "failed": 57,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "ddl",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "ddl/alter_table_AddDrop_column.sql",
+        "case_files": 1,
+        "case_result_sha256": "266aa1283458183263dbd93dc4c93cf19df0924585f06bf522c94943d5369f68",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.1373281246051192,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 472,
+          "success": 179,
+          "failed": 287,
+          "ignored": 6,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/ddl/alter_table_AddDrop_column.sql",
+            "total": 472,
+            "success": 179,
+            "failed": 287,
+            "ignored": 6,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "ddl/alter_table_AddDrop_column.sql",
+        "case_files": 1,
+        "case_result_sha256": "266aa1283458183263dbd93dc4c93cf19df0924585f06bf522c94943d5369f68",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 4.928442708216608,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 472,
+          "success": 185,
+          "failed": 281,
+          "ignored": 6,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/ddl/alter_table_AddDrop_column.sql",
+            "total": 472,
+            "success": 185,
+            "failed": 281,
+            "ignored": 6,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 6,
+        "lost": 0
+      }
+    },
+    {
+      "label": "default",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_default_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.782896375283599,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 127,
+          "success": 111,
+          "failed": 16,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_default_role.sql",
+            "total": 127,
+            "success": 111,
+            "failed": 16,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_default_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.9632794996723533,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 127,
+          "success": 111,
+          "failed": 16,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_default_role.sql",
+            "total": 127,
+            "success": 111,
+            "failed": 16,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "drop-account",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/drop_account.sql",
+        "case_files": 1,
+        "case_result_sha256": "e126281c44db3179e028b32b70851df775e35568d9feb37e8513892326a5bc87",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.8714107908308506,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 65,
+          "success": 54,
+          "failed": 11,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/drop_account.sql",
+            "total": 65,
+            "success": 54,
+            "failed": 11,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/drop_account.sql",
+        "case_files": 1,
+        "case_result_sha256": "e126281c44db3179e028b32b70851df775e35568d9feb37e8513892326a5bc87",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.433098915964365,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 65,
+          "success": 54,
+          "failed": 11,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/drop_account.sql",
+            "total": 65,
+            "success": 54,
+            "failed": 11,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "drop-role",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/drop_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "3e4fe55da5cb9da61472f8d7462399bdfee2d64b82b4eb0636fd7688f48daa56",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.6060246657580137,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 32,
+          "failed": 5,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/drop_role.sql",
+            "total": 37,
+            "success": 32,
+            "failed": 5,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/drop_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "3e4fe55da5cb9da61472f8d7462399bdfee2d64b82b4eb0636fd7688f48daa56",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.6147314999252558,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 32,
+          "failed": 5,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/drop_role.sql",
+            "total": 37,
+            "success": 32,
+            "failed": 5,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "grant",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/grant_view.sql",
+        "case_files": 1,
+        "case_result_sha256": "0c3701a45749924e0a4dee229e84aac1dea42331f7c64665290e700b4edeb04d",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.8182373754680157,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 56,
+          "success": 48,
+          "failed": 8,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/grant_view.sql",
+            "total": 56,
+            "success": 48,
+            "failed": 8,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/grant_view.sql",
+        "case_files": 1,
+        "case_result_sha256": "0c3701a45749924e0a4dee229e84aac1dea42331f7c64665290e700b4edeb04d",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.712171499617398,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 56,
+          "success": 48,
+          "failed": 8,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/grant_view.sql",
+            "total": 56,
+            "success": 48,
+            "failed": 8,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "management",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_management_alter_user.sql",
+        "case_files": 1,
+        "case_result_sha256": "090b9ce9bcf3f22995255ee4fae56ef880a981d613808e4732f41c15f2a354f2",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.436836457811296,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 31,
+          "success": 18,
+          "failed": 13,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_management_alter_user.sql",
+            "total": 31,
+            "success": 18,
+            "failed": 13,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_management_alter_user.sql",
+        "case_files": 1,
+        "case_result_sha256": "090b9ce9bcf3f22995255ee4fae56ef880a981d613808e4732f41c15f2a354f2",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.287897584028542,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 31,
+          "success": 18,
+          "failed": 13,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_management_alter_user.sql",
+            "total": 31,
+            "success": 18,
+            "failed": 13,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "nested",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/grant_view_nested_security.sql",
+        "case_files": 1,
+        "case_result_sha256": "48af1f3770d2905df0a85a59b7bcc74c3cc1b88bf5e0a3df93d3d84ef62abe30",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.0207948330789804,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 67,
+          "success": 65,
+          "failed": 2,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/grant_view_nested_security.sql",
+            "total": 67,
+            "success": 65,
+            "failed": 2,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/grant_view_nested_security.sql",
+        "case_files": 1,
+        "case_result_sha256": "48af1f3770d2905df0a85a59b7bcc74c3cc1b88bf5e0a3df93d3d84ef62abe30",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.9353967495262623,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 67,
+          "success": 65,
+          "failed": 2,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/grant_view_nested_security.sql",
+            "total": 67,
+            "success": 65,
+            "failed": 2,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "operate",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/operate_catalog.sql",
+        "case_files": 1,
+        "case_result_sha256": "924fb95637243f2e6209031721c7d690832a447404e28d7a7243db57493d17cc",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.7073480831459165,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 119,
+          "success": 63,
+          "failed": 54,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/operate_catalog.sql",
+            "total": 119,
+            "success": 63,
+            "failed": 54,
+            "ignored": 2,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/operate_catalog.sql",
+        "case_files": 1,
+        "case_result_sha256": "924fb95637243f2e6209031721c7d690832a447404e28d7a7243db57493d17cc",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.2601543748751283,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 119,
+          "success": 63,
+          "failed": 54,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/operate_catalog.sql",
+            "total": 119,
+            "success": 63,
+            "failed": 54,
+            "ignored": 2,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "owner",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.0060665411874652,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 37,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 37,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.8050620835274458,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 37,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 37,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "owner1",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.9035522909834981,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 21,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 21,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.3875007079914212,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 21,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 21,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "retry",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_retry.sql",
+        "case_files": 1,
+        "case_result_sha256": "77e2420fa676bfb78b1549dbd5c742bb3214b6b4b4d508a934dbc30286543a95",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.472363917157054,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 36,
+          "success": 35,
+          "failed": 1,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_retry.sql",
+            "total": 36,
+            "success": 35,
+            "failed": 1,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_retry.sql",
+        "case_files": 1,
+        "case_result_sha256": "77e2420fa676bfb78b1549dbd5c742bb3214b6b4b4d508a934dbc30286543a95",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.004531417042017,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 36,
+          "success": 35,
+          "failed": 1,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_retry.sql",
+            "total": 36,
+            "success": 35,
+            "failed": 1,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "reuse",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_reuse.sql",
+        "case_files": 1,
+        "case_result_sha256": "d745f1395868d6ec30102ce19b97a005f86445855b26ea870919750e70a4396d",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.7734909998252988,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 107,
+          "success": 83,
+          "failed": 24,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_reuse.sql",
+            "total": 107,
+            "success": 83,
+            "failed": 24,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_reuse.sql",
+        "case_files": 1,
+        "case_result_sha256": "d745f1395868d6ec30102ce19b97a005f86445855b26ea870919750e70a4396d",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.4274572096765041,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 107,
+          "success": 83,
+          "failed": 24,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_reuse.sql",
+            "total": 107,
+            "success": 83,
+            "failed": 24,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "role",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role.test",
+        "case_files": 1,
+        "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.1459342502057552,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 178,
+          "success": 152,
+          "failed": 26,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role.test",
+            "total": 178,
+            "success": 152,
+            "failed": 26,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role.test",
+        "case_files": 1,
+        "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.356971124187112,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 178,
+          "success": 158,
+          "failed": 20,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role.test",
+            "total": 178,
+            "success": 158,
+            "failed": 20,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 6,
+        "lost": 0
+      }
+    },
+    {
+      "label": "role3",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role3.sql",
+        "case_files": 1,
+        "case_result_sha256": "256cf27ff2957c7716f97bc1bfffb5ad3f5cfd01797884ceb23bcc515cad926c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.1456785425543785,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 200,
+          "success": 104,
+          "failed": 96,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role3.sql",
+            "total": 200,
+            "success": 104,
+            "failed": 96,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role3.sql",
+        "case_files": 1,
+        "case_result_sha256": "256cf27ff2957c7716f97bc1bfffb5ad3f5cfd01797884ceb23bcc515cad926c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.170325375162065,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 200,
+          "success": 107,
+          "failed": 93,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role3.sql",
+            "total": 200,
+            "success": 107,
+            "failed": 93,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 3,
+        "lost": 0
+      }
+    },
+    {
+      "label": "role5",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role5_inherit.sql",
+        "case_files": 1,
+        "case_result_sha256": "d311b56b64340d6f2e936357f9e05791dad8f162008ab032bca728137f8014fe",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.2540567498654127,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 118,
+          "success": 118,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role5_inherit.sql",
+            "total": 118,
+            "success": 118,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role5_inherit.sql",
+        "case_files": 1,
+        "case_result_sha256": "d311b56b64340d6f2e936357f9e05791dad8f162008ab032bca728137f8014fe",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 2.2425987916067243,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 118,
+          "success": 118,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role5_inherit.sql",
+            "total": 118,
+            "success": 118,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "role6",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role6_createuser.sql",
+        "case_files": 1,
+        "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.9168992917984724,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role6_createuser.sql",
+            "total": 23,
+            "success": 23,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role6_createuser.sql",
+        "case_files": 1,
+        "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.4391971249133348,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role6_createuser.sql",
+            "total": 23,
+            "success": 23,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "tenant-role",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/role.test",
+        "case_files": 1,
+        "case_result_sha256": "fd2967c3ad18c261f51baa257e91fd100b9abe571e16cc6ab82d086bfa9f205d",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.5046684583649039,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 11,
+          "success": 11,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/role.test",
+            "total": 11,
+            "success": 11,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/role.test",
+        "case_files": 1,
+        "case_result_sha256": "fd2967c3ad18c261f51baa257e91fd100b9abe571e16cc6ab82d086bfa9f205d",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.9549894593656063,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 11,
+          "success": 11,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/role.test",
+            "total": 11,
+            "success": 11,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "vars",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_management_system_variable.sql",
+        "case_files": 1,
+        "case_result_sha256": "6082625ced4bac9e2455a5edbe0fea55a6d8fc1611fe4742d794ca428f5ed767",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.0460124583914876,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 48,
+          "success": 48,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_management_system_variable.sql",
+            "total": 48,
+            "success": 48,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_management_system_variable.sql",
+        "case_files": 1,
+        "case_result_sha256": "6082625ced4bac9e2455a5edbe0fea55a6d8fc1611fe4742d794ca428f5ed767",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 2.3970775827765465,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 48,
+          "success": 48,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_management_system_variable.sql",
+            "total": 48,
+            "success": 48,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    },
+    {
+      "label": "view",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "view/view.test",
+        "case_files": 1,
+        "case_result_sha256": "6c806ce4a94d68576df3dc16fb1e7276ebc26eab226850706699b23c680e74a6",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.178963916376233,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 101,
+          "success": 62,
+          "failed": 39,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/view/view.test",
+            "total": 101,
+            "success": 62,
+            "failed": 39,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "view/view.test",
+        "case_files": 1,
+        "case_result_sha256": "6c806ce4a94d68576df3dc16fb1e7276ebc26eab226850706699b23c680e74a6",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+        "tester_builtin_databases": [
+          "default",
+          "mo_catalog",
+          "mo_task",
+          "information_schema",
+          "mysql",
+          "system_metrics",
+          "system",
+          "query_result",
+          "mo_debug"
+        ],
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.2389838751405478,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 101,
+          "success": 62,
+          "failed": 39,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/view/view.test",
+            "total": 101,
+            "success": 62,
+            "failed": 39,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "success_sql_multiset": {
+        "added": 0,
+        "lost": 0
+      }
+    }
+  ],
+  "jdbc": {
+    "authorization_and_data": {
+      "reference": {
+        "create-db": "OK",
+        "create-table": "OK",
+        "insert-row": "OK",
+        "create-role": "OK",
+        "create-peer-role": "OK",
+        "create-user": "OK",
+        "grant-connect": "OK",
+        "before-grant": "ERROR 20101 HY000",
+        "grant": "OK",
+        "add-int": "OK",
+        "old-id": "42",
+        "new-is-null": "1",
+        "duplicate": "ERROR 1060 42S21",
+        "revoke": "OK",
+        "after-revoke": "ERROR 20101 HY000",
+        "grant-option": "OK",
+        "delegate": "OK",
+        "revoke-option": "OK",
+        "delegate-after-revoke": "ERROR 20101 HY000",
+        "view": "OK",
+        "alter-view": "ERROR 20101 HY000"
+      },
+      "mors": {
+        "create-db": "OK",
+        "create-table": "OK",
+        "insert-row": "OK",
+        "create-role": "OK",
+        "create-peer-role": "OK",
+        "create-user": "OK",
+        "grant-connect": "OK",
+        "before-grant": "ERROR 20101 HY000",
+        "grant": "OK",
+        "add-int": "OK",
+        "old-id": "42",
+        "new-is-null": "1",
+        "duplicate": "ERROR 1060 42S21",
+        "revoke": "OK",
+        "after-revoke": "ERROR 20101 HY000",
+        "grant-option": "OK",
+        "delegate": "OK",
+        "revoke-option": "OK",
+        "delegate-after-revoke": "ERROR 20101 HY000",
+        "view": "OK",
+        "alter-view": "ERROR 20101 HY000"
+      },
+      "differences": {},
+      "probe_sha256": "385c2dc99bb98b50e05ab09adefb66736ef588a46f7353c5b2fd735ed21aba06",
+      "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5"
+    },
+    "columns_and_views": {
+      "reference": {
+        "db": "OK",
+        "table": "OK",
+        "insert": "OK",
+        "viewstar": "OK",
+        "viewnamed": "OK",
+        "nested": "OK",
+        "mixed": "OK",
+        "first": "OK",
+        "tablefirst": "firstcol,id,old:null,42,7;",
+        "viewafter": "firstcol,id,old:null,42,7;",
+        "nestedafter": "firstcol,id,old:null,42,7;",
+        "mixedafter": "extra,firstcol,id,old:42,null,42,7;",
+        "namedafter": "id:42;",
+        "after": "OK",
+        "tableafter": "firstcol,id,secondcol,old:null,42,null,7;",
+        "badpos": "ERROR 1054 42S22",
+        "insert2": "OK",
+        "primary": "firstcol,id,secondcol,old:null,8,null,9;",
+        "nonnull": "OK"
+      },
+      "mors": {
+        "db": "OK",
+        "table": "OK",
+        "insert": "OK",
+        "viewstar": "OK",
+        "viewnamed": "OK",
+        "nested": "OK",
+        "mixed": "OK",
+        "first": "OK",
+        "tablefirst": "firstcol,id,old:null,42,7;",
+        "viewafter": "firstcol,id,old:null,42,7;",
+        "nestedafter": "firstcol,id,old:null,42,7;",
+        "mixedafter": "extra,firstcol,id,old:42,null,42,7;",
+        "namedafter": "id:42;",
+        "after": "OK",
+        "tableafter": "firstcol,id,secondcol,old:null,42,null,7;",
+        "badpos": "ERROR 1054 42S22",
+        "insert2": "OK",
+        "primary": "firstcol,id,secondcol,old:null,8,null,9;",
+        "nonnull": "ERROR 1235 0A000"
+      },
+      "differences": {
+        "nonnull": {
+          "reference": "OK",
+          "mors": "ERROR 1235 0A000"
+        }
+      },
+      "probe_sha256": "69ea2a9ef1ca3cee8102d8bd64245d73ba7c77d0fa8b80d6a474ef85447bd650",
+      "binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5"
+    }
+  },
+  "upgrade": {
+    "old_binary_sha256": "89045f1ca25e994c4262cc9d59424e90676b2cd92f1973fad68a75d83144c6c7",
+    "new_binary_sha256": "5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5",
+    "steps": [
+      "old=OK",
+      "verify=OK",
+      "upgrade=OK",
+      "restart=OK",
+      "reject=OK"
+    ]
+  },
+  "synthetic_probe_sources": {
+    "AlterProbe.java": "import java.sql.Connection;\npublic class AlterProbe {\n  public static void main(String[] args) throws Exception {\n    OwnershipProbe.port=args[0];\n    try (Connection admin=OwnershipProbe.connect(args[1],System.getenv(\"PROBE_PASSWORD\"),\"\")) {\n      OwnershipProbe.step(\"create-db\",admin,\"create database alterlab\");\n      OwnershipProbe.step(\"create-table\",admin,\"create table alterlab.t(id int primary key)\");\n      OwnershipProbe.step(\"insert-row\",admin,\"insert into alterlab.t values (42)\");\n      OwnershipProbe.step(\"create-role\",admin,\"create role alterrole\");\n      OwnershipProbe.step(\"create-peer-role\",admin,\"create role alterpeer\");\n      OwnershipProbe.step(\"create-user\",admin,\"create user alteruser identified by 'synthetic-user' default role alterrole\");\n      OwnershipProbe.step(\"grant-connect\",admin,\"grant connect on account * to alterrole\");\n      try (Connection u=OwnershipProbe.connect(\"sys:alteruser:alterrole\",\"synthetic-user\",\"\")) {\n        OwnershipProbe.step(\"before-grant\",u,\"alter table alterlab.t add column denied int\");\n        OwnershipProbe.step(\"grant\",admin,\"grant alter table on database alterlab to alterrole\");\n        OwnershipProbe.step(\"add-int\",u,\"alter table alterlab.t add column age int\");\n        OwnershipProbe.step(\"old-id\",admin,\"select id from alterlab.t\");\n        OwnershipProbe.step(\"new-is-null\",admin,\"select age is null from alterlab.t\");\n        OwnershipProbe.step(\"duplicate\",u,\"alter table alterlab.t add column age int\");\n        OwnershipProbe.step(\"revoke\",admin,\"revoke alter table on database alterlab from alterrole\");\n        OwnershipProbe.step(\"after-revoke\",u,\"alter table alterlab.t add column denied2 int\");\n        OwnershipProbe.step(\"grant-option\",admin,\"grant alter table on database alterlab to alterrole with grant option\");\n        OwnershipProbe.step(\"delegate\",u,\"grant alter table on database alterlab to alterpeer\");\n        OwnershipProbe.step(\"revoke-option\",admin,\"revoke alter table on database alterlab from alterrole\");\n        OwnershipProbe.step(\"delegate-after-revoke\",u,\"grant alter table on database alterlab to alterpeer\");\n      }\n      OwnershipProbe.step(\"view\",admin,\"create view alterlab.v as select id from alterlab.t\");\n      OwnershipProbe.step(\"alter-view\",admin,\"alter table alterlab.v add column bad int\");\n    }\n  }\n}\n",
+    "ExtendedAlterProbe.java": "import java.sql.*;\npublic class ExtendedAlterProbe {\n  static void show(String label, Connection c, String sql) {\n    try (Statement s=c.createStatement(); ResultSet r=s.executeQuery(sql)) {\n      ResultSetMetaData m=r.getMetaData(); StringBuilder b=new StringBuilder();\n      for (int i=1;i<=m.getColumnCount();i++) { if(i>1)b.append(\",\"); b.append(m.getColumnLabel(i)); }\n      b.append(\":\"); while(r.next()) { for(int i=1;i<=m.getColumnCount();i++) { if(i>1)b.append(\",\"); b.append(r.getString(i)); } b.append(\";\"); }\n      System.out.println(label+\"\\t\"+b);\n    } catch(SQLException e) { System.out.println(label+\"\\tERROR \"+e.getErrorCode()+\" \"+e.getSQLState()); }\n  }\n  public static void main(String[] args) throws Exception {\n    OwnershipProbe.port=args[0];\n    try (Connection c=OwnershipProbe.connect(args[1],System.getenv(\"PROBE_PASSWORD\"),\"\")) {\n      OwnershipProbe.step(\"db\",c,\"create database alterext\");\n      OwnershipProbe.step(\"table\",c,\"create table alterext.t(id int primary key, old int)\");\n      OwnershipProbe.step(\"insert\",c,\"insert into alterext.t values(42,7)\");\n      OwnershipProbe.step(\"viewstar\",c,\"create view alterext.v as select * from alterext.t\");\n      OwnershipProbe.step(\"viewnamed\",c,\"create view alterext.named as select id from alterext.t\");\n      OwnershipProbe.step(\"nested\",c,\"create view alterext.nested as select * from alterext.v\");\n      OwnershipProbe.step(\"mixed\",c,\"create view alterext.mixed as select id as extra, * from alterext.t\");\n      OwnershipProbe.step(\"first\",c,\"alter table alterext.t add column firstcol int first\");\n      show(\"tablefirst\",c,\"select * from alterext.t\");\n      show(\"viewafter\",c,\"select * from alterext.v\");\n      show(\"nestedafter\",c,\"select * from alterext.nested\");\n      show(\"mixedafter\",c,\"select * from alterext.mixed\");\n      show(\"namedafter\",c,\"select * from alterext.named\");\n      OwnershipProbe.step(\"after\",c,\"alter table alterext.t add column secondcol int after id\");\n      show(\"tableafter\",c,\"select * from alterext.t\");\n      OwnershipProbe.step(\"badpos\",c,\"alter table alterext.t add column z int after missing\");\n      OwnershipProbe.step(\"insert2\",c,\"insert into alterext.t(id,old) values(8,9)\");\n      show(\"primary\",c,\"select * from alterext.t where id=8\");\n      OwnershipProbe.step(\"nonnull\",c,\"alter table alterext.t add column nope int not null\");\n    }\n  }\n}\n",
+    "UpgradeAlterProbe.java": "import java.sql.*;\npublic class UpgradeAlterProbe {\n  public static void main(String[] args) throws Exception {\n    OwnershipProbe.port=args[0]; String mode=args[1];\n    try (Connection admin=OwnershipProbe.connect(\"fixture\",System.getenv(\"PROBE_PASSWORD\"),\"\"); Statement s=admin.createStatement()) {\n      if (mode.equals(\"old\")) {\n        s.execute(\"CREATE DATABASE legacy\"); s.execute(\"CREATE TABLE legacy.t(id INT PRIMARY KEY)\");\n        s.execute(\"INSERT INTO legacy.t VALUES (42)\");\n        s.execute(\"CREATE ROLE reader\"); s.execute(\"CREATE USER person IDENTIFIED BY 'synthetic-user' DEFAULT ROLE reader\");\n        s.execute(\"GRANT CONNECT ON ACCOUNT * TO reader\"); s.execute(\"SET GLOBAL password_history=2\");\n      }\n      try (ResultSet r=s.executeQuery(\"SELECT id FROM legacy.t\")) {\n        if (!r.next() || r.getInt(1)!=42 || r.next()) throw new Exception(\"legacy data changed\");\n      }\n      if (mode.equals(\"verify\")) {\n        try (Connection c=OwnershipProbe.connect(\"sys:person:reader\",\"synthetic-user\",\"\"); Statement u=c.createStatement()) {\n          try { u.execute(\"ALTER TABLE legacy.t ADD n INT\"); throw new Exception(\"ungranted alter succeeded\"); }\n          catch (SQLException e) { if (e.getErrorCode()!=20101) throw e; }\n        }\n      }\n      if (mode.equals(\"upgrade\")) {\n        s.execute(\"GRANT ALTER TABLE ON DATABASE legacy TO reader WITH GRANT OPTION\");\n        try (Connection c=OwnershipProbe.connect(\"sys:person:reader\",\"synthetic-user\",\"\"); Statement u=c.createStatement()) {\n          u.execute(\"ALTER TABLE legacy.t ADD n INT\");\n        }\n      }\n      if (mode.equals(\"restart\")) {\n        try (ResultSet r=s.executeQuery(\"SELECT n IS NULL FROM legacy.t\")) {\n          if (!r.next() || r.getInt(1)!=1 || r.next()) throw new Exception(\"new column lost\");\n        }\n        try (ResultSet r=s.executeQuery(\"SELECT @@global.password_history\")) {\n          if (!r.next() || r.getInt(1)!=2) throw new Exception(\"old policy lost\");\n        }\n        try (Connection c=OwnershipProbe.connect(\"sys:person:reader\",\"synthetic-user\",\"\"); Statement u=c.createStatement()) {\n          u.execute(\"ALTER TABLE legacy.t ADD extra INT\");\n        }\n      }\n    }\n    System.out.println(mode+\"=OK\");\n  }\n}\n"
+  },
+  "verification": {
+    "official_files": 24,
+    "passed_files": 7,
+    "failed_files": 17,
+    "ignored_statements": 8,
+    "abnormal_statements": 0,
+    "unexecuted_files": 0,
+    "unreported_files": 0,
+    "setup_cleanup_errors": 0,
+    "timeouts": 0,
+    "known_ignored": "2 operate_catalog and 6 alter_table_AddDrop_column statements carry upstream issue markers",
+    "ddl_first_blocker": "DDL source line 12 uses composite PRIMARY KEY, unsupported; subsequent errors can be dependent",
+    "known_limit": "non-null ADD COLUMN rejected explicitly; MO 4.2.8 probe accepted it",
+    "experiment_corrections": [
+      "Initial JDBC actor string was parsed as a tenant; explicit sys:user:role fixed login.",
+      "First extended experiment found an existing wildcard view became unusable after ADD COLUMN; updated direct and nested view schemas transactionally and reran.",
+      "Initial cargo check after the view dependency code did not compile because kernel Error lacks Display; mapped corrupt metadata explicitly and reran."
+    ],
+    "historical_readers": "not all separately run; actual v39 reader rejects v40",
+    "power_loss_disk_full_complete_migration": "not tested"
+  }
+}

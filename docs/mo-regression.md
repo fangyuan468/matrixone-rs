@@ -1,5 +1,43 @@
 # MO 原始用例回归与缺口
 
+## ALTER TABLE 阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，元数据比较开启。密码改密、重试及改密策略文件使用 root 合成夹具，其余使用 fixture，前后相同。数字为匹配/不一致/忽略/异常：
+
+| 原始文件 | 基线 | 本阶段 | 状态 |
+| --- | --- | --- | --- |
+| `tenant/privilege/alter_user_password.sql` | 65/5/0/0 | 65/5/0/0 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+| `zz_accesscontrol/password_management/password_management_create_user.sql` | 47/12/0/0 | 47/12/0/0 | 失败 |
+| `zz_accesscontrol/create_account.sql` | 96/54/0/0 | 96/54/0/0 | 失败 |
+| `zz_accesscontrol/create_role.sql` | 48/57/0/0 | 48/57/0/0 | 失败 |
+| `ddl/alter_table_AddDrop_column.sql` | 179/287/6/0 | 185/281/6/0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 111/16/0/0 | 111/16/0/0 | 失败 |
+| `zz_accesscontrol/drop_account.sql` | 54/11/0/0 | 54/11/0/0 | 失败 |
+| `zz_accesscontrol/drop_role.sql` | 32/5/0/0 | 32/5/0/0 | 失败 |
+| `zz_accesscontrol/grant_view.sql` | 48/8/0/0 | 48/8/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | 18/13/0/0 | 18/13/0/0 | 失败 |
+| `zz_accesscontrol/grant_view_nested_security.sql` | 65/2/0/0 | 65/2/0/0 | 失败 |
+| `tenant/privilege/operate_catalog.sql` | 63/54/2/0 | 63/54/2/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `zz_accesscontrol/password_management/password_retry.sql` | 35/1/0/0 | 35/1/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_reuse.sql` | 83/24/0/0 | 83/24/0/0 | 失败 |
+| `tenant/privilege/role.test` | 152/26/0/0 | 158/20/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 104/96/0/0 | 107/93/0/0 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/role.test` | 11/0/0/0 | 11/0/0/0 | 通过 |
+| `zz_accesscontrol/password_management/password_management_system_variable.sql` | 48/0/0/0 | 48/0/0/0 | 通过 |
+| `view/view.test` | 62/39/0/0 | 62/39/0/0 | 失败 |
+
+24 份中 7 份通过、17 份失败；包装命令对失败文件均返回 1。`operate_catalog.sql` 的 2 项和 `alter_table_AddDrop_column.sql` 的 6 项是上游 issue 标记忽略，其他忽略为 0；异常、超时、文件级未执行、未报告和预备/清理错误均为 0。按 SQL 成功多重集对比，`role.test` 新增 6 项、`role3.sql` 新增 3 项、DDL 文件新增 6 项，其余不变，全部无丢失；多重集并非唯一 case 身份。
+
+`role.test` 首处差异现为第 96 行 INDEX 权限，`role3.sql` 首处为第 68 行 TRUNCATE 权限；不应将后续相关失败逐条视为独立问题。DDL 文件第 12 行复合主键建表尚不支持，之后的相关失败可能由该前置条件连锁产生，不能把 281 项都算作独立加列缺陷。其他密码、系统目录、视图和账号原始用例仍有失败。
+
+隔离 MO/JDBC 授权与真实加列 21 步无差异；加列位置和嵌套视图 19 步仍有 1 处差异：MO 接受非空列、本实现拒绝。前者只比较状态、错误码、SQLSTATE 和首值，后者额外比较列名及小数据集完整行；镜像与固定源码是否同版 Unverified。初次实验发现视图失效，补充事务更新后重跑；更多范围和源码参考见 [ADR 0070](adr/0070-alter-table-add-column.md)。[机器证据](../experiments/results/2026-11-11-alter-table-macos-arm64.json)保留原始摘要、探针和真实旧版升级步骤，完整日志位于 `target/mo-regression/alter-ship-*`。完整 MO 套件、真实断电、满盘和通用迁移回退未执行。
+
+
 ## 密码历史与 host 阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，元数据比较开启，夹具与对照阶段一致。数字为匹配/不一致/忽略/异常：

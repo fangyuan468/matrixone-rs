@@ -29,6 +29,7 @@ pub(crate) enum Privilege {
     CreateView = 512,
     DropView = 1024,
     AlterView = 2048,
+    AlterTable = 4096,
 }
 
 impl Privilege {
@@ -39,8 +40,15 @@ impl Privilege {
         )
     }
 
-    pub(crate) fn is_view(self) -> bool {
-        matches!(self, Self::CreateView | Self::DropView | Self::AlterView)
+    pub(crate) fn is_extended(self) -> bool {
+        matches!(
+            self,
+            Self::CreateView | Self::DropView | Self::AlterView | Self::AlterTable
+        )
+    }
+
+    fn extended_version(self) -> u64 {
+        if self == Self::AlterTable { 40 } else { 33 }
     }
 
     fn bit(self) -> u8 {
@@ -51,6 +59,7 @@ impl Privilege {
             Self::CreateView => 1,
             Self::DropView => 2,
             Self::AlterView => 4,
+            Self::AlterTable => 64,
             _ => self as u8,
         }
     }
@@ -64,6 +73,7 @@ impl Privilege {
             Self::CreateView => Some(8),
             Self::DropView => Some(16),
             Self::AlterView => Some(32),
+            Self::AlterTable => Some(128),
             _ => None,
         }
     }
@@ -81,8 +91,8 @@ fn marker(scope: &str, value: u8, view: bool) -> Result<u8> {
     if view {
         if scope == ACCOUNT
             || value == 0
-            || value & !63 != 0
             || ((value >> 3) & 7) & !(value & 7) != 0
+            || (value & 128 != 0 && value & 64 == 0)
         {
             return Err(storage("invalid view privilege marker"));
         }
@@ -169,7 +179,7 @@ pub(crate) fn set(
     grant: bool,
     with_option: bool,
 ) -> Result<()> {
-    let view = privilege.is_view();
+    let view = privilege.is_extended();
     let mut grants = tx
         .open_table(if view { VIEW_GRANTS } else { GRANTS })
         .map_err(storage)?;
@@ -241,7 +251,7 @@ pub(crate) fn can_grant(
     role: u64,
     privilege: Privilege,
 ) -> Result<bool> {
-    if privilege.is_view() {
+    if privilege.is_extended() {
         let current = match view {
             View::Read(tx, _) => tx
                 .open_table(FORMAT)
@@ -256,7 +266,7 @@ pub(crate) fn can_grant(
                 .map_err(storage)?
                 .map_or(1, |v| v.value()),
         };
-        if current < 33 {
+        if current < privilege.extended_version() {
             return Ok(false);
         }
     }
@@ -272,8 +282,8 @@ pub(crate) fn can_grant(
             .get("version")
             .map_err(storage)?
             .map_or(1, |v| v.value())
-            < if privilege.is_view() {
-                33
+            < if privilege.is_extended() {
+                privilege.extended_version()
             } else if privilege == Privilege::DatabaseAll {
                 27
             } else if privilege == Privilege::AccountAll {
@@ -297,7 +307,7 @@ pub(crate) fn can_grant(
         for scope in scopes {
             let key = key(tenant, scope, role);
             if let Some(value) = grants.get(key.as_str()).map_err(storage)?
-                && marker(scope, value.value(), privilege.is_view())? & option != 0
+                && marker(scope, value.value(), privilege.is_extended())? & option != 0
             {
                 return Ok(true);
             }
@@ -307,7 +317,7 @@ pub(crate) fn can_grant(
     match view {
         View::Read(tx, _) => find(
             &tx.open_table(FORMAT).map_err(storage)?,
-            &tx.open_table(if privilege.is_view() {
+            &tx.open_table(if privilege.is_extended() {
                 VIEW_GRANTS
             } else {
                 GRANTS
@@ -320,7 +330,7 @@ pub(crate) fn can_grant(
         ),
         View::Write(tx, _) => find(
             &tx.open_table(FORMAT).map_err(storage)?,
-            &tx.open_table(if privilege.is_view() {
+            &tx.open_table(if privilege.is_extended() {
                 VIEW_GRANTS
             } else {
                 GRANTS
@@ -351,8 +361,8 @@ pub(crate) fn allows(
             .map_err(storage)?
             .map(|v| v.value())
             .unwrap_or(1)
-            < if privilege.is_view() {
-                33
+            < if privilege.is_extended() {
+                privilege.extended_version()
             } else if privilege == Privilege::DatabaseAll {
                 27
             } else if privilege == Privilege::AccountAll {
@@ -390,12 +400,12 @@ pub(crate) fn allows(
                 .map(|v| v.value())
             {
                 Some(value)
-                    if marker(scope, value, privilege.is_view())? & privilege.bit() != 0 =>
+                    if marker(scope, value, privilege.is_extended())? & privilege.bit() != 0 =>
                 {
                     return Ok(true);
                 }
                 Some(value) => {
-                    marker(scope, value, privilege.is_view())?;
+                    marker(scope, value, privilege.is_extended())?;
                 }
                 None => (),
             }
@@ -405,7 +415,7 @@ pub(crate) fn allows(
     match view {
         View::Read(tx, _) => check(&tx.open_table(FORMAT).map_err(storage)?, privilege, || {
             find(
-                &tx.open_table(if privilege.is_view() {
+                &tx.open_table(if privilege.is_extended() {
                     VIEW_GRANTS
                 } else {
                     GRANTS
@@ -419,7 +429,7 @@ pub(crate) fn allows(
         }),
         View::Write(tx, _) => check(&tx.open_table(FORMAT).map_err(storage)?, privilege, || {
             find(
-                &tx.open_table(if privilege.is_view() {
+                &tx.open_table(if privilege.is_extended() {
                     VIEW_GRANTS
                 } else {
                     GRANTS
@@ -568,7 +578,7 @@ pub(crate) fn validate(
                     .map_err(storage)?
                     .is_some_and(|other| other.value() & marker != 0);
             let mut allowed = if view {
-                63
+                if version >= 40 { 255 } else { 63 }
             } else if version < 16 {
                 1
             } else if scope == ACCOUNT {

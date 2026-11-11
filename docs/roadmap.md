@@ -62,6 +62,8 @@
 
 ## P2 — OLTP、系统语义与隔离
 
+ALTER TABLE 的数据库级授撤及单个可空列加列已有[有限子集](adr/0070-alter-table-add-column.md)，旧行与嵌套通配视图同事务更新；复合主键、其他加列选项、删除/修改列和在线大表变更仍是缺口，原始 DDL 及角色用例仍失败。
+
 CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges.md)已有持久化、继承和有限转授；[视图对象子集](adr/0064-definer-view-slice.md)支持定义者角色的动态查询及 SELECT 授撤，[调用者视图](adr/0065-invoker-views.md)检查同一角色的完整权限链。完整 SQL、视图转授及依赖变更后的完整重绑定仍缺失，三份视图原 case 仍失败。
 
 库表 OWNERSHIP 已支持向普通角色及 public 按具体对象和通配范围授撤、继承与有限转授；账户和函数对象拒绝、视图尚不支持。权限和角色状态以 v30 redb 原子持久化，升级后旧程序拒读；[ADR 0056](adr/0056-ownership-grants.md)和[原始回归](mo-regression.md#ownership-授撤阶段复测)列出边界及仍失败的用例。

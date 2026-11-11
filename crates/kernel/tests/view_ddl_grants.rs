@@ -157,6 +157,52 @@ fn corrupt_or_misversioned_view_grants_fail_closed() {
 }
 
 #[test]
+fn alter_table_grant_bits_require_the_new_format_and_a_grant() {
+    for corruption in ["old-version", "option-only"] {
+        let mut fixture = Fixture::new();
+        let mut admin = fixture.session();
+        sql(&mut admin, "CREATE ROLE r");
+        sql(&mut admin, "SET GLOBAL password_history=2");
+        sql(&mut admin, "GRANT CREATE VIEW ON DATABASE * TO r");
+        if corruption == "option-only" {
+            sql(&mut admin, "GRANT ALTER TABLE ON DATABASE * TO r");
+        }
+        drop(admin);
+        fixture.engine.take();
+        let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let format = tx.open_table(FORMAT).unwrap();
+            assert_eq!(
+                format.get("version").unwrap().unwrap().value(),
+                if corruption == "old-version" { 39 } else { 40 }
+            );
+        }
+        {
+            let mut grants = tx.open_table(GRANTS).unwrap();
+            let key = grants
+                .iter()
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .0
+                .value()
+                .to_owned();
+            grants
+                .insert(
+                    key.as_str(),
+                    if corruption == "old-version" { 65 } else { 129 },
+                )
+                .unwrap();
+        }
+        tx.commit().unwrap();
+        drop(db);
+        assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
+    }
+}
+
+#[test]
 fn view_ddl_grants_are_tenant_scoped_and_removed_with_roles_and_tenants() {
     let mut fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();
@@ -174,6 +220,7 @@ fn view_ddl_grants_are_tenant_scoped_and_removed_with_roles_and_tenants() {
         let mut admin = engine.session_for_tenant(tenant).unwrap();
         for statement in [
             "CREATE DATABASE d",
+            "CREATE TABLE d.t(id INT)",
             "CREATE ROLE r,receiver",
             "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
         ] {
@@ -183,6 +230,10 @@ fn view_ddl_grants_are_tenant_scoped_and_removed_with_roles_and_tenants() {
             sql(
                 &mut admin,
                 "GRANT CREATE VIEW ON DATABASE * TO r WITH GRANT OPTION",
+            );
+            sql(
+                &mut admin,
+                "GRANT ALTER TABLE ON DATABASE * TO r WITH GRANT OPTION",
             );
         }
     }
@@ -195,6 +246,16 @@ fn view_ddl_grants_are_tenant_scoped_and_removed_with_roles_and_tenants() {
         let mut user = engine.session_for_user(identity).unwrap();
         assert_eq!(
             user.execute("GRANT CREATE VIEW ON DATABASE d TO receiver", &[], false)
+                .is_ok(),
+            account == "a"
+        );
+        assert_eq!(
+            user.execute("ALTER TABLE d.t ADD COLUMN n INT", &[], false)
+                .is_ok(),
+            account == "a"
+        );
+        assert_eq!(
+            user.execute("GRANT ALTER TABLE ON DATABASE d TO receiver", &[], false)
                 .is_ok(),
             account == "a"
         );
@@ -219,6 +280,10 @@ fn view_ddl_grants_are_tenant_scoped_and_removed_with_roles_and_tenants() {
     let mut user = engine.session_for_user(identity).unwrap();
     assert!(
         user.execute("GRANT CREATE VIEW ON DATABASE d TO receiver", &[], false)
+            .is_err()
+    );
+    assert!(
+        user.execute("GRANT ALTER TABLE ON DATABASE d TO receiver", &[], false)
             .is_err()
     );
     drop((user, admin));

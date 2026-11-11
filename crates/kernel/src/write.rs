@@ -184,6 +184,102 @@ pub(crate) fn execute(
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
+        Command::AlterAddColumn(object, field, position) => {
+            let name = table_name(&object, database)?;
+            protect_system_table(&view, &name)?;
+            let mut schema = view.schema(&name)?;
+            if schema.view {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: do not have privilege to execute the statement",
+                ));
+            }
+            if schema.fields.iter().any(|old| old.name == field.name) {
+                return Err(Error::new(1060, "42S21", "duplicate column"));
+            }
+            if schema.fields.len() >= 64 {
+                return Err(Error::unsupported("table requires 1..64 columns"));
+            }
+            let index = match position {
+                None => schema.fields.len(),
+                Some(MySQLColumnPosition::First) => 0,
+                Some(MySQLColumnPosition::After(column)) => {
+                    field_index(&schema, &column.value)? + 1
+                }
+            };
+            let required = match field.kind {
+                Kind::Float32 => 6,
+                Kind::Varchar(_) => 4,
+                Kind::Vector64(_) => 2,
+                _ => 1,
+            };
+            let affected_views = crate::views::added_column_schemas(
+                &view,
+                context.tenant,
+                &name,
+                &field,
+                index,
+                cancel,
+            )?;
+            let rows = view.rows(&name, cancel, None)?;
+            let mut changes = Vec::with_capacity(rows.len());
+            let mut size = 0usize;
+            for (key, mut row) in rows {
+                check_cancel(cancel)?;
+                if row.len() != schema.fields.len() {
+                    return Err(storage("row does not match schema"));
+                }
+                row.insert(index, Cell::Null);
+                let bytes = serde_json::to_vec(&row).map_err(storage)?;
+                size = size.saturating_add(key.len()).saturating_add(bytes.len());
+                if size > MAX_SCAN {
+                    return Err(Error::resource(
+                        "ALTER TABLE exceeds local-alpha write budget",
+                    ));
+                }
+                changes.push((key, bytes));
+            }
+            schema.fields.insert(index, field);
+            if let Some(primary) = &mut schema.primary
+                && *primary >= index
+            {
+                *primary += 1;
+            }
+            let data = serde_json::to_vec(&schema).map_err(storage)?;
+            check_cancel(cancel)?;
+            if required > 1 {
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |v| v.value());
+                format
+                    .insert("version", version.max(required))
+                    .map_err(storage)?;
+            }
+            let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
+            catalog
+                .insert(view.key(&name).as_str(), data.as_slice())
+                .map_err(storage)?;
+            for (key, value) in affected_views {
+                catalog
+                    .insert(key.as_str(), value.as_slice())
+                    .map_err(storage)?;
+            }
+            drop(catalog);
+            #[cfg(test)]
+            crate::ownership::checkpoint("alter_catalog_written")?;
+            let mut table = tx.open_table(ROWS).map_err(storage)?;
+            for (key, bytes) in changes {
+                table
+                    .insert(key.as_str(), bytes.as_slice())
+                    .map_err(storage)?;
+            }
+            #[cfg(test)]
+            crate::ownership::checkpoint("alter_rows_written")?;
+            Ok(Reply::default())
+        }
         Command::CreateView(object, query) => {
             let name = table_name(&object, database)?;
             protect_system_table(&view, &name)?;
