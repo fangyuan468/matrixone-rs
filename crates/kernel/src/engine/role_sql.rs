@@ -57,7 +57,7 @@ pub(super) fn execute(
     {
         return Ok(None);
     }
-    if session.principal.is_some() {
+    if session.principal.is_some() && (grant || revoke) {
         return Err(Error::new(
             20101,
             "HY000",
@@ -78,6 +78,10 @@ pub(super) fn execute(
     if if_exists {
         tokens.drain(1..3);
     }
+    let actor = session
+        .principal
+        .as_ref()
+        .map(|p| (p, session.secondary_roles, session.cancel.as_ref()));
     if alter_user {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
@@ -110,14 +114,14 @@ pub(super) fn execute(
         let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
         session
             .engine
-            .alter_user_password(session.tenant, &user, verifier, if_exists)?;
+            .alter_user_password(session.tenant, &user, verifier, if_exists, actor)?;
     } else if drop_role || drop_user {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
         let names = names(&tokens[index..])?;
         session
             .engine
-            .drop_user_or_role(session.tenant, &names, drop_role, if_exists)?;
+            .drop_user_or_role(session.tenant, &names, drop_role, if_exists, actor)?;
     } else if create_role {
         let if_not_exists = keyword(tokens.get(2), "if")
             && keyword(tokens.get(3), "not")
@@ -126,7 +130,7 @@ pub(super) fn execute(
         let names = names(tokens.get(index..).unwrap_or_default())?;
         session
             .engine
-            .create_roles(session.tenant, &names, if_not_exists)?;
+            .create_roles(session.tenant, &names, if_not_exists, actor)?;
     } else if create_user {
         let if_not_exists = keyword(tokens.get(2), "if")
             && keyword(tokens.get(3), "not")
@@ -166,9 +170,86 @@ pub(super) fn execute(
         } else {
             return Err(Error::unsupported("user statement is not implemented"));
         };
-        session
-            .engine
-            .create_users_if_absent(session.tenant, &users, &role, if_not_exists)?;
+        session.engine.create_users_if_absent(
+            session.tenant,
+            &users,
+            &role,
+            if_not_exists,
+            actor,
+        )?;
+    } else if (grant || revoke)
+        && ["create", "drop", "alter"]
+            .iter()
+            .any(|word| keyword(tokens.get(1), word))
+        && ["user", "role", "account"]
+            .iter()
+            .any(|word| keyword(tokens.get(2), word))
+    {
+        let verb = if keyword(tokens.get(1), "create") {
+            "create"
+        } else if keyword(tokens.get(1), "drop") {
+            "drop"
+        } else {
+            "alter"
+        };
+        let object = if keyword(tokens.get(2), "user") {
+            "user"
+        } else if keyword(tokens.get(2), "role") {
+            "role"
+        } else {
+            "account"
+        };
+        if !keyword(tokens.get(3), "on") {
+            return Err(Error::unsupported(
+                "account management grant syntax is not implemented",
+            ));
+        }
+        if !keyword(tokens.get(4), "account") {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                format!(
+                    "internal error: the privilege \"{verb} {object}\" can only be granted to the object type \"account\""
+                ),
+            ));
+        }
+        if tokens.get(5) != Some(&Token::Mul)
+            || !keyword(tokens.get(6), if grant { "to" } else { "from" })
+        {
+            return Err(Error::unsupported(
+                "account management grant syntax is not implemented",
+            ));
+        }
+        let roles = names(tokens.get(7..).unwrap_or_default())?;
+        use crate::account_privileges::Privilege;
+        let privilege = match (verb, object) {
+            ("create", "user") => Some(Privilege::CreateUser),
+            ("drop", "user") => Some(Privilege::DropUser),
+            ("alter", "user") => Some(Privilege::AlterUser),
+            ("create", "role") => Some(Privilege::CreateRole),
+            ("drop", "role") => Some(Privilege::DropRole),
+            (_, "account") if !grant => None,
+            (_, "account") => {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    format!("internal error: the privilege {verb} account can not be granted"),
+                ));
+            }
+            _ => {
+                return Err(Error::unsupported(
+                    "ALTER ROLE privilege is not implemented",
+                ));
+            }
+        };
+        session.engine.set_account_management(
+            session.tenant,
+            &roles,
+            privilege,
+            grant,
+            if_exists,
+            &session.cancel,
+        )?;
     } else if (grant || revoke)
         && ["select", "insert", "update", "delete"]
             .iter()
@@ -288,6 +369,16 @@ pub(super) fn execute(
     {
         let connect = keyword(tokens.get(1), "connect");
         let on = if connect { 2 } else { 3 };
+        if keyword(tokens.get(on), "on") && !keyword(tokens.get(on + 1), "account") {
+            let privilege = if connect { "connect" } else { "show databases" };
+            return Err(Error::new(
+                20101,
+                "HY000",
+                format!(
+                    "internal error: the privilege \"{privilege}\" can only be granted to the object type \"account\""
+                ),
+            ));
+        }
         if !keyword(tokens.get(on), "on")
             || !keyword(tokens.get(on + 1), "account")
             || tokens.get(on + 2) != Some(&Token::Mul)

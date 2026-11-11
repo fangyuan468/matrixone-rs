@@ -13,6 +13,7 @@
 | [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 536 |
 | [crates/bridge/src/experiments.rs](../crates/bridge/src/experiments.rs) | 115 |
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 36 |
+| [crates/kernel/src/account_privileges.rs](../crates/kernel/src/account_privileges.rs) | 170 |
 | [crates/kernel/src/bin/account_open_lab.rs](../crates/kernel/src/bin/account_open_lab.rs) | 72 |
 | [crates/kernel/src/bin/storage_lab.rs](../crates/kernel/src/bin/storage_lab.rs) | 299 |
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
@@ -23,14 +24,14 @@
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 211 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 748 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 206 |
-| [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 365 |
-| [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 910 |
-| [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 366 |
-| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 1737 |
+| [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 382 |
+| [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 970 |
+| [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 457 |
+| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 1895 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 272 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 99 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 401 |
-| [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 33 |
+| [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 34 |
 | [crates/kernel/src/ownership.rs](../crates/kernel/src/ownership.rs) | 294 |
 | [crates/kernel/src/ownership/tests.rs](../crates/kernel/src/ownership/tests.rs) | 215 |
 | [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 290 |
@@ -47,6 +48,7 @@
 | [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 409 |
 | [crates/kernel/tests/account_directory.rs](../crates/kernel/tests/account_directory.rs) | 400 |
 | [crates/kernel/tests/account_drop.rs](../crates/kernel/tests/account_drop.rs) | 194 |
+| [crates/kernel/tests/account_management_grants.rs](../crates/kernel/tests/account_management_grants.rs) | 265 |
 | [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 249 |
 | [crates/kernel/tests/batch_roles.rs](../crates/kernel/tests/batch_roles.rs) | 76 |
 | [crates/kernel/tests/batch_users.rs](../crates/kernel/tests/batch_users.rs) | 102 |
@@ -125,6 +127,7 @@
 | [internal/kernel/native_test.go](../internal/kernel/native_test.go) | 16 |
 | [internal/kernel/recovery_test.go](../internal/kernel/recovery_test.go) | 209 |
 | [internal/kernel/tenant_test.go](../internal/kernel/tenant_test.go) | 127 |
+| [scripts/AccountManagementProbe.java](../scripts/AccountManagementProbe.java) | 69 |
 | [scripts/AccountPrepareProbe.java](../scripts/AccountPrepareProbe.java) | 55 |
 | [scripts/AdminRoleProbe.java](../scripts/AdminRoleProbe.java) | 41 |
 | [scripts/AutocommitProbe.java](../scripts/AutocommitProbe.java) | 181 |
@@ -163,7 +166,7 @@
 | [scripts/prepare_mo_tester.py](../scripts/prepare_mo_tester.py) | 35 |
 | [scripts/role_probe.py](../scripts/role_probe.py) | 93 |
 | [scripts/scalar_float_probe.py](../scripts/scalar_float_probe.py) | 155 |
-| [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 73 |
+| [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 74 |
 | [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 62 |
 | [scripts/vector_hex_oracle.go](../scripts/vector_hex_oracle.go) | 91 |
 | [scripts/vector_hex_probe.py](../scripts/vector_hex_probe.py) | 94 |
@@ -173,6 +176,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 166 个代码文件，30175 行。
+合计 169 个代码文件，31007 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

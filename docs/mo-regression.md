@@ -1,5 +1,23 @@
 # MO 原始用例回归与缺口
 
+## 账号管理授权阶段复测
+
+2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `4955cbce404401d4bfa0fa42d39d48b78f9aa982fbd7fbe78d8c253f63e4ddca`。匹配包含预期错误。
+
+| 原始范围 | 夹具 | 匹配/不一致/忽略/异常 | 测试器预备/清理错误 | 结果 |
+|---|---|---:|---:|---|
+| `tenant/privilege/role.test` | fixture | 101/77/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 54/146/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 90/37/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 28/9/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | fixture | 18/3/0/0 | 6 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 32/86/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 20/3/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 38/32/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 3/14/0/0 | 0 | 失败 |
+
+`role.test` 上阶段 84/94/0/0，`role3.sql` 上阶段 38/162/0/0；本次其他范围汇总不变。九个原始范围均执行、命令均返回 1，无超时、文件级未执行、未报告或解析诊断；预备/清理 `mo_ctl` 未实现单独计数，不能视作通过。完整测试集未运行。隔离 MO/JDBC 41 步无差异、无未执行，只比较首行和错误码/状态，不替代原始用例；镜像与固定源码是否同版 Unverified。[机器记录](../experiments/results/2026-11-11-account-management-macos-arm64.json)保留全部摘要和实验差异，本机日志位于 `target/mo-regression/account-management-*`。
+
 ## REVOKE IF EXISTS 阶段复测
 
 2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，最终二进制 SHA-256 `1482d2b87d07232d5be2503504adbc3a27f3f40d2869d5b04919d66686ad3a63`。匹配包含预期错误。

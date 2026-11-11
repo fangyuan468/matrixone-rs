@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 账号管理授权子集
+
+#### Added / Changed
+
+- 管理员可向普通角色授予或撤销账号级 `CREATE/DROP/ALTER USER`、`CREATE/DROP ROLE`，持权用户在相同写事务中检查当前及继承/副角色权限后执行相应操作；撤权立即影响现有连接，保护内置管理员。禁止授予账号创建、删除和修改权限，并支持经角色校验后的对应撤权。对象类型错误按 MO 返回，详情见 [ADR 0041](docs/adr/0041-account-management-grants.md)。
+- 首次相关授撤将 redb 目录升级至 v19，修复其后的表授权可能覆盖更高格式版本；实际 v18 程序拒绝打开 v19。无新依赖或 ABI；无在线降级，升级前需一致备份。
+
+#### Validation / Limitations
+
+- `make check`、`make experiments`、`make inventory` 通过；41 步隔离 MO/JDBC 对照无差异。跨租户、继承/副角色、撤权、坏目录、旧 reader 拒读及批量授撤故障注入和进程强杀恢复通过；真实断电、满盘未测。除单独执行的 v18 reader 测试外，其他默认忽略的历史读取器和 Go 浮点 oracle 未重跑。
+- 九个未改原始权限用例均失败，`role.test` 从 84/94/0/0 变为 101/77/0/0，`role3.sql` 从 38/162/0/0 变为 54/146/0/0，其余汇总不变；错误、异常、未执行和 `mo_ctl` 预备/清理错误见[回归记录](docs/mo-regression.md#账号管理授权阶段复测)。镜像与固定 MO 源码是否同版 Unverified。public 自定义授权、ALTER ROLE、转授、多权限列表和其他通用权限仍缺失；不具备替换条件。
+
 ### 2026-11-11 — 条件撤权子集
 
 #### Added / Changed

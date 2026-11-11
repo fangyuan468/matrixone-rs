@@ -174,6 +174,23 @@ fn inherited(
     }
 }
 
+pub(super) fn management_allowed(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    privilege: crate::account_privileges::Privilege,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    if crate::account_privileges::allows(view, identity.tenant, identity.role_id, privilege)? {
+        return Ok(true);
+    }
+    for (role, _) in inherited(view, identity, cancel)? {
+        if crate::account_privileges::allows(view, identity.tenant, role, privilege)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn may_create(
     view: &View<'_>,
     identity: &UserSessionIdentity,

@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--reference-image", required=True, help="existing local image; never pulled")
     parser.add_argument("--binary", type=Path, default=ROOT / "bin/mors")
     parser.add_argument("--tester", type=Path, default=ROOT / "target/mo-tester")
-    parser.add_argument("--probe", choices=["system", "batch", "membership", "batch-user", "password", "bootstrap-password", "role-graph", "role-switch", "database-grant", "secondary-role", "display-grant", "table-grant", "revoke-if-exists"], default="system")
+    parser.add_argument("--probe", choices=["system", "batch", "membership", "batch-user", "password", "bootstrap-password", "role-graph", "role-switch", "database-grant", "secondary-role", "display-grant", "table-grant", "revoke-if-exists", "account-management"], default="system")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
@@ -38,7 +38,8 @@ def main():
                   "password": "PasswordProbe", "bootstrap-password": "BootstrapPasswordProbe", "role-graph": "RoleGraphProbe",
                   "role-switch": "RoleSwitchProbe", "database-grant": "DatabaseGrantProbe",
                   "secondary-role": "SecondaryRoleProbe", "display-grant": "DisplayGrantProbe",
-                  "table-grant": "TableGrantProbe", "revoke-if-exists": "RevokeIfExistsProbe"}[args.probe]
+                  "table-grant": "TableGrantProbe", "revoke-if-exists": "RevokeIfExistsProbe",
+                  "account-management": "AccountManagementProbe"}[args.probe]
     probe_source = ROOT / f"scripts/{class_name}.java"
     with tempfile.TemporaryDirectory(prefix="mors-system-role-classes-") as classes:
         classpath = os.pathsep.join([classes, str(jdbc)])

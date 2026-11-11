@@ -55,6 +55,36 @@ pub(super) fn denied() -> Error {
     Error::new(20101, "HY000", "internal error: insufficient privilege")
 }
 
+type Actor<'a> = Option<(&'a UserSessionIdentity, bool, &'a AtomicBool)>;
+
+fn check_management(
+    tx: &WriteTransaction,
+    tenant: u64,
+    actor: Actor<'_>,
+    privilege: crate::account_privileges::Privilege,
+) -> Result<()> {
+    let view = View::Write(tx, tenant);
+    view.check_tenant()?;
+    let Some((identity, secondary, cancel)) = actor else {
+        return Ok(());
+    };
+    if identity.tenant != tenant {
+        return Err(denied());
+    }
+    check(&view, identity, false, secondary, cancel)?;
+    if inheritance::management_allowed(&view, identity, privilege, cancel)? {
+        return Ok(());
+    }
+    if secondary {
+        for role in direct_roles(&view, identity, cancel)? {
+            if inheritance::management_allowed(&view, &role, privilege, cancel)? {
+                return Ok(());
+            }
+        }
+    }
+    Err(denied())
+}
+
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
@@ -235,9 +265,15 @@ impl Engine {
         name: &str,
         verifier: [u8; 20],
         if_exists: bool,
+        actor: Actor<'_>,
     ) -> Result<()> {
         let (tx, _permit) = self.write()?;
-        View::Write(&tx, tenant).check_tenant()?;
+        check_management(
+            &tx,
+            tenant,
+            actor,
+            crate::account_privileges::Privilege::AlterUser,
+        )?;
         let version = tx
             .open_table(FORMAT)
             .map_err(storage)?
@@ -248,12 +284,18 @@ impl Engine {
         let key = tenant_key(tenant, name);
         let mut found = false;
         if tenant == 0 && version >= 17 && super::bootstrap::matches(&tx, name)? {
+            if actor.is_some() {
+                return Err(denied());
+            }
             super::bootstrap::set_verifier(&tx, &verifier)?;
             found = true;
         }
         if tenant != 0 && version >= 8 {
             let mut admins = tx.open_table(accounts::ADMINS).map_err(storage)?;
             if admins.get(key.as_str()).map_err(storage)?.is_some() {
+                if actor.is_some() {
+                    return Err(denied());
+                }
                 admins
                     .insert(key.as_str(), verifier.as_slice())
                     .map_err(storage)?;
@@ -308,8 +350,15 @@ impl Engine {
         tenant: u64,
         names: &[String],
         if_not_exists: bool,
+        actor: Actor<'_>,
     ) -> Result<()> {
         let (tx, _permit) = self.write()?;
+        check_management(
+            &tx,
+            tenant,
+            actor,
+            crate::account_privileges::Privilege::CreateRole,
+        )?;
         initialize(&tx, tenant)?;
         for name in names {
             if !valid_name(name) {
@@ -386,7 +435,13 @@ impl Engine {
         role_name: &str,
         verifier: [u8; 20],
     ) -> Result<()> {
-        self.create_users_if_absent(tenant, &[(name.to_owned(), verifier)], role_name, false)
+        self.create_users_if_absent(
+            tenant,
+            &[(name.to_owned(), verifier)],
+            role_name,
+            false,
+            None,
+        )
     }
 
     pub(super) fn create_users_if_absent(
@@ -395,6 +450,7 @@ impl Engine {
         users: &[(String, [u8; 20])],
         role_name: &str,
         if_not_exists: bool,
+        actor: Actor<'_>,
     ) -> Result<()> {
         if users.is_empty()
             || users.iter().any(|(name, _)| !valid_name(name))
@@ -404,6 +460,15 @@ impl Engine {
             return Err(Error::unsupported("user or role name is not supported"));
         }
         let (tx, _permit) = self.write()?;
+        check_management(
+            &tx,
+            tenant,
+            actor,
+            crate::account_privileges::Privilege::CreateUser,
+        )?;
+        if actor.is_some() && role_name != "public" {
+            return Err(denied());
+        }
         initialize(&tx, tenant)?;
         let role_id = if role_name == "public" {
             PUBLIC_ROLE_ID
@@ -624,6 +689,76 @@ impl Engine {
         Ok(())
     }
 
+    pub(super) fn set_account_management(
+        self: &Arc<Self>,
+        tenant: u64,
+        names: &[String],
+        privilege: Option<crate::account_privileges::Privilege>,
+        grant: bool,
+        if_exists: bool,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if names.len() > 4096 {
+            return Err(Error::resource("account grants exceed transaction budget"));
+        }
+        let (tx, _permit) = self.write()?;
+        initialize(&tx, tenant)?;
+        let ids = {
+            let roles = tx.open_table(ROLES).map_err(storage)?;
+            let mut ids = Vec::new();
+            for name in names {
+                check_cancel(cancel)?;
+                if matches!(name.as_str(), "accountadmin" | "moadmin") {
+                    return Err(denied());
+                }
+                if !valid_name(name) || reserved_role(name) {
+                    return Err(Error::unsupported("role name is not supported"));
+                }
+                let key = tenant_key(tenant, name);
+                match roles.get(key.as_str()).map_err(storage)? {
+                    Some(value) => ids.push(decode::<Role>(value.value())?.id),
+                    None if if_exists => (),
+                    None => {
+                        return Err(Error::new(
+                            20101,
+                            "HY000",
+                            format!("internal error: there is no role {name}"),
+                        ));
+                    }
+                }
+            }
+            ids
+        };
+        let Some(privilege) = privilege else {
+            return Ok(());
+        };
+        if ids.is_empty() {
+            return Ok(());
+        }
+        inheritance::initialize(&tx)?;
+        crate::database_privileges::initialize_display(&tx)?;
+        super::bootstrap::prepare_v18(&tx)?;
+        crate::table_privileges::initialize(&tx)?;
+        crate::account_privileges::initialize(&tx)?;
+        tx.open_table(FORMAT)
+            .map_err(storage)?
+            .insert("version", 19)
+            .map_err(storage)?;
+        for id in ids {
+            check_cancel(cancel)?;
+            crate::account_privileges::set(&tx, tenant, id, privilege, grant)?;
+            #[cfg(test)]
+            lifecycle_checkpoint("account_management_grant_record")?;
+        }
+        check_cancel(cancel)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("account_management_grant_before_commit")?;
+        commit(tx)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("account_management_grant_after_commit")?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn set_table_privileges(
         self: &Arc<Self>,
@@ -692,10 +827,13 @@ impl Engine {
         crate::database_privileges::initialize_display(&tx)?;
         super::bootstrap::prepare_v18(&tx)?;
         crate::table_privileges::initialize(&tx)?;
-        tx.open_table(FORMAT)
+        let mut format = tx.open_table(FORMAT).map_err(storage)?;
+        let version = format
+            .get("version")
             .map_err(storage)?
-            .insert("version", 18)
-            .map_err(storage)?;
+            .map_or(1, |v| v.value());
+        format.insert("version", version.max(18)).map_err(storage)?;
+        drop(format);
         for id in ids {
             check_cancel(cancel)?;
             crate::table_privileges::set(&tx, tenant, scope, local, id, bits, granted)?;
@@ -840,8 +978,19 @@ impl Engine {
         names: &[String],
         is_role: bool,
         if_exists: bool,
+        actor: Actor<'_>,
     ) -> Result<()> {
         let (tx, _permit) = self.write()?;
+        check_management(
+            &tx,
+            tenant,
+            actor,
+            if is_role {
+                crate::account_privileges::Privilege::DropRole
+            } else {
+                crate::account_privileges::Privilege::DropUser
+            },
+        )?;
         let version = tx
             .open_table(FORMAT)
             .map_err(storage)?
@@ -905,6 +1054,7 @@ impl Engine {
                     lifecycle_checkpoint("drop_inheritance")?;
                 }
                 crate::database_privileges::remove_role(&tx, tenant, role.id)?;
+                crate::account_privileges::remove_role(&tx, tenant, role.id)?;
                 crate::table_privileges::remove_role(
                     &tx,
                     tenant,
@@ -1409,6 +1559,9 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
     if version >= 18 {
         crate::table_privileges::remove_tenant(tx, tenant, cancel)?;
     }
+    if version >= 19 {
+        crate::account_privileges::remove_tenant(tx, tenant)?;
+    }
     if version >= 12 {
         tx.open_table(RETIRED_ROLES)
             .map_err(storage)?
@@ -1536,6 +1689,9 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     if version >= 18 {
         crate::table_privileges::validate(tx, &role_ids)?;
     }
+    if version >= 19 {
+        crate::account_privileges::validate(tx, &role_ids)?;
+    }
     if version >= 11 {
         crate::ownership::validate_catalog(tx, &role_ids, version)?;
     }
@@ -1647,7 +1803,7 @@ mod tests {
             .starts_with("role_")
         {
             engine
-                .create_roles(tenant, &["r".into(), "s".into()], false)
+                .create_roles(tenant, &["r".into(), "s".into()], false, None)
                 .unwrap();
         } else {
             engine.create_user(tenant, "u", "r", [7; 20]).unwrap();
@@ -1680,7 +1836,9 @@ mod tests {
                         .unwrap()
                 };
                 if stage.starts_with("user_") {
-                    engine.create_roles(tenant, &["r".into()], false).unwrap();
+                    engine
+                        .create_roles(tenant, &["r".into()], false, None)
+                        .unwrap();
                 }
                 drop(engine);
                 let log_path = path.join("child.log");
