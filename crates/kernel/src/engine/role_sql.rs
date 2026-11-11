@@ -84,8 +84,32 @@ pub(super) fn execute(
         && !tokens.iter().any(|token| keyword(Some(token), "on"));
     let manage_grant =
         grant && keyword(tokens.get(1), "manage") && keyword(tokens.get(2), "grants");
+    let privilege_start =
+        if revoke && keyword(tokens.get(1), "if") && keyword(tokens.get(2), "exists") {
+            3
+        } else {
+            1
+        };
+    let mixed_account = (grant || revoke)
+        && tokens
+            .iter()
+            .position(|token| keyword(Some(token), "on"))
+            .is_some_and(|on| {
+                on > privilege_start
+                    && tokens[privilege_start..on].contains(&Token::Comma)
+                    && (keyword(tokens.get(privilege_start), "connect")
+                        || (keyword(tokens.get(privilege_start), "show")
+                            && keyword(tokens.get(privilege_start + 1), "databases"))
+                        || (["create", "drop", "alter"]
+                            .iter()
+                            .any(|word| keyword(tokens.get(privilege_start), word))
+                            && ["user", "role", "account"]
+                                .iter()
+                                .any(|word| keyword(tokens.get(privilege_start + 1), word))))
+            });
     let account_grant = grant
-        && ((keyword(tokens.get(1), "all") && keyword(tokens.get(2), "on"))
+        && (mixed_account
+            || (keyword(tokens.get(1), "all") && keyword(tokens.get(2), "on"))
             || (keyword(tokens.get(1), "connect") && keyword(tokens.get(2), "on"))
             || (["create", "drop", "alter", "show"]
                 .iter()
@@ -275,6 +299,8 @@ pub(super) fn execute(
             if_not_exists,
             actor,
         )?;
+    } else if mixed_account {
+        mixed_account_privileges(session, &tokens, grant, if_exists, with_option, actor)?;
     } else if (grant || revoke) && keyword(tokens.get(1), "all") && !keyword(tokens.get(3), "table")
     {
         if !keyword(tokens.get(2), "on") {
@@ -652,6 +678,115 @@ pub(super) fn execute(
 
 fn keyword(token: Option<&Token>, value: &str) -> bool {
     matches!(token, Some(Token::Word(word)) if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(value))
+}
+
+fn mixed_account_privileges(
+    session: &Session,
+    tokens: &[Token],
+    grant: bool,
+    if_exists: bool,
+    with_option: bool,
+    actor: roles::Actor<'_>,
+) -> Result<()> {
+    use crate::{
+        account_privileges::Privilege as Management, database_privileges::Privilege as Scoped,
+    };
+    use roles::AccountPrivilege;
+
+    if with_option {
+        return Err(Error::unsupported(
+            "mixed account grant option is not implemented",
+        ));
+    }
+    let on = tokens
+        .iter()
+        .position(|token| keyword(Some(token), "on"))
+        .ok_or_else(|| Error::unsupported("account privilege syntax is not implemented"))?;
+    let mut privileges = Vec::new();
+    for item in tokens[1..on].split(|token| *token == Token::Comma) {
+        let is = |index, word| keyword(item.get(index), word);
+        let privilege = match item.len() {
+            1 if is(0, "connect") => Some(AccountPrivilege::Scoped(Scoped::Connect)),
+            2 if is(0, "show") && is(1, "databases") => {
+                Some(AccountPrivilege::Scoped(Scoped::ShowDatabases))
+            }
+            2 if is(0, "create") && is(1, "user") => {
+                Some(AccountPrivilege::Management(Management::CreateUser))
+            }
+            2 if is(0, "drop") && is(1, "user") => {
+                Some(AccountPrivilege::Management(Management::DropUser))
+            }
+            2 if is(0, "alter") && is(1, "user") => {
+                Some(AccountPrivilege::Management(Management::AlterUser))
+            }
+            2 if is(0, "create") && is(1, "role") => {
+                Some(AccountPrivilege::Management(Management::CreateRole))
+            }
+            2 if is(0, "drop") && is(1, "role") => {
+                Some(AccountPrivilege::Management(Management::DropRole))
+            }
+            2 if is(0, "alter") && is(1, "role") => {
+                Some(AccountPrivilege::Management(Management::AlterRole))
+            }
+            2 if ["create", "drop", "alter"].iter().any(|word| is(0, word)) && is(1, "account") => {
+                if grant {
+                    let verb = if is(0, "create") {
+                        "create"
+                    } else if is(0, "drop") {
+                        "drop"
+                    } else {
+                        "alter"
+                    };
+                    return Err(Error::new(
+                        20101,
+                        "HY000",
+                        format!("internal error: the privilege {verb} account can not be granted"),
+                    ));
+                }
+                None
+            }
+            _ => {
+                return Err(Error::unsupported(
+                    "mixed account privilege is not implemented",
+                ));
+            }
+        };
+        if let Some(privilege) = privilege {
+            privileges.push(privilege);
+        }
+    }
+    if !keyword(tokens.get(on + 1), "account") {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: account privilege can only be granted to the object type \"account\"",
+        ));
+    }
+    if tokens.get(on + 2) != Some(&Token::Mul)
+        || !keyword(tokens.get(on + 3), if grant { "to" } else { "from" })
+    {
+        return Err(Error::unsupported(
+            "account privilege syntax is not implemented",
+        ));
+    }
+    let names = names(tokens.get(on + 4..).unwrap_or_default())?;
+    if !grant
+        && names.iter().any(|name| name == "public")
+        && privileges
+            .iter()
+            .any(|privilege| matches!(privilege, AccountPrivilege::Scoped(Scoped::Connect)))
+    {
+        return Err(roles::denied());
+    }
+    session.engine.set_mixed_account_privileges(
+        session.tenant,
+        &names,
+        &privileges,
+        grant,
+        if_exists,
+        actor,
+        &session.cancel,
+    )
 }
 
 fn name(token: Option<&Token>) -> Result<String> {

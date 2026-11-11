@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 账号混合权限授撤子集
+
+#### Added / Changed
+
+- 支持在一条账号级语句中组合 `CONNECT`、`SHOW DATABASES`、`CREATE/DROP/ALTER USER/ROLE`，向多个普通角色授予或撤销，`REVOKE IF EXISTS` 跳过缺失角色。权限、角色及操作者在同一写事务中检查；错误或取消不留下部分授权。[ADR 0052](docs/adr/0052-mixed-account-privileges.md)记录 MO 和竞品参考、隔离实验及范围。
+- 无新增依赖、存储编码或 ABI；操作按已有权限所需的版本门槛升级目录。既有 v28 数据不能由 v27 读取，升级前仍需一致备份。
+
+#### Validation / Limitations
+
+- 九个未修改原始权限文件均失败；`alter_user_password.sql` 从 40/30/0/0 变为 45/25/0/0，`create_user_default_role.sql` 从 98/29/0/0 变为 99/28/0/0，其余汇总不变。预备/清理 `mo_ctl` 错误、忽略、异常和文件级未执行分别见[回归记录](docs/mo-regression.md#账号混合权限阶段复测)。
+- 34 步隔离 MO/JDBC 对照从 22 处差异降为 6 处，均涉及账号管理权限转授；只比较执行状态和错误码/SQLSTATE，镜像与固定源码是否同版 Unverified。多权限多角色注入故障/强杀和真实 v27 旧数据的授撤往返通过；实际断电、满盘、v28 降级及完整测试集未测。
+- `make check`、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone` 和 `make inventory` 通过；常规测试中要求单独指定旧版二进制的历史格式测试仍标记为忽略。
+- 账号管理单项 `WITH GRANT OPTION` 和其他混合权限仍未实现；带选项的混合授权明确拒绝。初次故障测试的 `--exact` 过滤器未匹配任何测试，已改用目标过滤器实际运行。
+
 ### 2026-11-11 — 事务截表子集
 
 #### Added / Changed

@@ -198,6 +198,10 @@ fn fault_child() {
         Ok("account_management_revoke") => {
             "REVOKE IF EXISTS CREATE USER ON ACCOUNT * FROM r,missing,s"
         }
+        Ok("mixed_account_grant") => "GRANT CONNECT,CREATE USER,DROP USER ON ACCOUNT * TO r,s",
+        Ok("mixed_account_revoke") => {
+            "REVOKE IF EXISTS CONNECT,CREATE USER,DROP USER ON ACCOUNT * FROM r,missing,s"
+        }
         Ok("alter_role_grant") => "GRANT ALTER ROLE ON ACCOUNT * TO r,s",
         Ok("alter_role_revoke") => "REVOKE IF EXISTS ALTER ROLE ON ACCOUNT * FROM r,missing,s",
         Ok("manage_grants_grant") => "GRANT MANAGE GRANTS ON ACCOUNT * TO r,s WITH GRANT OPTION",
@@ -824,6 +828,71 @@ fn account_management_grants_survive_failures_and_crashes_atomically() {
                         expected,
                         "{object} {stage} {mode} {user}"
                     );
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_account_grants_survive_failures_and_crashes_atomically() {
+    for object in ["mixed_account_grant", "mixed_account_revoke"] {
+        for stage in [
+            "mixed_account_grant_record",
+            "mixed_account_grant_before_commit",
+            "mixed_account_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-mixed-account-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s",
+                    "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+                    "CREATE USER v IDENTIFIED BY 'synthetic' DEFAULT ROLE s",
+                    "CREATE USER subject_u IDENTIFIED BY 'synthetic'",
+                    "CREATE USER subject_v IDENTIFIED BY 'synthetic'",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object == "mixed_account_revoke" {
+                    sql(
+                        &mut admin,
+                        "GRANT CONNECT,CREATE USER,DROP USER ON ACCOUNT * TO r,s",
+                    );
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object == "mixed_account_grant" {
+                    committed
+                } else {
+                    !committed
+                };
+                for user in ["u", "v"] {
+                    let identity = engine
+                        .internal_account_user("sys", user, None)
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut actor = engine.session_for_user(identity).unwrap();
+                    for statement in [
+                        format!("CREATE USER fresh_{user} IDENTIFIED BY 'synthetic'"),
+                        format!("DROP USER subject_{user}"),
+                    ] {
+                        assert_eq!(
+                            actor.execute(&statement, &[], false).is_ok(),
+                            expected,
+                            "{object} {stage} {mode} {user} {statement}"
+                        );
+                    }
                 }
                 drop(engine);
                 fs::remove_dir_all(path).unwrap();

@@ -59,7 +59,13 @@ pub(super) fn denied() -> Error {
     Error::new(20101, "HY000", "internal error: insufficient privilege")
 }
 
-type Actor<'a> = Option<(&'a UserSessionIdentity, bool, &'a AtomicBool)>;
+pub(super) type Actor<'a> = Option<(&'a UserSessionIdentity, bool, &'a AtomicBool)>;
+
+#[derive(Clone, Copy)]
+pub(super) enum AccountPrivilege {
+    Management(crate::account_privileges::Privilege),
+    Scoped(crate::database_privileges::Privilege),
+}
 
 fn check_management(
     tx: &WriteTransaction,
@@ -811,6 +817,123 @@ impl Engine {
         commit(tx)?;
         #[cfg(test)]
         lifecycle_checkpoint("create_database_grant_after_commit")?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn set_mixed_account_privileges(
+        self: &Arc<Self>,
+        tenant: u64,
+        names: &[String],
+        privileges: &[AccountPrivilege],
+        grant: bool,
+        if_exists: bool,
+        actor: Actor<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if names.len() > 4096 || privileges.len().saturating_mul(names.len()) > 4096 {
+            return Err(Error::resource("account grants exceed transaction budget"));
+        }
+        let (tx, _permit) = self.write()?;
+        initialize(&tx, tenant)?;
+        if actor.is_some() {
+            if !grant {
+                return Err(denied());
+            }
+            for privilege in privileges {
+                let required = match privilege {
+                    AccountPrivilege::Management(_) => {
+                        crate::database_privileges::Privilege::AccountAll
+                    }
+                    AccountPrivilege::Scoped(privilege) => *privilege,
+                };
+                check_scoped_privilege_grant(&tx, tenant, actor, "", required)?;
+            }
+        }
+        let ids = {
+            let roles = tx.open_table(ROLES).map_err(storage)?;
+            let mut ids = Vec::with_capacity(names.len());
+            for name in names {
+                check_cancel(cancel)?;
+                if matches!(name.as_str(), "accountadmin" | "moadmin") {
+                    return Err(denied());
+                }
+                if !valid_name(name) || reserved_role(name) {
+                    return Err(Error::unsupported("role name is not supported"));
+                }
+                let key = tenant_key(tenant, name);
+                match roles.get(key.as_str()).map_err(storage)? {
+                    Some(value) => ids.push(decode::<Role>(value.value())?.id),
+                    None if if_exists => (),
+                    None => {
+                        return Err(Error::new(
+                            20101,
+                            "HY000",
+                            format!("internal error: there is no role {name}"),
+                        ));
+                    }
+                }
+            }
+            ids
+        };
+        if ids.is_empty() || privileges.is_empty() {
+            return Ok(());
+        }
+        inheritance::initialize(&tx)?;
+        crate::database_privileges::initialize_display(&tx)?;
+        let minimum = if privileges.iter().any(|p| {
+            matches!(
+                p,
+                AccountPrivilege::Management(crate::account_privileges::Privilege::AlterRole)
+            )
+        }) {
+            24
+        } else if privileges
+            .iter()
+            .any(|p| matches!(p, AccountPrivilege::Management(_)))
+        {
+            19
+        } else {
+            16
+        };
+        if minimum >= 19 {
+            super::bootstrap::prepare_v18(&tx)?;
+            crate::table_privileges::initialize(&tx)?;
+            crate::account_privileges::initialize(&tx)?;
+        }
+        if minimum >= 24 {
+            prepare_privilege_cache_format(&tx)?;
+        }
+        let mut format = tx.open_table(FORMAT).map_err(storage)?;
+        let version = format
+            .get("version")
+            .map_err(storage)?
+            .map_or(1, |v| v.value());
+        format
+            .insert("version", version.max(minimum))
+            .map_err(storage)?;
+        drop(format);
+        for id in ids {
+            for privilege in privileges {
+                check_cancel(cancel)?;
+                match privilege {
+                    AccountPrivilege::Management(privilege) => {
+                        crate::account_privileges::set(&tx, tenant, id, *privilege, grant, false)?
+                    }
+                    AccountPrivilege::Scoped(privilege) => crate::database_privileges::set(
+                        &tx, tenant, "*", id, *privilege, grant, false,
+                    )?,
+                }
+                #[cfg(test)]
+                lifecycle_checkpoint("mixed_account_grant_record")?;
+            }
+        }
+        check_cancel(cancel)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("mixed_account_grant_before_commit")?;
+        commit(tx)?;
+        #[cfg(test)]
+        lifecycle_checkpoint("mixed_account_grant_after_commit")?;
         Ok(())
     }
 
