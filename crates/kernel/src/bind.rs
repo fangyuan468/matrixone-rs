@@ -59,7 +59,7 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
                         Kind::Float32 => "FLOAT",
                         Kind::Vector(_) => "VECF32",
                         Kind::Vector64(_) => "VECF64",
-                        Kind::Text | Kind::Varchar(_) => "VARCHAR",
+                        Kind::Text | Kind::Char(_) | Kind::Varchar(_) => "VARCHAR",
                     }
                 }
             })
@@ -90,7 +90,7 @@ fn null_literal(expr: &Expr) -> bool {
 }
 
 fn comparable(left: &Kind, right: &Kind) -> bool {
-    let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Varchar(_));
+    let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
     (left.is_number() && right.is_number()) || (text(left) && text(right))
 }
 
@@ -222,7 +222,9 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                     }
                     match kind {
                         Kind::Vector64(_) => Ok(Kind::Vector64(65535)),
-                        Kind::Vector(_) | Kind::Text | Kind::Varchar(_) => Ok(Kind::Vector(65535)),
+                        Kind::Vector(_) | Kind::Text | Kind::Char(_) | Kind::Varchar(_) => {
+                            Ok(Kind::Vector(65535))
+                        }
                         _ => Err(Error::unsupported("subvector requires a vector")),
                     }
                 }

@@ -64,6 +64,7 @@ pub(crate) enum Kind {
     Float,
     Float32,
     Text,
+    Char(usize),
     Varchar(usize),
     Vector(usize),
     Vector64(usize),
@@ -119,6 +120,8 @@ pub struct Column {
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dimension: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<usize>,
 }
 impl Column {
     pub(crate) fn new(name: String, kind: &Kind) -> Self {
@@ -134,6 +137,7 @@ impl Column {
                 Kind::Uint16 => "uint16",
                 Kind::Float => "float",
                 Kind::Float32 => "float32",
+                Kind::Char(_) => "char",
                 Kind::Varchar(_) => "varchar",
                 Kind::Vector(_) | Kind::Vector64(_) => "vector",
                 _ => "text",
@@ -141,6 +145,10 @@ impl Column {
             .into(),
             dimension: match kind {
                 Kind::Vector(dimension) | Kind::Vector64(dimension) => Some(*dimension),
+                _ => None,
+            },
+            length: match kind {
+                Kind::Char(length) => Some(*length),
                 _ => None,
             },
         }

@@ -29,6 +29,7 @@ fn description_columns(names: &[&str]) -> Vec<Column> {
             }
             .into(),
             dimension: None,
+            length: None,
         })
         .collect()
 }
@@ -45,6 +46,7 @@ fn type_name(kind: &Kind, show_create: bool) -> String {
         (Kind::Float, true) => "double".into(),
         (Kind::Float32, true) => "float".into(),
         (Kind::Text, true) => "text".into(),
+        (Kind::Char(n), true) => format!("char({n})"),
         (Kind::Varchar(n), true) => format!("varchar({n})"),
         (Kind::Vector(n), true) => format!("vecf32({n})"),
         (Kind::Vector64(n), true) => format!("vecf64({n})"),
@@ -60,6 +62,7 @@ fn type_name(kind: &Kind, show_create: bool) -> String {
         (Kind::Float, false) => "DOUBLE(0)".into(),
         (Kind::Float32, false) => "FLOAT(0)".into(),
         (Kind::Text, false) => "TEXT(0)".into(),
+        (Kind::Char(n), false) => format!("CHAR({n})"),
         (Kind::Varchar(n), false) => format!("VARCHAR({n})"),
         (Kind::Vector(n), false) => format!("VECF32({n})"),
         (Kind::Vector64(n), false) => format!("VECF64({n})"),

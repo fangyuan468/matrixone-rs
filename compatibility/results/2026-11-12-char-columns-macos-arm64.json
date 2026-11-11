@@ -1,0 +1,2916 @@
+{
+  "description": "Unchanged official case/result with metadata comparison; each file has its own disposable server/JVM and matching baseline fixture. Success log line multisets are not unique test identities. Five initial candidate runs used the wrong fixture and were replaced by same-binary reruns; the initial evidence is retained separately.",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "baseline_binary_sha256": "03dbcf1edcc8a9fdd32468c1a13f3b89f12c616d7798b3a2696cd70eab43a98e",
+  "binary_sha256": "71c400e548b260096af418b801813232ec902d4a76b9727495c65467260b9ee6",
+  "file_count": 61,
+  "status_counts": {
+    "failed": 40,
+    "passed": 21
+  },
+  "statement_counts": {
+    "total": 5877,
+    "success": 3178,
+    "failed": 2619,
+    "ignored": 80,
+    "abnormal": 0
+  },
+  "added_success_lines": 103,
+  "lost_success_lines": 0,
+  "previous_passing_files_guarded": 21,
+  "initial_wrong_fixture_runs": [
+    {
+      "scope": "tenant/privilege/alter_user_password.sql",
+      "evidence": "cj-char-after-20261112-026",
+      "fixture_user": "fixture",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 70,
+        "success": 22,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 45
+      },
+      "artifact_sha256": {
+        "summary.json": "f98c338a9c962c4d13137586cb5014a39a01550aa2f7d02595a0fdaed25c9dba",
+        "report.txt": "d4734bd329c60e294a4f4c2bb02798a813425c9358521bbdd090445f10396efe",
+        "tester.log": "e6f949c5c19e9775ceacf2729f0b71957a0123314dee58d872e3af72dae4bc03",
+        "success.txt": "515d4a5a6a2ba087a67df8d053e86f70b7f9e0105bbe219450927902b8c7b7b1",
+        "error.txt": "4de844c6cd0def8ff69b59dba182d93542ecad18c56cfcd576d887e7758b11a0"
+      }
+    },
+    {
+      "scope": "tenant/tenant.test",
+      "evidence": "cj-char-after-20261112-041",
+      "fixture_user": "fixture",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 10,
+        "success": 4,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "artifact_sha256": {
+        "summary.json": "d3d507b6ec9f585213cd8684ad5c6d0ed5bbb0197216ce88c52f87422e653d1c",
+        "report.txt": "b5882d67f1f24f03509633373f6b538ce4cac791b3221c7412449503711c3ca1",
+        "tester.log": "88605a1669775ee45b1f5649089adcaea41affb5913f4d0dc6c2c5d9edd6b3cd",
+        "success.txt": "ae722e36403d27642fd62347b03e99e6ff8888d9ddae057f90f34aa805409772",
+        "error.txt": "7e4e2864d483c8dfc2d0d0c3ef7c89397671a026827210e8255ca2d26aae5bb8"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/inner_object.sql",
+      "evidence": "cj-char-after-20261112-055",
+      "fixture_user": "fixture",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 74,
+        "failed": 90,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "artifact_sha256": {
+        "summary.json": "6d0613d527e6c0aa38fe70e7e27f103e213bbc7ce771deba76276d08133fa736",
+        "report.txt": "c41c73d20009d139e75fdbd410b1f74d3c0c353e117ea7b5a27fca44945cbda0",
+        "tester.log": "f3ec02947eac7f156d144ec89c84390cbac6286d8744d3089fd29bee28f76b1e",
+        "success.txt": "1e2d339b8db848e72295fc57aa5752ae68a8c3a5cdeb810efd7310e6c39742cf",
+        "error.txt": "a6865605a451d2a28c5ae0fb0fba8a23120edefa9dab0ad1cea6dcd3d18a8ace"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_management_alter_user.sql",
+      "evidence": "cj-char-after-20261112-056",
+      "fixture_user": "fixture",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 31,
+        "success": 18,
+        "failed": 13,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "artifact_sha256": {
+        "summary.json": "145fb74364f2b4d7fabbf94310c34b20fd97774b751b0ee27fc54532dd87541b",
+        "report.txt": "d92119072ae744b35ccfe95335dd2e50aff929323aaefc1c01d37d846c03fc79",
+        "tester.log": "77c4616889ac0b3dbe107d8c49689ea4cd501bf3967788f2b61c0076bf819437",
+        "success.txt": "594af31cbf897ccb873eb1644935e3b9129ebd85ea77e3bc5ebb4978ec59d244",
+        "error.txt": "06378f3f6394a97a70f844f06a5562f5f8cc4db985d8278b33e13aece7be9d4e"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_retry.sql",
+      "evidence": "cj-char-after-20261112-059",
+      "fixture_user": "fixture",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 36,
+        "success": 35,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "artifact_sha256": {
+        "summary.json": "8085f55b86bf1aabf077e99717a41602ce7acac4de539f52dfd9f901f7522d44",
+        "report.txt": "c04bce013f6bba4a3f4ea3d490c57b1c29c92203d6cf34693f2263edcf74d113",
+        "tester.log": "2736aab826dcc6b783a38f3cf3b7761c5224f6e95000978e15b98355c8322223",
+        "success.txt": "5aed417d9fea640a3476c37d93c7e7be7800560c5b71683c9ee12e5099cb411a",
+        "error.txt": "ac4fffe775c00962246047a15b42fdf1cca9d2ec07d17138e1dd7fe14ae91ecc"
+      }
+    }
+  ],
+  "jdbc_probe": {
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_revision_match": "unverified",
+    "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "steps": 20,
+    "identical": true,
+    "mors_output_sha256": "daa09a87474a2cd8affcf9807b24e6df9cd9d96f987489de9fbe55b28d09f581",
+    "reference_output_sha256": "daa09a87474a2cd8affcf9807b24e6df9cd9d96f987489de9fbe55b28d09f581",
+    "output": [
+      "text CREATE DATABASE charprobe\tok",
+      "text USE charprobe\tok",
+      "text CREATE TABLE t(id INT PRIMARY KEY,a CHAR(3),b CHAR,c CHAR(0))\tok",
+      "text INSERT INTO t VALUES(1,'a  ','x',''),(2,'a','y',' '),(3,'中🙂文','z',NULL),(4,'abc  ','q','')\tok",
+      "text SELECT a,b,c FROM t ORDER BY id\t[a,1,3,false][b,1,1,false][c,1,0,false]{a  ,x,}{a,y,}{中🙂文,z,null}{abc,q,}",
+      "prepared SELECT a,b,c FROM t WHERE id=?\t[a,1,3,false][b,1,1,false][c,1,0,false]{a  ,x,}",
+      "text SELECT id FROM t WHERE a='a' ORDER BY id\t[id,4,32,true]{2}",
+      "text SELECT id FROM t WHERE a='a  ' ORDER BY id\t[id,4,32,true]{1}",
+      "prepared SELECT MIN(a),MAX(a) FROM t\t[MIN(a),1,3,false][MAX(a),1,3,false]{a,中🙂文}",
+      "text SELECT a,COUNT(*) FROM t GROUP BY a ORDER BY a\t[a,1,3,false][COUNT(*),-5,64,true]{a,1}{a  ,1}{abc,1}{中🙂文,1}",
+      "text DESCRIBE t\t[Field,1,0,false][Type,1,0,false][Null,1,0,false][Key,1,0,false][Default,1,0,false][Extra,1,0,false][Comment,1,0,false]{id,INT(32),NO,PRI,null,,}{a,CHAR(3),YES,,null,,}{b,CHAR(1),YES,,null,,}{c,CHAR(0),YES,,null,,}",
+      "text SHOW CREATE TABLE t\t[Table,12,715827882,false][Create Table,12,715827882,false]{t,CREATE TABLE `t` (",
+      "  `id` int NOT NULL,",
+      "  `a` char(3) DEFAULT NULL,",
+      "  `b` char(1) DEFAULT NULL,",
+      "  `c` char(0) DEFAULT NULL,",
+      "  PRIMARY KEY (`id`)",
+      ")}",
+      "ERR 1406 22001 Data truncation: Can't cast 'abcd' to CHAR type. Src length 4 is larger than Dest length 3",
+      "ERR 1406 22001 Data truncation: Can't cast 'ab c' to CHAR type. Src length 4 is larger than Dest length 3",
+      "text SELECT a FROM t WHERE id=1\t[a,1,3,false]{a  }",
+      "text ALTER TABLE t ADD COLUMN d CHAR(3)\tok",
+      "text UPDATE t SET d='abc ' WHERE id=1\tok",
+      "prepared SELECT d FROM t WHERE id=?\t[d,1,3,false]{abc}",
+      "text CREATE TABLE maxlen(a CHAR(255))\tok",
+      "ERR 1690 22001 Data truncation: data out of range: data type char,  typeLen is over the MaxCharLen: 255"
+    ]
+  },
+  "abi_cross_link": {
+    "old_major": 5,
+    "new_major": 6,
+    "old_archive_sha256": "01f66a95cf6a4dca45542493186013259a4182d85a78107676866b933f506cca",
+    "new_archive_sha256": "901dca83bc2568beff61bd767f1f59ac5efe4bd42339436383b1f5df3c148aa0",
+    "old_go_new_rust": "rejected",
+    "new_go_old_rust": "rejected"
+  },
+  "files": [
+    {
+      "scope": "analyze/explain_phyplan.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "947d533646034a900e4199095904691a52c7f664b87559d92c3d38354ccb06cb",
+      "baseline_evidence": "cj-int32-final-20261112-052",
+      "evidence": "cj-char-after-20261112-000",
+      "before": {
+        "file": "SUMMARY",
+        "total": 32,
+        "success": 12,
+        "failed": 20,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 32,
+        "success": 12,
+        "failed": 20,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "9fac50d982f7bc3e352ac1ad119b2965f282a9491d3a0771e6dace08602fed40",
+        "report.txt": "1c202ec8db9e8605073ce489ebeecdb4d9bd11a1c9abe5b11c75b8e4fde2a93f",
+        "tester.log": "f8257e09cb32b1948668e96a282edf332e448f9697f29e42036b64d86160aeb1",
+        "success.txt": "be36848e82b67e2e6536863f1306f101031c3a46b3323a7ce9481ff1517251ba",
+        "error.txt": "4d0c451e0b326c800c72f7d284b578020ef4bb25dbe8b043cdb70361d9606b44"
+      },
+      "artifact_sha256": {
+        "summary.json": "037daa16fa621d7f8fe599cdf1d9474e3d5b954d9999e26b27ccb37d7cc9c8b5",
+        "report.txt": "50363da2bff0cc9fe452174007453659ad90f11d3ef6378ddd74ad5aa131a46a",
+        "tester.log": "5151d0427f7c8c724ef782c57ede5b9df2e0f687fcfaf353be9ef14ac81ccc83",
+        "success.txt": "be36848e82b67e2e6536863f1306f101031c3a46b3323a7ce9481ff1517251ba",
+        "error.txt": "4d0c451e0b326c800c72f7d284b578020ef4bb25dbe8b043cdb70361d9606b44"
+      }
+    },
+    {
+      "scope": "auto_increment/auto_increment_columns.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "54d9873b10f31c664e031173b70ceda98f0e398e93581851efb06e8e3499ec78",
+      "baseline_evidence": "cj-int32-final-20261112-050",
+      "evidence": "cj-char-after-20261112-001",
+      "before": {
+        "file": "SUMMARY",
+        "total": 286,
+        "success": 218,
+        "failed": 68,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 286,
+        "success": 218,
+        "failed": 68,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "234836623d58d5de3e45b9fd06614caa4d1692f5cb62b3a643881876d18770b5",
+        "report.txt": "3274f54e72a89b1f6ffb7344d75ea7950926829c16ca188ce0bd6fa683ef2557",
+        "tester.log": "7f3e727643a9b088d7445c20b907eb91c6adaaa6a7e133c70baacfbe077b9abc",
+        "success.txt": "1288d6f90f18f0baa168df60234ab6faccb17ace51b2cadc1519b471b5feb0e3",
+        "error.txt": "de88da4ec20745aae876597ae8ef00a21e842082480f0f891d1baaa2ccb5696f"
+      },
+      "artifact_sha256": {
+        "summary.json": "8d835eb44800b78051084bf1a96a6e9da699e97da84b65c60ed3140ba2d369f5",
+        "report.txt": "f1273d9ec934265d9b4fe96c21985032f4d1aee4ffc63bc0c177fbdc52f0d453",
+        "tester.log": "690e39a31ab54a2666f0b88a71b4cf4a6e5f8b3764b59ba6a32940b1ac9a6b74",
+        "success.txt": "1288d6f90f18f0baa168df60234ab6faccb17ace51b2cadc1519b471b5feb0e3",
+        "error.txt": "de88da4ec20745aae876597ae8ef00a21e842082480f0f891d1baaa2ccb5696f"
+      }
+    },
+    {
+      "scope": "charset_collation/charset_collation_advanced.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "193cb767aa5b08937878902c8314f154af25ad0e4645823b8526cdb5cdb037d0",
+      "baseline_evidence": "cj-char-before-20261112-002",
+      "evidence": "cj-char-after-20261112-002",
+      "before": {
+        "file": "SUMMARY",
+        "total": 212,
+        "success": 9,
+        "failed": 203,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 212,
+        "success": 9,
+        "failed": 203,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "14d3b17b78c12e0b66fbe8698e25d44a3ad09ed5677802db6ad6224eb39c4c11",
+        "report.txt": "5802b6ba435f771fbdc5247ed1b32fa2f40bb1e23872c9c2d210ce053e10ddf8",
+        "tester.log": "15f722ba46ba249e4225905a0c4c68f15fac59ec9dce71251063b41f9e18f189",
+        "success.txt": "e692e3f516e9c1c5cda1b84dd91d83cc287fb04784d3fcd8748e501d6b12afc4",
+        "error.txt": "b54a322061cf7a853a35e27cb83415797f14f5c25c1fb4c228f4ab1600521020"
+      },
+      "artifact_sha256": {
+        "summary.json": "003681716f0a8d040bd14d5dcfef812512252bc2dd9eb684e54fb84a041908a5",
+        "report.txt": "644a1ea61a98d7dcba8e6d51583e67ee3409faf75694a363213c0598a4556146",
+        "tester.log": "7084b90b27826e681010f584a8ccfa0afebfd435e50cce9ff187eb8d528f72ce",
+        "success.txt": "e692e3f516e9c1c5cda1b84dd91d83cc287fb04784d3fcd8748e501d6b12afc4",
+        "error.txt": "b54a322061cf7a853a35e27cb83415797f14f5c25c1fb4c228f4ab1600521020"
+      }
+    },
+    {
+      "scope": "charset_collation/charset_collation_basic.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "a2850118aff8b0957c343e7448c000a3926a8bbbc28ec85775d37518d5c300a1",
+      "baseline_evidence": "cj-char-before-20261112-003",
+      "evidence": "cj-char-after-20261112-003",
+      "before": {
+        "file": "SUMMARY",
+        "total": 243,
+        "success": 20,
+        "failed": 223,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 243,
+        "success": 20,
+        "failed": 223,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "6c44cf5e6a21a370f8a0735325e1f5238ce9a94818c02df78b492ca0058daa3c",
+        "report.txt": "ef39f57209bd5e5a4b850d52ce58957508fc0024218ea131dab3539e562687aa",
+        "tester.log": "cd38f241f3cad2f39fb727c5a9afba6e1686babf9116a213a9ac4e9ec381040f",
+        "success.txt": "77d8e3cdf2b7bc0188114d4e3a097b9948296332020ec0a16c321951171cecfb",
+        "error.txt": "292ebdd2370e4203e12916fc51ee6731bedb923eeba49433620d4b3fcd03db4f"
+      },
+      "artifact_sha256": {
+        "summary.json": "6ee346b4cae71fc7497ae4d8ba428f460618e190715d9f80a00e06e0ae43110a",
+        "report.txt": "e7877f4b9fa18b314bd1cde6082858765da66959fad83b51130ea9214e0785a2",
+        "tester.log": "35f795f3fc0c39ee539b6bdda885e4d7f9996041a63a843073777618396b08a8",
+        "success.txt": "77d8e3cdf2b7bc0188114d4e3a097b9948296332020ec0a16c321951171cecfb",
+        "error.txt": "292ebdd2370e4203e12916fc51ee6731bedb923eeba49433620d4b3fcd03db4f"
+      }
+    },
+    {
+      "scope": "charset_collation/charset_collation_errors.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "deaf9f7082847f2b2aaf878e13e0719c6badb51e0c977cf2a8d5bc8516d7f199",
+      "baseline_evidence": "cj-char-before-20261112-004",
+      "evidence": "cj-char-after-20261112-004",
+      "before": {
+        "file": "SUMMARY",
+        "total": 158,
+        "success": 4,
+        "failed": 154,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 158,
+        "success": 4,
+        "failed": 154,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "edfc35984ef09a89fd1872c9a9b9e236a58c227fc7aae870198c0cc854ad861c",
+        "report.txt": "d71107373f5f9e096804220da843481930209d3fca201bc9f6d3cc9a981e15f5",
+        "tester.log": "42bd00aead68e0a88f4aade038a628fc94319a6e8f7eaf85757e223f50b3a0f2",
+        "success.txt": "8817c053ea31ca94b465b7caa02dcee5814c469e065c8df40afd1830340389cf",
+        "error.txt": "c4d434320fdc491979312e2de25a864e4f22afb960fb2d4b834383a326f16145"
+      },
+      "artifact_sha256": {
+        "summary.json": "8bc4c1d91d303af12e69cd734542a2462039e1738a601873335cd7b22140d99a",
+        "report.txt": "76af4648b6a7470b27be63dc481b506a7fc61ef29b9cddb7e41345e219410746",
+        "tester.log": "6cfd51c81e59ed230d9d4d6469e15a0465364e0ed514d6e194f5dba4ddd1ecdf",
+        "success.txt": "8817c053ea31ca94b465b7caa02dcee5814c469e065c8df40afd1830340389cf",
+        "error.txt": "c4d434320fdc491979312e2de25a864e4f22afb960fb2d4b834383a326f16145"
+      }
+    },
+    {
+      "scope": "dataXtest/dataXtest01.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "af29df2bb68d099e42ac656afa21164a61707131eb220863533098a2e8b6643e",
+      "baseline_evidence": "cj-int32-final-20261112-000",
+      "evidence": "cj-char-after-20261112-005",
+      "before": {
+        "file": "SUMMARY",
+        "total": 7,
+        "success": 7,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 7,
+        "success": 7,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "f487c36b8a5c72ec276d1410935ad329ceab5189c3a4ac98f9ba7cec0287d57d",
+        "report.txt": "efd6bd93ebf366d20d7697debf96b1a4296debb57c9487a77c542082b47abcb3",
+        "tester.log": "ef42c88f0ca3f374d670aa893d6cd3043908557a4645be712f76c24713eea1b4",
+        "success.txt": "8bc9c97295f7580ec6120ae9ea5a45536b0f993fc11cd681bb671939e36b7cc9",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "a58b08f77ab2551520a4a8e43d6d93d2aa5db75831803ff73bbac8ea663771af",
+        "report.txt": "02d81271968ba8e86355c586e6fd74bfb3e9ae414e29fce459237f63adec9b40",
+        "tester.log": "069194a878e4da687107260af7784430c82704404a0131393e583721da93f2e8",
+        "success.txt": "8bc9c97295f7580ec6120ae9ea5a45536b0f993fc11cd681bb671939e36b7cc9",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "ddl/alter_table_AddDrop_column.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "266aa1283458183263dbd93dc4c93cf19df0924585f06bf522c94943d5369f68",
+      "baseline_evidence": "cj-int32-final-20261112-001",
+      "evidence": "cj-char-after-20261112-006",
+      "before": {
+        "file": "SUMMARY",
+        "total": 472,
+        "success": 192,
+        "failed": 274,
+        "ignored": 6,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 472,
+        "success": 200,
+        "failed": 266,
+        "ignored": 6,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 8,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "119a7d3f8e950dae9cd2c649854cdc83a5b25ea50b56b16957e3ab9b67e834fe",
+        "report.txt": "4bb8bcfd0d0d1f8dc86abcfc3192cf82cbb037437788d998ad7c73b1df962725",
+        "tester.log": "49b736956cf64f5f08421e59cdde88210fbfe3627091604f0732b6b37832aae9",
+        "success.txt": "0af9b4e8a09fa9a41534dc8513e89834c926a2919e34e581897ee744a58fb53a",
+        "error.txt": "19977961369c904b64236bce9ce05c2551305bf73ace6fcf186dffa2a575341c"
+      },
+      "artifact_sha256": {
+        "summary.json": "7c9966cc5655304545e5f11274b06d77eaedb68ee7549790158b6751f388f2c4",
+        "report.txt": "00a8c494bdf168bbedbb0f71fad27ceb4d8fb8c6ee2ba07bc024a6a9a710d503",
+        "tester.log": "d5850b139576d625ff6c4bc8bbf3d18f99bf6af0aaf8f351a90f730d10219070",
+        "success.txt": "3f618e925a33c9253912db6a422f5c3b675dd62ff1b974eb39d6fbb8a23e89c4",
+        "error.txt": "73857742e37611097b52279b2c06aca6effaec6ae6ea27bc5807e9ba4d3ca272"
+      }
+    },
+    {
+      "scope": "ddl/desc_table_with_foreign_key.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "4976ed81830e5fd3224b84385a097733b271d33fb068557f849ae5a06b9e6b0e",
+      "baseline_evidence": "cj-int32-final-20261112-051",
+      "evidence": "cj-char-after-20261112-007",
+      "before": {
+        "file": "SUMMARY",
+        "total": 20,
+        "success": 14,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 20,
+        "success": 14,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "2f00e5cebfacd38e18b802578354029c9665b72ad67bd497d01b1e6a39d891c0",
+        "report.txt": "4f073424a0766017642831ac842d085dc80ee8f9f7a60730f059cee944f58a57",
+        "tester.log": "f4a97d97d63f1745e9e128aac02d17140902ea49ec2f44666e4de5326e25b8cd",
+        "success.txt": "dcf85255b3d8221846b6dab80fc39958da0ce22e42d46a4c13455dd851addb95",
+        "error.txt": "e58fe6995c8870cff18ae67ea2c1508608c27cb148845473a2ba92cbeb4681d5"
+      },
+      "artifact_sha256": {
+        "summary.json": "83c952685697c96fac8bc9585507519d837e463b88210dbe5ee732daf3b73ce0",
+        "report.txt": "cf60d26594d117e8c63bef1e927f81d2e988a352b22f7791a259ca0c1fec29b4",
+        "tester.log": "dbd3dba56c03182d7590be6ea6f5b09fdcee77b9804399a9faa6b27103e5868f",
+        "success.txt": "dcf85255b3d8221846b6dab80fc39958da0ce22e42d46a4c13455dd851addb95",
+        "error.txt": "e58fe6995c8870cff18ae67ea2c1508608c27cb148845473a2ba92cbeb4681d5"
+      }
+    },
+    {
+      "scope": "dml/select/select.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "1bc48fec292ab8c8259f9669aadf347e323ecc851d10a8d868ab1b66841eaa0f",
+      "baseline_evidence": "cj-int32-final-20261112-002",
+      "evidence": "cj-char-after-20261112-008",
+      "before": {
+        "file": "SUMMARY",
+        "total": 283,
+        "success": 158,
+        "failed": 125,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 283,
+        "success": 161,
+        "failed": 122,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 3,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "865317cc84004198160d9df99fd20863bf0666a9e0dcc0cbef09f58dd6e058e1",
+        "report.txt": "820b0725ebda74364eda16dd16511a72ed5f84f3c61cd90890f12ea95adc41da",
+        "tester.log": "13b43e8c6b1dd249b86098c49989f8b3af861953d6cf2913595e9b4c81a3af5b",
+        "success.txt": "f3f8c9011f449068a30b18407d7b2180ded6f9cd61c6c5371b7b36c2621142f9",
+        "error.txt": "32c9b15a63423467724d3fbade758f5cbeb8925e570dc76a6b8100f6b236312d"
+      },
+      "artifact_sha256": {
+        "summary.json": "805fb669edf76d0536f3aced4a9c628dfd8fc73e17853fbac80237c20f5c0e9c",
+        "report.txt": "c58d93a3e1ebaa0d5b7b73bdaf470251af4dfec8be691bd345f71134f8e8fad0",
+        "tester.log": "4df8300f354a17fcf7525e68d22d9ebf86da8f3e392df09c278ab90b3fe327df",
+        "success.txt": "9d1d4f5e2a2d0ec1c128b77a276c963c1ea33cb0c46b807dea44e94b03b3e947",
+        "error.txt": "1f607a484a10cfbab7cf92386b6998911c70d9644dcfb60c6298c7b59b324b49"
+      }
+    },
+    {
+      "scope": "dtype/bigint.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "633fdf9343b01c1edb2ee7f4c7f2405f6f7d47595ec8b319b2923917d6c937ad",
+      "baseline_evidence": "cj-int32-final-20261112-049",
+      "evidence": "cj-char-after-20261112-009",
+      "before": {
+        "file": "SUMMARY",
+        "total": 205,
+        "success": 61,
+        "failed": 144,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 205,
+        "success": 68,
+        "failed": 137,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 7,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "4089cf4c53a4cc513289d9e8906661bb41302e82a072652c043eb803e9bfb1db",
+        "report.txt": "24b7e2e8cf22dbbc77d6610cd9aacc3a7ef18205f1d15af7de8afbe476945eca",
+        "tester.log": "d2b490b07a3c49ee8e939c0ad028ff45d500e5c4c30b1778d541eb1fd9866f69",
+        "success.txt": "30f9c0f00f5402f1562631839af76c58c20e395dd7a6f1c78d428728f0585692",
+        "error.txt": "0322a26fd51a93b9b04a0d48829cc6bd89e929fbe1aaee7af3b0f63deedffc94"
+      },
+      "artifact_sha256": {
+        "summary.json": "1d2c3d1467c187297699bb72003e3070dff69b7982bef6dcb44f97c16021a115",
+        "report.txt": "bfc89e2b65b6a281c950d2671b10cac22ecb34396456cb4dc9a2478605a2bdd6",
+        "tester.log": "171649e4ed8d5b7d6df48eda58fbd110ef50e0d7370750ea544d1305cd7a9a48",
+        "success.txt": "3774254b0291664c3fcd9b9ebd64159ee15b72ff3aa017307e7df6cc9a55a208",
+        "error.txt": "1b2374f6bdbbdf9600152d02df21b7ea8910fc9723c4ac6242ee0f5fc7761b6d"
+      }
+    },
+    {
+      "scope": "dtype/char.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "778e67cdee7c665b4a7a103cb03c1c4b02a93a89c3ba798fdb0594348d80c77d",
+      "baseline_evidence": "cj-char-before-20261112-010",
+      "evidence": "cj-char-after-20261112-010",
+      "before": {
+        "file": "SUMMARY",
+        "total": 112,
+        "success": 12,
+        "failed": 92,
+        "ignored": 8,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 112,
+        "success": 34,
+        "failed": 70,
+        "ignored": 8,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 22,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "86e7305bb029119ee8a5a9ad8aef3d8d2314e46a7e063f801a403131946259db",
+        "report.txt": "352d71d3e3774ebccde842d150b358a7fa03f7d07a244f2d070388219df24ec2",
+        "tester.log": "534ac492c48984ab6f4049250a9205dab3113b691b28dc5a56c7f0efff58cb58",
+        "success.txt": "bd098e7f0e2b04e432fe1b77b725b3d1cd2c80a2f6a8ea7b5f36e18adbf8124d",
+        "error.txt": "5bf7356ea47cf605e36cf054042a0ebfb8233e434d80ef89e4b342b958f08394"
+      },
+      "artifact_sha256": {
+        "summary.json": "4b5992561730e73c80fc1baf04778d6705d48578bec752d313b152ecfacf0e2f",
+        "report.txt": "6e0ad20acdbb6c9e38bc1534e82253e5c5435cc341311e17e314aa128c7086ac",
+        "tester.log": "560b83efd927da0d1bf00876cd8b7257bf18a940cd83bc7a93028a273da97859",
+        "success.txt": "09cfa7991ea16088604d86fa85be812ddea9c35624483d7331370ba39df76369",
+        "error.txt": "c831a80828b2e79054ff34854f0c3baf9859fb5f86b6c9cc432052dd18062ab6"
+      }
+    },
+    {
+      "scope": "dtype/int.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "14e39b61d44689b4c66e010c2210bbd8284fcf93e085049d778f0e403d659b2b",
+      "baseline_evidence": "cj-int32-final-20261112-048",
+      "evidence": "cj-char-after-20261112-011",
+      "before": {
+        "file": "SUMMARY",
+        "total": 222,
+        "success": 113,
+        "failed": 106,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 222,
+        "success": 120,
+        "failed": 99,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 7,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "41c92eb4eda28d5b9302edf6f4b3d7e450fce1595ed5cba8858fc004bebaecac",
+        "report.txt": "ca2b7f0fdc7d52216c7b0e2f2cfcd155a272d3fa9d9413781f85682c0082aa42",
+        "tester.log": "3dc783cd8db0cec3e8dc520c86981746880b1d71e95a6eeb55fb1ffc554b8b9a",
+        "success.txt": "6ae42bd0261f0d8af0215663d239544bb7eae350713e241419c2caf12fdba930",
+        "error.txt": "ce0d2906c562cdb3dd3a0e2f5fd22adaa31e54b3cbf40f609b9c3a569029d653"
+      },
+      "artifact_sha256": {
+        "summary.json": "548d29d38708e2313e5b40df61ca3fb4220e75fa38f8a1dd2fb8b73e0e2f76fe",
+        "report.txt": "8f1750b7c01bbfc7a8b3782379419cd7fbe8ba5061cbe01a7f86fcb633a946b8",
+        "tester.log": "e3b83e787d81dc5f752566d856497349ab2318f13ea1f008dca77c9635159c4d",
+        "success.txt": "a1b08462356178642a09352c40db555943fee8969dc81785f9e2fcf22633f755",
+        "error.txt": "e9dd07528911cd39c6200503e21f5b94c320f233f6544dca195c7c07c568d729"
+      }
+    },
+    {
+      "scope": "dtype/smallint.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "bbc4eb4cb39b9abd976f1d13b312ab1bfb8e60c14adb6d293b22f8c9798378e1",
+      "baseline_evidence": "cj-int32-final-20261112-003",
+      "evidence": "cj-char-after-20261112-012",
+      "before": {
+        "file": "SUMMARY",
+        "total": 222,
+        "success": 117,
+        "failed": 93,
+        "ignored": 12,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 222,
+        "success": 124,
+        "failed": 86,
+        "ignored": 12,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 7,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "dd4c5c501c7a7771c8b5b5df0fcc32ac43c671cfa4f70d24892c856a056983f0",
+        "report.txt": "51628fcb1a4f4dbf40ab90d7064837d3f2704be3ec9fc7fbb10f80adf24dc5f8",
+        "tester.log": "223c03e7cc96b3d4f2df4a74884a0679eb14d45f0537c41f6d81b397fd5d00db",
+        "success.txt": "2a0f32d78e876e7994bdf0ebca5138a2f9c39becdfa4c037dca917d47dab75ef",
+        "error.txt": "4b342bb1521252c761fb1d4541b9c4f3fc6c67c54b647f87d2180cfe3c8fe3d1"
+      },
+      "artifact_sha256": {
+        "summary.json": "17b4375037a7aaecd6e43ad4a8400efbd7366a6d71149663b4b009030abd9709",
+        "report.txt": "b04ccf2c868f4465f610277ad43a1a3000285397ae81560c84a50a2e81ea139b",
+        "tester.log": "4f5e7f0554610e27d51a0730b926d345f1d69d4e054a4ee36009dd410d470d42",
+        "success.txt": "cb7a6ff0abb2240a58114ca4080c1b302e10f038602bc9e55ebd4f13ae3383d9",
+        "error.txt": "348e05af9e8bed1090ea3597ae93f929f89866dcc7e430eba9dc36cf5c635f7e"
+      }
+    },
+    {
+      "scope": "dtype/tinyint.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "57fa7b686d0338124890c69309636f3d5ee83c8d854c7c0e370e6387ac93a32b",
+      "baseline_evidence": "cj-int32-final-20261112-004",
+      "evidence": "cj-char-after-20261112-013",
+      "before": {
+        "file": "SUMMARY",
+        "total": 244,
+        "success": 136,
+        "failed": 105,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 244,
+        "success": 143,
+        "failed": 98,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 7,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "eb37e16d7a7727ed2175e5e9475330ba884065fc9020319df2766bcd98a3a861",
+        "report.txt": "c8b143ff4c152615a01bd4ee889be1dca55717d4e1c7d8ca0ae233984a6c81ba",
+        "tester.log": "22bec611f96408f664a30cc4a01532a636716de317dfa71a1cfe1e55a7539fd7",
+        "success.txt": "77901f0cd014c58096b8ba03b4a18560195d25b1ba532f0cdc4fa1de2357ae4e",
+        "error.txt": "69c7bcd3d757d8bd33a33b45b49e03f9bb4a327325de4b117950a0773931aba0"
+      },
+      "artifact_sha256": {
+        "summary.json": "cfaafaad5d8cd053df74bcb2175257717f706b7b85230a070f4f14f1ad279fb0",
+        "report.txt": "8a04cf9d86650d0b24c51bc3ec23b9aa785a70f21a184dbf313db52a9f4b7ae4",
+        "tester.log": "254ec5c9c42d0c50743e7cb5b347ef1ad5b935219fbbf94f9a0400fb54ffeca9",
+        "success.txt": "19611e749911844584a4eab1e0ce1f7840447708550d6a69f008b33e3c048012",
+        "error.txt": "67e354abad0bb0816f2b7e1e6b44bdfab5d983b7d34d63189be2724092afc239"
+      }
+    },
+    {
+      "scope": "dtype/varchar.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "a4147c79a103a5b12f5f92e8b87bf3569d37ea1511d23989be9e8fd93554aa4f",
+      "baseline_evidence": "cj-char-before-20261112-014",
+      "evidence": "cj-char-after-20261112-014",
+      "before": {
+        "file": "SUMMARY",
+        "total": 113,
+        "success": 42,
+        "failed": 71,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 113,
+        "success": 42,
+        "failed": 71,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "2cb6c2092687522e88002559514c3fdb5ccc5e416b159de2a9127f3d5584b464",
+        "report.txt": "bb7dc0bcde396ae4b9e9bc4db3c89565797ac72d3c0fc52ed16c0e0661b84cbc",
+        "tester.log": "304bb5dfb6c4740d476bafc8c1491fbf681fe0f8fb20dcb5cb576ab239fc7578",
+        "success.txt": "193db9cff417caf31d444b01a81c82157e4b69d0de6d672d937559bd03d2f5fb",
+        "error.txt": "1faee9341b8bb5685777aa175363a21b83393fca8aa0ae4f6b5c8ad6a6c117a6"
+      },
+      "artifact_sha256": {
+        "summary.json": "e6e0368f213eec020c65dc09ab1c8efc5879c29870bcbcf7f217dceacfb37c44",
+        "report.txt": "c7526897d17a48cbbe8314463a21ab5a3908a252282e6c4bb9d1c3bbfdfe8090",
+        "tester.log": "8d1d20d6ddb3d72371ba73e5f0017d03a597398df95733e312d3214e3ab7659d",
+        "success.txt": "193db9cff417caf31d444b01a81c82157e4b69d0de6d672d937559bd03d2f5fb",
+        "error.txt": "1faee9341b8bb5685777aa175363a21b83393fca8aa0ae4f6b5c8ad6a6c117a6"
+      }
+    },
+    {
+      "scope": "function/func_aggr_count.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "114a72d342d4eaaac0d48fcdb33ee7595985a838ebbdd73567835de9c1083daf",
+      "baseline_evidence": "cj-int32-final-20261112-005",
+      "evidence": "cj-char-after-20261112-015",
+      "before": {
+        "file": "SUMMARY",
+        "total": 188,
+        "success": 33,
+        "failed": 155,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 188,
+        "success": 45,
+        "failed": 143,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 12,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "3462b6ff8ea1269b334d175144ce9f4731daba3e789f50bc544c280e63ffae62",
+        "report.txt": "5d07c9f7ae8177d7169a7d9275ea3bcbd7ecbd326415b22ee7e2b1afad3d13a2",
+        "tester.log": "3ef81321e80e5e639dfa889f3576c1abd699f6ae4304ccd06cc4b9183b94d163",
+        "success.txt": "32c88a160f500cdd071cd6ca9d552b8a68b2eb05a359cd3a7d0d4af6a51515ac",
+        "error.txt": "00ee50c980b98986308adee2e283e4054af0564000baf00dc5b0d5b4616b8933"
+      },
+      "artifact_sha256": {
+        "summary.json": "fe11042c3951b88a9219471cf9ff1b06adf5f1bd14bd6684f2703abb99901f79",
+        "report.txt": "7d9576fae584743ca2a0d45f3e382993fa656e8b3559c26fd24f881983fe65f7",
+        "tester.log": "cfe546e5867eff0d9faf74851702199c7c9147d4a12e4307e10c7e7739730ea7",
+        "success.txt": "ac23176d5d9af8f829b25ef07f6f193bff1b9a563d414198d856258360f88d7a",
+        "error.txt": "619fdd7031187268aae802aaca612714e68281a7fdfb64c2545ffa9df5c11c1a"
+      }
+    },
+    {
+      "scope": "function/func_aggr_max.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "0f5be22510f714db75d3c8a4b5c5963a9662c23f9f115b42d21f634ea8f23979",
+      "baseline_evidence": "cj-int32-final-20261112-006",
+      "evidence": "cj-char-after-20261112-016",
+      "before": {
+        "file": "SUMMARY",
+        "total": 228,
+        "success": 29,
+        "failed": 197,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 228,
+        "success": 51,
+        "failed": 175,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 22,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "20d6ba29a1aed6a5c620f418206629775c8dbac4210ea59e73f5482cafa8823d",
+        "report.txt": "8c4357e51ccd635f2ec6a5c0d069b48ee064979d563368908fe55ca5cdddf8a6",
+        "tester.log": "99d7519f60c1aad256f9d935d61ae197c3c44413f18a4a71acf36f8663e549a8",
+        "success.txt": "2ee70eaf528690be43df2f3b9ae56e1dc23637c57234b4494c42572ba1cb6479",
+        "error.txt": "fce611863a8670ee671e803e113231058b8c50c6b57622140bd21ce0faf138ab"
+      },
+      "artifact_sha256": {
+        "summary.json": "e87744e3a378d9a85d6b4831c6bc476a7c9302b4f8e05eb973edd687f418212c",
+        "report.txt": "d1fa38011c354c54ca8b46b0f16363ad62eb5810a2c7ff47a55c17c99c2ea156",
+        "tester.log": "43df25dc2d0d7e304b745d8b86cd7b5000ae7d0cec2edfb87967bc00244b5e05",
+        "success.txt": "7b7998f0265bd320f8255ec3082a4dc990db1d111daa21ce86ba6d25c36a1429",
+        "error.txt": "80050f4e77e99965b83932beb2b9749f3e08a45079d0ad2112e169650e0d640b"
+      }
+    },
+    {
+      "scope": "function/func_aggr_min.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "ec2b315a10649dd04b8a92bf8f46e093e9e6029c42ee2a3a5cb58c01c553ebf3",
+      "baseline_evidence": "cj-int32-final-20261112-007",
+      "evidence": "cj-char-after-20261112-017",
+      "before": {
+        "file": "SUMMARY",
+        "total": 71,
+        "success": 15,
+        "failed": 49,
+        "ignored": 7,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 71,
+        "success": 15,
+        "failed": 49,
+        "ignored": 7,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "0570c4dd1afd5256e7154b5648dd73b52179b974940453e6c1b948cfd347838a",
+        "report.txt": "c68415bb4df97fbcf36e89970a90c07ac1ce5c28c77351eee254b29985982050",
+        "tester.log": "081a445f85db7c0469fa9cc6afdd4531d39ebcc260ca0e8c9f44d5f33021be65",
+        "success.txt": "8f1d650831cccff23b2a02d67145826ab50a4ca4dc3a2d3c82846779d7eb433a",
+        "error.txt": "1a880b046dac9b07b1a9c3670e4585af38237d689a7816a64472344adc870c67"
+      },
+      "artifact_sha256": {
+        "summary.json": "2d63b75b48666cdfd421932352492f78b0e17fb319ea37acf6c9e38cd4fcaf9e",
+        "report.txt": "253ed0afbf9832a800eecdd541127cd386d0ad98caa1d00830dc251b26d24311",
+        "tester.log": "b7b59522d76c22ea9e79ee4a949529cdded9a914a20b16904fab66c5877d0cd1",
+        "success.txt": "8f1d650831cccff23b2a02d67145826ab50a4ca4dc3a2d3c82846779d7eb433a",
+        "error.txt": "1a880b046dac9b07b1a9c3670e4585af38237d689a7816a64472344adc870c67"
+      }
+    },
+    {
+      "scope": "function/func_starlark.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "61ccc20dff752ec5caf0659107e8ca939f0dce8f424feec99cd648eef787df54",
+      "baseline_evidence": "cj-int32-final-20261112-008",
+      "evidence": "cj-char-after-20261112-018",
+      "before": {
+        "file": "SUMMARY",
+        "total": 7,
+        "success": 1,
+        "failed": 0,
+        "ignored": 6,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 7,
+        "success": 1,
+        "failed": 0,
+        "ignored": 6,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "8c4af9710fe5cc653f0fc9ef6faa066ea82926af827b54ee0d997dd83499ce91",
+        "report.txt": "90db7cdba7c5ec44fd25fa6df83f536dc7001ecd7c5e63d73e611b7bf82b9113",
+        "tester.log": "37467c6a0613b2e1cc4ff5a45fc5286c9b4de8ebe42da8bf0be92da76417f2ff",
+        "success.txt": "a65e13ba00aa6f62952daba80cf36ddb4148d2c1688c9ac1150dff83eb757fac",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "8ff1df1a0b2db4533213fed2d5e9a44887593b8566c86f98b2f38e6b778270bf",
+        "report.txt": "b5d361c593561b6050b929bb0d21accaf3481c593065b780528bd6f49d428890",
+        "tester.log": "89517a4f22048649aa861f146626dd6ffbe51fc2dde673d2ff059c8032f33c73",
+        "success.txt": "a65e13ba00aa6f62952daba80cf36ddb4148d2c1688c9ac1150dff83eb757fac",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "function/func_string_char.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "f6edb9311bd63f2397ed70b0781a3f700868a0a4684c2408bb0b3e1094916b42",
+      "baseline_evidence": "cj-char-before-20261112-019",
+      "evidence": "cj-char-after-20261112-019",
+      "before": {
+        "file": "SUMMARY",
+        "total": 21,
+        "success": 6,
+        "failed": 15,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 21,
+        "success": 6,
+        "failed": 15,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "3387d2064c125ef89f5b7b83944b3108fb46d23888dc14371e31b50115143eb4",
+        "report.txt": "3974f79983df098e5dc1e1822d7e5c6af2f533213f712b355f16cb039dc30312",
+        "tester.log": "5c66c065fa32a22713cb58176ceb3e8cd4caadcbc44292f43468e461422db158",
+        "success.txt": "c814972536fc7c99ca8a52a8cd3597110caa243db0b731329b8bbe1bf1e0e76a",
+        "error.txt": "6b89fb017f4562884bb70d7d49b98cc7715047f0c6fdb77cb45e0e00454c7e9d"
+      },
+      "artifact_sha256": {
+        "summary.json": "0e2797b33fb322744ca432d5a8fbbfced762d4fdbb584310c8d1f98f355d5c45",
+        "report.txt": "016b894912842af3513149193072d6fb1b1a85b36e42cdf66462ed897a1d04d0",
+        "tester.log": "ef3746ee232844f0833e199902b16c4fe2f873515469f5c4ba7c8fbab48d535b",
+        "success.txt": "c814972536fc7c99ca8a52a8cd3597110caa243db0b731329b8bbe1bf1e0e76a",
+        "error.txt": "6b89fb017f4562884bb70d7d49b98cc7715047f0c6fdb77cb45e0e00454c7e9d"
+      }
+    },
+    {
+      "scope": "function/func_string_char_length.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "366289dddf997576f4394a71167f879ea3fbafc5b6960980ce6878d537480b06",
+      "baseline_evidence": "cj-char-before-20261112-020",
+      "evidence": "cj-char-after-20261112-020",
+      "before": {
+        "file": "SUMMARY",
+        "total": 78,
+        "success": 31,
+        "failed": 47,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 78,
+        "success": 34,
+        "failed": 44,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 3,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "2089d1d89b6f50d54f0a54fe4514e1f9802c6291512065ff6257691919fb3a01",
+        "report.txt": "61befb6be79364f43106c9869ae761ca28667f1a727377ea1ada99e22f63d776",
+        "tester.log": "851884edb5f6377b110a9d81346e96356a44f604f7f443f8f941271ea9f67a13",
+        "success.txt": "e06da2c3da258f5c78031922fddfff201c25203fe92b2ee12c1ca94bc74f3aa0",
+        "error.txt": "05afb9fa36d1a0c5886b3d18cfe290a4224fd19985d2c3eb5928aa2659e40da9"
+      },
+      "artifact_sha256": {
+        "summary.json": "b94398510a837107b09936cff548cdcdc05cf91be34638ead8ba475bbd13e29a",
+        "report.txt": "fd45e1a1d1d3537cdf09a7ccee0fa539c88ec1d541e48e863095ec9f2a67c01d",
+        "tester.log": "5fae5efce9d9f681404f1d18555f7771e009042eb59ab83929555bdb68a434d2",
+        "success.txt": "508b9330085fd688b2a6aba1f5227dd9249a5ed4c6368ec3fc0593a500351757",
+        "error.txt": "8d2397f2902c10333b018d2c36a4e6c0dcd0c77279466e8ddfd15e9d7365c439"
+      }
+    },
+    {
+      "scope": "optimizer/associative.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "664f3ef0d7c7ed5e830b1531aa4f9b6affcb0220278886c40085d1421585cba2",
+      "baseline_evidence": "cj-int32-final-20261112-009",
+      "evidence": "cj-char-after-20261112-021",
+      "before": {
+        "file": "SUMMARY",
+        "total": 17,
+        "success": 8,
+        "failed": 9,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 17,
+        "success": 8,
+        "failed": 9,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "a9ef5d5fcd3f013738928268887d69e029918085f86684eaadcbd43c96138c36",
+        "report.txt": "877eeaf006afc3f1a80fbbcd1fd3e2bbdcee0f64bd39ab8d346a3fd75efc670b",
+        "tester.log": "d07c174d8ffe233208d8d2c805f14e852883cdc1b733e576d3b9e0d8bf262987",
+        "success.txt": "d3649ffdea6849e33ef91c00c0d766e8195709aa6e18b9de94aedfa3fcd98a7b",
+        "error.txt": "e7044b498b3b4e392a34ca6a23271330bda3573dac256172a3ff5cd506d67c0f"
+      },
+      "artifact_sha256": {
+        "summary.json": "afa749ad2bd7e9bec01b296b094ccd3ea94b5846ba4a3f24895c03ac8c41b9f8",
+        "report.txt": "b53b1c89cf13cef76c64b7307c951e6d429ebf47891cb4bb56094e7f679d4b09",
+        "tester.log": "61f9da16b1b4802ad2e8a51d88ff6973c671ecd912190752ed29c7ff546c393d",
+        "success.txt": "d3649ffdea6849e33ef91c00c0d766e8195709aa6e18b9de94aedfa3fcd98a7b",
+        "error.txt": "5e699eb1430fceb00379c9f338a32b458349a43cf0bdb9ff3beb6cd07bbbb04a"
+      }
+    },
+    {
+      "scope": "prepare/prepare_autoincrement.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "c53e72ef6bdf4d7e0b00ce39c288bf2a00348b119941d6e4bd07a6a0181b06ec",
+      "baseline_evidence": "cj-int32-final-20261112-010",
+      "evidence": "cj-char-after-20261112-022",
+      "before": {
+        "file": "SUMMARY",
+        "total": 22,
+        "success": 22,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 22,
+        "success": 22,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "f2acefe080c037f00288e5978155bfec80ef6592e8b4c7aae7c61078c1f9a469",
+        "report.txt": "b50badd0213d7eb6bc775e13b8d89a3e88f369a8faf37164f7802b005e78f7ce",
+        "tester.log": "7eee886200aac6110d50cd452a572b7e07604e0fa46bc192a9448e0292917535",
+        "success.txt": "e52abd97eb32abfc01543609c3d432e344b00ff60e461626592568debee5639f",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "6e3294cc1c59fed57971a008eb912652756c6a3c9969d7fbaf59b0204e01148f",
+        "report.txt": "52eb3733684b8da967ae3ba9751de65721a5d7f1cac61edb7fdb0f54792bf92d",
+        "tester.log": "10a2c740622e145333b597e454f25c5794735f90e8e912e2329f86daaff15e45",
+        "success.txt": "e52abd97eb32abfc01543609c3d432e344b00ff60e461626592568debee5639f",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "set/set_keep_user_target.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "16d614fd1cff6ab22eeb0965cf7ee17caaf648dd90c3a34f4dcee7a9375bee4a",
+      "baseline_evidence": "cj-int32-final-20261112-011",
+      "evidence": "cj-char-after-20261112-023",
+      "before": {
+        "file": "SUMMARY",
+        "total": 15,
+        "success": 15,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 15,
+        "success": 15,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "ac876518f601350890bc779a892c98b0c5bc458359ff9ef853b6eb538eefea3f",
+        "report.txt": "088a977388f637cc0c64ce1e9da8234bbead07b7dd620a87dbff646d2ae4f2c4",
+        "tester.log": "8fb6436c9915b858136dc2a4155949709bfc956444ed3a014fc728f03a1a04ef",
+        "success.txt": "d1cbf1786d90f8ce53aec6e94ac794a93c09a882f3b5b54abf2595d945a8f02e",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "3af21d5bd2da67f54442b28f5f1d67e1f86e4be800526d39de724c425810dbfb",
+        "report.txt": "7d53099701eb64ef59334ce7b3c72e0d5e053e32ff2be3062f0f2f7af57a2026",
+        "tester.log": "2c840987e022ab5d22f6781435e9a43ce7f6996c7fb9f234e6b7797d32abc77c",
+        "success.txt": "d1cbf1786d90f8ce53aec6e94ac794a93c09a882f3b5b54abf2595d945a8f02e",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "statement_query_type/prepare.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "658162ef0a3449b2fe7ca5576d3a322a81bd3b4a6781c62fa95c0aca262996cc",
+      "baseline_evidence": "cj-int32-final-20261112-012",
+      "evidence": "cj-char-after-20261112-024",
+      "before": {
+        "file": "SUMMARY",
+        "total": 16,
+        "success": 16,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 16,
+        "success": 16,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "bc47d31e75fa9a6f5a2622b4d94d3049c22fc13fc75fb48828ce80b830405c0d",
+        "report.txt": "df02b6f15c00dbf28c7e823485fc681f9cf472b1a3bb40b7f5dbad8060228217",
+        "tester.log": "f288168a46ce4d7c8a009b8c58afefbd12c4aa8347637ff39387c42c913d9065",
+        "success.txt": "7cf4284279162aa7f6f3f00c4016097604920ab0c10ec66d9e2fe0232208be22",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "0f89846cc25e5f07922892ccc29c04e50580c18d71ddc3b652fecadecb19cc8d",
+        "report.txt": "07f233a9c056b7981b7248de6b727ec1c1408c5ff71508d0576f281dc5931f21",
+        "tester.log": "982eab514c194fe7c7b0119a8a619f8f2b7a5108fd7e5ee6f0497adb55e99b91",
+        "success.txt": "7cf4284279162aa7f6f3f00c4016097604920ab0c10ec66d9e2fe0232208be22",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "table/drop_table.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "ce3f7ca04bfaa28480c4cb5498aada45445d4d6b7f9d9461422439017f1c0008",
+      "baseline_evidence": "cj-int32-final-20261112-013",
+      "evidence": "cj-char-after-20261112-025",
+      "before": {
+        "file": "SUMMARY",
+        "total": 12,
+        "success": 4,
+        "failed": 0,
+        "ignored": 8,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 12,
+        "success": 4,
+        "failed": 0,
+        "ignored": 8,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "9360fb647336ffb48f5f9a11dcb8606bda680d1cf6fd94dfbd5e44a9a731a491",
+        "report.txt": "2a3396df949fab126f49e88221d37f8c42bf7bb047b35837b98a803dd1d0eebf",
+        "tester.log": "e08ddfe6410267f0e3cda53fa052663541c5837a9f0b8e85fc677f34e4912981",
+        "success.txt": "8eab83633ca7899eaa5e6646a033250b68b6be8171fd899e5f6cd392274461a6",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "941a99ff1e3606d0ef92b1e1018bd4cdafc28111742f663973948505f8aa33de",
+        "report.txt": "cba4d2a38569804f680e2b65a06dc62b37a68ea297df6b72ebb063babf436146",
+        "tester.log": "f713026214f626785b4d2938e3e3a7e3a3fba52be2b3ff0e1e48f74d8300583e",
+        "success.txt": "8eab83633ca7899eaa5e6646a033250b68b6be8171fd899e5f6cd392274461a6",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/alter_user_password.sql",
+      "fixture_user": "root",
+      "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+      "baseline_evidence": "cj-int32-final-20261112-014",
+      "evidence": "cj-char-root-20261112-019",
+      "before": {
+        "file": "SUMMARY",
+        "total": 70,
+        "success": 65,
+        "failed": 5,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 70,
+        "success": 65,
+        "failed": 5,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "ac3f2e0e8b664efaf6787b05327b54e169851732a9faf24ad6c18da0b893f2ab",
+        "report.txt": "ed42c33bdbf23a34b1412f7c9c869a903b669ddcb9e7f9d6c33d51c1ea741ea6",
+        "tester.log": "c87c959e7ee51c6f7b71e48a07294cb2eb58a05db4eac1a692035a8f3fbae308",
+        "success.txt": "f8e490d72e5628319a64fa25e5c33b99afc7dc99a3b129a260f11414f82ae92d",
+        "error.txt": "c4cdcc6696240081f462b0a83149391d90bcfce8fc092dfb68a4db09d2a88631"
+      },
+      "artifact_sha256": {
+        "summary.json": "20764564891b961e1bcda633da95297a7482846ef39db7a114893cccd5defc2c",
+        "report.txt": "924e50ae68810577defc1fe67a924e2353b6d67dbfcab39733d9690abe547a29",
+        "tester.log": "560f8321a6a22a82abf758cf407c051a5a85d4e9d15d4c50d614cd6d44317073",
+        "success.txt": "f8e490d72e5628319a64fa25e5c33b99afc7dc99a3b129a260f11414f82ae92d",
+        "error.txt": "c4cdcc6696240081f462b0a83149391d90bcfce8fc092dfb68a4db09d2a88631"
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_account_case_insensitive.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "9b2de50f56fa52db027a8a742d03622a52748570429098926472f38bda689293",
+      "baseline_evidence": "cj-int32-final-20261112-015",
+      "evidence": "cj-char-after-20261112-027",
+      "before": {
+        "file": "SUMMARY",
+        "total": 9,
+        "success": 9,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 9,
+        "success": 9,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "43a5869c7518a15f6645a66ceb12184da663e5bd68c65a01ac227ce89ef234c0",
+        "report.txt": "45752b5ad08e69544f19dfb7428a00ab559cd2f25b9030849be24779052c4550",
+        "tester.log": "f359a71f1c9edfae2f301cedea543b07be88df489b236dff58f9f99f98627dde",
+        "success.txt": "2e022699b724fd104d47a48156a933db15fa2f01ef013c02f9388796a41e7f7e",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "6962aacdaab465d54503b6ed3bd0c519e47e906fe8a9990337bbb09f3ffc055a",
+        "report.txt": "6e2b3df5453c421e9259dbb507087b1111561b9b59ab46f351fc2bd8ea6f64f7",
+        "tester.log": "f56f1ec8168ba2cdd9dad8350aece5afdf87ce528427310f696ef1ac4113181a",
+        "success.txt": "2e022699b724fd104d47a48156a933db15fa2f01ef013c02f9388796a41e7f7e",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_account_case_sensitive.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "0b75ad6422a5d2e835d9420659233b5a01ca6411917b9e02144448a50eac0576",
+      "baseline_evidence": "cj-int32-final-20261112-016",
+      "evidence": "cj-char-after-20261112-028",
+      "before": {
+        "file": "SUMMARY",
+        "total": 9,
+        "success": 9,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 9,
+        "success": 9,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "4f5b7bfc2d5caf762420cbbb394d3a5a7037c4875fe360fd82c1cc97ffdba283",
+        "report.txt": "80290ba6320ccb2bfcad0e2d4536743fd45d98ab91310b99dc545b54e498148e",
+        "tester.log": "f5586dae407514d6643f06b8bd6fbfd4a0643951b7c880fbf85bf58a31182433",
+        "success.txt": "cceacb43e2425ff75a4b0fb8c619a168a9806d683c4668c151f68b600b7661c2",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "3167baa356afefa500b07b440f493fa9d17bb6d93df00440e00b47c46c5b00ec",
+        "report.txt": "68d9d5ebb1bbeb09fa4d1baaa1066eed5ee8f20a70ba0a42b1ed150837ea290b",
+        "tester.log": "1f1fc776cd7faacf679bf7f2e34b763020e0c9a7b4b6dac0d13544d8c56d4cb5",
+        "success.txt": "cceacb43e2425ff75a4b0fb8c619a168a9806d683c4668c151f68b600b7661c2",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_user_case_insensitive.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "13b084b9f378199879810acfaec2c72331e14c2f19a2b74594687a307e349b1a",
+      "baseline_evidence": "cj-int32-final-20261112-017",
+      "evidence": "cj-char-after-20261112-029",
+      "before": {
+        "file": "SUMMARY",
+        "total": 17,
+        "success": 17,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 17,
+        "success": 17,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "dcd4d4caa925791af0a6049671d18b28437b24a10a5cc843e3115f314133197d",
+        "report.txt": "e81e359d278c4973d96dde5068e5125f27cffb81d04bc08560167a83334ac334",
+        "tester.log": "024a3a945d036c91453fd83b32ed8f9d535f563e9afe53eb8fa09005bfabd02b",
+        "success.txt": "f209591ad58c1b86cc4590b831d5551d6d40c09be41d8b2f09e1b6512f94f1c4",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "1ff4fa0b629f6f94b621742fab95b1a908c58db78a96279864eabb20844e7647",
+        "report.txt": "7f434ddb13fb9653988a84465da592f2429a58ccf90c81ab4b1f07371eda217d",
+        "tester.log": "81c5f466c44897deafe9742bcbda84c0f2ff0df909dbb931f189489458622108",
+        "success.txt": "f209591ad58c1b86cc4590b831d5551d6d40c09be41d8b2f09e1b6512f94f1c4",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_user_case_sensitive.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "07877670607a66b9aa9fbc28d97a426b44f4ad7778695c0d6cd270f710ff212c",
+      "baseline_evidence": "cj-int32-final-20261112-018",
+      "evidence": "cj-char-after-20261112-030",
+      "before": {
+        "file": "SUMMARY",
+        "total": 17,
+        "success": 17,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 17,
+        "success": 17,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "3044d76d6cf9178b7759a2655f07f2e13e719fd04fd9142f89783b970983739c",
+        "report.txt": "c840b62c701ff9232ba732bf64281e25a35afebf0495c6eeae3dcfee50e7a900",
+        "tester.log": "6698911c7c716c74c425ae333874f823030383b057f293a95ee932a83f3c0f92",
+        "success.txt": "78e2c810d74082dfb4e96acf830dcd7ef865899a2cb81e8066880efc7f186d09",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "d3d5aa502a25edd577d645762cc0e289de661c23bf598101b4caafdd4b41c7f5",
+        "report.txt": "e8e77ea608c98ed0cd45551e66be2bc44e8babc86846a33f743d196939d1da5c",
+        "tester.log": "2631b720945eb9e30a2e86cdd6abebd5730db4c3a82ade772cfed6cce9aa6fd4",
+        "success.txt": "78e2c810d74082dfb4e96acf830dcd7ef865899a2cb81e8066880efc7f186d09",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_user_default_role.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+      "baseline_evidence": "cj-int32-final-20261112-019",
+      "evidence": "cj-char-after-20261112-031",
+      "before": {
+        "file": "SUMMARY",
+        "total": 127,
+        "success": 111,
+        "failed": 16,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 127,
+        "success": 111,
+        "failed": 16,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "0a6388770e5c75978b8c40cc8d5a938223c6c71c69e8268d1bb397eda50824d4",
+        "report.txt": "52e21986ed7b2bd45bc1ed2a5e4c93c0891b4894759248b00e436ba0aaa79982",
+        "tester.log": "03c25c141e6fc37eb52661cea89e34eda3cea27b0729548a2951d17b720c7f69",
+        "success.txt": "7fa012a854d2c2f0a684784a7e4dea479062cc719852b258cc09738ef1d6227e",
+        "error.txt": "9e7d9e5e142d08866d0c05395c800eeb44dff37d995a7ecd795415fda12b0283"
+      },
+      "artifact_sha256": {
+        "summary.json": "c27f0d937387fe1a965cc7a8c1d76db21428cc47ee2021250459d59e18f563b6",
+        "report.txt": "282a798b6ddbed4287c2c6964a242cd3a17603829e35139fbd3529558db5a029",
+        "tester.log": "f28b71a5130252f591c0de5568e0e01e9bd0bd59f3cd0f46631c319af8bfd3ef",
+        "success.txt": "7fa012a854d2c2f0a684784a7e4dea479062cc719852b258cc09738ef1d6227e",
+        "error.txt": "9e7d9e5e142d08866d0c05395c800eeb44dff37d995a7ecd795415fda12b0283"
+      }
+    },
+    {
+      "scope": "tenant/privilege/operate_catalog.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "924fb95637243f2e6209031721c7d690832a447404e28d7a7243db57493d17cc",
+      "baseline_evidence": "cj-int32-final-20261112-020",
+      "evidence": "cj-char-after-20261112-032",
+      "before": {
+        "file": "SUMMARY",
+        "total": 119,
+        "success": 63,
+        "failed": 54,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 119,
+        "success": 63,
+        "failed": 54,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "aedbd3d1050210e4907679ec6f9c1164b2d4a9827ecd1a01087d8a88f4004573",
+        "report.txt": "a00134c77a264df15ec2bc4d8264d270c75426be1e30e9accbf965ca930a4e35",
+        "tester.log": "644173c4c3f29ef0880f901c1b2fab7863d0100dcef958ad8261172a495a70bf",
+        "success.txt": "e8907c616369ce9e81ad5e3dc6df59e03482326da4093455ffd08ceb26dcf387",
+        "error.txt": "9ce1453a0e88a69319bc00a8eb5cdd97a6aae954475fa687df0d249977940eca"
+      },
+      "artifact_sha256": {
+        "summary.json": "9cffe05379df38d8d2706e301111c0322a63876855eac969b90f5691c7773e1e",
+        "report.txt": "c29447c9e64fc44acb9acece2c5545b79f06979bad22e0601fc70957b932b5cf",
+        "tester.log": "c67d4acdef8f4998db7f381fa0f059e49d99f9571469c2935f858f997e483c81",
+        "success.txt": "e8907c616369ce9e81ad5e3dc6df59e03482326da4093455ffd08ceb26dcf387",
+        "error.txt": "9ce1453a0e88a69319bc00a8eb5cdd97a6aae954475fa687df0d249977940eca"
+      }
+    },
+    {
+      "scope": "tenant/privilege/owner.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+      "baseline_evidence": "cj-int32-final-20261112-021",
+      "evidence": "cj-char-after-20261112-033",
+      "before": {
+        "file": "SUMMARY",
+        "total": 37,
+        "success": 37,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 37,
+        "success": 37,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "83754c4170550346a8626fdb287d9bc2b0e387ce2336ab59de6532131d4f47e5",
+        "report.txt": "b086e50b2b98633d1d4c962246608180b844285eba22b564d7ecf1df5ffb3bb6",
+        "tester.log": "ef517a959799106b21db6a6c904e21f6a041603090dfcdab4b126792612a46d6",
+        "success.txt": "1d0e48e090c25b731715e777512afe3bd8d84173861eb3118e4bdfa8bb3b76d7",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "3ca43a1e3f29be2682aca8c91187a6cf9ac18b21af2daba8af02a0a7794c3096",
+        "report.txt": "90a27a73cdf2efbf6a7b68ca390a17cab995f48c3609a9bdd2fabb5dc25e0c4e",
+        "tester.log": "b5ef58208d4b8accf503e86affd231df68ee54a8d09bf332e77d2e26372a67bf",
+        "success.txt": "1d0e48e090c25b731715e777512afe3bd8d84173861eb3118e4bdfa8bb3b76d7",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/owner1.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+      "baseline_evidence": "cj-int32-final-20261112-022",
+      "evidence": "cj-char-after-20261112-034",
+      "before": {
+        "file": "SUMMARY",
+        "total": 21,
+        "success": 21,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 21,
+        "success": 21,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "1988a98c28cf2d1008941057e10b5fdac567f8303d8b9f9661daa95ddb14640c",
+        "report.txt": "3f4c89d2a47f50e56ceca37b2282361965b1f7c20f136e192497a2f52d35ef07",
+        "tester.log": "9f42c3e708d705589732f463463d0b969c48fa9201713685a7328aba3248848e",
+        "success.txt": "1c049364b74e425e193bfece5115618065dc111d24b0644e4f34c00e8c8c3ec3",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "d8a22fff7193b74bfaba659dd00f4053dc675cb829d678c271e55a9ff3f11919",
+        "report.txt": "473b88f8c1ca4f5ce04f9c2252588279e6c35a040f8edc39eb1040fd627eb74a",
+        "tester.log": "d0b234b951d6163eaaeccbc5683ca0be1c62ac31d92d85f7afb21ac863fbba8e",
+        "success.txt": "1c049364b74e425e193bfece5115618065dc111d24b0644e4f34c00e8c8c3ec3",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/role.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+      "baseline_evidence": "cj-int32-final-20261112-023",
+      "evidence": "cj-char-after-20261112-035",
+      "before": {
+        "file": "SUMMARY",
+        "total": 178,
+        "success": 158,
+        "failed": 20,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 178,
+        "success": 158,
+        "failed": 20,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "7d0cf02f361f8237d6e08451975cc5a26a6adec432e08592a9241dedbf942c3e",
+        "report.txt": "0d09b54a3291d1035b22d0630dd83c418b9b9b603c420b09a5bea27c1d557956",
+        "tester.log": "f9f7191f217cd367261685c1c9da6adf788a07969b9edd9891b440cdbad2f39e",
+        "success.txt": "ea91904051ec5aa42da16bd3b1c440510d023088180e6ba9c675282f1d793b27",
+        "error.txt": "65a8de6a356e306f3cc3174c184113212576a11ddd083e7c5ea761324bc43af0"
+      },
+      "artifact_sha256": {
+        "summary.json": "6c3047f1d5669830c8a865aa433d8609f5ef70ad35a93453e9ffef3dda2c7589",
+        "report.txt": "d34dc1cc2c8b0d888ee4e9079ead9ebb1749fccbf461d3c33ff2f0e617b6651f",
+        "tester.log": "640d1ff326cc9653f3722c084d3281f361ad2be69edcbd9a4bc6b9b5c0399ae8",
+        "success.txt": "ea91904051ec5aa42da16bd3b1c440510d023088180e6ba9c675282f1d793b27",
+        "error.txt": "65a8de6a356e306f3cc3174c184113212576a11ddd083e7c5ea761324bc43af0"
+      }
+    },
+    {
+      "scope": "tenant/privilege/role3.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "256cf27ff2957c7716f97bc1bfffb5ad3f5cfd01797884ceb23bcc515cad926c",
+      "baseline_evidence": "cj-int32-final-20261112-024",
+      "evidence": "cj-char-after-20261112-036",
+      "before": {
+        "file": "SUMMARY",
+        "total": 200,
+        "success": 112,
+        "failed": 88,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 200,
+        "success": 112,
+        "failed": 88,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "538215079675e129b5415e02d7f83bb66abc0674ca6fb46b7fd51012e591ffd1",
+        "report.txt": "035509706ef4ebd4a9b06fea8c5f5fdd08a74b132409454b5827fdad9df41b2c",
+        "tester.log": "2d4daaae6d559dc97d0e34207555e9a24eee6226904deb9b605b39af7336f7d9",
+        "success.txt": "f0376fb9f7f73b46b24ad9c60007107b9143f6b0ad559e611662d507859cb0d3",
+        "error.txt": "af1297e32f117565e18e9d6ff16e1f9d00e553eafdc313594f9b8704c5df8d72"
+      },
+      "artifact_sha256": {
+        "summary.json": "4975de5529906f98dccc670933f8149d9ce3b393afd04cb50d7d65d7f4afcc82",
+        "report.txt": "263f520cb946967dcd55c33a3eb59d912ea3ff0c9b2ecc3504af9957ef7d0117",
+        "tester.log": "b415b3d7a1334bab12e0144405fa4fd703434e91626fc64258a56b0f1ea9147c",
+        "success.txt": "f0376fb9f7f73b46b24ad9c60007107b9143f6b0ad559e611662d507859cb0d3",
+        "error.txt": "af1297e32f117565e18e9d6ff16e1f9d00e553eafdc313594f9b8704c5df8d72"
+      }
+    },
+    {
+      "scope": "tenant/privilege/role5_inherit.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "d311b56b64340d6f2e936357f9e05791dad8f162008ab032bca728137f8014fe",
+      "baseline_evidence": "cj-int32-final-20261112-025",
+      "evidence": "cj-char-after-20261112-037",
+      "before": {
+        "file": "SUMMARY",
+        "total": 118,
+        "success": 118,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 118,
+        "success": 118,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "81461a3b1fb7998c158242f6e5647cec6346e67f2b797e74867930834b357e62",
+        "report.txt": "ea84f0ad53336990173778a2574d37d43a6c09cd8eb250ffd85a1056b8dc642c",
+        "tester.log": "a6f51b355b02494c4517e147e2fc8b7c3eac3077a9f034950c6224738cf18b13",
+        "success.txt": "04af2831be569b112d76faa801fe7ff8cd375657813e832ea55b45091adbc615",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "a9607c1c3b236ec9f478f52bc6f8955b5c70bb71a82aa7dda0d0058dff9fc919",
+        "report.txt": "03e484315c5d2e74a44f9680bb2e154b99f24be4319ece84e205ed2e60fb660a",
+        "tester.log": "2c8dd3ffa1b255e237fe75de6de0b05366cc8b739ce753711b60c883c1d2c1d9",
+        "success.txt": "04af2831be569b112d76faa801fe7ff8cd375657813e832ea55b45091adbc615",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/role6_createuser.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+      "baseline_evidence": "cj-int32-final-20261112-026",
+      "evidence": "cj-char-after-20261112-038",
+      "before": {
+        "file": "SUMMARY",
+        "total": 23,
+        "success": 23,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 23,
+        "success": 23,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "dee2e47faf46f60699bd39c2009a1bb82419f9cbca1e12cfb9923d4962d3a106",
+        "report.txt": "07f95915283ebfc6415392553cb863c4e820213b7f642679bae43eed87b52fac",
+        "tester.log": "de9e8274bd6ccbc2f8edea8e0e1ed60130886663b8e95db8299e6aed41242212",
+        "success.txt": "d965ec47db41ad75e0e577b665a6364566de83d5595a83a9f4dc2e59dbc6573f",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "a4b3294ae3155b136429c229ed85e976400ffdcf71569df6042d08282195d11a",
+        "report.txt": "412de11dd69bcebd530c75506b96cfe3a556bcce1873db8179f119b0856242aa",
+        "tester.log": "12b84522db433fa22fe10cf7264896a1304d971e1f0d5d3f13123d7c8ab6f184",
+        "success.txt": "d965ec47db41ad75e0e577b665a6364566de83d5595a83a9f4dc2e59dbc6573f",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/role_inherited_table_view_wgo.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "820dc41383b9fa542030ec8d5dae98647d47fdeb0c0ea2dda9b173b4947368fd",
+      "baseline_evidence": "cj-int32-final-20261112-027",
+      "evidence": "cj-char-after-20261112-039",
+      "before": {
+        "file": "SUMMARY",
+        "total": 26,
+        "success": 26,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 26,
+        "success": 26,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "89c564f832b820cc8753ea592eb59b1fe867ee837a52698511a2b72e0adc8cba",
+        "report.txt": "5fa3ef90f8f43b5fa86f049ddb346280097b0686cb757e0b18b5f83d13265ac7",
+        "tester.log": "9a2925c244b185beb7e47d73690ecb35e62c021c9de1bc702d0fd9d0cf08cfff",
+        "success.txt": "2cc33aac84330d0bd1e4c25c9e5f83e27073bff63b2ca93f8900ec257de14d6e",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "9dd26732b4c92d0461a8ad1dfd14235c2ce4f3153035efedf777e8906397ea0e",
+        "report.txt": "06d5a440dd52d434b2bae3bf66aa210ae3dbfab8cb473c38191b61434137c1a4",
+        "tester.log": "17a8290d5b1b56f86a7aa0b33e53ff1b537bf7353af36fd46d2a65bb5c0fa5e9",
+        "success.txt": "2cc33aac84330d0bd1e4c25c9e5f83e27073bff63b2ca93f8900ec257de14d6e",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/role.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "fd2967c3ad18c261f51baa257e91fd100b9abe571e16cc6ab82d086bfa9f205d",
+      "baseline_evidence": "cj-int32-final-20261112-028",
+      "evidence": "cj-char-after-20261112-040",
+      "before": {
+        "file": "SUMMARY",
+        "total": 11,
+        "success": 11,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 11,
+        "success": 11,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "bd147c140f2a38078087445621d9bcfade33aedd2f3ffdc43e9f3f7e1b50c0c5",
+        "report.txt": "30305b42cca9ab93b53b5fb4edf5c30058ae8e07403b6f24f5cb785192e5c855",
+        "tester.log": "280dfa1cf972d8c5d08eaebeeea91cca3b6bfdbff9b84ca93b4e5a782ca1ce57",
+        "success.txt": "4871548e8364984dbd5d47ba43d9d4a87cd2aa3ad69c2ee592d6c8021a8abd10",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "bc34cc8778d43348d73fb732db3df1170dfb732e59c3586050bc1a9cff7e12ed",
+        "report.txt": "5066f9b0cb05d78264e10eaa3a5a7e695951f35e1dfa039e8fd868b6d1bedb20",
+        "tester.log": "6312e5f4de2d82911e5502ccfa5120a7cdbb10d0a0be5e57b76f2e41b474407a",
+        "success.txt": "4871548e8364984dbd5d47ba43d9d4a87cd2aa3ad69c2ee592d6c8021a8abd10",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/tenant.test",
+      "fixture_user": "root",
+      "case_result_sha256": "1110ee00327d8ec25938346ee97f3b21c187429522b2f58bc4138b0161753b02",
+      "baseline_evidence": "cj-int32-final-20261112-029",
+      "evidence": "cj-char-root-20261112-034",
+      "before": {
+        "file": "SUMMARY",
+        "total": 10,
+        "success": 4,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 10,
+        "success": 4,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "15829b7e2112f9ae612da19a4b1145756b74e5e4d4949a5a8ca3453ee1b06be6",
+        "report.txt": "602ad94198f956891fb8504ac6b6b2847366d2183a47f0627b54647b4733e177",
+        "tester.log": "519fcedcd2a0686400e95d8b1ce1148f0eedb6d000ef28fc96c1de5fda30932c",
+        "success.txt": "ae722e36403d27642fd62347b03e99e6ff8888d9ddae057f90f34aa805409772",
+        "error.txt": "7e4e2864d483c8dfc2d0d0c3ef7c89397671a026827210e8255ca2d26aae5bb8"
+      },
+      "artifact_sha256": {
+        "summary.json": "40f129dc25bed2a23c0c4bb0cfccc5de8205f03de57d457d5361186501ab4e6b",
+        "report.txt": "de28f936e2a25daeb8ecb700e6a4ef5e176bebc62a151a133196f33590a7e14e",
+        "tester.log": "bd9c6c874cd4c79c003eb19f36ba0d9ea7ccfe5c3c184b7938a5e7f54ce35dc0",
+        "success.txt": "ae722e36403d27642fd62347b03e99e6ff8888d9ddae057f90f34aa805409772",
+        "error.txt": "7e4e2864d483c8dfc2d0d0c3ef7c89397671a026827210e8255ca2d26aae5bb8"
+      }
+    },
+    {
+      "scope": "tenxcloud_xx/tenxcloudtest.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "1bd09cb7a44143a81caeafe75a1fc9b8a1447ead4099219d040b4cd3c1da375b",
+      "baseline_evidence": "cj-int32-final-20261112-030",
+      "evidence": "cj-char-after-20261112-042",
+      "before": {
+        "file": "SUMMARY",
+        "total": 6,
+        "success": 6,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 6,
+        "success": 6,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "7eb6bd5ad1609cff50ef6c6fbf1d9b9fac3dfba75d7e6b19bf678aeccfa31d77",
+        "report.txt": "b35a0d69eecbf2fbde3122b1bd21073d4c2b6010a6dc3aeee560e87108870f93",
+        "tester.log": "3f58b25c31589c65fcc00206151f1834a2caf02f243920ab7a4b69a868e366ff",
+        "success.txt": "5277079e6d20a7fdf397ebe7b0be4a406e0c41da85bb59fd7939cb2ca11d2505",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "8dd468085873c163535af5d7d53ebc17b772940aaaa2b681c6c1e9391f6deb39",
+        "report.txt": "02d6525e2f6e533709ea0c692dc312653cae4a1aa022d908b57e6ecc901e2bde",
+        "tester.log": "9c20a0d64112c3ea8ba2ca4502279cdc0c1f4f4b55cd248a54704ddd19e3a427",
+        "success.txt": "5277079e6d20a7fdf397ebe7b0be4a406e0c41da85bb59fd7939cb2ca11d2505",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "view/view.test",
+      "fixture_user": "fixture",
+      "case_result_sha256": "6c806ce4a94d68576df3dc16fb1e7276ebc26eab226850706699b23c680e74a6",
+      "baseline_evidence": "cj-int32-final-20261112-031",
+      "evidence": "cj-char-after-20261112-043",
+      "before": {
+        "file": "SUMMARY",
+        "total": 101,
+        "success": 62,
+        "failed": 39,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 101,
+        "success": 65,
+        "failed": 36,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 3,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "766d2f44b4e605762a729aa054e12b256e7a0b434e17773f59885e9ad889ebf5",
+        "report.txt": "4a5f9ef1999a5ab7d5fec8d6bc81e547948788035990b1fe4341aa3a0a87b685",
+        "tester.log": "47b8e4e49dfef31f6c30f357069de51f28fe9443ffc640e1a22222ff7cf59f83",
+        "success.txt": "03db7916d24078190dae5e0f594ff49c6482048357158f9e998a7383337d4e52",
+        "error.txt": "abf7f8662643358c25619212a844eba2e345cc14096a520944a56c4c157427f9"
+      },
+      "artifact_sha256": {
+        "summary.json": "490b6ba150602f259b7dbd8dc4be0d7d6f9ce8b12391d3eacf7cebd508410c8c",
+        "report.txt": "495093b2d3b252b18eb7f0ca447757a3753292ac5d191758334474a3faf6d568",
+        "tester.log": "5d3e5b1d02ee40f82c34f9977c1c570edee5abfb37823abfe0fb55b349ffb6e2",
+        "success.txt": "4dc9a07bb8c737df68f2c613235148a4be6b1f8ce6f29c1191bd39e534b33f60",
+        "error.txt": "b688670a9b1d92b68685f2384d386b7bfeb1e0c24817e099f3b366d797e3410b"
+      }
+    },
+    {
+      "scope": "window/cube.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "556b0e34a8728d4f4588d834ba003cdb4a295dd56449325c0bf2fb537185c07d",
+      "baseline_evidence": "cj-int32-final-20261112-032",
+      "evidence": "cj-char-after-20261112-044",
+      "before": {
+        "file": "SUMMARY",
+        "total": 11,
+        "success": 4,
+        "failed": 0,
+        "ignored": 7,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 11,
+        "success": 4,
+        "failed": 0,
+        "ignored": 7,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "df6b8b9cea28aa3b0b6e7fbf12840a5dda1401f0b94fbfb299baf0dd9088bd2c",
+        "report.txt": "c175c655c30425614ea9e9556c72f792a07d23464b638e95940ae1cc5a233212",
+        "tester.log": "bc24568824169811bd2c55cf43b8cbc1ff880c94a7c6733415de2f2a6fc0efbc",
+        "success.txt": "3b8b8d2ebfddede25bc19460acfa3c01aacf74ec6a5a54a992b0876f924ee685",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "628320ae896a5eed6b24caf22a9f7ec69652191e96237b628f9dd7f631d90469",
+        "report.txt": "6804160e9156f2a0b4bee9f6d95fd5ad92442193d2ac957a590bf75cc4018bb8",
+        "tester.log": "d8d4093ce4886d965045fb0100ced6e2e07f6807b24ec2144cd95006d7ae16a6",
+        "success.txt": "3b8b8d2ebfddede25bc19460acfa3c01aacf74ec6a5a54a992b0876f924ee685",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/create_account.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "bde27177a86c9cd656eec3c104e9402790363e1bf2d24ceb59698a2f74f20ebb",
+      "baseline_evidence": "cj-int32-final-20261112-033",
+      "evidence": "cj-char-after-20261112-045",
+      "before": {
+        "file": "SUMMARY",
+        "total": 150,
+        "success": 96,
+        "failed": 54,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 150,
+        "success": 96,
+        "failed": 54,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "4d0856645cdd2a92fd2ee527c1a38a48704c55339496195889afc0abbc6b6a1e",
+        "report.txt": "4a09739d1278d694b195656ee653834cc1d037e5bc06445182f178ef66a2b455",
+        "tester.log": "2ac269f1bca51828b52e6b31ba151a76b5a37447d807ea36629041cc7795e035",
+        "success.txt": "ee981a0d866d1b0cb7cb28947ca187fbea1deb2a0bfa90f7c8f52957344b6c7e",
+        "error.txt": "6d89f6e8e43a2ff6eefdbb899751e0787fa0dc7b8e1a0f51dcebdc9cc5137dfb"
+      },
+      "artifact_sha256": {
+        "summary.json": "80a4813b094a2007cc94d595605b9c4ed33d00b1bb273ffb9c5391393da410a2",
+        "report.txt": "b7d890fbc26d5f1a79cf4b4bda7b14c1bffebf8bc50ab55118e6faea62b27097",
+        "tester.log": "eee2952ebf7f14acc0105231ea480c5a4a6b72e110e8370397098d67eb2698a3",
+        "success.txt": "ee981a0d866d1b0cb7cb28947ca187fbea1deb2a0bfa90f7c8f52957344b6c7e",
+        "error.txt": "6d89f6e8e43a2ff6eefdbb899751e0787fa0dc7b8e1a0f51dcebdc9cc5137dfb"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/create_role.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "22ba06bd66e145562e970c7804dbe4a8dac737cabacb6df21a64d65458b5c0fd",
+      "baseline_evidence": "cj-int32-final-20261112-034",
+      "evidence": "cj-char-after-20261112-046",
+      "before": {
+        "file": "SUMMARY",
+        "total": 105,
+        "success": 54,
+        "failed": 51,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 105,
+        "success": 54,
+        "failed": 51,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "ae5b39932927b3acb472887a9c04c1326739c680d34a0cf6a5115956b48dbc5d",
+        "report.txt": "a5e04cee33fe5ff27f7d7fff87279e8e4e9edd8b244cbc43d53244e36b2888bb",
+        "tester.log": "6ed8cf78d6b9626c5148def38f7522492eb886c0cf186fa0616096bc42fd1d2f",
+        "success.txt": "fc043ee1aed7d3eb2fe100a8613654271d68c24a1a48421d648ffde21999f62d",
+        "error.txt": "c1cb787346fe351a57745ddc3e7457cc878ca72761b8c9764f2ac09f29937cfc"
+      },
+      "artifact_sha256": {
+        "summary.json": "b4c80081704f84df63a07f2428c6fcb557af2c3b8a23024f26b4d75078f7d0fc",
+        "report.txt": "7c0a0f46b6d0950acf316dccf4fad191fcc7d134878d6ba235b415d428319316",
+        "tester.log": "fbb6af039747b6bbe2c80709b7db7d0942120b087f61617aba8fb0d79cde1a0c",
+        "success.txt": "fc043ee1aed7d3eb2fe100a8613654271d68c24a1a48421d648ffde21999f62d",
+        "error.txt": "c1cb787346fe351a57745ddc3e7457cc878ca72761b8c9764f2ac09f29937cfc"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/drop_account.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "e126281c44db3179e028b32b70851df775e35568d9feb37e8513892326a5bc87",
+      "baseline_evidence": "cj-int32-final-20261112-035",
+      "evidence": "cj-char-after-20261112-047",
+      "before": {
+        "file": "SUMMARY",
+        "total": 65,
+        "success": 55,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 65,
+        "success": 55,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "8e08d5b6203c568dae56db9f085bde34e786d19aad91f4a0c17ad90aa4884118",
+        "report.txt": "a564370d4f964afffc8802a2a1c879eda898c2f637b900f11cf85076845e6887",
+        "tester.log": "349ca4ec685d364dec7aba75cf9a4b4b8a0db6694aca858d94faaf82f463b81c",
+        "success.txt": "39a1fe5de3ef824ecfe45388b5eefbaeeadac84c07f05be7a3f02110e0be1dab",
+        "error.txt": "78cd0d9822af67c7135a48324305a81ac30c95416d7d1b7e88a8aabad4a11bd5"
+      },
+      "artifact_sha256": {
+        "summary.json": "3423d49c00fd06dfef624d2ecdaf955e786fa2f503ad4eb41cae2022803fb1fc",
+        "report.txt": "bf848905981fb333aaa7f89fc6ecc392915969c0dec029ee5f7d7578ad3cd321",
+        "tester.log": "7fc7d5ce1eb929c1725db11bcb81229f181104a8361a60323cde013c396e9d5f",
+        "success.txt": "39a1fe5de3ef824ecfe45388b5eefbaeeadac84c07f05be7a3f02110e0be1dab",
+        "error.txt": "78cd0d9822af67c7135a48324305a81ac30c95416d7d1b7e88a8aabad4a11bd5"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/drop_role.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "3e4fe55da5cb9da61472f8d7462399bdfee2d64b82b4eb0636fd7688f48daa56",
+      "baseline_evidence": "cj-int32-final-20261112-036",
+      "evidence": "cj-char-after-20261112-048",
+      "before": {
+        "file": "SUMMARY",
+        "total": 37,
+        "success": 32,
+        "failed": 5,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 37,
+        "success": 32,
+        "failed": 5,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "7fb52a906b36a42da6d1b9edf4a50d074dfbbba9a10d38ad5cb7e68bc154a65a",
+        "report.txt": "44aa7dfbf79e35f5e188d6f24a7ccadac9e04db1a44964cf01df758da091779d",
+        "tester.log": "dda7066516a97673bb6f6058748a2595f3cf25688f929d35af008b7f82e10ce9",
+        "success.txt": "85bdf05dce58c596e02917adb48f1299773b52e958b1bc0d9e016af09a9b348a",
+        "error.txt": "869711b4ff7843093beda9762511202b437df8b7677d8da6ff9639e486aee186"
+      },
+      "artifact_sha256": {
+        "summary.json": "f158355405c65b804e30db1f137624c291a3307a8b7b200aae8045439b737224",
+        "report.txt": "98d2b897cb3206873ee9de6d0e4d4ce0a6d993d309d6bf6ccf27137c9bfdf99b",
+        "tester.log": "e177dd228a3982d14bb0e9902a85f7c9f8d84a69f28b5e70fa51f134d56af215",
+        "success.txt": "85bdf05dce58c596e02917adb48f1299773b52e958b1bc0d9e016af09a9b348a",
+        "error.txt": "869711b4ff7843093beda9762511202b437df8b7677d8da6ff9639e486aee186"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/grant_privs_role.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "11030cded5eed1a349124f23cc3024a317f8d00280dd803bacbf8b652ee3dbaf",
+      "baseline_evidence": "cj-int32-final-20261112-037",
+      "evidence": "cj-char-after-20261112-049",
+      "before": {
+        "file": "SUMMARY",
+        "total": 226,
+        "success": 161,
+        "failed": 65,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 226,
+        "success": 161,
+        "failed": 65,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "19de0f50d197150541f397202585e1fbb43739bb4d7066bf00ed1f1bd0511621",
+        "report.txt": "8914dc9119322e7fb5673f0aa3800ab5ed03b54871cbaf05535f6d552cdc4ce3",
+        "tester.log": "15cc6668068e49936e81ffb296620125f04b6ed993616a02670d6ca8ea561cea",
+        "success.txt": "e4ea219b9bdd3cb92f363a12d56927abd2c383e72d78a4ff2b8651c5610ca609",
+        "error.txt": "a08fcac454b4bc1c4a30dbe7465f1b134fb9bcdbebcef76fa2d48dc2ba9d4561"
+      },
+      "artifact_sha256": {
+        "summary.json": "9f9e33f6b5d90bb3fe9a39c6796c9324955dde3e32f40f11ea7fde3735bfc0f5",
+        "report.txt": "e275879291d4a5e90057aba42895b91ba79373fcfcdef2f064bea9dac565fe4c",
+        "tester.log": "ea34980eac3e120577f544e8b22359e536855b36d06eb6ee9afa469f72b0bfc2",
+        "success.txt": "e4ea219b9bdd3cb92f363a12d56927abd2c383e72d78a4ff2b8651c5610ca609",
+        "error.txt": "a08fcac454b4bc1c4a30dbe7465f1b134fb9bcdbebcef76fa2d48dc2ba9d4561"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/grant_privs_truncate.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "0f54690cbf35548851cf232b64ec672d8c8e16c4b848b8308cec9d5cec4f73fb",
+      "baseline_evidence": "cj-int32-final-20261112-038",
+      "evidence": "cj-char-after-20261112-050",
+      "before": {
+        "file": "SUMMARY",
+        "total": 36,
+        "success": 32,
+        "failed": 4,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 36,
+        "success": 32,
+        "failed": 4,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "7300f34cb2cf1d98c36014e7980707cdf2b250cbca5e42d74311c48ad059ec23",
+        "report.txt": "036afff4ef3ba4550e60250f4b2317cfc00541534194f9ee2cfc46b3d3b57166",
+        "tester.log": "a429282ff1362f4850f7194807c430a5f9428940ea9a45ca78d22de9670ae62b",
+        "success.txt": "1b04bbb3ea2444fa7645c03baf484c3ab4cba937fae46350dd761920d3014f71",
+        "error.txt": "98adb0f53f82acaa7fab2c11e560c21a70b29cdacd8311b36de609ff01936c19"
+      },
+      "artifact_sha256": {
+        "summary.json": "039595dfed9ab25f21fd68fa57362a2718bed3ac5420fd1b7150867b637114b1",
+        "report.txt": "effe5d92ff942e8cc7bf9a303aac80bab2be1cb77b574b1117150dabd186551f",
+        "tester.log": "b79eb78e88d6b6748180d7dfa793b13e8996984e7ff6d57116b4a6758c8f9514",
+        "success.txt": "1b04bbb3ea2444fa7645c03baf484c3ab4cba937fae46350dd761920d3014f71",
+        "error.txt": "98adb0f53f82acaa7fab2c11e560c21a70b29cdacd8311b36de609ff01936c19"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/grant_view.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "0c3701a45749924e0a4dee229e84aac1dea42331f7c64665290e700b4edeb04d",
+      "baseline_evidence": "cj-int32-final-20261112-039",
+      "evidence": "cj-char-after-20261112-051",
+      "before": {
+        "file": "SUMMARY",
+        "total": 56,
+        "success": 53,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 56,
+        "success": 53,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "ced98d3ee86b9a1ca7be2b19944165d14db5c544ca8464858e8a02671ea2a25a",
+        "report.txt": "77a1d3a2af05cb47cccbe758e5f73d00f4bc67a1c694432c43700987696ab73d",
+        "tester.log": "094a14c70023a1de7a29ae56aae100f9152f4b2967b0eff442caf1cdf210cf5f",
+        "success.txt": "08495f2525ec6b14caedc0e1287013ad2fe088191c0c004fcb86668f2bb27769",
+        "error.txt": "69e248ebf8f903cc9d6cf37594483738ab6e966786be0dd27cb8f8de22d0bb80"
+      },
+      "artifact_sha256": {
+        "summary.json": "2f2b881d11070cb0f46aefe12562ecbb3f6cb172862249d515e0e1e89ffd12df",
+        "report.txt": "be6f2023040403615907abfe869ed213624f1444b3159a07bbdd2b42e9ffa565",
+        "tester.log": "a77aa7013575533fdc4d5752f12a1de90d635816ae46191084c6bb05749e8428",
+        "success.txt": "08495f2525ec6b14caedc0e1287013ad2fe088191c0c004fcb86668f2bb27769",
+        "error.txt": "69e248ebf8f903cc9d6cf37594483738ab6e966786be0dd27cb8f8de22d0bb80"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/grant_view_complex.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "f0386ddbd1459feddf109cac692381dcf8e31e904d7627f9cd9b502520aebc4a",
+      "baseline_evidence": "cj-int32-final-20261112-040",
+      "evidence": "cj-char-after-20261112-052",
+      "before": {
+        "file": "SUMMARY",
+        "total": 37,
+        "success": 33,
+        "failed": 4,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 37,
+        "success": 33,
+        "failed": 4,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "673cbb95ec292911d4bc31daeb53b74082e873756122cae3917466fcc40e245c",
+        "report.txt": "60cc726f11f09c7c8d4ab099f842d2f239064ecc9d41c5aa40c857c6ebf8c234",
+        "tester.log": "416896ddb2acc4cb086a03c3f5e787453ebc3e6c169f3e7e74071ec72649c72b",
+        "success.txt": "8427a104886c9f582ee83373d9fb1c99204541af0954f029e9be6cd685f38dcc",
+        "error.txt": "ab4d1b4bbe7b8f2dec246ddc5d813d92f717615da5ad1227e4b6b4c7c7032677"
+      },
+      "artifact_sha256": {
+        "summary.json": "2df16a2fc12b01740a540a6564e71fb20fb5d773c216836f0351d99c74ae69ca",
+        "report.txt": "a1c8bc3af063d04c4c3052bc297619d723c9d1f4a518c08eb9003d6286b2ff02",
+        "tester.log": "f3c0d69e06b6b420a3fd2cb4c569b486f1b6fe5a3d230b0f7e639e73b36eb809",
+        "success.txt": "8427a104886c9f582ee83373d9fb1c99204541af0954f029e9be6cd685f38dcc",
+        "error.txt": "ab4d1b4bbe7b8f2dec246ddc5d813d92f717615da5ad1227e4b6b4c7c7032677"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/grant_view_nested_security.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "48af1f3770d2905df0a85a59b7bcc74c3cc1b88bf5e0a3df93d3d84ef62abe30",
+      "baseline_evidence": "cj-int32-final-20261112-041",
+      "evidence": "cj-char-after-20261112-053",
+      "before": {
+        "file": "SUMMARY",
+        "total": 67,
+        "success": 67,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 67,
+        "success": 67,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "c646768297362edc918fd4969b72e5d86e150429e52e7e3563d61bba1527c682",
+        "report.txt": "b063430ca40b79bf3e0c079c3d6ea296d10cbfcdbdfb10ac4cd98275558ecb7b",
+        "tester.log": "b74535cb3b31d676a5ec4f3574868818bc987c636a3b8361df797632c9a282f4",
+        "success.txt": "74acf1691f982e2653f5831a9bd5749e732fb7da5643b6be166391c83aae1a93",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "473d2ea51100cdd9e372aac5edf626d1491f944e270d3cd3f56297c602aeef49",
+        "report.txt": "3b66920b03408cd7c68df84179cfbc92c5e73eb2eab35f1cd8b3235fd9123e85",
+        "tester.log": "91af222b4ddcaf02ec1dc66c8ce38f1d8aed93a510b7d4d028a35940a218d919",
+        "success.txt": "74acf1691f982e2653f5831a9bd5749e732fb7da5643b6be166391c83aae1a93",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/grant_view_non_sys.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "369b06e5e2fabdec08ebe1fcf0171e4e5b4e3a60f79b5b49539d3ac364a6672f",
+      "baseline_evidence": "cj-char-before-20261112-054",
+      "evidence": "cj-char-after-20261112-054",
+      "before": {
+        "file": "SUMMARY",
+        "total": 21,
+        "success": 21,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 21,
+        "success": 21,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "1caae89398857894212e52c830d89cbbe774be6179701fa2e3a428f0da885a4e",
+        "report.txt": "87fa1249d32f93526c66bd163fb518ecc64c674f617ae4162f23197ddce33f89",
+        "tester.log": "d85832c0b9eb2592a96676e15777138fffc69df4289a1dd0cd24da7ae51a2c07",
+        "success.txt": "87ee00fe70a9737f648114dab045159d7dcd2ac73e07e499d1696f0f61ab4c34",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "bbc9ad0d4701fd8e65e80fc71a99f2db7cc37fd306327193bb790f5348d90cc8",
+        "report.txt": "35adf9e84ab54c6c5fa149003820c181235e7fc39236fa65a7906b6a6932e41b",
+        "tester.log": "71f44e5b8810a3e4d6466abb08907844bdc0134db47d91287d64b947240a10c0",
+        "success.txt": "87ee00fe70a9737f648114dab045159d7dcd2ac73e07e499d1696f0f61ab4c34",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/inner_object.sql",
+      "fixture_user": "root",
+      "case_result_sha256": "fd7b44db08871bfe990ef4b294eaf57e3f2cce285593f26b1387ef4cfe16732f",
+      "baseline_evidence": "cj-int32-final-20261112-042",
+      "evidence": "cj-char-root-20261112-047",
+      "before": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 72,
+        "failed": 92,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 74,
+        "failed": 90,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 2,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "909f5e7a35f160e8a49f51ba8954dae99f1b10fb8ee5e19480e93bcffbd83234",
+        "report.txt": "6a61eefbf98f8b82a0e28f2a66999a6fe533853835ad9d9c56426307c6809a9b",
+        "tester.log": "4c7d705b459be0366dc34f0fbd0920ef5afeeb06a86e6702c16c0ccfbde003a4",
+        "success.txt": "7f1c908b49454b4d58298ece2866a7b18667972cd0a3baef3ea2c4a702c4c85e",
+        "error.txt": "3d4f69cd447dc339a326bf1d1eb49ea4bf457c5fe085e2d8a14bff35da2f5f07"
+      },
+      "artifact_sha256": {
+        "summary.json": "9ef72c5c2bb4652e7e653840b11f1c1f3aaa4d53e5587a11744f00828e0ed85e",
+        "report.txt": "99f10e3e0aaa9f285d9879cedcf4bf71450ce751ade1a04b955c8fee317543d5",
+        "tester.log": "4d076f9d39980534e3c382e838c93c2025261c79d3186fe87131400de2ffb9f4",
+        "success.txt": "1e2d339b8db848e72295fc57aa5752ae68a8c3a5cdeb810efd7310e6c39742cf",
+        "error.txt": "ef96e95e01dfdf79e0d7bd918acff720aeeac7e64e3a5da369129ee5d6601838"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_management_alter_user.sql",
+      "fixture_user": "root",
+      "case_result_sha256": "090b9ce9bcf3f22995255ee4fae56ef880a981d613808e4732f41c15f2a354f2",
+      "baseline_evidence": "cj-int32-final-20261112-043",
+      "evidence": "cj-char-root-20261112-048",
+      "before": {
+        "file": "SUMMARY",
+        "total": 31,
+        "success": 18,
+        "failed": 13,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 31,
+        "success": 18,
+        "failed": 13,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "d5dfd594c50cdd7e05c61cca3c95d38fb669e0d33bbb4b5adc22978c889b4686",
+        "report.txt": "ecbf2b1c2b1d3619081c1b2fa0299954f7903218e6d7ea648d0ce6d696dc41fa",
+        "tester.log": "ccf3dbc509093a6df2bd1dbe6fbf003cbe8e0c9ae421e84f08d02f75eb3d599a",
+        "success.txt": "594af31cbf897ccb873eb1644935e3b9129ebd85ea77e3bc5ebb4978ec59d244",
+        "error.txt": "06378f3f6394a97a70f844f06a5562f5f8cc4db985d8278b33e13aece7be9d4e"
+      },
+      "artifact_sha256": {
+        "summary.json": "11ff89df65f5a0a56ae7d1bfc6c971f853dbac5c6757cb433c6345cb8319d465",
+        "report.txt": "80d98ffd2877cf26e9da1367161537154dc01192fafaa93cb16816d259c3f215",
+        "tester.log": "6b348cbe82e004afa3ce02f125fdfb2c469b22c1401ad8b9e4482d106f62ffe1",
+        "success.txt": "594af31cbf897ccb873eb1644935e3b9129ebd85ea77e3bc5ebb4978ec59d244",
+        "error.txt": "06378f3f6394a97a70f844f06a5562f5f8cc4db985d8278b33e13aece7be9d4e"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_management_create_user.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "6f1df9700cbe96b1dff18743da22b3bb6c10194d1bd7a65dfb740cdf6515b42d",
+      "baseline_evidence": "cj-int32-final-20261112-044",
+      "evidence": "cj-char-after-20261112-057",
+      "before": {
+        "file": "SUMMARY",
+        "total": 59,
+        "success": 47,
+        "failed": 12,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 59,
+        "success": 47,
+        "failed": 12,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "b2e28ff41dc376f2c8bf9b14cb1ac6a54757e1161e4cef4a88ed3a42982eba3c",
+        "report.txt": "a756eff19727481d5bbd131344230a37d65cba2beb912a128591dd9b797277e5",
+        "tester.log": "9de4af33f116e2db56d6af3345931ee161ff662678aa0f231611c5d7dd61c602",
+        "success.txt": "c588eba5dadd1421a9d8f58654ee831bcab04e2b889652040d14e0cd885b63ec",
+        "error.txt": "fe66b09b3344f4fd3f85b73600504adb10869ac70936d28776d7175ee4cb93d9"
+      },
+      "artifact_sha256": {
+        "summary.json": "af79bcc6432647b8cc8910173137b0cf30268db4877dc4d89496150569385e2b",
+        "report.txt": "0c0d90e20090cf88d61d8f1eeef70290ff19becfca801a755398260a8e8bdf55",
+        "tester.log": "b2762cedcee8f1f64c908a8d066b88730bc57ec4f36856f71889bb062609c197",
+        "success.txt": "c588eba5dadd1421a9d8f58654ee831bcab04e2b889652040d14e0cd885b63ec",
+        "error.txt": "fe66b09b3344f4fd3f85b73600504adb10869ac70936d28776d7175ee4cb93d9"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_management_system_variable.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "6082625ced4bac9e2455a5edbe0fea55a6d8fc1611fe4742d794ca428f5ed767",
+      "baseline_evidence": "cj-int32-final-20261112-045",
+      "evidence": "cj-char-after-20261112-058",
+      "before": {
+        "file": "SUMMARY",
+        "total": 48,
+        "success": 48,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 48,
+        "success": 48,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "cd8b9e2440b3600af1d5044d78ea0d7a9cf672d822539d39783c9c72685318f6",
+        "report.txt": "8adc25f05cdb8ca57d39cf7e4759c7c4c20c81e13607f804e91463dece3f2799",
+        "tester.log": "6377e8adc553e059de74019c3eb965b87aad853edfc6b0f287e39b75124d5cff",
+        "success.txt": "0b197fe9a106599edbcc226b8c05879114947dcb027f33ce09d16a0d1f43a255",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "artifact_sha256": {
+        "summary.json": "011f835548d7687a782cc9f1e1797472bfceec6f4676bccc8825980b04f77b3b",
+        "report.txt": "eb528e5987e229f20c8e6a08b363a1d83bdf8203abd571527432f520608a6cab",
+        "tester.log": "ff6f80fed85cf0b5f658f1e4cc0406df0fee3261e5ba93b6be77eb03e0175dbe",
+        "success.txt": "0b197fe9a106599edbcc226b8c05879114947dcb027f33ce09d16a0d1f43a255",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_retry.sql",
+      "fixture_user": "root",
+      "case_result_sha256": "77e2420fa676bfb78b1549dbd5c742bb3214b6b4b4d508a934dbc30286543a95",
+      "baseline_evidence": "cj-int32-final-20261112-046",
+      "evidence": "cj-char-root-20261112-051",
+      "before": {
+        "file": "SUMMARY",
+        "total": 36,
+        "success": 35,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 36,
+        "success": 35,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "305ce89d8f1b358ce6dc2f7ca87ec59f163f898fc3993782d5252c02f657de0c",
+        "report.txt": "4e50b22e779125f0c132639da042661cd7d13367779b99e82500dc7b4612f1d9",
+        "tester.log": "1639ccaea6fb58ff128521cd08b76d5ba00e8bc189cfc3e4dd652d85adbd5e8e",
+        "success.txt": "5aed417d9fea640a3476c37d93c7e7be7800560c5b71683c9ee12e5099cb411a",
+        "error.txt": "ac4fffe775c00962246047a15b42fdf1cca9d2ec07d17138e1dd7fe14ae91ecc"
+      },
+      "artifact_sha256": {
+        "summary.json": "501f418c78ad52af879f266b2bd2e910da119a72ed9f575efdd60b1bdd34920c",
+        "report.txt": "42ecc4c14ce7f91b2786f72211f0cbfaf26e1c894c21d91417edbbd30d5459b4",
+        "tester.log": "8cd115835e93a7f4247b7b10285c76a3997ed4fc4559968ff46b4426acf99f9a",
+        "success.txt": "5aed417d9fea640a3476c37d93c7e7be7800560c5b71683c9ee12e5099cb411a",
+        "error.txt": "ac4fffe775c00962246047a15b42fdf1cca9d2ec07d17138e1dd7fe14ae91ecc"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_reuse.sql",
+      "fixture_user": "fixture",
+      "case_result_sha256": "d745f1395868d6ec30102ce19b97a005f86445855b26ea870919750e70a4396d",
+      "baseline_evidence": "cj-int32-final-20261112-047",
+      "evidence": "cj-char-after-20261112-060",
+      "before": {
+        "file": "SUMMARY",
+        "total": 107,
+        "success": 83,
+        "failed": 24,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "after": {
+        "file": "SUMMARY",
+        "total": 107,
+        "success": 83,
+        "failed": 24,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "added_success_lines": 0,
+      "lost_success_lines": 0,
+      "baseline_artifact_sha256": {
+        "summary.json": "381a3462956b3249f8b1d0aad172d091c4af7001a6f1cfbc13167f8a90b585d0",
+        "report.txt": "2938a06a1436c34d0315da1628afb4d247c5f08c53f37e96db9ae859a49de124",
+        "tester.log": "5ff8bd4e5f476d18290a7951309273e807f03660068be1694976dc775d65130c",
+        "success.txt": "5fcb42a66ff47add954c9c3de97302d3325d9bf555713f7f5c62a48f28c90a62",
+        "error.txt": "daa82a37f5bd47d3df06e3cb70383fdd15ebde05bac925baa4205ae486753c46"
+      },
+      "artifact_sha256": {
+        "summary.json": "dea3f9cab843834300498d24d83ead247f7c87d09a84093987bbf5df8c08f2d2",
+        "report.txt": "bb045f0e5d07f4c0190724d5ced2c602ada5a2cf8f1b376461d9b693c20d7e69",
+        "tester.log": "f5f3bbdd3fa483856b42a6ba74adc7227ce247284017bcd08ad5e7b62f6eeb71",
+        "success.txt": "5fcb42a66ff47add954c9c3de97302d3325d9bf555713f7f5c62a48f28c90a62",
+        "error.txt": "daa82a37f5bd47d3df06e3cb70383fdd15ebde05bac925baa4205ae486753c46"
+      }
+    }
+  ]
+}

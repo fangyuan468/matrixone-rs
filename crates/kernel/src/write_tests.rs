@@ -146,6 +146,7 @@ fn alter_fault_child() {
     let statement = match std::env::var("MORS_TEST_ALTER_KIND").as_deref() {
         Ok("narrow") => "ALTER TABLE t ADD COLUMN n TINYINT FIRST",
         Ok("uint32") => "ALTER TABLE t ADD COLUMN n INT UNSIGNED FIRST",
+        Ok("char") => "ALTER TABLE t ADD COLUMN n CHAR(3) FIRST",
         _ => "ALTER TABLE t ADD COLUMN n INT FIRST",
     };
     assert!(session.execute(statement, &[], false).is_err());
@@ -154,7 +155,7 @@ fn alter_fault_child() {
 #[test]
 fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
     let executable = std::env::current_exe().unwrap();
-    for kind in ["int", "narrow", "uint32"] {
+    for kind in ["int", "narrow", "uint32", "char"] {
         for transaction in [false, true] {
             let stages: &[&str] = if transaction {
                 &["alter_catalog_written", "alter_rows_written"]
@@ -266,18 +267,29 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                         if kind != "int" {
                             assert_eq!(
                                 result.columns[0].kind,
-                                if kind == "narrow" { "int8" } else { "uint32" }
+                                match kind {
+                                    "narrow" => "int8",
+                                    "uint32" => "uint32",
+                                    "char" => "char",
+                                    _ => unreachable!(),
+                                }
                             );
                         }
-                        session
-                            .execute("INSERT INTO t(n,id) VALUES(5,7)", &[], false)
-                            .unwrap();
+                        let (insert, expected) = if kind == "char" {
+                            (
+                                "INSERT INTO t(n,id) VALUES('ab ',7)",
+                                Cell::Text("ab ".into()),
+                            )
+                        } else {
+                            ("INSERT INTO t(n,id) VALUES(5,7)", Cell::Int(5))
+                        };
+                        session.execute(insert, &[], false).unwrap();
                         assert_eq!(
                             session
                                 .execute("SELECT n FROM t WHERE id=7", &[], false)
                                 .unwrap()
                                 .rows,
-                            vec![vec![Cell::Int(5)]]
+                            vec![vec![expected]]
                         );
                     } else {
                         assert_eq!(
@@ -298,7 +310,12 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                         assert_eq!(
                             version,
                             if committed {
-                                if kind == "narrow" { 46 } else { 47 }
+                                match kind {
+                                    "narrow" => 46,
+                                    "uint32" => 47,
+                                    "char" => 48,
+                                    _ => unreachable!(),
+                                }
                             } else {
                                 34
                             }

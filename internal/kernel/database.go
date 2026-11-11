@@ -30,9 +30,10 @@ type Error struct {
 func (e *Error) Error() string { return fmt.Sprintf("%d (%s): %s", e.Code, e.State, e.Message) }
 
 type Column struct {
-	Name      string `json:"name"`
-	Kind      string `json:"kind"`
-	Dimension uint32 `json:"dimension,omitempty"`
+	Name      string  `json:"name"`
+	Kind      string  `json:"kind"`
+	Dimension uint32  `json:"dimension,omitempty"`
+	Length    *uint32 `json:"length,omitempty"`
 }
 type Cell struct {
 	Type  string          `json:"type"`

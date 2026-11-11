@@ -92,7 +92,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=47) {
+            if !matches!(version, 1..=48) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -280,7 +280,7 @@ impl Engine {
 // metadata. Prepare every earlier format prerequisite in this transaction.
 fn initialize_format(tx: &WriteTransaction, feature: crate::write::FormatFeature) -> Result<()> {
     roles::prepare_view_objects_format(tx)?;
-    if matches!(feature, crate::write::FormatFeature::PersistedInteger) {
+    if matches!(feature, crate::write::FormatFeature::PersistedType) {
         login_control::initialize(tx)?;
         password_history::initialize(tx)?;
         crate::table_privileges::initialize_extended(tx)?;

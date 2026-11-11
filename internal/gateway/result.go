@@ -70,6 +70,14 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Type = mysql.MYSQL_TYPE_TINY
 			field.ColumnLength = 1
 			field.Flag = 0
+		case "char":
+			if col.Length == nil || *col.Length > 255 {
+				return nil, fmt.Errorf("invalid native CHAR length")
+			}
+			field.Type = mysql.MYSQL_TYPE_STRING
+			field.Charset = 33
+			field.ColumnLength = *col.Length * 3
+			field.Flag = 0
 		case "system_bool", "system_variable":
 			field.Type = mysql.MYSQL_TYPE_BLOB
 			field.Charset = 33
@@ -216,7 +224,7 @@ func encodeCell(cell kernel.Cell, kind string, binaryRow bool) ([]byte, error) {
 		}
 		text = strconv.AppendFloat(nil, n, 'g', -1, 64)
 	case "text":
-		if kind != "text" && kind != "varchar" && kind != "catalog" && kind != "catalog_collation" {
+		if kind != "text" && kind != "char" && kind != "varchar" && kind != "catalog" && kind != "catalog_collation" {
 			return nil, fmt.Errorf("text/schema mismatch")
 		}
 		var value string

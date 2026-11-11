@@ -30,6 +30,7 @@ fn fault_child() {
         Ok("table") => "CREATE TABLE mine.t(id INT)",
         Ok("narrow_table") => "CREATE TABLE mine.t(id TINYINT)",
         Ok("uint32_table") => "CREATE TABLE mine.t(id INT UNSIGNED)",
+        Ok("char_table") => "CREATE TABLE mine.t(id CHAR(3))",
         Ok("drop_table") => "DROP TABLE mine.t",
         Ok("drop_database") => "DROP DATABASE mine",
         Ok("view" | "invoker_view") => "CREATE VIEW mine.v AS SELECT id FROM mine.t",
@@ -47,6 +48,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         "table",
         "narrow_table",
         "uint32_table",
+        "char_table",
         "drop_database",
         "drop_table",
         "view",
@@ -111,6 +113,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                 if object == "table"
                     || object == "narrow_table"
                     || object == "uint32_table"
+                    || object == "char_table"
                     || object == "drop_database"
                     || object == "drop_table"
                     || object == "view"
@@ -144,17 +147,18 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                 }
                 drop((sys, admin, user, engine));
 
-                let previous_version = if matches!(object, "narrow_table" | "uint32_table") {
-                    use redb::ReadableDatabase;
-                    let db = redb::Database::open(path.join("mors.redb")).unwrap();
-                    let tx = db.begin_read().unwrap();
-                    let format = tx.open_table(crate::storage::FORMAT).unwrap();
-                    let version = format.get("version").unwrap().unwrap().value();
-                    assert!(version < 46);
-                    version
-                } else {
-                    0
-                };
+                let previous_version =
+                    if matches!(object, "narrow_table" | "uint32_table" | "char_table") {
+                        use redb::ReadableDatabase;
+                        let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                        let tx = db.begin_read().unwrap();
+                        let format = tx.open_table(crate::storage::FORMAT).unwrap();
+                        let version = format.get("version").unwrap().unwrap().value();
+                        assert!(version < 46);
+                        version
+                    } else {
+                        0
+                    };
 
                 let log_path = path.join("child.log");
                 let log = fs::File::create(&log_path).unwrap();
@@ -285,7 +289,10 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     );
                     assert_eq!(admin_result.is_ok(), stage == "after_commit");
                     user.execute("SELECT id FROM mine.v", &[], false)
-                } else if matches!(object, "table" | "narrow_table" | "uint32_table") {
+                } else if matches!(
+                    object,
+                    "table" | "narrow_table" | "uint32_table" | "char_table"
+                ) {
                     user.execute("SELECT id FROM mine.t", &[], false)
                 } else {
                     user.execute("CREATE TABLE owned.check_t(id INT)", &[], false)
@@ -296,7 +303,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     "{object} {stage} {mode}: {result:?}"
                 );
                 drop((user, engine));
-                if matches!(object, "narrow_table" | "uint32_table") {
+                if matches!(object, "narrow_table" | "uint32_table" | "char_table") {
                     use redb::ReadableDatabase;
                     let db = redb::Database::open(path.join("mors.redb")).unwrap();
                     let tx = db.begin_read().unwrap();
@@ -305,7 +312,12 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     assert_eq!(
                         version,
                         if stage == "after_commit" {
-                            if object == "narrow_table" { 46 } else { 47 }
+                            match object {
+                                "narrow_table" => 46,
+                                "uint32_table" => 47,
+                                "char_table" => 48,
+                                _ => unreachable!(),
+                            }
                         } else {
                             previous_version
                         }

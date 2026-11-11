@@ -91,6 +91,25 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
             DataType::Double | DataType::DoublePrecision => Kind::Float,
             DataType::Float(None) => Kind::Float32,
             DataType::Text => Kind::Text,
+            DataType::Char(length) => {
+                let length = match length {
+                    None => 1,
+                    Some(CharacterLength::IntegerLength { length, unit: None }) => *length,
+                    _ => {
+                        return Err(Error::unsupported(
+                            "CHAR length units/MAX are not implemented",
+                        ));
+                    }
+                };
+                if length > 255 {
+                    return Err(Error::new(
+                        1690,
+                        "22001",
+                        "data out of range: data type char,  typeLen is over the MaxCharLen: 255",
+                    ));
+                }
+                Kind::Char(length as usize)
+            }
             DataType::Varchar(length) => {
                 let length = match length {
                     None => 65535,
@@ -242,6 +261,22 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
                     format!("data out of range: data type {name}, value '{v}'"),
                 ))
             }
+        }
+        (Kind::Char(length), Cell::Text(mut value)) => {
+            if let Some((index, _)) = value.char_indices().nth(*length) {
+                if !value[index..].chars().all(|ch| ch == ' ') {
+                    return Err(Error::new(
+                        1406,
+                        "22001",
+                        format!(
+                            "Can't cast '{value}' to CHAR type. Src length {} is larger than Dest length {length}",
+                            value.chars().count()
+                        ),
+                    ));
+                }
+                value.truncate(index);
+            }
+            Ok(Cell::Text(value))
         }
         (Kind::Varchar(length), Cell::Text(v)) => {
             if v.chars().count() > *length {

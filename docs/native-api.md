@@ -1,6 +1,6 @@
 # Go / Rust 原生接口契约
 
-当前 ABI **4.1**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
+当前 ABI **6.0**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
 Rust 内核不依赖 C 指针、Go 对象或 MySQL wire 类型。
 
 ## 已实现
@@ -15,7 +15,7 @@ int32_t mors_buffer_free(uint64_t token);
 
 前三个只读接口保留 1.0 行为；版本字符串静态、不可释放。
 能力位 `31`：bit 0 为已验证本地 SQL 子集，bit 1 为精确 f32 向量查询子集，bit 2 为精确 f64 向量查询子集，bit 3 为 signed INT/BIGINT 自增子集，bit 4 为本地 VARCHAR 子集，**不代表 MO 对齐**。
-Go 校验 major=4、minor>=1 和必需能力位 31，不凭版本字符串推断功能；不同主版本的 Go 和内核不可混用。
+Go 校验 major=6 和必需能力位 31，不凭版本字符串推断功能；不同主版本的 Go 和内核不可混用。
 
 mors_call 同步借用最多 64 KiB UTF-8 JSON，不保存 Go 指针；拒绝未知操作与额外字段。
 MorsBuffer 为 struct_size:u32 / status:i32 / data:pointer / len:u64 / token:u64，由 C 头文件和 repr(C) 保证布局。
@@ -37,6 +37,8 @@ status=0 时 data/len 指向 Rust 持有的不可变响应，最多 4 MiB；响�
 3.4 扩展上述两个受信任操作，允许系统租户普通用户的 tenant ID 为 0，Go 对系统用户检查 minor >= 4，并验证账号名 `sys` 与 tenant ID 0 互相对应；用户和角色 ID 仍须非零，受限会话不能走启动管理员路径。C 布局、值标签和能力位不变；首次创建系统角色或实际删除角色提升存储格式至 v12。3.3/3.4 实际交叉链接未验证，见 [ADR 0027](adr/0027-system-roles-lifecycle.md)。
 4.0 新增受信任的 `bootstrap_initialize` 和 `bootstrap_lookup`：前者首次登记启动用户名及摘要，后者供每次握手读取持久摘要。旧 Go 会使用配置摘要而绕过持久改密，因此提升主版本、双方拒绝 3/4 混用；布局与能力位不变，服务首次启动升级格式至 v17，详见 [ADR 0038](adr/0038-system-bootstrap-credentials.md)。上文 minor 门禁描述 3.x 的历史行为，4.0 具备那些操作，不再按 3.x minor 判断。
 4.1 的三个会话打开操作新增可选 `no_database` 字段，省略时保持原有内部会话行为；网关使用该字段建立无当前库的客户端会话，并对握手携带的库名另行授权、校验。新 Go 拒绝 4.0 内核。实际交叉链接中，4.0 Go/4.1 Rust 的版本查询及系统、租户管理员、普通用户 JDBC 查询成功并保留旧默认库行为；4.1 Go/4.0 Rust 启动拒绝。其他混用路径未验证；C 布局、能力位和磁盘格式不变。详见 [ADR 0059](adr/0059-session-default-database.md)。
+5.0 引入认证结果的强制 `auth_attempt` 回调；旧网关可能绕过认证重试策略，因此升级主版本，4/5 双向交叉链接拒绝，详见 [ADR 0067](adr/0067-login-retry.md)。
+6.0 新增 `char` 列类型及可为零的 `length`，值仍为 text/null；旧网关不能识别 CHAR 和最近新增的窄整数列类型。临时包使用实际 ABI 5 和 6 的归档、Go 源码及头文件交叉链接，两方向均在版本检查时拒绝。C 布局、所有权和能力位不变，详见 [ADR 0081](adr/0081-char-columns.md)。
 账号删除使用现有 SQL 请求，不增加 ABI；实际删除升级存储到 v9。已认证租户会话的后续内核命令会核对租户，读/写事务各自复核；协议空闲连接不主动关闭。并发边界及旧读取器门禁见 [ADR 0021](adr/0021-account-deletion.md)。
 bridge/kernel 的 serde_json 均启用 float_roundtrip，避免有损 JSON 解析；跨 C 边界测试包含曾出现 ULP 偏移的小数。
 

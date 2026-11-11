@@ -22,8 +22,12 @@ fn type_name(kind: &Kind, expr: &Expr) -> &'static str {
         Kind::Float32 => "FLOAT",
         Kind::Vector(_) => "VECF32",
         Kind::Vector64(_) => "VECF64",
-        Kind::Text | Kind::Varchar(_) if matches!(expr, Expr::Value(Value::Null)) => "ANY",
-        Kind::Text | Kind::Varchar(_) => "VARCHAR",
+        Kind::Text | Kind::Char(_) | Kind::Varchar(_)
+            if matches!(expr, Expr::Value(Value::Null)) =>
+        {
+            "ANY"
+        }
+        Kind::Text | Kind::Char(_) | Kind::Varchar(_) => "VARCHAR",
     }
 }
 
@@ -55,7 +59,7 @@ pub(crate) fn arithmetic_kind(
     let dimension = match (left, right) {
         (Kind::Vector(_), Kind::Vector64(n)) | (Kind::Vector64(n), Kind::Vector(_)) => *n,
         (Kind::Vector(n) | Kind::Vector64(n), _) => *n,
-        (Kind::Text | Kind::Varchar(_), Kind::Vector(_) | Kind::Vector64(_))
+        (Kind::Text | Kind::Char(_) | Kind::Varchar(_), Kind::Vector(_) | Kind::Vector64(_))
             if *op == BinaryOperator::Divide =>
         {
             65535
