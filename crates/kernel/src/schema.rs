@@ -59,7 +59,7 @@ pub(crate) fn vector_kind(data_type: &DataType) -> Result<Kind> {
         "type {data_type} is not implemented"
     )))
 }
-pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
+pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Result<Schema> {
     if create.columns.is_empty() || create.columns.len() > 64 {
         return Err(Error::unsupported("table requires 1..64 columns"));
     }
@@ -146,6 +146,7 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
         };
         let mut nullable = true;
         let mut auto_increment = false;
+        let mut default_expr = None;
         for option in &column.options {
             if option.name.is_some() {
                 return Err(Error::unsupported(
@@ -162,7 +163,17 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
                     }
                     auto_increment = true;
                 }
-                ColumnOption::Null | ColumnOption::Default(Expr::Value(Value::Null)) => {}
+                ColumnOption::Null => {}
+                ColumnOption::Default(expr) => {
+                    if !literal_default_shape(expr) {
+                        return Err(Error::unsupported(
+                            "column default expression is not implemented",
+                        ));
+                    }
+                    if default_expr.is_none() {
+                        default_expr = Some(expr);
+                    }
+                }
                 ColumnOption::NotNull => nullable = false,
                 ColumnOption::Unique {
                     is_primary: true,
@@ -176,12 +187,22 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
                 _ => return Err(Error::unsupported("column option is not implemented")),
             }
         }
-        fields.push(Field {
+        let mut field = Field {
             name,
             kind,
             nullable,
             auto_increment,
-        });
+            default: None,
+        };
+        if let Some(expr) = default_expr {
+            field.default = literal_default(expr, &field, validate_default_values)?;
+            if field.auto_increment && field.default.is_some() {
+                return Err(Error::unsupported(
+                    "AUTO_INCREMENT with a default is not implemented",
+                ));
+            }
+        }
+        fields.push(field);
     }
     for constraint in &create.constraints {
         if let TableConstraint::PrimaryKey { columns, .. } = constraint {
@@ -206,12 +227,14 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
     }
     for (column, field) in create.columns.iter().zip(&fields) {
         if !field.nullable
-            && column.options.iter().any(|option| {
-                matches!(
-                    option.option,
-                    ColumnOption::Default(Expr::Value(Value::Null))
-                )
-            })
+            && column
+                .options
+                .iter()
+                .find_map(|option| match &option.option {
+                    ColumnOption::Default(expr) => Some(is_null_literal(expr)),
+                    _ => None,
+                })
+                == Some(true)
         {
             return Err(Error::new(
                 1067,
@@ -240,6 +263,126 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
         sequence: None,
         view: false,
     })
+}
+
+fn is_null_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Nested(inner) => is_null_literal(inner),
+        Expr::Value(Value::Null) => true,
+        _ => false,
+    }
+}
+
+fn literal_default_shape(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(
+            Value::Null
+            | Value::Boolean(_)
+            | Value::Number(..)
+            | Value::SingleQuotedString(_)
+            | Value::DoubleQuotedString(_),
+        ) => true,
+        Expr::Nested(inner) => literal_default_shape(inner),
+        Expr::UnaryOp {
+            op: UnaryOperator::Plus | UnaryOperator::Minus,
+            ..
+        } => crate::decimal::literal(expr).is_some(),
+        _ => false,
+    }
+}
+
+fn literal_default(
+    expr: &Expr,
+    field: &Field,
+    validate_value: bool,
+) -> Result<Option<ColumnDefault>> {
+    if is_null_literal(expr) {
+        return Ok(None);
+    }
+    if matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_)) {
+        return Err(Error::unsupported(
+            "vector column defaults are not implemented",
+        ));
+    }
+    // The syntax-shape pass deliberately clears string contents before its
+    // SQL round-trip. Only the subsequent pass may convert the real value.
+    if !validate_value {
+        return Ok(Some(ColumnDefault {
+            value: Cell::Null,
+            sql: String::new(),
+            display: String::new(),
+        }));
+    }
+    let mut inner = expr;
+    while let Expr::Nested(nested) = inner {
+        inner = nested;
+    }
+    let (value, sql, display) = if let Some(number) = crate::decimal::literal(expr) {
+        let sql = if matches!(expr, Expr::UnaryOp { .. }) {
+            format!("({expr})")
+        } else {
+            expr.to_string()
+        };
+        let value = if matches!(field.kind, Kind::Decimal(..)) {
+            Cell::Decimal(number)
+        } else if number.contains(['.', 'e', 'E']) {
+            let value: f64 = number.parse().map_err(|_| bad("invalid default number"))?;
+            if !value.is_finite() {
+                return Err(bad("non-finite default number"));
+            }
+            Cell::Float(value)
+        } else {
+            Cell::Int(
+                number
+                    .parse()
+                    .map_err(|_| Error::new(1264, "22003", "integer out of range"))?,
+            )
+        };
+        (value, sql.clone(), sql)
+    } else {
+        match inner {
+            Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
+                let sql = format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"));
+                (Cell::Text(value.clone()), sql, value.clone())
+            }
+            Expr::Value(Value::Boolean(value)) => {
+                let sql = value.to_string();
+                (Cell::Int(i64::from(*value)), sql.clone(), sql)
+            }
+            _ => {
+                return Err(Error::unsupported(
+                    "column default expression is not implemented",
+                ));
+            }
+        }
+    };
+    let value = match (&field.kind, value) {
+        (kind, Cell::Text(text)) if kind.is_integer() => Cell::Int(
+            text.trim()
+                .parse()
+                .map_err(|_| Error::unsupported("integer default conversion is not implemented"))?,
+        ),
+        (Kind::Float, Cell::Text(text)) => {
+            let number: f64 = text
+                .trim()
+                .parse()
+                .map_err(|_| Error::unsupported("DOUBLE default conversion is not implemented"))?;
+            if !number.is_finite() {
+                return Err(bad("non-finite default number"));
+            }
+            Cell::Float(number)
+        }
+        (_, value) => value,
+    };
+    Ok(Some(ColumnDefault {
+        value: coerce(value, field)?,
+        sql,
+        display,
+    }))
+}
+
+pub(crate) fn is_default(expr: &Expr) -> bool {
+    matches!(expr, Expr::Identifier(name) if name.quote_style.is_none() && name.value.eq_ignore_ascii_case("DEFAULT"))
 }
 
 pub(crate) fn field_index(schema: &Schema, name: &str) -> Result<usize> {

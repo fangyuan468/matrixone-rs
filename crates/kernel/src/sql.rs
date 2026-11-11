@@ -356,6 +356,11 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             ))
         }
         Statement::CreateTable(create) => {
+            if count != 0 {
+                return Err(Error::unsupported(
+                    "parameters in CREATE TABLE are not implemented",
+                ));
+            }
             let mut definitions = create
                 .columns
                 .iter()
@@ -379,7 +384,7 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                         .unwrap_or_default()
                 ),
             )?;
-            schema(create)?;
+            schema(create, !check_shape)?;
             Ok(Command::Create(create.clone()))
         }
         Statement::AlterTable {
@@ -402,16 +407,22 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                 ));
             };
             supported(&statement, format!("ALTER TABLE {name} {}", operations[0]))?;
-            let Statement::CreateTable(create) =
-                parse(&format!("CREATE TABLE __mors_add ({column_def})"))?
+            let Statement::CreateTable(mut create) =
+                parse("CREATE TABLE __mors_add (__mors_column INT)")?
             else {
                 return Err(bad("invalid column definition"));
             };
-            let mut parsed = schema(&create)?;
+            // Reuse the AST itself: round-tripping a real string literal through
+            // Display and the parser can alter escaping and default values.
+            create.columns = vec![column_def.clone()];
+            let mut parsed = schema(&create, !check_shape)?;
             let field = parsed.fields.remove(0);
-            if !field.nullable || field.auto_increment || parsed.primary.is_some() {
+            if (!field.nullable && field.default.is_none())
+                || field.auto_increment
+                || parsed.primary.is_some()
+            {
                 return Err(Error::unsupported(
-                    "ADD COLUMN only supports nullable columns without constraints",
+                    "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",
                 ));
             }
             Ok(Command::AlterAddColumn(
@@ -516,7 +527,9 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                 ),
             )?;
             for value in values.rows.iter().flatten() {
-                validate_expr(value, None)?;
+                if !crate::schema::is_default(value) {
+                    validate_expr(value, None)?;
+                }
             }
             Ok(Command::Insert(insert.clone(), count))
         }

@@ -126,24 +126,28 @@ impl View<'_> {
                         kind: Kind::Varchar(300),
                         nullable: true,
                         auto_increment: false,
+                        default: None,
                     },
                     Field {
                         name: "status".into(),
                         kind: Kind::Varchar(8),
                         nullable: true,
                         auto_increment: false,
+                        default: None,
                     },
                     Field {
                         name: "login_attempts".into(),
                         kind: Kind::Int,
                         nullable: true,
                         auto_increment: false,
+                        default: None,
                     },
                     Field {
                         name: "user_host".into(),
                         kind: Kind::Varchar(100),
                         nullable: true,
                         auto_increment: false,
+                        default: None,
                     },
                 ],
                 SystemTable::Role | SystemTable::Account => vec![Field {
@@ -156,6 +160,7 @@ impl View<'_> {
                     kind: Kind::Varchar(300),
                     nullable: true,
                     auto_increment: false,
+                    default: None,
                 }],
                 SystemTable::Database | SystemTable::Tables => {
                     let mut fields = vec![Field {
@@ -163,6 +168,7 @@ impl View<'_> {
                         kind: Kind::Int32,
                         nullable: true,
                         auto_increment: false,
+                        default: None,
                     }];
                     let names: &[&str] = if table == SystemTable::Database {
                         &["datname"]
@@ -174,6 +180,7 @@ impl View<'_> {
                         kind: Kind::Varchar(5000),
                         nullable: true,
                         auto_increment: false,
+                        default: None,
                     }));
                     fields
                 }

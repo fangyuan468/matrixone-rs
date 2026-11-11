@@ -100,12 +100,21 @@ impl Kind {
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ColumnDefault {
+    pub value: Cell,
+    pub sql: String,
+    pub display: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Field {
     pub name: String,
     pub kind: Kind,
     pub nullable: bool,
     #[serde(default)]
     pub auto_increment: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<ColumnDefault>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Schema {

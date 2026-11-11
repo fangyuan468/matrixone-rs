@@ -1,0 +1,3471 @@
+{
+  "description": "Classifies first non-primary table constraint in CREATE TABLE statements that actually returned table constraint not implemented. File counts overlap and do not predict passed files.",
+  "binary_sha256": "95af6b27a07618d70c908902bfe0bf2476ea05e5bb92fe513b1051db86261035",
+  "mixed_report": "compatibility/results/2026-11-12-defaults-full-suite-macos-arm64.json",
+  "classifier_source_sha256": "286da8a36e9d4b14d1d5e74279c2ca85d88c6f273fe7f9c31efb232439d5e455",
+  "classifier_source": "use sqlparser::{ast::{Statement, TableConstraint}, dialect::MySqlDialect, parser::Parser};\nuse std::io::{self, BufRead};\nfn main() {\n    for line in io::stdin().lock().lines() {\n        let data: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();\n        let sql = data[\"sql\"].as_str().unwrap();\n        let parsed = Parser::new(&MySqlDialect{}).with_recursion_limit(64).try_with_sql(sql).and_then(|mut p| p.parse_statements());\n        let mut answer = \"parse/statement mismatch\";\n        if let Ok(statements) = &parsed {\n            if let Some(Statement::CreateTable(create)) = statements.first() {\n                answer = \"no unsupported constraint found\";\n                for c in &create.constraints {\n                    answer = match c {\n                        TableConstraint::PrimaryKey { .. } => continue,\n                        TableConstraint::Unique { .. } => \"UNIQUE\",\n                        TableConstraint::ForeignKey { .. } => \"FOREIGN KEY\",\n                        TableConstraint::Check { .. } => \"CHECK\",\n                        TableConstraint::Index { .. } => \"INDEX\",\n                        TableConstraint::FulltextOrSpatial { fulltext: true, .. } => \"FULLTEXT\",\n                        TableConstraint::FulltextOrSpatial { fulltext: false, .. } => \"SPATIAL\",\n                    };\n                    break;\n                }\n            }\n        }\n        println!(\"{}\",serde_json::json!({\"file\":data[\"file\"],\"sql\":sql,\"label\":answer}));\n    }\n}\n",
+  "classifications": [
+    {
+      "label": "FOREIGN KEY",
+      "statements": 337,
+      "files": 64
+    },
+    {
+      "label": "UNIQUE",
+      "statements": 174,
+      "files": 47
+    },
+    {
+      "label": "INDEX",
+      "statements": 164,
+      "files": 80
+    },
+    {
+      "label": "FULLTEXT",
+      "statements": 13,
+      "files": 9
+    }
+  ],
+  "statements": [
+    {
+      "file": "array/array_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_08(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "array/array_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_07(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "array/array_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_09(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "array/array_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_07(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "array/array_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_08(a int auto_increment primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "array/array_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_08(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "array/array_index_1.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_08(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "array/array_index_1.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_07(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "array/array_index_1.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_09(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "array/array_index_1.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_07(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "array/array_index_1.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_08(a int auto_increment primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "array/array_index_1.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_08(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "auto_increment/auto_increment.sql",
+      "label": "UNIQUE",
+      "sql": "Create table auto_increment10(col1 int auto_increment, col2 int, unique index(col1)) auto_increment = 254;"
+    },
+    {
+      "file": "ddl/alter.sql",
+      "label": "INDEX",
+      "sql": "create table index01(col1 int,key key1(col1));"
+    },
+    {
+      "file": "ddl/alter.sql",
+      "label": "FULLTEXT",
+      "sql": "create table v2 (a int primary key, b int, c text, fulltext f01(c));"
+    },
+    {
+      "file": "ddl/alter.sql",
+      "label": "UNIQUE",
+      "sql": "create table v3 (a int primary key, b int, c text, unique index IdX2(b));"
+    },
+    {
+      "file": "ddl/alter_add_unique_index.sql",
+      "label": "INDEX",
+      "sql": "create table t3 (col1 bigint primary key,col2 char(25), col3 float, col4 char(50), key num_id(col4));"
+    },
+    {
+      "file": "ddl/alter_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t6(b int, c int, constraint `c1` foreign key(b) references t5(a));"
+    },
+    {
+      "file": "ddl/alter_table_AddDrop_column.sql",
+      "label": "UNIQUE",
+      "sql": "create table index01(id int,name varchar(20),unique index(id));"
+    },
+    {
+      "file": "ddl/alter_table_AddDrop_column.sql",
+      "label": "INDEX",
+      "sql": "create table index02(col1 int,col2 varchar(20),col3 char(20), index(col1,col2));"
+    },
+    {
+      "file": "ddl/alter_table_AddDrop_column.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table foreign02(col1 int,\ncol2 int,\ncol3 int primary key,\nconstraint `c1` foreign key(col1) references foreign01(col1));"
+    },
+    {
+      "file": "ddl/alter_table_AddDrop_column.sql",
+      "label": "INDEX",
+      "sql": "create table transaction05(a int not null auto_increment,b varchar(25) not null,c datetime,primary key(a),key bstr (b),key cdate (c) );"
+    },
+    {
+      "file": "ddl/alter_table_AddDrop_column.sql",
+      "label": "INDEX",
+      "sql": "create table transaction05(a int not null auto_increment,b varchar(25) not null,c datetime,primary key(a),key bstr (b),key cdate (c) );"
+    },
+    {
+      "file": "ddl/alter_table_add_drop_constraint.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t1(a INTEGER, b CHAR(10), c date, d decimal(7,2), UNIQUE KEY(a, b));"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t1(a INTEGER PRIMARY KEY, b CHAR(10), c date, d decimal(7,2), UNIQUE KEY(a, b));"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t1(a INTEGER PRIMARY KEY, b CHAR(10), c date, d decimal(7,2), UNIQUE KEY(a, b));"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t1(a INTEGER PRIMARY KEY, b CHAR(10), c date, d decimal(7,2), INDEX(a, b), KEY(c));"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table emp(\nempno int unsigned auto_increment,\nename varchar(15),\njob varchar(10),\nmgr int unsigned,\nhiredate date,\nsal decimal(7,2),\ncomm decimal(7,2),\ndeptno varchar(20),\nprimary key(empno),\nconstraint `c1` FOREIGN KEY (deptno) REFERENCES dept(deptno)\n);"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t1(a INTEGER PRIMARY KEY, b CHAR(10), c date, d decimal(7,2), UNIQUE KEY(a, b));"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t1(a INTEGER PRIMARY KEY, b CHAR(10), c date default '1990-12-17', d decimal(7,2), UNIQUE KEY(a, b));"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t1(a INTEGER PRIMARY KEY, b CHAR(10), c date, d decimal(7,2), UNIQUE KEY(a, b));"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE index01(a INTEGER not null , b CHAR(10), c date, d decimal(7,2), UNIQUE KEY(a, b));"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE index02(a INTEGER PRIMARY KEY, b CHAR(10), c date, d decimal(7,2), INDEX(a, b), KEY(c));"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table foreign02(col1 int,\ncol2 int,\ncol3 int primary key,\nconstraint `c1` foreign key(col1) references foreign01(col1));"
+    },
+    {
+      "file": "ddl/alter_table_check_foreign_key.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE product_order (\nno INT NOT NULL AUTO_INCREMENT,\nproduct_category INT NOT NULL,\nproduct_id INT NOT NULL,\ncustomer_id INT NOT NULL,\norder_date datetime NOT NULL,\nPRIMARY KEY (no),\nINDEX(product_category, product_id),\nINDEX(customer_id),\nconstraint `c1` FOREIGN KEY (product_category, product_id) REFERENCES product (category, id) ON DELETE RESTRICT ON UPDATE CASCADE,\nconstraint `c2` FOREIGN KEY (customer_id) REFERENCES customer (id)\n);"
+    },
+    {
+      "file": "ddl/alter_table_check_foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table organization (\nid int auto_increment primary key,\nname varchar(255) not null ,\nparent_id int default null,\nforeign key (parent_id) references organization(id)\n);"
+    },
+    {
+      "file": "ddl/alter_table_modify_column.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t1(a INTEGER PRIMARY KEY, b CHAR(10), c date, d decimal(7,2), UNIQUE KEY(a, b));"
+    },
+    {
+      "file": "ddl/alter_table_modify_column.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t1(a INTEGER PRIMARY KEY, b CHAR(10), c date, d decimal(7,2), INDEX(a, b), KEY(c));"
+    },
+    {
+      "file": "ddl/alter_table_modify_column.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table emp(\nempno int unsigned auto_increment,\nename varchar(15),\njob varchar(10),\nmgr int unsigned,\nhiredate date,\nsal decimal(7,2),\ncomm decimal(7,2),\ndeptno varchar(20),\nprimary key(empno),\nconstraint `c1` FOREIGN KEY (deptno) REFERENCES dept(deptno)\n);"
+    },
+    {
+      "file": "ddl/alter_table_modify_column.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE index01(a INTEGER not null , b CHAR(10), c date, d decimal(7,2), UNIQUE KEY(a, b));"
+    },
+    {
+      "file": "ddl/alter_table_modify_column.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE index02(a INTEGER PRIMARY KEY, b CHAR(10), c date, d decimal(7,2), INDEX(a, b), KEY(c));"
+    },
+    {
+      "file": "ddl/alter_table_modify_column.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table foreign02(col1 int,\ncol2 int,\ncol3 int primary key,\nconstraint `c1` foreign key(col1) references foreign01(col1));"
+    },
+    {
+      "file": "ddl/alter_table_rename_column.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table foreign02(col1 int,\ncol2 int,\ncol3 int primary key,\nconstraint `c1` foreign key(col1) references foreign01(col1));"
+    },
+    {
+      "file": "ddl/alter_table_rename_column.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE index01(a INTEGER not null , b CHAR(10), c date, d decimal(7,2), UNIQUE KEY(a, b));"
+    },
+    {
+      "file": "ddl/alter_table_rename_column.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE index02(a INTEGER PRIMARY KEY, b CHAR(10), c date, d decimal(7,2), INDEX(a, b), KEY(c));"
+    },
+    {
+      "file": "ddl/create_index.sql",
+      "label": "INDEX",
+      "sql": "create table t4(a int, b int, key(c));"
+    },
+    {
+      "file": "ddl/create_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table t5(a int, b int, unique key(a));"
+    },
+    {
+      "file": "ddl/create_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table t6(a int, b int, unique key(a));"
+    },
+    {
+      "file": "ddl/create_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table t9(a int, b int, unique key(a) comment 'a');"
+    },
+    {
+      "file": "ddl/create_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table t11(a int, b int, unique key(a) comment 'a');"
+    },
+    {
+      "file": "ddl/create_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table t15(\ncol1 int unsigned,\ncol2 varchar(15),\ncol3 varchar(10),\ncol4 int unsigned,\ncol5 date,\ncol6 decimal(7,2),\ncol7 decimal(7,2),\ncol8 int unsigned,\nunique index(col1,col2,col3,col6)\n);"
+    },
+    {
+      "file": "ddl/create_table_as_select.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table table04 (a int ,b varchar(5), c int, foreign key(c) references table03(a));"
+    },
+    {
+      "file": "ddl/create_table_like.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table foreign02 (a int ,b varchar(5), c int, foreign key(c) references foreign01(a));"
+    },
+    {
+      "file": "ddl/delete.sql",
+      "label": "INDEX",
+      "sql": "create table t1 (a int primary key, b int, c int, d int, e int, f int, g int, key b_idx(b), key c_idx(c), key d_idx(d), key e_idx(d), key f_idx(f), key g_idx(g));"
+    },
+    {
+      "file": "ddl/delete.sql",
+      "label": "INDEX",
+      "sql": "create table update_controller_portal5 (\nid int not null,\npayload varchar(50) default null,\nprimary key (id),\nkey idx_this_id (id)\n);"
+    },
+    {
+      "file": "ddl/desc_table_with_foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE tb_emp6 (id INT(11) PRIMARY KEY,name VARCHAR(25),deptId INT(11),salary FLOAT,CONSTRAINT fk_emp_dept1 FOREIGN KEY(deptId) REFERENCES tb_dept1(id) );"
+    },
+    {
+      "file": "ddl/desc_table_with_foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t2(a int ,b varchar(5), c int, constraint `c1` foreign key(c) references t1(a));"
+    },
+    {
+      "file": "ddl/drop_if_exists.sql",
+      "label": "UNIQUE",
+      "sql": "create table t1(\nempno int unsigned auto_increment,\nename varchar(15),\njob varchar(10),\nmgr int unsigned,\nhiredate date,\nsal decimal(7,2),\ncomm decimal(7,2),\ndeptno int unsigned,\nprimary key(empno),\nunique index idx1(ename)\n);"
+    },
+    {
+      "file": "ddl/drop_table_multiple.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table child_fk(id int primary key, pid int, foreign key(pid) references parent_fk(id));"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t32_child (c int, constraint fk_t32 foreign key (c) references t32_parent (b));"
+    },
+    {
+      "file": "ddl/index_metadata.sql",
+      "label": "UNIQUE",
+      "sql": "create table t1(\ndeptno int unsigned,\ndname varchar(15),\nloc varchar(50),\nunique key(deptno)\n);"
+    },
+    {
+      "file": "ddl/index_metadata.sql",
+      "label": "UNIQUE",
+      "sql": "create table t3(\nempno int unsigned,\nename varchar(15),\njob varchar(10),\nmgr int unsigned ,\nhiredate date,\nsal decimal(7,2),\ncomm decimal(7,2),\ndeptno int unsigned,\nunique key(empno, ename)\n);"
+    },
+    {
+      "file": "ddl/index_metadata.sql",
+      "label": "INDEX",
+      "sql": "create table t4(\nempno int unsigned,\nename varchar(15),\njob varchar(10),\nmgr int unsigned ,\nhiredate date,\nsal decimal(7,2),\ncomm decimal(7,2),\ndeptno int unsigned,\nindex(empno, ename, job)\n);"
+    },
+    {
+      "file": "ddl/index_metadata.sql",
+      "label": "UNIQUE",
+      "sql": "create table t7(\ncol1 int unsigned,\ncol2 varchar(15),\ncol3 varchar(10),\ncol4 int unsigned,\ncol5 date,\ncol6 decimal(7,2),\ncol7 decimal(7,2),\ncol8 int unsigned,\nunique index(col1,col2),\nunique index(col3,col6)\n);"
+    },
+    {
+      "file": "ddl/index_metadata.sql",
+      "label": "UNIQUE",
+      "sql": "create table t8(\nempno int unsigned primary key,\nename varchar(15),\njob varchar(10),\nmgr int unsigned ,\nhiredate date,\nsal decimal(7,2),\ncomm decimal(7,2),\ndeptno int unsigned,\nunique key(empno, ename)\n);"
+    },
+    {
+      "file": "ddl/index_metadata.sql",
+      "label": "UNIQUE",
+      "sql": "create table t13(\na int primary key,\nb varchar(100),\nc varchar(100),\nd int,\nunique key uk_d(d),\nkey idx_b(b),\nfulltext index ftidx(b, c)\n);"
+    },
+    {
+      "file": "ddl/lowercase.test",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t1(id int PRIMARY KEY, Word VARCHAR(40) NOT NULL, INDEX(Word));"
+    },
+    {
+      "file": "ddl/lowercase.test",
+      "label": "INDEX",
+      "sql": "CREATE table t2(id int PRIMARY KEY, Word VARCHAR(40) NOT NULL, INDEX(Word));"
+    },
+    {
+      "file": "ddl/lowercase.test",
+      "label": "INDEX",
+      "sql": "CREATE TABLE T2(id int PRIMARY KEY, Word VARCHAR(40) NOT NULL, INDEX(Word));"
+    },
+    {
+      "file": "ddl/lowercase.test",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE t5(a int ,b varchar(5), C int, constraint fc foreign key(C) references t4(a));"
+    },
+    {
+      "file": "ddl/lowercase.test",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE `t5`(a int ,b varchar(5), C int, constraint fc foreign key(C) references t4(a));"
+    },
+    {
+      "file": "ddl/mysql_ddl_2.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE user_table (\nid INT(11),\nname VARCHAR(50),\nUNIQUE KEY (id)\n);"
+    },
+    {
+      "file": "ddl/mysql_ddl_2.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE users (\nid INT(11) NOT NULL,\nname VARCHAR(50),\nUNIQUE KEY (id)\n);"
+    },
+    {
+      "file": "ddl/mysql_ddl_2.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t1(\na INTEGER,\nb CHAR(10),\nc date,\nd decimal(7,2),\nUNIQUE KEY(a, b)\n);"
+    },
+    {
+      "file": "ddl/mysql_ddl_2.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t2(\ncol1 TINYINT DEFAULT NULL,\ncol2 SMALLINT DEFAULT NULL,\ncol3 INT NOT NULL,\ncol4 BIGINT NOT NULL,\nKEY (col3,col4),\nUNIQUE KEY (col4)\n) ;"
+    },
+    {
+      "file": "ddl/mysql_ddl_2.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t3(\na INTEGER,\nb CHAR(10),\nc date,\nd decimal(7,2),\nKEY (c, d),\nUNIQUE KEY (d)\n);"
+    },
+    {
+      "file": "ddl/mysql_ddl_2.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t4(\na INTEGER,\nb CHAR(10),\nc date,\nd decimal(7,2),\nKEY (a, b),\nUNIQUE KEY (a)\n);"
+    },
+    {
+      "file": "ddl/rename_to_table.sql",
+      "label": "UNIQUE",
+      "sql": "create table rename_table_03(a int ,b varchar(10),UNIQUE KEY(a));"
+    },
+    {
+      "file": "ddl/rename_to_table.sql",
+      "label": "UNIQUE",
+      "sql": "create table rename_table_23(a bigint,b decimal(5,3),unique key idx(a));"
+    },
+    {
+      "file": "ddl/rename_to_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table rename_fk_02(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col2) REFERENCES rename_fk_01(col1));"
+    },
+    {
+      "file": "ddl/secondary_index_create.sql",
+      "label": "INDEX",
+      "sql": "create table t1(id VARCHAR(255) PRIMARY KEY,name VARCHAR(255),age int, index idx5(name));"
+    },
+    {
+      "file": "ddl/table_kind.sql",
+      "label": "FULLTEXT",
+      "sql": "create table src2 (id bigint primary key, body varchar, title text, FULLTEXT(title, body));"
+    },
+    {
+      "file": "disttae/disttae_filters/ranges_filters/ranges_filters.sql",
+      "label": "INDEX",
+      "sql": "create table hhh (a int, b int, index(`b`));"
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/between_filter.sql",
+      "label": "INDEX",
+      "sql": "create table t4 (a int, b int, index(b));"
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/between_filter.sql",
+      "label": "INDEX",
+      "sql": "create table t5 (a varchar, b varchar, index(b));"
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/between_filter.sql",
+      "label": "INDEX",
+      "sql": "create table t6 (a decimal, b decimal, index(b));"
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_reader_filter.sql",
+      "label": "INDEX",
+      "sql": "create table t1(a int, b int, index(b));"
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_reader_filter.sql",
+      "label": "INDEX",
+      "sql": "create table t2(a varchar, b varchar, index(b));"
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_reader_filter.sql",
+      "label": "INDEX",
+      "sql": "create table t3 (a float, b float, index(b));"
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/partition_reader/partition_state_primary_key_index_filter.sql",
+      "label": "INDEX",
+      "sql": "create table t1(a int primary key, b int, c int, index(b));"
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/partition_reader/partition_state_primary_key_index_filter.sql",
+      "label": "INDEX",
+      "sql": "create table t2(a int, b int, c int, index(b));"
+    },
+    {
+      "file": "dml/delete/delete.test",
+      "label": "FOREIGN KEY",
+      "sql": "create table t6 (id int primary key, t5_id int, foreign KEY (t5_id) references t5(id) on delete cascade);"
+    },
+    {
+      "file": "dml/delete/delete.test",
+      "label": "FOREIGN KEY",
+      "sql": "create table t6 (id int primary key, t5_id int, foreign KEY (t5_id) references t5(id) on delete set null);"
+    },
+    {
+      "file": "dml/delete/delete.test",
+      "label": "INDEX",
+      "sql": "create table t1(c1 int primary key, c2 int, c3 int, key(c2));"
+    },
+    {
+      "file": "dml/delete/delete.test",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t3 ( id INT PRIMARY KEY,col1 INT,key idx_col1 (col1));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a), unique key(b));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b), unique key(b, c));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b), unique key(c));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a), unique key(b));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b), unique key(b, c));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t2(a int, b int, c int, unique key(b));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a), unique key(b));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t2(a int, b int, c int, unique key(b), unique key(c));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t2(a int, b int, c int, unique key(b, c));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b), unique key(b, c));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t2(a int, b int, c int, unique key(a, c), unique key(b, c));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b), unique key(c));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t2(a int, b int, c int, unique key(a), unique key(b, c));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, primary key(c), unique key(a));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, primary key(c), unique key(a, b));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a), primary key(b));"
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t2(a int, b int, c int, unique key(b), primary key(b, c));"
+    },
+    {
+      "file": "dml/delete/delete_index_table.sql",
+      "label": "UNIQUE",
+      "sql": "create table emp(\nempno int unsigned,\nename varchar(15),\njob varchar(10),\nmgr int unsigned,\nhiredate date,\nsal decimal(7,2),\ncomm decimal(7,2),\ndeptno int unsigned,\nunique key(empno),\nunique key(ename)\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE indup_04(\nid INT,\ncol1 VARCHAR(20) NOT NULL,\ncol2 VARCHAR(20) NOT NULL,\nvalue INT,\nUNIQUE KEY uk_col1_col2_3 (col1, col2)\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE indup_04_multi_uk(\na INT,\nb INT,\nc INT,\nvalue INT,\nUNIQUE KEY uk_b_3 (b),\nUNIQUE KEY uk_c_3 (c)\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE indup_04_multi_comp_uk(\na INT,\nb INT,\nc INT,\nd INT,\ne INT,\nvalue INT,\nUNIQUE KEY uk_bc_3 (b, c),\nUNIQUE KEY uk_de_3 (d, e)\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE indup_04_multi_uk_null(\na INT,\nb INT,\nc INT,\nvalue INT,\nUNIQUE KEY uk_b_null_3 (b),\nUNIQUE KEY uk_c_null_3 (c)\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE indup_idx_mix_01(\nid INT,\nemail VARCHAR(50) NOT NULL,\nname VARCHAR(50),\nage INT,\nstatus VARCHAR(20),\nUNIQUE KEY uk_email_4 (email),\nKEY idx_name_4 (name),\nKEY idx_age_status_4 (age, status)\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE indup_idx_complex(\nid INT PRIMARY KEY,\nemail VARCHAR(50),\nusername VARCHAR(50),\nphone VARCHAR(20),\naddress VARCHAR(100),\ncity VARCHAR(50),\nscore INT,\nUNIQUE KEY uk_email_4 (email),\nUNIQUE KEY uk_username_4 (username),\nKEY idx_phone_4 (phone),\nKEY idx_city_score_4 (city, score)\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE indup_fk2(\ncol1 INT,\ncol2 VARCHAR(25),\ncol3 TINYINT PRIMARY KEY,\nCONSTRAINT ck FOREIGN KEY(col1) REFERENCES indup_fk1(col1)\nON DELETE RESTRICT ON UPDATE RESTRICT\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE indup_err_uk_01(\nid INT PRIMARY KEY,\nemail VARCHAR(50),\nname VARCHAR(20),\nUNIQUE KEY uk_email_25 (email)\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE indup_err_uk_02(\nid INT PRIMARY KEY,\ncol1 VARCHAR(20),\ncol2 VARCHAR(20),\nvalue INT,\nUNIQUE KEY uk_cols_25 (col1, col2)\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE indup_err_02(\nid INT,\nemail VARCHAR(50),\nname VARCHAR(20),\nUNIQUE KEY uk_email_27 (email)\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE indup_err_04(\nid INT,\ncol1 VARCHAR(20),\ncol2 VARCHAR(20),\nvalue INT,\nUNIQUE KEY uk_cols_29 (col1, col2)\n);"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE indup_err_05(\nid INT PRIMARY KEY,\nemail VARCHAR(50),\nname VARCHAR(20),\nvalue INT,\nUNIQUE KEY uk_email_30 (email)\n);"
+    },
+    {
+      "file": "dml/insert/insert_ignore.sql",
+      "label": "UNIQUE",
+      "sql": "create table insert_ignore_02(c1 int,c2 decimal(6,2),unique key(c1));"
+    },
+    {
+      "file": "dml/insert/insert_ignore.sql",
+      "label": "INDEX",
+      "sql": "create table insert_ignore_03(c1 int auto_increment primary key,c2 int,key(c2));"
+    },
+    {
+      "file": "dml/insert/not_null_check.sql",
+      "label": "UNIQUE",
+      "sql": "create table t1 (a int primary key, b int, c int, unique key(b,c));"
+    },
+    {
+      "file": "dml/insert/not_null_check.sql",
+      "label": "INDEX",
+      "sql": "create table t1(a bigint primary key, b int, c int, key(b));"
+    },
+    {
+      "file": "dml/insert/not_null_check.sql",
+      "label": "INDEX",
+      "sql": "create table t1(a varchar(10), b varchar(10), c varchar(10), primary key(b), key(c));"
+    },
+    {
+      "file": "dml/insert/on_duplicate_ignore.sql",
+      "label": "UNIQUE",
+      "sql": "create table indup_02_multi_uk_ignore (\na int,\nb int,\nc int,\nvalue int,\nunique key uk_b_ignore (b),\nunique key uk_c_ignore (c)\n);"
+    },
+    {
+      "file": "dml/insert/on_duplicate_key.sql",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b));"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE",
+      "sql": "create table t_null_uk(id int primary key, a int, b varchar(64), unique key(a));"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE",
+      "sql": "create table ai_composite_uk (id int auto_increment primary key, a int, b int, value int, unique key uk_ab(a, b));"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE",
+      "sql": "create table t_replace_composite_uk_fanout (id int primary key, a int, b int, v int, unique key uk(a, b));"
+    },
+    {
+      "file": "dml/select/union_and_union_all.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t14 (\n`pseudo` char(35) NOT NULL default '',\n`pseudo1` char(35) NOT NULL default '',\n`same` tinyint(1) unsigned NOT NULL default '1',\nPRIMARY KEY  (`pseudo1`),\nKEY `pseudo` (`pseudo`)\n);"
+    },
+    {
+      "file": "dml/show/IndexMetadata.test",
+      "label": "UNIQUE",
+      "sql": "create table t3(a int, b int, unique key(a) comment 'a');"
+    },
+    {
+      "file": "dml/show/IndexMetadata.test",
+      "label": "UNIQUE",
+      "sql": "create table t5(a int, b int, unique key(a) comment 'a');"
+    },
+    {
+      "file": "dml/show/IndexMetadata.test",
+      "label": "UNIQUE",
+      "sql": "create table t6(a int, b int, unique key(a));"
+    },
+    {
+      "file": "dml/show/IndexMetadata.test",
+      "label": "UNIQUE",
+      "sql": "create table t9(\ncol1 int unsigned,\ncol2 varchar(15),\ncol3 varchar(10),\ncol4 int unsigned,\ncol5 date,\ncol6 decimal(7,2),\ncol7 decimal(7,2),\ncol8 int unsigned,\nunique index(col1,col2,col3,col6)\n);"
+    },
+    {
+      "file": "dml/show/show.test",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE show_04(a int, b int, unique key(a));"
+    },
+    {
+      "file": "dml/show/show.test",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t1 (\ncol1 INT NOT NULL PRIMARY KEY,\ncol2 DATE NOT NULL,\ncol3 INT NOT NULL,\ncol4 INT NOT NULL,\nINDEX (col2,col3)\n);"
+    },
+    {
+      "file": "dml/show/show.test",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t3 (\ncol1 INT NOT NULL PRIMARY KEY,\ncol2 DATE NOT NULL,\ncol3 INT NOT NULL,\ncol4 INT NOT NULL,\nUNIQUE KEY (col1),\nUNIQUE KEY (col1, col3)\n);"
+    },
+    {
+      "file": "dml/show/show6.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE `t1` (\n`abc` varchar(255) NOT NULL,\nKEY `uidx` (`abc`)\n);"
+    },
+    {
+      "file": "dml/update/update_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a));"
+    },
+    {
+      "file": "dml/update/update_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b));"
+    },
+    {
+      "file": "dml/update/update_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b));"
+    },
+    {
+      "file": "dml/update/update_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t2(a int, b int, c int, unique key(a));"
+    },
+    {
+      "file": "dml/update/update_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a), primary key(c));"
+    },
+    {
+      "file": "dml/update/update_index.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, c int, unique key(a, b), primary key(b, c));"
+    },
+    {
+      "file": "dml/update/update_pg_style_from.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE dup_t (\nid INT PRIMARY KEY,\np_id INT,\nv VARCHAR(20),\nFOREIGN KEY (p_id) REFERENCES dup_p(id)\n);"
+    },
+    {
+      "file": "dtype/decimal.test",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE decimal16(a decimal, b decimal(38,10), c varchar(20),UNIQUE INDEX(a),INDEX(b));"
+    },
+    {
+      "file": "dtype/text.test",
+      "label": "INDEX",
+      "sql": "create table t1 (a text, index index_test(a));"
+    },
+    {
+      "file": "expression/case_when.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t1 (\nid int NOT NULL AUTO_INCREMENT,\nkey_num int NOT NULL DEFAULT '0',\nhiredate date NOT NULL,\nPRIMARY KEY (id),\nKEY key_num (key_num)\n);"
+    },
+    {
+      "file": "expression/cte.sql",
+      "label": "INDEX",
+      "sql": "create table t1 (s1 char(5), index s1(s1));"
+    },
+    {
+      "file": "expression/cte.sql",
+      "label": "INDEX",
+      "sql": "create table t2 (s1 char(5), index s1(s1));"
+    },
+    {
+      "file": "foreign_key/disable_foreign_key_check.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table if not exists orders (id int primary key auto_increment, product_id INT, FOREIGN KEY (product_id) REFERENCES products(id));"
+    },
+    {
+      "file": "foreign_key/disable_foreign_key_check.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table if not exists orders (id int primary key auto_increment, product_id INT, FOREIGN KEY (product_id) REFERENCES products(id));"
+    },
+    {
+      "file": "foreign_key/fk_base.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE t_emp\n(\nid INT(11) PRIMARY KEY,\nname VARCHAR(25),\ndeptId INT(11),\nsalary FLOAT,\nCONSTRAINT fk_emp_dept FOREIGN KEY(deptId) REFERENCES t_dept(id)\n);"
+    },
+    {
+      "file": "foreign_key/fk_base.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE t_emp1\n(\nid INT(11) PRIMARY KEY,\nname VARCHAR(25),\ndeptId INT(11),\nsalary FLOAT,\nCONSTRAINT fk_emp_dept1 FOREIGN KEY(deptId) REFERENCES t_dept1(id) ON DELETE CASCADE ON UPDATE CASCADE\n);"
+    },
+    {
+      "file": "foreign_key/fk_base.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE t_emp2\n(\nid INT(11) PRIMARY KEY,\nname VARCHAR(25),\ndeptId INT(11),\nsalary FLOAT,\nCONSTRAINT fk_emp_dept1 FOREIGN KEY(deptId) REFERENCES t_dept2(id) ON DELETE SET NULL ON UPDATE SET NULL\n);"
+    },
+    {
+      "file": "foreign_key/fk_base.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1,col2) REFERENCES fk_01(a,b) on delete RESTRICT on update RESTRICT);"
+    },
+    {
+      "file": "foreign_key/fk_base.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_03(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1) REFERENCES fk_01(a) on delete RESTRICT on update RESTRICT);"
+    },
+    {
+      "file": "foreign_key/fk_base.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_04(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col2) REFERENCES fk_01(b) on delete RESTRICT on update RESTRICT);"
+    },
+    {
+      "file": "foreign_key/fk_base.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table c1(id int primary key, aa int, bb int, CONSTRAINT `fk_aa` FOREIGN KEY(`aa`) REFERENCES `f1`(`a`));"
+    },
+    {
+      "file": "foreign_key/fk_base.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table c1(id int primary key, aa int, bb int, CONSTRAINT `fk_aa` FOREIGN KEY(`aa`,`bb`) REFERENCES `f1`(`a`,`b`));"
+    },
+    {
+      "file": "foreign_key/fk_foreign_key_checks4.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t2(b int, constraint c1 foreign key (b) references t1(a));"
+    },
+    {
+      "file": "foreign_key/fk_foreign_key_checks4.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t3(c int, constraint c1 foreign key (c) references t1(c));"
+    },
+    {
+      "file": "foreign_key/fk_foreign_key_checks4.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t4(b int, constraint c1 foreign key (b) references t1(a));"
+    },
+    {
+      "file": "foreign_key/fk_foreign_key_checks5.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_foreign_key_checks5_db1.t2(b int, constraint c1 foreign key (b) references fk_foreign_key_checks5_db0.t1(a));"
+    },
+    {
+      "file": "foreign_key/fk_foreign_key_checks5.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_foreign_key_checks5_db2.t2(b int, constraint c1 foreign key (b) references fk_foreign_key_checks5_db2.t1(a));"
+    },
+    {
+      "file": "foreign_key/fk_issue_23880.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table c (\nid int primary key,\np1 int,\np2 int,\np3 int,\nconstraint fk1 foreign key (p1) references p(id) on delete cascade,\nconstraint fk2 foreign key (p2) references p(id) on delete cascade,\nconstraint fk3 foreign key (p3) references p(id) on delete cascade\n);"
+    },
+    {
+      "file": "foreign_key/fk_self_refer3.sql",
+      "label": "UNIQUE",
+      "sql": "create table q2(\nqa int,\nqb int,\nunique key (qa,qb)\n);"
+    },
+    {
+      "file": "foreign_key/fk_self_refer5.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table names(id int PRIMARY KEY,name VARCHAR(255),age int,b int,constraint `c1` foreign key (b) references names(id));"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col2) REFERENCES fk_01(col1));"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 int,col2 char(25),col3 tinyint,constraint ck foreign key(col2) REFERENCES fk_01(col1));"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "INDEX",
+      "sql": "create table fk_02(col1 int,col2 varchar(25),col3 tinyint,primary key (col1),key col2 (col2) ,constraint ck foreign key(col3) REFERENCES fk_01(col1)on delete RESTRICT on update RESTRICT);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1) REFERENCES fk_01(col1) on delete RESTRICT on update RESTRICT);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1,col2) REFERENCES fk_01(col1,col2) on delete RESTRICT on update RESTRICT);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 bigint,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1) REFERENCES fk_01(col1) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 decimal(38,18),col2 char(25),col3 int,col4 date,constraint ck foreign key(col1,col3,col4) REFERENCES fk_01(col1,col3,col4) on delete SET NULL on update SET NULL);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 int primary key auto_increment,col2 varchar(25),col3 char(5) default 'm',col4 int,constraint ck foreign key(col4) REFERENCES fk_01(col1) on delete NO ACTION on update NO ACTION);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 int primary key auto_increment,col2 varchar(25),col3 char(5) default 'm',col4 int,constraint ck foreign key(col4) REFERENCES fk_01(col1) on delete SET DEFAULT on update SET DEFAULT);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 bigint,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1) REFERENCES fk_01(col1) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_03(id int primary key auto_increment,book_id int,foreign key(book_id) REFERENCES fk_01(id) on delete cascade on update cascade,author_id int,foreign key(author_id) REFERENCES fk_02(id) on delete cascade on update cascade);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_an_02(col1 bigint,col2 char(25),constraint ck foreign key(col1) REFERENCES fk_an_01(col2));"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_an_03(col1 int,col2 char(25),constraint ck foreign key(col1) REFERENCES fk_an_05(col1));"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_an_05(col1 bigint,col2 varchar(25),col3 tinyint,constraint ck foreign key(col1) REFERENCES fk_an_04(col1) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table c1 (a int primary key, f_a int, f_b int, f_c int, f_d int, constraint ck foreign key(f_a) REFERENCES f1(a));"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table c1 (a int primary key, f_a int, f_b int, f_c int, f_d int, constraint ck foreign key(f_a) REFERENCES f1(a) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table c1 (a int primary key, f_a int, f_b int, f_c int, f_d int, constraint ck foreign key(f_a,f_b) REFERENCES f1(a,b));"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table c1 (a int primary key, f_a int, f_b int, f_c int, f_d int, constraint ck foreign key(f_a,f_c) REFERENCES f1(a,c));"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table c1 (a int primary key, f_a int, f_b int, f_c int, f_d int, constraint ck foreign key(f_c,f_d) REFERENCES f1(c,d));"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 decimal(38,3),col2 char(25),col3 int,col4 date,constraint ck foreign key(col1) REFERENCES fk_01(col1) on delete SET NULL on update SET NULL);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table c1(a int primary key, c_a int, c_b int, constraint c1_ck foreign key(c_a) REFERENCES f1(a) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 decimal(38,3),col2 char(25),col3 int,col4 date,constraint ck foreign key(col1) REFERENCES fk_01(col1) on delete SET NULL on update SET NULL);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 decimal(38,3),col2 char(25),col3 int,col4 date,constraint ck foreign key(col1,col3) REFERENCES fk_01(col1,col3) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "UNIQUE",
+      "sql": "create table fk_01(col1 decimal(38,3),col2 char(25),col3 int,col4 date, unique key(col1,col2));"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 decimal(38,3),col2 char(25),col3 int,col4 date,constraint ck foreign key(col1) REFERENCES fk_01(col1) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t2(id int primary key, a int, CONSTRAINT `t1_a` FOREIGN KEY (`a`) REFERENCES `t1` (`a`) ON DELETE CASCADE ON UPDATE RESTRICT);"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table child (\nid int primary key,\nparent_id int,\nconstraint fk_parent foreign key (parent_id) references parent(id) on delete set null on update restrict\n);"
+    },
+    {
+      "file": "foreign_key/foreign_key_multilayer.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE NATION_fk(\nN_NATIONKEY  INTEGER NOT NULL,\nN_NAME       CHAR(25) NOT NULL,\nN_REGIONKEY  INTEGER NOT NULL,\nN_COMMENT    VARCHAR(152),\nPRIMARY KEY (N_NATIONKEY),constraint fk_n foreign key(N_REGIONKEY) REFERENCES region_fk(R_REGIONKEY)\n);"
+    },
+    {
+      "file": "foreign_key/foreign_key_multilayer.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE supplier_fk(\nS_SUPPKEY     INTEGER NOT NULL,\nS_NAME        CHAR(25) NOT NULL,\nS_ADDRESS     VARCHAR(40) NOT NULL,\nS_NATIONKEY   INTEGER NOT NULL,\nS_PHONE       CHAR(15) NOT NULL,\nS_ACCTBAL     DECIMAL(15,2) NOT NULL,\nS_COMMENT     VARCHAR(101) NOT NULL,\nPRIMARY KEY (S_SUPPKEY),constraint fk_s foreign key(S_NATIONKEY) REFERENCES nation_fk(N_NATIONKEY)\n);"
+    },
+    {
+      "file": "foreign_key/foreign_key_multilayer.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE customer_fk(\nC_CUSTKEY     INTEGER NOT NULL,\nC_NAME        VARCHAR(25) NOT NULL,\nC_ADDRESS     VARCHAR(40) NOT NULL,\nC_NATIONKEY   INTEGER NOT NULL,\nC_PHONE       CHAR(15) NOT NULL,\nC_ACCTBAL     DECIMAL(15,2)   NOT NULL,\nC_MKTSEGMENT  CHAR(10) NOT NULL,\nC_COMMENT     VARCHAR(117) NOT NULL,\nPRIMARY KEY (C_CUSTKEY),constraint fk_c foreign key(C_NATIONKEY) REFERENCES nation_fk(N_NATIONKEY)\n);"
+    },
+    {
+      "file": "foreign_key/foreign_key_multilayer.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE orders_fk(\nO_ORDERKEY       BIGINT NOT NULL,\nO_CUSTKEY        INTEGER NOT NULL,\nO_ORDERSTATUS    CHAR(1) NOT NULL,\nO_TOTALPRICE     DECIMAL(15,2) NOT NULL,\nO_ORDERDATE      DATE NOT NULL,\nO_ORDERPRIORITY  CHAR(15) NOT NULL,\nO_CLERK          CHAR(15) NOT NULL,\nO_SHIPPRIORITY   INTEGER NOT NULL,\nO_COMMENT        VARCHAR(79) NOT NULL,\nPRIMARY KEY (O_ORDERKEY),constraint fk_o foreign key(O_CUSTKEY) REFERENCES customer_fk(C_CUSTKEY));"
+    },
+    {
+      "file": "foreign_key/foreign_key_multilayer.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE NATION_fk(\nN_NATIONKEY  INTEGER NOT NULL,\nN_NAME       CHAR(25) NOT NULL,\nN_REGIONKEY  INTEGER NOT NULL,\nN_COMMENT    VARCHAR(152),\nPRIMARY KEY (N_NATIONKEY),constraint fk_n foreign key(N_REGIONKEY) REFERENCES region_fk(R_REGIONKEY)on delete CASCADE on update CASCADE\n);"
+    },
+    {
+      "file": "foreign_key/foreign_key_multilayer.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE supplier_fk(\nS_SUPPKEY     INTEGER NOT NULL,\nS_NAME        CHAR(25) NOT NULL,\nS_ADDRESS     VARCHAR(40) NOT NULL,\nS_NATIONKEY   INTEGER NOT NULL,\nS_PHONE       CHAR(15) NOT NULL,\nS_ACCTBAL     DECIMAL(15,2) NOT NULL,\nS_COMMENT     VARCHAR(101) NOT NULL,\nPRIMARY KEY (S_SUPPKEY),constraint fk_s foreign key(S_NATIONKEY) REFERENCES nation_fk(N_NATIONKEY)on delete CASCADE on update CASCADE\n);"
+    },
+    {
+      "file": "foreign_key/foreign_key_multilayer.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE customer_fk(\nC_CUSTKEY     INTEGER NOT NULL,\nC_NAME        VARCHAR(25) NOT NULL,\nC_ADDRESS     VARCHAR(40) NOT NULL,\nC_NATIONKEY   INTEGER NOT NULL,\nC_PHONE       CHAR(15) NOT NULL,\nC_ACCTBAL     DECIMAL(15,2)   NOT NULL,\nC_MKTSEGMENT  CHAR(10) NOT NULL,\nC_COMMENT     VARCHAR(117) NOT NULL,\nPRIMARY KEY (C_CUSTKEY),constraint fk_c foreign key(C_NATIONKEY) REFERENCES nation_fk(N_NATIONKEY) on delete CASCADE on update CASCADE\n);"
+    },
+    {
+      "file": "foreign_key/foreign_key_multilayer.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE orders_fk(\nO_ORDERKEY       BIGINT NOT NULL,\nO_CUSTKEY        INTEGER NOT NULL,\nO_ORDERSTATUS    CHAR(1) NOT NULL,\nO_TOTALPRICE     DECIMAL(15,2) NOT NULL,\nO_ORDERDATE      DATE NOT NULL,\nO_ORDERPRIORITY  CHAR(15) NOT NULL,\nO_CLERK          CHAR(15) NOT NULL,\nO_SHIPPRIORITY   INTEGER NOT NULL,\nO_COMMENT        VARCHAR(79) NOT NULL,\nPRIMARY KEY (O_ORDERKEY),constraint fk_o foreign key(O_CUSTKEY) REFERENCES customer_fk(C_CUSTKEY) on delete CASCADE on update CASCADE);"
+    },
+    {
+      "file": "foreign_key/issue_17630.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table nation_17630 (\nn_nationkey int primary key,\nn_regionkey int,\nconstraint fk_nation_region_17630 foreign key (n_regionkey) references region_17630(r_regionkey)\n);"
+    },
+    {
+      "file": "foreign_key/issue_17630.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table customer_17630 (\nc_custkey int primary key,\nc_nationkey int,\nconstraint fk_customer_nation_17630 foreign key (c_nationkey) references nation_17630(n_nationkey)\n);"
+    },
+    {
+      "file": "fulltext/fulltext.sql",
+      "label": "FULLTEXT",
+      "sql": "create table src (id bigint primary key, body varchar, title text, FULLTEXT(title, body));"
+    },
+    {
+      "file": "fulltext/fulltext.sql",
+      "label": "FULLTEXT",
+      "sql": "create table src (id bigint primary key, body varchar, FULLTEXT(body));"
+    },
+    {
+      "file": "fulltext/fulltext1.sql",
+      "label": "FULLTEXT",
+      "sql": "create table articles (id INT UNSIGNED AUTO_INCREMENT NOT NULL PRIMARY KEY, title VARCHAR(200), body TEXT, FULLTEXT (title,body));"
+    },
+    {
+      "file": "fulltext/fulltext2.sql",
+      "label": "FULLTEXT",
+      "sql": "create table articles (\nid int unsigned auto_increment not null primary key,\ntitle varchar(200),\nbody text,\nfulltext (title, body)\n);"
+    },
+    {
+      "file": "fulltext/fulltext2.sql",
+      "label": "FULLTEXT",
+      "sql": "create table article (\nid int unsigned auto_increment not null primary key,\ntitle varchar(200),\nbody text,\nfulltext (body)\n);"
+    },
+    {
+      "file": "fulltext/fulltext2.sql",
+      "label": "FULLTEXT",
+      "sql": "create table example1 (\nid INT auto_increment primary key,\ncontent text,\nfulltext(content)\n);"
+    },
+    {
+      "file": "fulltext/fulltext2.sql",
+      "label": "FULLTEXT",
+      "sql": "create table articles (\nid int auto_increment primary key,\ntitle varchar(255),\ncontent text,\nauthor_id int,\nfulltext(content)\n);"
+    },
+    {
+      "file": "fulltext/fulltext2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table comments (\ncomment_id int auto_increment primary key,\npost_id int,\ncomment_text text,\nforeign key (post_id) references posts(post_id)\n);"
+    },
+    {
+      "file": "fulltext/fulltext_bm25.sql",
+      "label": "FULLTEXT",
+      "sql": "create table src (id bigint primary key, body varchar, title text, FULLTEXT(title, body));"
+    },
+    {
+      "file": "function/func_mo_tuple_expr.sql",
+      "label": "INDEX",
+      "sql": "create table products (\nid int primary key,\nname varchar(50),\nprice decimal(10,2),\nquantity int,\ndiscount decimal(5,2),\ncategory varchar(20),\nkey idx_name_qty (name, quantity),\nkey idx_price_qty (price, quantity),\nkey idx_cat_discount (category, discount)\n);"
+    },
+    {
+      "file": "function/func_percent_rank.sql",
+      "label": "INDEX",
+      "sql": "create table test_pr_student (\nstudent_id int primary key auto_increment,\nname varchar(50) not null,\nsubject varchar(30) not null,\nscore decimal(5,2) not null,\nindex idx_subject_score (subject, score)\n);"
+    },
+    {
+      "file": "function/func_percent_rank.sql",
+      "label": "INDEX",
+      "sql": "create table test_pr_sales (\nsale_id int primary key auto_increment,\nregion varchar(20) not null,\nproduct varchar(30) not null,\namount decimal(12,2) not null,\nsale_date date not null,\nindex idx_region (region),\nindex idx_date (sale_date)\n);"
+    },
+    {
+      "file": "function/function_group_concat.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE group_concat_16 (\naID smallint(5) unsigned NOT NULL auto_increment,\nsometitle varchar(255) NOT NULL default '',\nbID smallint(5) unsigned NOT NULL,\nPRIMARY KEY  (aID),\nUNIQUE KEY sometitle (sometitle)\n);"
+    },
+    {
+      "file": "function/function_group_concat.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE group_concat_17 (\nbID smallint(5) unsigned NOT NULL auto_increment,\nsomename varchar(255) NOT NULL default '',\nPRIMARY KEY  (bID),\nUNIQUE KEY somename (somename)\n);"
+    },
+    {
+      "file": "git4data/clone/clone_db_table_to_new_db_table.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_01(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "git4data/clone/clone_db_table_to_new_db_table.sql",
+      "label": "FULLTEXT",
+      "sql": "create table articles (\nid int auto_increment primary key,\ntitle varchar(255),\ncontent text,\nauthor_id int,\nfulltext(content)\n);"
+    },
+    {
+      "file": "git4data/clone/clone_in_alter_table_2.sql",
+      "label": "FULLTEXT",
+      "sql": "create table t1 (id bigint primary key, delete_flag int, a int, body varchar(10), title text, FULLTEXT (title, body), key(delete_flag));"
+    },
+    {
+      "file": "git4data/clone/clone_in_alter_table_2.sql",
+      "label": "INDEX",
+      "sql": "create table t2 (id int primary key, a int, b int, c int, key(a), key(b));"
+    },
+    {
+      "file": "git4data/clone/clone_reference.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table db1.t2 (a int, b int, constraint `c1` foreign key (b) references db1.t1 (a));"
+    },
+    {
+      "file": "git4data/clone/clone_reference.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table db6.t2(a int, b int, constraint `c1` foreign key (b) references db6.t1 (a));"
+    },
+    {
+      "file": "git4data/clone/clone_reference.sql",
+      "label": "INDEX",
+      "sql": "create table db8.vector_index_01(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "git4data/clone/clone_reference.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table db9.t3(id int primary key, t4_id int, foreign key (t4_id) references db9.t4(id));"
+    },
+    {
+      "file": "git4data/clone/clone_reference.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table db9.t2(id int primary key, t3_id int, foreign key (t3_id) references db9.t3(id));"
+    },
+    {
+      "file": "git4data/clone/clone_reference.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table db9.t1(id int primary key, t2_id int, foreign key (t2_id) references db9.t2(id));"
+    },
+    {
+      "file": "git4data/clone/clone_subscription.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table sys_db1.t2(a int primary key, b int, foreign key (b) references sys_db1.t1(a));"
+    },
+    {
+      "file": "git4data/clone/clone_subscription.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table sys_fk_cross.c1(id int primary key, pid int, foreign key (pid) references sys_fk_base.p1(id));"
+    },
+    {
+      "file": "git4data/clone/clone_subscription.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table sys_self_ref.org(id int primary key, parent_id int, foreign key (parent_id) references sys_self_ref.org(id));"
+    },
+    {
+      "file": "git4data/clone/clone_subscription.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table sys_fk_chain.t3(id int primary key, t4_id int, foreign key (t4_id) references sys_fk_chain.t4(id));"
+    },
+    {
+      "file": "git4data/clone/clone_subscription.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table sys_fk_chain.t2(id int primary key, t3_id int, foreign key (t3_id) references sys_fk_chain.t3(id));"
+    },
+    {
+      "file": "git4data/clone/clone_subscription.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table sys_fk_chain.t1(id int primary key, t2_id int, foreign key (t2_id) references sys_fk_chain.t2(id));"
+    },
+    {
+      "file": "git4data/clone/clone_sys_db_table_to_new_db_table.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_09(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "git4data/clone/database_clone.sql",
+      "label": "INDEX",
+      "sql": "create table t3(a int, b int, primary key (a), index(a));"
+    },
+    {
+      "file": "git4data/clone/table_clone.sql",
+      "label": "FULLTEXT",
+      "sql": "create table db1.t8 (id INT auto_increment primary key, content text, fulltext(content));"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "UNIQUE",
+      "sql": "create table cu_a(id int, a int, b int, v varchar(5), unique key uk_ab(a,b));"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "UNIQUE",
+      "sql": "create table cu_b(id int, a int, b int, v varchar(5), unique key uk_ab(a,b));"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_child(\ncid  int primary key auto_increment,\npid  int,\ninfo varchar(10),\nforeign key (pid) references fk_parent(id) on delete cascade on update cascade\n);"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "INDEX",
+      "sql": "create table sx_a(id int primary key, k int, v varchar(5), key idx_k(k));"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "INDEX",
+      "sql": "create table sx_b(id int primary key, k int, v varchar(5), key idx_k(k));"
+    },
+    {
+      "file": "metadata/information_schema_statistics.sql",
+      "label": "UNIQUE",
+      "sql": "create table t (\na int primary key,\nb int,\nc int,\nunique key uniq_b (b),\nkey idx_bc (b, c)\n);"
+    },
+    {
+      "file": "metadata/information_schema_statistics.sql",
+      "label": "INDEX",
+      "sql": "create table same_t (\na int primary key,\nb int,\nc int not null,\nkey idx_b (b),\nkey idx_c (c)\n);"
+    },
+    {
+      "file": "metadata/information_schema_statistics.sql",
+      "label": "INDEX",
+      "sql": "create table same_t (\na int primary key,\nb int not null,\nc int,\nkey idx_b (b),\nkey idx_c (c)\n);"
+    },
+    {
+      "file": "metadata/information_schema_statistics.sql",
+      "label": "UNIQUE",
+      "sql": "create table t (\na int primary key,\nb int,\nc int,\nunique key uniq_b (b),\nkey idx_bc (b, c)\n);"
+    },
+    {
+      "file": "mo_cloud/mo_cloud.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE `mo_mo`.`wb` (`id` varchar(128),`account_id` varchar(128),`sql_user` varchar(128),`name` varchar(128),`created_at` datetime,`updated_at` datetime,PRIMARY KEY (`id`),UNIQUE INDEX `unq_account_name` (`account_id`,`sql_user`,`name`));"
+    },
+    {
+      "file": "operator/is_operator.sql",
+      "label": "INDEX",
+      "sql": "create table t1 (id int not null, str char(10), index(str));"
+    },
+    {
+      "file": "operator/is_operator.sql",
+      "label": "INDEX",
+      "sql": "create table t1 (a int, key (a));"
+    },
+    {
+      "file": "optimistic/atomicity_1.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE `t_code_rule` (\n`code_id` bigint(20) NOT NULL AUTO_INCREMENT,\n`code_no` varchar(50) NOT NULL,\n`org_no` varchar(50) NOT NULL,\n`org_name` varchar(50) NOT NULL,\n`code_type` int(11) NOT NULL DEFAULT '0',\nPRIMARY KEY (`code_id`),\nUNIQUE KEY `code_type` (`code_type`),\nKEY `code_no` (`code_no`),\nKEY `org_no` (`org_no`)\n);"
+    },
+    {
+      "file": "optimistic/conflict_transation.sql",
+      "label": "UNIQUE",
+      "sql": "create table ct_06(a bigint,b varchar(25),c int, d varchar(25),primary key(a),unique index c(c),key b(b),key d(d));"
+    },
+    {
+      "file": "optimistic/drop_table_truncate.sql",
+      "label": "INDEX",
+      "sql": "create table dis_table_02(a int not null auto_increment,b varchar(25) not null,c datetime,primary key(a),key bstr (b),key cdate (c) );"
+    },
+    {
+      "file": "optimistic/insert.test",
+      "label": "UNIQUE",
+      "sql": "create table t1 (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key num_phone(col2),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/isolation_2.sql",
+      "label": "INDEX",
+      "sql": "create table dis_table_02(a int not null auto_increment,b varchar(25) not null,c datetime,primary key(a),key bstr (b),key cdate (c) );"
+    },
+    {
+      "file": "optimistic/isolation_2.sql",
+      "label": "UNIQUE",
+      "sql": "create table dis_table_04(a int,b varchar(25) not null,c datetime,primary key(a),unique key bstr (b),key cdate (c));"
+    },
+    {
+      "file": "optimistic/special.sql",
+      "label": "INDEX",
+      "sql": "create table dis_table_02(a int not null auto_increment,b varchar(25) not null,c datetime,primary key(a),key bstr (b),key cdate (c) );"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_01 (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key num_phone(col2),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_03 (col1 bigint auto_increment primary key,col2 int,col3 float,col4 int,unique key id1(col2),key id2(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_04 (col1 bigint,col2 int primary key,col3 float,col4 bigint,unique key id1(col1),key id2(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_06 (col1 tinyint,col2 int primary key,col3 float,col4 tinyint,unique key id1(col1),key id2(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_07 (col1 int unsigned,col2 int primary key,col3 float,col4 int unsigned,unique key id1(col1),key id2(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_09 (col1 bigint primary key,col2 decimal(4,2),col3 decimal(4,2),unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_10 (col1 bigint primary key,col2 float,col3 float,unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_11 (col1 bigint primary key,col2 double,col3 double,unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_12 (col1 bigint auto_increment primary key,col2 date,col3 date,unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_13 (col1 bigint auto_increment primary key,col2 datetime,col3 datetime,unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_18 (col1 bigint primary key,col2 text,col3 text,unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_name (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key default(col2),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_name (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key `default`(col2),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_name (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key `123`(col2),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_name (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key `abs@123.abc`(col2),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_01 (col1 bigint auto_increment primary key,col2 varchar(25),col3 float default 87.01,col4 int,unique key num_phone(col2),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_02 (col1 bigint primary key,col2 varchar(25) not null,col3 float default 87.01,col4 int,unique key num_phone(col2),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_02 (col1 bigint primary key,col2 int default 0,unique key col2(col2));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_03 (col1 bigint,col2 int,unique key col2(col2));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE IF NOT EXISTS `t_code_rule` (\n`code_id` bigint(20) NOT NULL ,\n`code_no` varchar(50) NOT NULL,\n`org_no` varchar(50) NOT NULL,\n`org_name` varchar(50) NOT NULL,\n`ancestors` varchar(255) NOT NULL,\n`code_rule_no` varchar(50) NOT NULL,\n`code_rule_name` varchar(50) NOT NULL,\n`code_name` varchar(50) NOT NULL,\n`code_type` int(11),\n`split` varchar(50) DEFAULT NULL,\n`remark` varchar(255),\n`create_time` datetime NOT NULL,\n`create_user` varchar(50) DEFAULT NULL,\n`last_update_time` datetime DEFAULT NULL,\n`last_update_user` varchar(50) DEFAULT NULL,\n`is_system_code` varchar(20)  NOT NULL DEFAULT 'N',\nPRIMARY KEY (`code_id`),\nUNIQUE KEY `code_type` (`code_type`),\nKEY `code_no` (`code_no`),\nKEY `code_rule_no` (`code_rule_no`),\nKEY `org_no` (`org_no`)\n);"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_04 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key m1(col2,col3),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_04 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key m1(col2),unique key m2(col3),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_05 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key col2(col2),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_05 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key col2(col2),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "INDEX",
+      "sql": "create table index_table_06 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "INDEX",
+      "sql": "create table index_table_06 (col1 bigint not null auto_increment,col2 varchar(25),col3 int default 10,col4 varchar(50),primary key (col1),key col2(col2),key col3(col3));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_07 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key col10(col10),key num_id(col4));"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_07 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key col2(col2),key num_id(col40));"
+    },
+    {
+      "file": "optimistic/ww_conflict.sql",
+      "label": "INDEX",
+      "sql": "create table dis_table_02(a int not null auto_increment,b varchar(25) not null,c datetime,primary key(a),key bstr (b),key cdate (c) );"
+    },
+    {
+      "file": "optimizer/index.test",
+      "label": "INDEX",
+      "sql": "create table t1(c1 int primary key, c2 int, c3 int, key(c2), unique key id1(c3));"
+    },
+    {
+      "file": "optimizer/index.test",
+      "label": "INDEX",
+      "sql": "create table t1(c1 int primary key, c2 int, c3 int, key(c2), unique key id1(c3));"
+    },
+    {
+      "file": "optimizer/index.test",
+      "label": "INDEX",
+      "sql": "create table t1(c1 int primary key, c2 int, c3 int, key(c2), unique key id1(c3));"
+    },
+    {
+      "file": "optimizer/index.test",
+      "label": "INDEX",
+      "sql": "create table t1(c1 int primary key, c2 int, c3 int, key(c2), unique key id1(c3));"
+    },
+    {
+      "file": "optimizer/index.test",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t14 (`pseudo` char(35) NOT NULL default '',`pseudo1` char(35) NOT NULL default '',\n`same` tinyint(1) unsigned NOT NULL default '1',PRIMARY KEY  (`pseudo1`),KEY `pseudo` (`pseudo`));"
+    },
+    {
+      "file": "optimizer/index.test",
+      "label": "INDEX",
+      "sql": "create table t1(a bigint, b bigint default null, c int, primary key(a), key(b));"
+    },
+    {
+      "file": "optimizer/index.test",
+      "label": "INDEX",
+      "sql": "create table t1(c1 int, c2 int, c3 int, key(c1));"
+    },
+    {
+      "file": "optimizer/index.test",
+      "label": "INDEX",
+      "sql": "create table t_repro (id varchar(32) primary key, uid varchar(64) not null, typ varchar(20) not null, flag smallint not null default 1, index idx_uid_typ_flag (uid, typ, flag));"
+    },
+    {
+      "file": "optimizer/index_cast_optimization.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t_int32 (\nid INT PRIMARY KEY,\nval INT,\nKEY idx_val (val)\n);"
+    },
+    {
+      "file": "optimizer/index_cast_optimization.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t_float32 (\nid INT PRIMARY KEY,\nval FLOAT,\nKEY idx_val (val)\n);"
+    },
+    {
+      "file": "optimizer/index_cast_optimization.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t_float64 (\nid INT PRIMARY KEY,\nval DOUBLE,\nKEY idx_val (val)\n);"
+    },
+    {
+      "file": "optimizer/index_cast_optimization.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t_decimal (\nid INT PRIMARY KEY,\nval DECIMAL(10,2),\nKEY idx_val (val)\n);"
+    },
+    {
+      "file": "optimizer/insert.test",
+      "label": "UNIQUE",
+      "sql": "create table insert_t2(a int, b int, c int, unique key(b, c));"
+    },
+    {
+      "file": "optimizer/insert.test",
+      "label": "UNIQUE",
+      "sql": "create table insert_t3(a int auto_increment, b int, unique key(a));"
+    },
+    {
+      "file": "optimizer/insert.test",
+      "label": "UNIQUE",
+      "sql": "create table insert_t4(a int auto_increment, b int auto_increment, unique key(a, b));"
+    },
+    {
+      "file": "optimizer/like.test",
+      "label": "INDEX",
+      "sql": "create table t1(c1 int primary key, c2 varchar(10), c3 int, key(c2,c3));"
+    },
+    {
+      "file": "optimizer/runtimefilter.test",
+      "label": "INDEX",
+      "sql": "create table t1(c1 int primary key, c2 int, c3 int, key(c3));"
+    },
+    {
+      "file": "optimizer/secondary_index_range.sql",
+      "label": "INDEX",
+      "sql": "create table t5(id int primary key, val int, key idx_val(val));"
+    },
+    {
+      "file": "optimizer/secondary_index_range.sql",
+      "label": "INDEX",
+      "sql": "create table t7(id int primary key, d date, key idx_d(d));"
+    },
+    {
+      "file": "optimizer/secondary_index_range.sql",
+      "label": "INDEX",
+      "sql": "create table t8(id int primary key, price decimal(10,2), key idx_price(price));"
+    },
+    {
+      "file": "pessimistic_transaction/atomicity.sql",
+      "label": "UNIQUE",
+      "sql": "create table test_14(col1 int primary key,col2 varchar(25), unique key col2(col2));"
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_01(a bigint primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table fk_02(col1 int,col2 varchar(25),col3 tinyint,constraint ck foreign key(col2) REFERENCES fk_01(col1));"
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_07(a bigint primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_09(a bigint primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone.sql",
+      "label": "INDEX",
+      "sql": "create table vector_ip_01(a bigint primary key, b vecf32(128), c int, key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT primary key,\nfirst_name varchar(50),\nlast_name varchar(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES departments(department_id)\n);"
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "label": "INDEX",
+      "sql": "create table t1(a int, b int, c int, d int, e int, index(b), index compIdx(c, d), unique index(e));"
+    },
+    {
+      "file": "pessimistic_transaction/conflict_transaction.sql",
+      "label": "UNIQUE",
+      "sql": "create table ct_06(a bigint,b varchar(25),c int, d varchar(25),primary key(a),unique index c(c),key b(b),key d(d));"
+    },
+    {
+      "file": "pessimistic_transaction/ddl_atomicity.sql",
+      "label": "INDEX",
+      "sql": "create table t2(a int, key t2_idx(a));"
+    },
+    {
+      "file": "pessimistic_transaction/ddl_atomicity.sql",
+      "label": "INDEX",
+      "sql": "create table t2(a int, key t2_idx(a));"
+    },
+    {
+      "file": "pessimistic_transaction/ddl_retry.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table foreign02(col1 int,\ncol2 int,\ncol3 int primary key,\nconstraint `c1` foreign key(col1) references foreign01(col1));"
+    },
+    {
+      "file": "pessimistic_transaction/drop_table_truncate.sql",
+      "label": "INDEX",
+      "sql": "create table dis_table_02(a int not null auto_increment,b varchar(25) not null,c datetime,primary key(a),key bstr (b),key cdate (c) );"
+    },
+    {
+      "file": "pessimistic_transaction/index_table_rowid_eob.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE mowl_workflow_cases (\nid VARCHAR(36) NOT NULL,\ntask_id VARCHAR(36) DEFAULT NULL,\nPRIMARY KEY (id),\nKEY idx_task_id (task_id)\n);"
+    },
+    {
+      "file": "pessimistic_transaction/insert.test",
+      "label": "UNIQUE",
+      "sql": "create table t1 (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key num_phone(col2),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/isolation_2.sql",
+      "label": "INDEX",
+      "sql": "create table dis_table_02(a int not null auto_increment,b varchar(25) not null,c datetime,primary key(a),key bstr (b),key cdate (c) );"
+    },
+    {
+      "file": "pessimistic_transaction/select_for_update.sql",
+      "label": "UNIQUE",
+      "sql": "create table su_01(c1 int not null,c2 varchar(25),c3 int,primary key(c1),unique index u1(c2));"
+    },
+    {
+      "file": "pessimistic_transaction/select_for_update.sql",
+      "label": "UNIQUE",
+      "sql": "create table su_01(c1 int not null,c2 varchar(25),c3 int,primary key(c1),unique index u1(c2));"
+    },
+    {
+      "file": "pessimistic_transaction/select_for_update.sql",
+      "label": "UNIQUE",
+      "sql": "create table su_02(c1 int not null,c2 varchar(25),c3 int,unique index u1(c3));"
+    },
+    {
+      "file": "pessimistic_transaction/select_for_update.sql",
+      "label": "UNIQUE",
+      "sql": "create table su_02_1(c1 int not null,c2 varchar(25),c3 int,unique index u1(c3));"
+    },
+    {
+      "file": "pessimistic_transaction/select_for_update.sql",
+      "label": "UNIQUE",
+      "sql": "create table su_02_2(c1 int not null,c2 varchar(25),c3 int,unique index u1(c3));"
+    },
+    {
+      "file": "pessimistic_transaction/select_for_update.sql",
+      "label": "INDEX",
+      "sql": "create table su_03(c1 int not null,c2 varchar(25),c3 int,primary key(c1),key u1(c3));"
+    },
+    {
+      "file": "pessimistic_transaction/select_for_update.sql",
+      "label": "INDEX",
+      "sql": "create table su_03(c1 int not null,c2 varchar(25),c3 int,primary key(c1),key u1(c3));"
+    },
+    {
+      "file": "pessimistic_transaction/select_for_update.sql",
+      "label": "INDEX",
+      "sql": "create table su_03_1(c1 int not null,c2 varchar(25),c3 int,primary key(c1),key u1(c3));"
+    },
+    {
+      "file": "pessimistic_transaction/select_for_update.sql",
+      "label": "INDEX",
+      "sql": "create table su_06(c1 int not null,c2 varchar(25),c3 int,primary key(c1),key u1(c3));"
+    },
+    {
+      "file": "pessimistic_transaction/select_for_update.sql",
+      "label": "UNIQUE",
+      "sql": "create table su_07(c1 int not null,c2 varchar(25),c3 int,primary key(c1),unique index u1(c2));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_01 (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key num_phone(col2),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_03 (col1 bigint auto_increment primary key,col2 int,col3 float,col4 int,unique key id1(col2),key id2(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_04 (col1 bigint,col2 int primary key,col3 float,col4 bigint,unique key id1(col1),key id2(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_06 (col1 tinyint,col2 int primary key,col3 float,col4 tinyint,unique key id1(col1),key id2(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_07 (col1 int unsigned,col2 int primary key,col3 float,col4 int unsigned,unique key id1(col1),key id2(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_09 (col1 bigint primary key,col2 decimal(4,2),col3 decimal(4,2),unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_10 (col1 bigint primary key,col2 float,col3 float,unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_11 (col1 bigint primary key,col2 double,col3 double,unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_12 (col1 bigint auto_increment primary key,col2 date,col3 date,unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_13 (col1 bigint auto_increment primary key,col2 datetime,col3 datetime,unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_18 (col1 bigint primary key,col2 text,col3 text,unique key d1(col2),key d2(col3));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_name (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key default(col2),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_name (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key `default`(col2),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_name (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key `123`(col2),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_name (col1 bigint primary key,col2 varchar(25),col3 float,col4 varchar(50),unique key `abs@123.abc`(col2),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_01 (col1 bigint auto_increment primary key,col2 varchar(25),col3 float default 87.01,col4 int,unique key num_phone(col2),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_02 (col1 bigint primary key,col2 varchar(25) not null,col3 float default 87.01,col4 int,unique key num_phone(col2),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_02 (col1 bigint primary key,col2 int default 0,unique key col2(col2));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_03 (col1 bigint,col2 int,unique key col2(col2));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE IF NOT EXISTS `t_code_rule` (\n`code_id` bigint(20) NOT NULL ,\n`code_no` varchar(50) NOT NULL,\n`org_no` varchar(50) NOT NULL,\n`org_name` varchar(50) NOT NULL,\n`ancestors` varchar(255) NOT NULL,\n`code_rule_no` varchar(50) NOT NULL,\n`code_rule_name` varchar(50) NOT NULL,\n`code_name` varchar(50) NOT NULL,\n`code_type` int(11),\n`split` varchar(50) DEFAULT NULL,\n`remark` varchar(255),\n`create_time` datetime NOT NULL,\n`create_user` varchar(50) DEFAULT NULL,\n`last_update_time` datetime DEFAULT NULL,\n`last_update_user` varchar(50) DEFAULT NULL,\n`is_system_code` varchar(20)  NOT NULL DEFAULT 'N',\nPRIMARY KEY (`code_id`),\nUNIQUE KEY `code_type` (`code_type`),\nKEY `code_no` (`code_no`),\nKEY `code_rule_no` (`code_rule_no`),\nKEY `org_no` (`org_no`)\n);"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_04 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key m1(col2,col3),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_04 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key m1(col2),unique key m2(col3),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_05 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key col2(col2),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_05 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key col2(col2),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "INDEX",
+      "sql": "create table index_table_06 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "INDEX",
+      "sql": "create table index_table_06 (col1 bigint not null auto_increment,col2 varchar(25),col3 int default 10,col4 varchar(50),primary key (col1),key col2(col2),key col3(col3));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_07 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key col10(col10),key num_id(col4));"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "UNIQUE",
+      "sql": "create table index_table_07 (col1 bigint not null auto_increment,col2 varchar(25),col3 int,col4 varchar(50),primary key (col1),unique key col2(col2),key num_id(col40));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_01(a bigint primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_02(a bigint primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_07(a bigint primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_09(a bigint primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_09(a bigint primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_10(a bigint primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw_async.sql",
+      "label": "INDEX",
+      "sql": "create table t1(a bigint primary key, b vecf32(3),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw_f64.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_01(a bigint primary key, b vecf64(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw_f64.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_02(a bigint primary key, b vecf64(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw_f64.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_07(a bigint primary key, b vecf64(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw_f64.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_09(a bigint primary key, b vecf64(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw_f64.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_09(a bigint primary key, b vecf64(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw_f64.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_10(a bigint primary key, b vecf64(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw_f64_async.sql",
+      "label": "INDEX",
+      "sql": "create table t1(a bigint primary key, b vecf64(3),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_ivf_async.sql",
+      "label": "INDEX",
+      "sql": "create table ivf1_async(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "pessimistic_transaction/ww_conflict.sql",
+      "label": "INDEX",
+      "sql": "create table dis_table_02(a int not null auto_increment,b varchar(25) not null,c datetime,primary key(a),key bstr (b),key cdate (c) );"
+    },
+    {
+      "file": "pessimistic_transaction/ww_conflict.sql",
+      "label": "INDEX",
+      "sql": "create table dis_table_02(a int not null auto_increment,b varchar(25) not null,c datetime,primary key(a),key bstr (b),key cdate (c) );"
+    },
+    {
+      "file": "prepare/prepare.test",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE prepare.workbook (\n`id` VARCHAR(128) NOT NULL,\n`account_id` VARCHAR(128) DEFAULT NULL,\n`sql_user` VARCHAR(128) DEFAULT NULL,\n`name` VARCHAR(255) DEFAULT NULL,\n`created_at` DATETIME DEFAULT NULL,\n`updated_at` DATETIME DEFAULT NULL,\nPRIMARY KEY (`id`),\nUNIQUE KEY `unq_account_name` (`account_id`,`sql_user`,`name`)\n);"
+    },
+    {
+      "file": "prepare/prepare.test",
+      "label": "INDEX",
+      "sql": "create table t1(a int primary key, b int, c int, key(b));"
+    },
+    {
+      "file": "publication_subscription/pub_sub2.sql",
+      "label": "INDEX",
+      "sql": "create table table03(col1 int auto_increment, key key1(col1));"
+    },
+    {
+      "file": "publication_subscription/pub_sub3.sql",
+      "label": "INDEX",
+      "sql": "create table table03(col1 int auto_increment, key key1(col1));"
+    },
+    {
+      "file": "publication_subscription/pub_sub_improve2.sql",
+      "label": "INDEX",
+      "sql": "create table index01(col1 int,key key1(col1));"
+    },
+    {
+      "file": "recursive_cte/recursive_cte1.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE emp(id INT PRIMARY KEY NOT NULL,name VARCHAR(100) NOT NULL,manager_id INT NULL,INDEX (manager_id),FOREIGN KEY (manager_id) REFERENCES employees_mgr(id));"
+    },
+    {
+      "file": "replace_statement/replace_statement.sql",
+      "label": "UNIQUE",
+      "sql": "create table t5(\na int,\nb int,\nc varchar(64),\nunique key(a, b)\n);"
+    },
+    {
+      "file": "replace_statement/replace_statement.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t1 (`id` INT PRIMARY KEY,`key` varchar(200) DEFAULT NULL,  `title` text DEFAULT NULL, `sort` varchar(100) DEFAULT NULL,UNIQUE KEY `ks` (`key`,`sort`));"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Projects (\nProjectID INT AUTO_INCREMENT PRIMARY KEY,\nName VARCHAR(255) NOT NULL,\nDescription TEXT,\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectMembers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectManagers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nEmployeeID INT,\nMonthlySalary DECIMAL(10, 2),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectBonuses (\nProjectID INT,\nEmployeeID INT,\nBonus DECIMAL(10, 2),\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE DepartmentBudgets (\nDepartmentID INT,\nBudget DECIMAL(15, 2),\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID),\nPRIMARY KEY (DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Professors (\nProfessorID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Students (\nStudentID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Courses (\nCourseID INT PRIMARY KEY,\nTitle VARCHAR(100),\nDepartmentID INT,\nCredits INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProfessorCourses (\nProfessorID INT,\nCourseID INT,\nSemester VARCHAR(50),\nFOREIGN KEY (ProfessorID) REFERENCES Professors(ProfessorID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID),\nPRIMARY KEY (ProfessorID, CourseID, Semester)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Projects (\nProjectID INT AUTO_INCREMENT PRIMARY KEY,\nName VARCHAR(255) NOT NULL,\nDescription TEXT,\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectMembers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectManagers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nEmployeeID INT,\nMonthlySalary DECIMAL(10, 2),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectBonuses (\nProjectID INT,\nEmployeeID INT,\nBonus DECIMAL(10, 2),\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE DepartmentBudgets (\nDepartmentID INT,\nBudget DECIMAL(15, 2),\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID),\nPRIMARY KEY (DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Professors (\nProfessorID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Students (\nStudentID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Courses (\nCourseID INT PRIMARY KEY,\nTitle VARCHAR(100),\nDepartmentID INT,\nCredits INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProfessorCourses (\nProfessorID INT,\nCourseID INT,\nSemester VARCHAR(50),\nFOREIGN KEY (ProfessorID) REFERENCES Professors(ProfessorID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID),\nPRIMARY KEY (ProfessorID, CourseID, Semester)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Projects (\nProjectID INT AUTO_INCREMENT PRIMARY KEY,\nName VARCHAR(255) NOT NULL,\nDescription TEXT,\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectMembers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectManagers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nEmployeeID INT,\nMonthlySalary DECIMAL(10, 2),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectBonuses (\nProjectID INT,\nEmployeeID INT,\nBonus DECIMAL(10, 2),\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE DepartmentBudgets (\nDepartmentID INT,\nBudget DECIMAL(15, 2),\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID),\nPRIMARY KEY (DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Projects (\nProjectID INT AUTO_INCREMENT PRIMARY KEY,\nName VARCHAR(255) NOT NULL,\nDescription TEXT,\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectMembers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectManagers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nEmployeeID INT,\nMonthlySalary DECIMAL(10, 2),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectBonuses (\nProjectID INT,\nEmployeeID INT,\nBonus DECIMAL(10, 2),\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE DepartmentBudgets (\nDepartmentID INT,\nBudget DECIMAL(15, 2),\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID),\nPRIMARY KEY (DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Projects (\nProjectID INT AUTO_INCREMENT PRIMARY KEY,\nName VARCHAR(255) NOT NULL,\nDescription TEXT,\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectMembers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectManagers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nEmployeeID INT,\nMonthlySalary DECIMAL(10, 2),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectBonuses (\nProjectID INT,\nEmployeeID INT,\nBonus DECIMAL(10, 2),\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE DepartmentBudgets (\nDepartmentID INT,\nBudget DECIMAL(15, 2),\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID),\nPRIMARY KEY (DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT primary key,\nfirst_name varchar(50),\nlast_name varchar(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_table.sql",
+      "label": "INDEX",
+      "sql": "create table IF NOT EXISTS departments (\ndepartment_id INT AUTO_INCREMENT primary key,\ndepartment_name varchar(255) NOT NULL,\nINDEX idx_department_name (department_name)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_table.sql",
+      "label": "INDEX",
+      "sql": "create table IF NOT EXISTS employees (\nemployee_id INT AUTO_INCREMENT primary key,\nfirst_name varchar(255) NOT NULL,\nlast_name varchar(255) NOT NULL,\nemail varchar(255),\ndepartment_id INT,\nINDEX idx_email (email),\nforeign key (department_id) references departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Professors (\nProfessorID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Students (\nStudentID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Courses (\nCourseID INT PRIMARY KEY,\nTitle VARCHAR(100),\nDepartmentID INT,\nCredits INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProfessorCourses (\nProfessorID INT,\nCourseID INT,\nSemester VARCHAR(50),\nFOREIGN KEY (ProfessorID) REFERENCES Professors(ProfessorID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID),\nPRIMARY KEY (ProfessorID, CourseID, Semester)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Professors (\nProfessorID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Students (\nStudentID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Courses (\nCourseID INT PRIMARY KEY,\nTitle VARCHAR(100),\nDepartmentID INT,\nCredits INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProfessorCourses (\nProfessorID INT,\nCourseID INT,\nSemester VARCHAR(50),\nFOREIGN KEY (ProfessorID) REFERENCES Professors(ProfessorID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID),\nPRIMARY KEY (ProfessorID, CourseID, Semester)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Professors (\nProfessorID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Students (\nStudentID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Courses (\nCourseID INT PRIMARY KEY,\nTitle VARCHAR(100),\nDepartmentID INT,\nCredits INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProfessorCourses (\nProfessorID INT,\nCourseID INT,\nSemester VARCHAR(50),\nFOREIGN KEY (ProfessorID) REFERENCES Professors(ProfessorID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID),\nPRIMARY KEY (ProfessorID, CourseID, Semester)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Projects (\nProjectID INT AUTO_INCREMENT PRIMARY KEY,\nName VARCHAR(255) NOT NULL,\nDescription TEXT,\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectMembers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectManagers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nEmployeeID INT,\nMonthlySalary DECIMAL(10, 2),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectBonuses (\nProjectID INT,\nEmployeeID INT,\nBonus DECIMAL(10, 2),\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE DepartmentBudgets (\nDepartmentID INT,\nBudget DECIMAL(15, 2),\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID),\nPRIMARY KEY (DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Projects (\nProjectID INT AUTO_INCREMENT PRIMARY KEY,\nName VARCHAR(255) NOT NULL,\nDescription TEXT,\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectMembers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectManagers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nEmployeeID INT,\nMonthlySalary DECIMAL(10, 2),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectBonuses (\nProjectID INT,\nEmployeeID INT,\nBonus DECIMAL(10, 2),\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE DepartmentBudgets (\nDepartmentID INT,\nBudget DECIMAL(15, 2),\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID),\nPRIMARY KEY (DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Professors (\nProfessorID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Students (\nStudentID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Courses (\nCourseID INT PRIMARY KEY,\nTitle VARCHAR(100),\nDepartmentID INT,\nCredits INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProfessorCourses (\nProfessorID INT,\nCourseID INT,\nSemester VARCHAR(50),\nFOREIGN KEY (ProfessorID) REFERENCES Professors(ProfessorID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID),\nPRIMARY KEY (ProfessorID, CourseID, Semester)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_fk_restore_master_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_fk_restore_master_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_fk_restore_master_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_fk_restore_master_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_fk_restore_master_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_fk_restore_master_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster/restore_fk_restore_master_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_cluster.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT primary key,\nfirst_name varchar(50),\nlast_name varchar(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_cluster.sql",
+      "label": "INDEX",
+      "sql": "create table IF NOT EXISTS departments (\ndepartment_id INT AUTO_INCREMENT primary key,\ndepartment_name varchar(255) NOT NULL,\nINDEX idx_department_name (department_name)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_cluster.sql",
+      "label": "INDEX",
+      "sql": "create table IF NOT EXISTS employees (\nemployee_id INT AUTO_INCREMENT primary key,\nfirst_name varchar(255) NOT NULL,\nlast_name varchar(255) NOT NULL,\nemail varchar(255),\ndepartment_id INT,\nINDEX idx_email (email),\nforeign key (department_id) references departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_pub_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t3 (a int primary key, b int, FOREIGN KEY (b) REFERENCES test07.t1(a));"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_pub_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t2 (a int primary key, b int, FOREIGN KEY (b) REFERENCES test08.t4(a));"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_newnonsys.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table Employees (\nEmployeeID INT PRIMARY KEY,\nFirstName VARCHAR(255) NOT NULL,\nLastName VARCHAR(255) NOT NULL,\nDepartmentID INT,\nforeign key (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_newnonsys.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_newnonsys.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES test03.departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_nonsys.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table Employees (\nEmployeeID INT PRIMARY KEY,\nFirstName VARCHAR(255) NOT NULL,\nLastName VARCHAR(255) NOT NULL,\nDepartmentID INT,\nforeign key (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_nonsys.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_nonsys.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES test03.departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_sys.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table Employees (\nEmployeeID INT PRIMARY KEY,\nFirstName VARCHAR(255) NOT NULL,\nLastName VARCHAR(255) NOT NULL,\nDepartmentID INT,\nforeign key (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_sys.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_sys.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES test03.departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/nonsys_create_snapshot_for_nonsys_db_table_level.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table aff01(col1 int,\ncol2 int,\ncol3 int primary key,\nconstraint `c1` foreign key(col1) references pri01(col1));"
+    },
+    {
+      "file": "snapshot/nonsys_create_snapshot_without_account.sql",
+      "label": "INDEX",
+      "sql": "create table index01(col1 int,key key1(col1));"
+    },
+    {
+      "file": "snapshot/nonsys_restore_to_nonsys_account.sql",
+      "label": "INDEX",
+      "sql": "create table index01(col1 int,key key1(col1));"
+    },
+    {
+      "file": "snapshot/nonsys_restore_view_to_nonsys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table Employees (\nEmployeeID INT PRIMARY KEY,\nFirstName VARCHAR(255) NOT NULL,\nLastName VARCHAR(255) NOT NULL,\nDepartmentID INT,\nforeign key (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/nonsys_restore_view_to_nonsys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/nonsys_restore_view_to_nonsys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES test03.departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/restore_fk_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table foreign02(col1 int,\ncol2 int,\ncol3 int primary key,\nconstraint `c1` foreign key(col1) references foreign01(col1));"
+    },
+    {
+      "file": "snapshot/restore_fk_table.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table foreign02(col1 int,\ncol2 int,\ncol3 int primary key,\nconstraint `c1` foreign key(col1) references foreign01(col1));"
+    },
+    {
+      "file": "snapshot/restore_pub_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t2 (a int primary key, b int, FOREIGN KEY (b) REFERENCES t2(a));"
+    },
+    {
+      "file": "snapshot/restore_pub_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t4 (a int primary key, b int, FOREIGN KEY (b) REFERENCES t3(b));"
+    },
+    {
+      "file": "snapshot/restore_pub_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t5 (a int, FOREIGN KEY (a) REFERENCES t4(a));"
+    },
+    {
+      "file": "snapshot/restore_pub_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t6 (a int, FOREIGN KEY (a) REFERENCES t4(a));"
+    },
+    {
+      "file": "snapshot/restore_pub_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t3 (a int primary key, b int, FOREIGN KEY (b) REFERENCES test07.t1(a));"
+    },
+    {
+      "file": "snapshot/restore_pub_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t2 (a int primary key, b int, FOREIGN KEY (b) REFERENCES test08.t4(a));"
+    },
+    {
+      "file": "snapshot/restore_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t2 (a int primary key, b int, FOREIGN KEY (b) REFERENCES t2(a));"
+    },
+    {
+      "file": "snapshot/restore_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t4 (a int primary key, b int, FOREIGN KEY (b) REFERENCES t3(b));"
+    },
+    {
+      "file": "snapshot/restore_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t5 (a int, FOREIGN KEY (a) REFERENCES t4(a));"
+    },
+    {
+      "file": "snapshot/restore_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t6 (a int, FOREIGN KEY (a) REFERENCES t4(a));"
+    },
+    {
+      "file": "snapshot/restore_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t3 (a int primary key, b int, FOREIGN KEY (b) REFERENCES test07.t1(a));"
+    },
+    {
+      "file": "snapshot/restore_sub.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t2 (a int primary key, b int, FOREIGN KEY (b) REFERENCES test08.t4(a));"
+    },
+    {
+      "file": "snapshot/snapshotRead.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table snapshot04(col1 int,\ncol2 int,\ncol3 int primary key,\nconstraint `c1` foreign key(col1) references snapshot03(col1));"
+    },
+    {
+      "file": "snapshot/snapshotRead.sql",
+      "label": "INDEX",
+      "sql": "create table testsnap_03 (\nemployeeNumber int(11) not null ,\nlastName char(50) not null ,\nfirstName char(50) not null ,\nextension char(10) not null ,\nemail char(100) not null ,\nofficeCode char(10) not null ,\nreportsTo int(11) DEFAULT NULL,\njobTitle char(50) not null ,\nkey (employeeNumber)\n);"
+    },
+    {
+      "file": "snapshot/snapshotRead.sql",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b char(10), c date, d decimal(7,2), UNIQUE KEY(a, b));"
+    },
+    {
+      "file": "snapshot/snapshot_restore_lower_case.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table Employees (\nEmployeeID INT PRIMARY KEY,\nFirstName VARCHAR(255) NOT NULL,\nLastName VARCHAR(255) NOT NULL,\nDepartmentID INT,\nforeign key (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_lower_case_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table Employees (\nEmployeeID INT PRIMARY KEY,\nFirstName VARCHAR(255) NOT NULL,\nLastName VARCHAR(255) NOT NULL,\nDepartmentID INT,\nforeign key (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_lower_case_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table Employees (\nEmployeeID INT PRIMARY KEY,\nFirstName VARCHAR(255) NOT NULL,\nLastName VARCHAR(255) NOT NULL,\nDepartmentID INT,\nforeign key (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_with_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t2 (a int primary key, b int, FOREIGN KEY (b) REFERENCES t2(a));"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_with_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t4 (a int primary key, b int, FOREIGN KEY (b) REFERENCES t3(b));"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_with_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t5 (a int, FOREIGN KEY (a) REFERENCES t4(a));"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_with_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t6 (a int, FOREIGN KEY (a) REFERENCES t4(a));"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_with_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t3 (a int primary key, b int, FOREIGN KEY (b) REFERENCES fk_test1.t1(a));"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_with_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table t2 (a int primary key, b int, FOREIGN KEY (b) REFERENCES fk_test2.t4(a));"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Projects (\nProjectID INT AUTO_INCREMENT PRIMARY KEY,\nName VARCHAR(255) NOT NULL,\nDescription TEXT,\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectMembers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectManagers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nEmployeeID INT,\nMonthlySalary DECIMAL(10, 2),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectBonuses (\nProjectID INT,\nEmployeeID INT,\nBonus DECIMAL(10, 2),\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE DepartmentBudgets (\nDepartmentID INT,\nBudget DECIMAL(15, 2),\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID),\nPRIMARY KEY (DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Projects (\nProjectID INT AUTO_INCREMENT PRIMARY KEY,\nName VARCHAR(255) NOT NULL,\nDescription TEXT,\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectMembers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectManagers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nEmployeeID INT,\nMonthlySalary DECIMAL(10, 2),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectBonuses (\nProjectID INT,\nEmployeeID INT,\nBonus DECIMAL(10, 2),\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE DepartmentBudgets (\nDepartmentID INT,\nBudget DECIMAL(15, 2),\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID),\nPRIMARY KEY (DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Projects (\nProjectID INT AUTO_INCREMENT PRIMARY KEY,\nName VARCHAR(255) NOT NULL,\nDescription TEXT,\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectMembers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectManagers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nEmployeeID INT,\nMonthlySalary DECIMAL(10, 2),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectBonuses (\nProjectID INT,\nEmployeeID INT,\nBonus DECIMAL(10, 2),\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE DepartmentBudgets (\nDepartmentID INT,\nBudget DECIMAL(15, 2),\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID),\nPRIMARY KEY (DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Employees (\nEmployeeID INT AUTO_INCREMENT PRIMARY KEY,\nFirstName VARCHAR(100) NOT NULL,\nLastName VARCHAR(100) NOT NULL,\nBirthDate DATE NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Positions (\nPositionID INT AUTO_INCREMENT PRIMARY KEY,\nTitle VARCHAR(100) NOT NULL,\nDepartmentID INT NULL,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE EmployeePositions (\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID),\nPRIMARY KEY (EmployeeID, PositionID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nSalaryID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nPositionID INT NOT NULL,\nSalary DECIMAL(10, 2) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (PositionID) REFERENCES Positions(PositionID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Benefits (\nBenefitID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nBenefit VARCHAR(100) NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE TimeOff (\nTimeOffID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nStartDate DATE NOT NULL,\nEndDate DATE NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE PerformanceReviews (\nPerformanceReviewID INT AUTO_INCREMENT PRIMARY KEY,\nEmployeeID INT NOT NULL,\nReviewDate DATE NOT NULL,\nReviewerID INT NOT NULL,\nFOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID),\nFOREIGN KEY (ReviewerID) REFERENCES Employees(EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Projects (\nProjectID INT AUTO_INCREMENT PRIMARY KEY,\nName VARCHAR(255) NOT NULL,\nDescription TEXT,\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectMembers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectManagers (\nProjectID INT,\nEmployeeID INT,\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Salaries (\nEmployeeID INT,\nMonthlySalary DECIMAL(10, 2),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProjectBonuses (\nProjectID INT,\nEmployeeID INT,\nBonus DECIMAL(10, 2),\nFOREIGN KEY (ProjectID) REFERENCES Projects.Projects(ProjectID),\nFOREIGN KEY (EmployeeID) REFERENCES Company.Employees(EmployeeID),\nPRIMARY KEY (ProjectID, EmployeeID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE DepartmentBudgets (\nDepartmentID INT,\nBudget DECIMAL(15, 2),\nFOREIGN KEY (DepartmentID) REFERENCES Company.Departments(DepartmentID),\nPRIMARY KEY (DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Professors (\nProfessorID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Students (\nStudentID INT PRIMARY KEY,\nName VARCHAR(100),\nDepartmentID INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Courses (\nCourseID INT PRIMARY KEY,\nTitle VARCHAR(100),\nDepartmentID INT,\nCredits INT,\nFOREIGN KEY (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE Enrollments (\nEnrollmentID INT PRIMARY KEY,\nStudentID INT,\nCourseID INT,\nGrade DECIMAL(3, 2),\nFOREIGN KEY (StudentID) REFERENCES Students(StudentID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID)\n);"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_view.sql",
+      "label": "FOREIGN KEY",
+      "sql": "CREATE TABLE ProfessorCourses (\nProfessorID INT,\nCourseID INT,\nSemester VARCHAR(50),\nFOREIGN KEY (ProfessorID) REFERENCES Professors(ProfessorID),\nFOREIGN KEY (CourseID) REFERENCES Courses(CourseID),\nPRIMARY KEY (ProfessorID, CourseID, Semester)\n);"
+    },
+    {
+      "file": "snapshot/sys_create_snapshot_for_sys_db_table_level.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table aff01(col1 int,\ncol2 int,\ncol3 int primary key,\nconstraint `c1` foreign key(col1) references pri01(col1));"
+    },
+    {
+      "file": "snapshot/sys_restore_to_sys_account.sql",
+      "label": "INDEX",
+      "sql": "create table index01(col1 int,key key1(col1));"
+    },
+    {
+      "file": "snapshot/sys_restore_to_sys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table comments (\ncomment_id int auto_increment primary key,\npost_id int,\ncomment_text text,\nforeign key (post_id) references posts(post_id)\n);"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_newnonsys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table Employees (\nEmployeeID INT PRIMARY KEY,\nFirstName VARCHAR(255) NOT NULL,\nLastName VARCHAR(255) NOT NULL,\nDepartmentID INT,\nforeign key (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_newnonsys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_newnonsys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES test03.departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_nonsys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table Employees (\nEmployeeID INT PRIMARY KEY,\nFirstName VARCHAR(255) NOT NULL,\nLastName VARCHAR(255) NOT NULL,\nDepartmentID INT,\nforeign key (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_nonsys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_nonsys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES test03.departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_sys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table Employees (\nEmployeeID INT PRIMARY KEY,\nFirstName VARCHAR(255) NOT NULL,\nLastName VARCHAR(255) NOT NULL,\nDepartmentID INT,\nforeign key (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_sys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES departments(department_id)\n);"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_sys_account.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES test03.departments(department_id)\n);"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "INDEX",
+      "sql": "create table t1 (s1 char(5), index s1(s1));"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "INDEX",
+      "sql": "create table t2 (s1 char(5), index s1(s1));"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t1(a int, INDEX (a));"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t2 (a int(11) default 0, INDEX (a));"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "INDEX",
+      "sql": "create table `task_detail` (`id` bigint NOT NULL, `task_id` bigint NOT NULL, PRIMARY KEY (`id`), KEY `order_id` (`task_id`));"
+    },
+    {
+      "file": "system_variable/lower_case_table_names.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table Employees (\nEmployeeID INT PRIMARY KEY,\nFirstName VARCHAR(255) NOT NULL,\nLastName VARCHAR(255) NOT NULL,\nDepartmentID INT,\nforeign key (DepartmentID) REFERENCES Departments(DepartmentID)\n);"
+    },
+    {
+      "file": "table/temporary_table/simple_test.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table c1(a int, constraint ck foreign key(a) REFERENCES t1(a));"
+    },
+    {
+      "file": "table/create_table.test",
+      "label": "UNIQUE",
+      "sql": "create table t1(a int, b int, unique key(a), unique key(a, b));"
+    },
+    {
+      "file": "table/create_table.test",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t1 (\ncol1 INT NOT NULL,\ncol2 DATE NOT NULL,\ncol3 INT NOT NULL,\ncol4 INT NOT NULL,\nPRIMARY KEY (col1),\nunique key idx_sp1 (col2),\nunique key idx_sp1 (col3)\n);"
+    },
+    {
+      "file": "table/create_table.test",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t1 (\ncol1 INT NOT NULL,\ncol2 DATE NOT NULL,\ncol3 INT NOT NULL,\ncol4 INT NOT NULL,\nPRIMARY KEY (col1),\nunique key idx_sp1 (col2),\nkey idx_sp1 (col3)\n);"
+    },
+    {
+      "file": "table/create_table.test",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE t2 (\n`PRIMARY` INT NOT NULL,\ncol2 DATE NOT NULL,\ncol3 INT NOT NULL,\ncol4 INT NOT NULL,\nUNIQUE KEY (`PRIMARY`),\nUNIQUE KEY (`PRIMARY`, col3)\n);"
+    },
+    {
+      "file": "table/create_table.test",
+      "label": "FOREIGN KEY",
+      "sql": "create table employees (\nemployee_id INT PRIMARY KEY,\nfirst_name VARCHAR(50),\nlast_name VARCHAR(50),\ndepartment_id INT,\nFOREIGN KEY (department_id) REFERENCES test03.departments(department_id)\n);"
+    },
+    {
+      "file": "table/new_table.test",
+      "label": "UNIQUE",
+      "sql": "create table t1 (c int primary key, a int default null, b int, unique key a (a, b) );"
+    },
+    {
+      "file": "table/new_table.test",
+      "label": "UNIQUE",
+      "sql": "create table t2 (a int, unique key a (a));"
+    },
+    {
+      "file": "temporary/temporary_table_limitation.sql",
+      "label": "FOREIGN KEY",
+      "sql": "create table child_table (\nid int,\ntemp_parent_id int,\nconstraint fk_temp foreign key (temp_parent_id) references temp_parent(id)\n);  -- 失败"
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_01(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_02(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_07(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_08(a int auto_increment primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_09(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_09(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_10(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_index_10(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_ip_01(a bigint primary key, b vecf32(128), c int, key c_k(c));"
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "label": "INDEX",
+      "sql": "create table vector_cos_01(a int primary key, b vecf32(128),c int,key c_k(c));"
+    },
+    {
+      "file": "vector/vector_ivf_mode.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE vec_with_composite_idx (\nid INT PRIMARY KEY,\ncategory VARCHAR(50),\nstatus INT,\nvec vecf32(8),\nINDEX idx_composite(category, status)\n);"
+    },
+    {
+      "file": "view/alter_view.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t1 (f1 VARCHAR(1), key(f1));"
+    },
+    {
+      "file": "view/alter_view.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t1 (f1 VARCHAR(1), key(f1));"
+    },
+    {
+      "file": "view/alter_view.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t2 (f1 VARCHAR(1), key(f1));"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "INDEX",
+      "sql": "create table t1 (s1 char(5), index s1(s1));"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "INDEX",
+      "sql": "create table t2 (s1 char(5), index s1(s1));"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t1(a int, INDEX (a));"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t2 (a int(11) default 0, INDEX (a));"
+    },
+    {
+      "file": "view/view_all.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE C (\ncol_varchar_10_key varchar(10) DEFAULT NULL,\ncol_int_key int DEFAULT NULL,\npk int NOT NULL AUTO_INCREMENT,\ncol_date_key date DEFAULT NULL,\nPRIMARY KEY (`pk`),\nKEY `col_varchar_10_key` (`col_varchar_10_key`),\nKEY `col_int_key` (`col_int_key`),\nKEY `col_date_key` (`col_date_key`)\n);"
+    },
+    {
+      "file": "view/view_all.sql",
+      "label": "INDEX",
+      "sql": "CREATE TABLE t1 (f1 VARCHAR(1), key(f1));"
+    },
+    {
+      "file": "zz_accesscontrol/inner_object.sql",
+      "label": "UNIQUE",
+      "sql": "create table tb1(\ndeptno int unsigned,\ndname varchar(15),\nloc varchar(50),\nunique key(deptno)\n);"
+    },
+    {
+      "file": "zz_accesscontrol/inner_object.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE `users` (\n`id` VARCHAR(128) NOT NULL,\n`username` VARCHAR(255) DEFAULT NULL,\n`password` VARCHAR(512) DEFAULT NULL,\n`user_status` TINYINT DEFAULT NULL,\n`user_role` TINYINT DEFAULT NULL,\n`created_at` DATETIME DEFAULT NULL,\n`updated_at` DATETIME DEFAULT NULL,\n`user_source` TINYINT DEFAULT NULL,\nPRIMARY KEY (`id`),\nUNIQUE KEY `idx_mocadmin_users_username` (`username`)\n);"
+    },
+    {
+      "file": "zz_accesscontrol/inner_object.sql",
+      "label": "UNIQUE",
+      "sql": "CREATE TABLE `users` (\n`id` VARCHAR(128) NOT NULL,\n`username` VARCHAR(255) DEFAULT NULL,\n`password` VARCHAR(512) DEFAULT NULL,\n`user_status` TINYINT DEFAULT NULL,\n`user_role` TINYINT DEFAULT NULL,\n`created_at` DATETIME DEFAULT NULL,\n`updated_at` DATETIME DEFAULT NULL,\n`user_source` TINYINT DEFAULT NULL,\nPRIMARY KEY (`id`),\nUNIQUE KEY `idx_mocadmin_users_username` (`username`)\n);"
+    }
+  ]
+}

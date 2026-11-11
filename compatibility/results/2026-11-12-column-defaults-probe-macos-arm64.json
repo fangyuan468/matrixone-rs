@@ -1,0 +1,96 @@
+{
+  "description": "Synthetic JDBC probe with isolated MO 4.2.8 and mors. Comparison covers step results and error strings, not result metadata. Image parity with fixed source is unverified.",
+  "mo_reference_image": "matrixorigin/matrixone:4.2.8",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "jdbc": "mysql-connector-java-8.0.15",
+  "probe_sha256": "2b443cc065157e6acbbbe14cac2b41a00a62de3de1fd27dd3f3cf8414589dca6",
+  "binary_sha256": "95af6b27a07618d70c908902bfe0bf2476ea05e5bb92fe513b1051db86261035",
+  "steps": 27,
+  "matching_steps": 22,
+  "different_steps": 5,
+  "differences": [
+    {
+      "label": "explicit-null-required",
+      "reference": "ERROR 3819 HY000 constraint violation: Column 'a' cannot be null",
+      "mors": "ERROR 1048 23000 column a cannot be NULL"
+    },
+    {
+      "label": "bad-default-null",
+      "reference": "ERROR 20301 HY000 invalid input: invalid default value for column 'a'",
+      "mors": "ERROR 1067 42000 DEFAULT NULL conflicts with NOT NULL or PRIMARY KEY"
+    },
+    {
+      "label": "bad-default-type",
+      "reference": "ERROR 20203 HY000 invalid argument cast to int, bad value abc",
+      "mors": "ERROR 1235 0A000 integer default conversion is not implemented"
+    },
+    {
+      "label": "insert-explicit-null-not-null",
+      "reference": "ERROR 3819 HY000 constraint violation: Column 'a' cannot be null",
+      "mors": "ERROR 1048 23000 column a cannot be NULL"
+    },
+    {
+      "label": "auto-default",
+      "reference": "ERROR 20301 HY000 invalid input: invalid default value for 'id'",
+      "mors": "ERROR 1235 0A000 AUTO_INCREMENT with a default is not implemented"
+    }
+  ],
+  "reference": {
+    "database": "OK",
+    "use": "OK",
+    "create": "OK",
+    "omitted": "OK",
+    "show-row": "1|7|abc|-1.25|2020-02-29|2020-03-01 00:00:00",
+    "explicit-null-required": "ERROR 3819 HY000 constraint violation: Column 'a' cannot be null",
+    "explicit-null-optional": "OK",
+    "explicit-default": "OK",
+    "rows": "1|7|abc|-1.25|2020-02-29|2020-03-01 00:00:00;2|7|<NULL>|-1.25|2020-02-29|2020-03-01 00:00:00;3|7|abc|-1.25|2020-02-29|2020-03-01 00:00:00",
+    "update-default": "OK",
+    "add-not-null-default": "OK",
+    "add-nullable-default": "OK",
+    "altered-rows": "1|7|xyz|abc|-1.25|2020-02-29|2020-03-01 00:00:00|9;2|7|xyz|abc|-1.25|2020-02-29|2020-03-01 00:00:00|9;3|7|xyz|abc|-1.25|2020-02-29|2020-03-01 00:00:00|9",
+    "show-columns": "id|INT(32)|NO|PRI|<NULL>||;a|INT(32)|NO||7||;h|VARCHAR(10)|YES||xyz||;b|VARCHAR(20)|YES||abc||;c|DECIMAL(8,2)|YES||(-1.25)||;d|DATE(0)|YES||2020-02-29||;e|DATETIME(3)|YES||2020-02-29 23:59:59.9995||;g|INT(32)|NO||9||",
+    "show-create": "t|CREATE TABLE `t` (\\n  `id` int NOT NULL,\\n  `a` int NOT NULL DEFAULT 7,\\n  `h` varchar(10) DEFAULT 'xyz',\\n  `b` varchar(20) DEFAULT 'abc',\\n  `c` decimal(8,2) DEFAULT (-1.25),\\n  `d` date DEFAULT '2020-02-29',\\n  `e` datetime(3) DEFAULT '2020-02-29 23:59:59.9995',\\n  `g` int NOT NULL DEFAULT 9,\\n  PRIMARY KEY (`id`)\\n)",
+    "bad-default-null": "ERROR 20301 HY000 invalid input: invalid default value for column 'a'",
+    "bad-default-type": "ERROR 20203 HY000 invalid argument cast to int, bad value abc",
+    "duplicate-default": "OK",
+    "default-missing-not-null": "OK",
+    "update-missing-not-null-empty": "ERROR 20301 HY000 invalid input: invalid default value for column 'a'",
+    "update-missing-nullable-empty": "OK",
+    "insert-missing-not-null": "ERROR 20301 HY000 invalid input: invalid default value for column 'a'",
+    "insert-explicit-default-not-null": "ERROR 20301 HY000 invalid input: invalid default value for column 'a'",
+    "insert-explicit-null-not-null": "ERROR 3819 HY000 constraint violation: Column 'a' cannot be null",
+    "auto-default": "ERROR 20301 HY000 invalid input: invalid default value for 'id'",
+    "prepared-insert": "OK",
+    "prepared-row": "4|7|xyz|abc|-1.25|2020-02-29|2020-03-01 00:00:00|9"
+  },
+  "mors": {
+    "database": "OK",
+    "use": "OK",
+    "create": "OK",
+    "omitted": "OK",
+    "show-row": "1|7|abc|-1.25|2020-02-29|2020-03-01 00:00:00",
+    "explicit-null-required": "ERROR 1048 23000 column a cannot be NULL",
+    "explicit-null-optional": "OK",
+    "explicit-default": "OK",
+    "rows": "1|7|abc|-1.25|2020-02-29|2020-03-01 00:00:00;2|7|<NULL>|-1.25|2020-02-29|2020-03-01 00:00:00;3|7|abc|-1.25|2020-02-29|2020-03-01 00:00:00",
+    "update-default": "OK",
+    "add-not-null-default": "OK",
+    "add-nullable-default": "OK",
+    "altered-rows": "1|7|xyz|abc|-1.25|2020-02-29|2020-03-01 00:00:00|9;2|7|xyz|abc|-1.25|2020-02-29|2020-03-01 00:00:00|9;3|7|xyz|abc|-1.25|2020-02-29|2020-03-01 00:00:00|9",
+    "show-columns": "id|INT(32)|NO|PRI|<NULL>||;a|INT(32)|NO||7||;h|VARCHAR(10)|YES||xyz||;b|VARCHAR(20)|YES||abc||;c|DECIMAL(8,2)|YES||(-1.25)||;d|DATE(0)|YES||2020-02-29||;e|DATETIME(3)|YES||2020-02-29 23:59:59.9995||;g|INT(32)|NO||9||",
+    "show-create": "t|CREATE TABLE `t` (\\n  `id` int NOT NULL,\\n  `a` int NOT NULL DEFAULT 7,\\n  `h` varchar(10) DEFAULT 'xyz',\\n  `b` varchar(20) DEFAULT 'abc',\\n  `c` decimal(8,2) DEFAULT (-1.25),\\n  `d` date DEFAULT '2020-02-29',\\n  `e` datetime(3) DEFAULT '2020-02-29 23:59:59.9995',\\n  `g` int NOT NULL DEFAULT 9,\\n  PRIMARY KEY (`id`)\\n)",
+    "bad-default-null": "ERROR 1067 42000 DEFAULT NULL conflicts with NOT NULL or PRIMARY KEY",
+    "bad-default-type": "ERROR 1235 0A000 integer default conversion is not implemented",
+    "duplicate-default": "OK",
+    "default-missing-not-null": "OK",
+    "update-missing-not-null-empty": "ERROR 20301 HY000 invalid input: invalid default value for column 'a'",
+    "update-missing-nullable-empty": "OK",
+    "insert-missing-not-null": "ERROR 20301 HY000 invalid input: invalid default value for column 'a'",
+    "insert-explicit-default-not-null": "ERROR 20301 HY000 invalid input: invalid default value for column 'a'",
+    "insert-explicit-null-not-null": "ERROR 1048 23000 column a cannot be NULL",
+    "auto-default": "ERROR 1235 0A000 AUTO_INCREMENT with a default is not implemented",
+    "prepared-insert": "OK",
+    "prepared-row": "4|7|xyz|abc|-1.25|2020-02-29|2020-03-01 00:00:00|9"
+  }
+}

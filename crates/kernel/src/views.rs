@@ -236,6 +236,7 @@ pub(crate) fn added_column_schemas(
             let index = offset + position;
             let mut view_field = field.clone();
             view_field.auto_increment = false;
+            view_field.default = None;
             schema.fields.insert(index, view_field);
             let value = serde_json::to_vec(&schema).map_err(storage)?;
             bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
@@ -292,6 +293,7 @@ pub(crate) fn schema(
                         kind: field.kind.clone(),
                         nullable: field.nullable,
                         auto_increment: false,
+                        default: None,
                     });
                 }
             }
@@ -315,6 +317,7 @@ pub(crate) fn schema(
                     kind: crate::bind::validate_expr(expr, source.as_ref())?,
                     nullable: true,
                     auto_increment: false,
+                    default: None,
                 });
             }
             _ => return Err(Error::unsupported("view projection is not implemented")),

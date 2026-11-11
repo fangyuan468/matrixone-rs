@@ -150,6 +150,7 @@ fn alter_fault_child() {
         Ok("decimal") => "ALTER TABLE t ADD COLUMN n DECIMAL(65,30) FIRST",
         Ok("date") => "ALTER TABLE t ADD COLUMN n DATE FIRST",
         Ok("datetime") => "ALTER TABLE t ADD COLUMN n DATETIME(3) FIRST",
+        Ok("default") => "ALTER TABLE t ADD COLUMN n INT NOT NULL DEFAULT 9 FIRST",
         Ok("hyphen") => "ALTER TABLE t ADD COLUMN `n-x` INT FIRST",
         _ => "ALTER TABLE t ADD COLUMN n INT FIRST",
     };
@@ -160,7 +161,7 @@ fn alter_fault_child() {
 fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
     let executable = std::env::current_exe().unwrap();
     for kind in [
-        "int", "narrow", "uint32", "char", "decimal", "hyphen", "date", "datetime",
+        "int", "narrow", "uint32", "char", "decimal", "hyphen", "date", "datetime", "default",
     ] {
         for transaction in [false, true] {
             let stages: &[&str] = if transaction {
@@ -251,11 +252,16 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                     let engine = Engine::open(&path).unwrap();
                     let mut session = engine.session();
                     let committed = stage == "alter_after_commit";
+                    let added = if kind == "default" {
+                        Cell::Int(9)
+                    } else {
+                        Cell::Null
+                    };
                     let result = session.execute("SELECT * FROM t", &[], false).unwrap();
                     assert_eq!(
                         result.rows,
                         if committed {
-                            vec![vec![Cell::Null, Cell::Int(42)]]
+                            vec![vec![added.clone(), Cell::Int(42)]]
                         } else {
                             vec![vec![Cell::Int(42)]]
                         }
@@ -264,7 +270,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                     assert_eq!(
                         view.rows,
                         if committed {
-                            vec![vec![Cell::Int(42), Cell::Null, Cell::Int(42)]]
+                            vec![vec![Cell::Int(42), added, Cell::Int(42)]]
                         } else {
                             vec![vec![Cell::Int(42), Cell::Int(42)]]
                         }
@@ -281,6 +287,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "date" => "date",
                                     "datetime" => "datetime",
                                     "hyphen" => "int32",
+                                    "default" => "int32",
                                     _ => unreachable!(),
                                 }
                             );
@@ -303,6 +310,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                 Cell::DateTime("2024-02-29 12:34:56.124000".into()),
                             ),
                             "hyphen" => ("INSERT INTO t(`n-x`,id) VALUES(5,7)", Cell::Int(5)),
+                            "default" => ("INSERT INTO t(id) VALUES(7)", Cell::Int(9)),
                             _ => ("INSERT INTO t(n,id) VALUES(5,7)", Cell::Int(5)),
                         };
                         session.execute(insert, &[], false).unwrap();
@@ -356,6 +364,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "date" => 51,
                                     "datetime" => 52,
                                     "hyphen" => 50,
+                                    "default" => 53,
                                     _ => unreachable!(),
                                 }
                             } else {

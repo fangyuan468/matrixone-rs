@@ -64,6 +64,8 @@
 
 DATE 列和单列主键已有[有限基础](adr/0084-date-columns.md)；整数比较及删除在官方 result 与隔离 MO 镜像之间有影响数据的差异，DATETIME 列和精度有[有限基础](adr/0085-datetime-columns.md)，完整日期运算、函数、转换和 TIMESTAMP 仍待对齐。
 
+列字面量默认值已有[有限基础](adr/0086-literal-column-defaults.md)，包括插入、加列回填和目录展示；默认表达式、完整隐式转换和其他 ALTER 仍待对齐。持久化非空默认值会提升存储格式，不能据此认为迁移或回退已完成。
+
 精确 DECIMAL/NUMERIC 列已有[有限基础](adr/0082-decimal-columns.md)；完整算术、CAST、隐式转换、主键和其他类型语义仍待实现，不能把类型建表成功当作原始文件通过。
 
 ALTER TABLE 的数据库级授撤及单个可空列加列已有[有限子集](adr/0070-alter-table-add-column.md)，旧行与嵌套通配视图同事务更新；复合主键、其他加列选项、删除/修改列和在线大表变更仍是缺口，原始 DDL 及角色用例仍失败。

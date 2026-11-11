@@ -126,7 +126,10 @@ pub(crate) fn describe(
                         }
                         .into(),
                     ),
-                    Cell::Null,
+                    field
+                        .default
+                        .as_ref()
+                        .map_or(Cell::Null, |default| Cell::Text(default.display.clone())),
                     Cell::Text(
                         if field.auto_increment {
                             "auto_increment"
@@ -173,10 +176,16 @@ pub(crate) fn show_create(
                 let mut definition = format!("  `{}` {}", field.name, type_name(&field.kind, true));
                 if field.auto_increment {
                     definition.push_str(" NOT NULL AUTO_INCREMENT");
-                } else if field.nullable {
-                    definition.push_str(" DEFAULT NULL");
                 } else {
-                    definition.push_str(" NOT NULL");
+                    if !field.nullable {
+                        definition.push_str(" NOT NULL");
+                    }
+                    if let Some(default) = &field.default {
+                        definition.push_str(" DEFAULT ");
+                        definition.push_str(&default.sql);
+                    } else if field.nullable {
+                        definition.push_str(" DEFAULT NULL");
+                    }
                 }
                 definition
             })

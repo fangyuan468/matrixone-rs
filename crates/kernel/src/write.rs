@@ -23,6 +23,21 @@ fn protect_system_table(view: &View<'_>, name: &str) -> Result<()> {
     protect_system_database(view, name.split('.').next().unwrap_or_default())
 }
 
+fn default_assignment(field: &Field) -> Result<Cell> {
+    match &field.default {
+        Some(default) => Ok(default.value.clone()),
+        None if field.nullable || field.auto_increment => Ok(Cell::Null),
+        None => Err(Error::new(
+            20301,
+            "HY000",
+            format!(
+                "invalid input: invalid default value for column '{}'",
+                field.name
+            ),
+        )),
+    }
+}
+
 fn assignment(
     expr: &Expr,
     field: &Field,
@@ -30,6 +45,9 @@ fn assignment(
     row: &[Cell],
     context: EvalContext<'_>,
 ) -> Result<Cell> {
+    if crate::schema::is_default(expr) {
+        return default_assignment(field);
+    }
     if matches!(field.kind, Kind::Decimal(..))
         && let Some(value) = crate::decimal::literal(expr)
     {
@@ -183,7 +201,7 @@ pub(crate) fn execute(
                 }
                 return Err(Error::new(1050, "42S01", "table already exists"));
             }
-            let mut schema = schema(&create)?;
+            let mut schema = schema(&create, true)?;
             if schema.fields.iter().any(|f| f.auto_increment) {
                 sequences.create(
                     tx,
@@ -209,7 +227,14 @@ pub(crate) fn execute(
                 })
                 .max()
                 .unwrap_or(1)
-                .max(if schema.sequence.is_some() { 3 } else { 1 });
+                .max(if schema.sequence.is_some() { 3 } else { 1 })
+                .max(
+                    if schema.fields.iter().any(|field| field.default.is_some()) {
+                        53
+                    } else {
+                        1
+                    },
+                );
             if required >= 46 {
                 initialize_format(tx, FormatFeature::PersistedType)?;
             }
@@ -272,7 +297,8 @@ pub(crate) fn execute(
                 Kind::Varchar(_) => 4,
                 Kind::Vector64(_) => 2,
                 _ => 1,
-            };
+            }
+            .max(if field.default.is_some() { 53 } else { 1 });
             let affected_views = crate::views::added_column_schemas(
                 &view,
                 context.tenant,
@@ -289,7 +315,13 @@ pub(crate) fn execute(
                 if row.len() != schema.fields.len() {
                     return Err(storage("row does not match schema"));
                 }
-                row.insert(index, Cell::Null);
+                row.insert(
+                    index,
+                    field
+                        .default
+                        .as_ref()
+                        .map_or(Cell::Null, |default| default.value.clone()),
+                );
                 let bytes = serde_json::to_vec(&row).map_err(storage)?;
                 size = size.saturating_add(key.len()).saturating_add(bytes.len());
                 if size > MAX_SCAN {
@@ -544,7 +576,8 @@ pub(crate) fn execute(
                             .map(|i| field_index(&schema, &i.value))
                             .collect::<Result<Vec<_>>>()?
                     };
-                    if indices.iter().copied().collect::<HashSet<_>>().len() != indices.len() {
+                    let selected = indices.iter().copied().collect::<HashSet<_>>();
+                    if selected.len() != indices.len() {
                         return Err(bad("duplicate INSERT column"));
                     }
                     let mut hidden = if schema.primary.is_none() {
@@ -562,8 +595,15 @@ pub(crate) fn execute(
                             return Err(Error::new(1136, "21S01", "column count mismatch"));
                         }
                         let mut row = vec![Cell::Null; schema.fields.len()];
+                        for (index, field) in schema.fields.iter().enumerate() {
+                            if values.is_empty() || !selected.contains(&index) {
+                                row[index] = default_assignment(field)?;
+                            }
+                        }
                         for (expr, index) in values.iter().zip(&indices) {
-                            validate_expr(expr, None)?;
+                            if !crate::schema::is_default(expr) {
+                                validate_expr(expr, None)?;
+                            }
                             row[*index] =
                                 assignment(expr, &schema.fields[*index], None, &[], context)?;
                         }
@@ -647,12 +687,16 @@ pub(crate) fn execute(
                                     "primary-key/auto-increment updates or duplicate assignments are not implemented",
                                 ));
                             }
-                            let value_kind = validate_expr(&a.value, Some(&schema))?;
-                            if matches!(schema.fields[index].kind, Kind::Decimal(..))
-                                && matches!(value_kind, Kind::Float | Kind::Float32)
-                                && crate::decimal::literal(&a.value).is_none()
-                            {
-                                return Err(Error::unsupported("DECIMAL assignment from floating expression is not implemented"));
+                            if crate::schema::is_default(&a.value) {
+                                default_assignment(&schema.fields[index])?;
+                            } else {
+                                let value_kind = validate_expr(&a.value, Some(&schema))?;
+                                if matches!(schema.fields[index].kind, Kind::Decimal(..))
+                                    && matches!(value_kind, Kind::Float | Kind::Float32)
+                                    && crate::decimal::literal(&a.value).is_none()
+                                {
+                                    return Err(Error::unsupported("DECIMAL assignment from floating expression is not implemented"));
+                                }
                             }
                             Ok((index, &a.value))
                         })

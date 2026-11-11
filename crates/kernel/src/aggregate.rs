@@ -91,6 +91,7 @@ impl Binder<'_> {
             kind,
             nullable: true,
             auto_increment: false,
+            default: None,
         });
         Expr::Identifier(Ident::new(name))
     }

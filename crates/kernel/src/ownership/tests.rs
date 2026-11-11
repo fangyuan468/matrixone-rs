@@ -34,6 +34,7 @@ fn fault_child() {
         Ok("decimal_table") => "CREATE TABLE mine.t(id DECIMAL(65,30))",
         Ok("date_table") => "CREATE TABLE mine.t(id DATE)",
         Ok("datetime_table") => "CREATE TABLE mine.t(id DATETIME(3))",
+        Ok("default_table") => "CREATE TABLE mine.t(id INT NOT NULL DEFAULT 9)",
         Ok("date_view") => {
             "CREATE VIEW mine.v AS SELECT CAST('2024-02-29' AS DATE) AS id FROM mine.t"
         }
@@ -67,6 +68,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         "date_table",
         "date_view",
         "datetime_table",
+        "default_table",
         "datetime_view",
         "hyphen_database",
         "hyphen_table",
@@ -150,6 +152,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     || object == "date_table"
                     || object == "date_view"
                     || object == "datetime_table"
+                    || object == "default_table"
                     || object == "datetime_view"
                     || matches!(
                         object,
@@ -206,6 +209,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "date_table"
                         | "date_view"
                         | "datetime_table"
+                        | "default_table"
                         | "datetime_view"
                         | "hyphen_database"
                         | "hyphen_table"
@@ -388,6 +392,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "decimal_table"
                         | "date_table"
                         | "datetime_table"
+                        | "default_table"
                 ) {
                     user.execute("SELECT id FROM mine.t", &[], false)
                 } else {
@@ -398,6 +403,15 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     stage == "after_commit",
                     "{object} {stage} {mode}: {result:?}"
                 );
+                if object == "default_table" && stage == "after_commit" {
+                    sql(&mut user, "INSERT INTO mine.t VALUES(DEFAULT)");
+                    assert_eq!(
+                        user.execute("SELECT id FROM mine.t", &[], false)
+                            .unwrap()
+                            .rows,
+                        vec![vec![crate::types::Cell::Int(9)]]
+                    );
+                }
                 drop((user, engine));
                 if matches!(
                     object,
@@ -408,6 +422,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "date_table"
                         | "date_view"
                         | "datetime_table"
+                        | "default_table"
                         | "datetime_view"
                         | "hyphen_database"
                         | "hyphen_table"
@@ -430,6 +445,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                                 "decimal_table" => 49,
                                 "date_table" | "date_view" => 51,
                                 "datetime_table" | "datetime_view" => 52,
+                                "default_table" => 53,
                                 "hyphen_database" | "hyphen_table" | "hyphen_column"
                                 | "hyphen_view" | "hyphen_view_alias" => 50,
                                 _ => unreachable!(),
