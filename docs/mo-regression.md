@@ -1,5 +1,32 @@
 # MO 原始用例回归与缺口
 
+## 密码强度策略阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，未修改原始 case/result，比较保留元数据。以下是匹配/不一致/忽略/异常；改密与重试文件使用 root 夹具，其他使用 fixture，前后夹具一致：
+
+| 原始文件 | 上阶段 | 本阶段 | 状态 |
+| --- | --- | --- | --- |
+| `zz_accesscontrol/password_management/password_management_system_variable.sql` | 0/48/0/0 | 48/0/0/0 | 通过 |
+| `zz_accesscontrol/password_management/password_management_create_user.sql` | 29/30/0/0 | 47/12/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | 8/23/0/0 | 18/13/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_retry.sql` | 29/7/0/0 | 29/7/0/0 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | 64/6/0/0 | 64/6/0/0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 111/16/0/0 | 111/16/0/0 | 失败 |
+| `tenant/privilege/role.test` | 152/26/0/0 | 152/26/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 104/96/0/0 | 104/96/0/0 | 失败 |
+| `view/view.test` | 62/39/0/0 | 62/39/0/0 | 失败 |
+| `zz_accesscontrol/grant_view.sql` | 48/8/0/0 | 48/8/0/0 | 失败 |
+| `zz_accesscontrol/grant_view_nested_security.sql` | 65/2/0/0 | 65/2/0/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+
+通过的六份测试器与包装命令返回 0，其他十份均返回 1；忽略、异常、超时、文件级未执行、未报告、解析诊断及预备/清理错误均为 0。按成功 SQL 多重集对照，变量、创建、改密策略分别新增 48、18、10 次匹配，无丢失；多重集并非唯一 case 身份。首次误用 fixture 跑 `alter_user_password.sql` 为 21/4/0/45：用户 root 改密后无法重连，45 条异常包含连接阻塞及后续未执行，不作为独立缺陷；同一 root 夹具前后复测均为 64/6/0/0。
+
+创建/改密策略文件的首处差异是 MO 将候选密码放在错误文案，而本实现不回显密码；`alter_user_password.sql` 的首处是尚未支持的 PASSWORD HISTORY DEFAULT；重试文件首处是未支持的失败阈值设置。系统目录、视图及 ALTER TABLE 权限仍有差异。隔离 MO 4.2.8 与固定源码是否同版 Unverified；30 步补充对照、格式升级、强杀及实现取舍见 [ADR 0066](adr/0066-password-validation.md)。[机器记录](../experiments/results/2026-11-11-password-policy-macos-arm64.json)包含摘要与合成探针，原始日志位于 `target/mo-regression/password-policy-*`；完整 MO 测试集未运行。
+
 ## 调用者视图阶段复测
 
 原始 case/result 未改，计数依次为匹配/不一致/忽略/异常；使用固定 MO 源码和测试器，十份独立隔离运行。

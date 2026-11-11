@@ -286,6 +286,7 @@ pub(super) fn execute(
                     session.tenant,
                     &user,
                     verifier,
+                    password,
                     if_exists,
                     actor,
                 )?;
@@ -333,7 +334,7 @@ pub(super) fn execute(
                 _ => return Err(bad("expected nonempty user password")),
             };
             let verifier: [u8; 20] = Sha1::digest(Sha1::digest(password.as_bytes())).into();
-            users.push((user, verifier));
+            users.push((user, verifier, password.to_owned()));
             index += 4;
             if tokens.get(index) != Some(&Token::Comma) {
                 break;

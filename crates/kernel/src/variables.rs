@@ -1,30 +1,33 @@
 use crate::types::*;
 use sqlparser::ast::Expr;
 
-fn variable(expr: &Expr) -> Option<(&str, bool)> {
+fn variable(expr: &Expr) -> Option<(String, bool, bool)> {
     Some(match expr {
         Expr::Identifier(name) if name.quote_style.is_none() => {
-            (name.value.strip_prefix("@@")?, false)
+            (name.value.strip_prefix("@@")?.to_owned(), false, false)
         }
         Expr::CompoundIdentifier(parts)
-            if parts.len() == 2
-                && parts.iter().all(|p| p.quote_style.is_none())
-                && matches!(
-                    parts[0].value.to_ascii_lowercase().as_str(),
-                    "@@session" | "@@global"
-                ) =>
+            if (2..=3).contains(&parts.len()) && parts.iter().all(|p| p.quote_style.is_none()) =>
         {
-            (
-                parts[1].value.as_str(),
-                parts[0].value.eq_ignore_ascii_case("@@global"),
-            )
+            let first = parts[0].value.as_str();
+            let global = first.eq_ignore_ascii_case("@@global");
+            let session = first.eq_ignore_ascii_case("@@session");
+            let start = if global || session { 1 } else { 0 };
+            let mut names: Vec<_> = parts[start..]
+                .iter()
+                .map(|part| part.value.as_str())
+                .collect();
+            if start == 0 {
+                names[0] = names[0].strip_prefix("@@")?;
+            }
+            (names.join("."), global, session)
         }
         _ => return None,
     })
 }
 
 pub(crate) fn boolean_label(expr: &Expr) -> Option<String> {
-    let (name, global) = variable(expr)?;
+    let (name, global, _) = variable(expr)?;
     let name = name.to_ascii_lowercase();
     if !matches!(
         name.as_str(),
@@ -35,6 +38,14 @@ pub(crate) fn boolean_label(expr: &Expr) -> Option<String> {
     Some(format!("@@{}{name}", if global { "global." } else { "" }))
 }
 
+pub(crate) fn password_policy_label(expr: &Expr) -> Option<String> {
+    let (name, _, session) = variable(expr)?;
+    if session || crate::password_policy::index(&name).is_none() {
+        return None;
+    }
+    Some(format!("@@{}", name.to_ascii_lowercase()))
+}
+
 // Read-only facts about the currently implemented local engine, not MO defaults.
 pub(crate) fn read(
     expr: &Expr,
@@ -42,8 +53,20 @@ pub(crate) fn read(
     privilege_cache_enabled: bool,
     privilege_cache_global: bool,
     view_security_invoker: bool,
+    password_policy: crate::password_policy::Policy,
 ) -> Option<Result<Cell>> {
-    let (name, global) = variable(expr)?;
+    let (name, global, session) = variable(expr)?;
+    if let Some(index) = crate::password_policy::index(&name) {
+        return Some(if session {
+            Err(Error::new(
+                20101,
+                "HY000",
+                "password policy variable is global",
+            ))
+        } else {
+            Ok(Cell::Int(password_policy.0[index] as i64))
+        });
+    }
     let value = match name.to_ascii_lowercase().as_str() {
         "autocommit" => Cell::Int(i64::from(global || autocommit)),
         "enable_privilege_cache" => Cell::Int(i64::from(if global {

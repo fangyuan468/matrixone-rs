@@ -7,6 +7,7 @@ mod database_privileges;
 pub mod engine;
 mod expr;
 mod ownership;
+mod password_policy;
 mod query;
 mod schema;
 mod sequences;

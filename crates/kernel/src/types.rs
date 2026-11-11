@@ -130,6 +130,7 @@ pub(crate) struct EvalContext<'a> {
     pub privilege_cache_enabled: bool,
     pub privilege_cache_global: bool,
     pub view_security_invoker: bool,
+    pub password_policy: crate::password_policy::Policy,
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {

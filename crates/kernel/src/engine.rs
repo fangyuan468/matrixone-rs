@@ -16,6 +16,7 @@ use std::{
 mod account_sql;
 mod accounts;
 mod bootstrap;
+mod password_policy;
 mod privilege_cache;
 mod role_sql;
 mod roles;
@@ -87,7 +88,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=35) {
+            if !matches!(version, 1..=36) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -108,6 +109,7 @@ impl Engine {
             bootstrap::validate(&tx)?;
         }
         user_locks::validate(&tx, version)?;
+        password_policy::validate_catalog(&tx, version)?;
         let privilege_cache_globals = privilege_cache::load(&tx, version)?;
         tx.open_table(CATALOG).map_err(storage)?;
         tx.open_table(ROWS).map_err(storage)?;
@@ -334,6 +336,9 @@ impl Session {
         if self.tenant != 0 || self.principal.is_some() {
             self.with_view(|_| Ok(()))?;
         }
+        if let Some(reply) = password_policy::execute(self, sql, params, prepare)? {
+            return Ok(reply);
+        }
         if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
@@ -366,6 +371,11 @@ impl Session {
         {
             self.begin_transaction()?;
         }
+        let password_policy = if sql.to_ascii_lowercase().contains("validate_password") {
+            self.with_view(|view| password_policy::read(&view))?
+        } else {
+            crate::password_policy::Policy::default()
+        };
         let context = EvalContext {
             database: &self.database,
             tenant: self.tenant,
@@ -374,6 +384,7 @@ impl Session {
             privilege_cache_enabled: self.privilege_cache_enabled,
             privilege_cache_global: self.engine.privilege_cache_global(self.tenant),
             view_security_invoker: self.view_security_invoker,
+            password_policy,
         };
         let drops_current = !prepare
             && matches!(&command, crate::sql::Command::DropDatabase(name, _) if name == &self.database);

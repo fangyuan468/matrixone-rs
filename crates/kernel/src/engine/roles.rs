@@ -682,6 +682,7 @@ impl Engine {
         tenant: u64,
         name: &str,
         verifier: [u8; 20],
+        password: &str,
         if_exists: bool,
         actor: Actor<'_>,
     ) -> Result<()> {
@@ -692,6 +693,8 @@ impl Engine {
             actor,
             crate::account_privileges::Privilege::AlterUser,
         )?;
+        let policy = super::password_policy::read(&View::Write(&tx, tenant))?;
+        let actor_name = super::password_policy::actor_name(&tx, tenant, actor)?;
         let version = tx
             .open_table(FORMAT)
             .map_err(storage)?
@@ -705,6 +708,7 @@ impl Engine {
             if actor.is_some() {
                 return Err(denied());
             }
+            super::password_policy::validate(policy, password, name, &actor_name)?;
             super::bootstrap::set_verifier(&tx, &verifier)?;
             found = true;
         }
@@ -714,6 +718,7 @@ impl Engine {
                 if actor.is_some() {
                     return Err(denied());
                 }
+                super::password_policy::validate(policy, password, name, &actor_name)?;
                 admins
                     .insert(key.as_str(), verifier.as_slice())
                     .map_err(storage)?;
@@ -728,6 +733,7 @@ impl Engine {
                 .map(|value| decode::<User>(value.value()))
                 .transpose()?;
             if let Some(mut user) = record {
+                super::password_policy::validate(policy, password, name, &actor_name)?;
                 user.verifier = verifier;
                 let value = serde_json::to_vec(&user).map_err(storage)?;
                 users
@@ -857,7 +863,7 @@ impl Engine {
     ) -> Result<()> {
         self.create_users_if_absent(
             tenant,
-            &[(name.to_owned(), verifier)],
+            &[(name.to_owned(), verifier, String::new())],
             role_name,
             false,
             None,
@@ -867,7 +873,7 @@ impl Engine {
     pub(super) fn create_users_if_absent(
         self: &Arc<Self>,
         tenant: u64,
-        users: &[(String, [u8; 20])],
+        users: &[(String, [u8; 20], String)],
         role_name: &str,
         if_not_exists: bool,
         actor: Actor<'_>,
@@ -875,7 +881,7 @@ impl Engine {
         if users.is_empty() || !valid_name(role_name) {
             return Err(Error::unsupported("user or role name is not supported"));
         }
-        for (name, _) in users {
+        for (name, _, _) in users {
             if !valid_user_name(name) {
                 return Err(invalid_user_name(name));
             }
@@ -890,6 +896,8 @@ impl Engine {
         if role_name != "public" && !has_account_all(&tx, tenant, actor)? {
             return Err(denied());
         }
+        let policy = super::password_policy::read(&View::Write(&tx, tenant))?;
+        let actor_name = super::password_policy::actor_name(&tx, tenant, actor)?;
         if matches!(role_name, "moadmin" | "accountadmin") {
             let belongs_to_tenant = (tenant == 0 && role_name == "moadmin")
                 || (tenant != 0 && role_name == "accountadmin");
@@ -922,7 +930,7 @@ impl Engine {
             decode::<Role>(value.value())?.id
         };
         let mut changed = false;
-        for (name, verifier) in users {
+        for (name, verifier, password) in users {
             let key = tenant_key(tenant, name);
             let user_exists = tx
                 .open_table(accounts::ADMINS)
@@ -954,6 +962,7 @@ impl Engine {
                 };
                 return Err(Error::new(20101, "HY000", message));
             }
+            super::password_policy::validate(policy, password, name, &actor_name)?;
             if role_id == PUBLIC_ROLE_ID && !changed {
                 upgrade_memberships(&tx)?;
             }

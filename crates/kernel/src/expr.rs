@@ -93,6 +93,7 @@ pub(crate) fn eval(
         context.privilege_cache_enabled,
         context.privilege_cache_global,
         context.view_security_invoker,
+        context.password_policy,
     ) {
         return value;
     }

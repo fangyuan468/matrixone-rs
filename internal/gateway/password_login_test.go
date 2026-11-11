@@ -126,6 +126,21 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	check(addr, "a:member", "synthetic-user-old", false)
 	check(addr, "a:member", "synthetic-user-new", true)
 	check(addr, "b:admin", "synthetic-admin-old", true)
+	execSQL(t, admin, "CREATE USER policy_user IDENTIFIED BY 'synthetic-policy-old'")
+	execSQL(t, admin, "SET GLOBAL validate_password=ON")
+	execSQL(t, admin, "SET GLOBAL validate_password.length=12")
+	if _, err := admin.Exec("ALTER USER policy_user IDENTIFIED BY 'short'"); err == nil {
+		t.Fatal("weak password changed an existing credential")
+	}
+	check(addr, "a:policy_user", "synthetic-policy-old", true)
+	execSQL(t, admin, "ALTER USER policy_user IDENTIFIED BY 'synthetic-policy-new'")
+	check(addr, "a:policy_user", "synthetic-policy-old", false)
+	check(addr, "a:policy_user", "synthetic-policy-new", true)
+	if _, err := admin.Exec("CREATE USER batch_good IDENTIFIED BY 'synthetic-batch-good', batch_bad IDENTIFIED BY 'short'"); err == nil {
+		t.Fatal("batch accepted a weak password")
+	}
+	check(addr, "a:batch_good", "synthetic-batch-good", false)
+	check(addr, "a:batch_bad", "short", false)
 	execSQL(t, system, "CREATE USER sysuser IDENTIFIED BY 'synthetic-sys-old'")
 	execSQL(t, system, "ALTER USER sysuser IDENTIFIED BY 'synthetic-sys-new'")
 	check(addr, "sys:sysuser", "synthetic-sys-old", false)
@@ -179,6 +194,8 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	check(addr, "a:admin", "synthetic-admin-old", false)
 	check(addr, "a:admin", "synthetic-admin-new", true)
 	check(addr, "a:member", "synthetic-user-new", true)
+	check(addr, "a:policy_user", "synthetic-policy-new", true)
+	check(addr, "a:batch_good", "synthetic-batch-good", false)
 	check(addr, "sys:sysuser", "synthetic-sys-new", true)
 	check(addr, "sysuser", "synthetic-sys-new", true)
 	check(addr, "b:admin", "synthetic-admin-old", true)

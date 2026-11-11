@@ -58,10 +58,12 @@ where
                 let kind = validate_expr(e, schema.as_ref())?;
                 let vector_predicate = vector_predicate(e, schema.as_ref())?;
                 let variable = crate::variables::boolean_label(e);
+                let policy_variable = crate::variables::password_policy_label(e);
                 let name = match projection {
                     SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
                     _ => variable
                         .clone()
+                        .or_else(|| policy_variable.clone())
                         .or_else(|| metric_label(e))
                         .or_else(|| unary_vector_label(e))
                         .or_else(|| slice_label(e))
@@ -75,6 +77,8 @@ where
                 let mut column = Column::new(name, &kind);
                 if variable.is_some() {
                     column.kind = "system_bool".into();
+                } else if policy_variable.is_some() {
+                    column.kind = "system_variable".into();
                 } else if vector_predicate {
                     column.kind = "boolean".into();
                 } else if matches!(e, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("normalize_l2"))

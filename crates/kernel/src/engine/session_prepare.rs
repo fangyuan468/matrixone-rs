@@ -191,6 +191,8 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                                 .engine
                                 .privilege_cache_global(session.tenant),
                             view_security_invoker: session.view_security_invoker,
+                            password_policy: session
+                                .with_view(|view| super::password_policy::read(&view))?,
                         },
                     )?,
                 };

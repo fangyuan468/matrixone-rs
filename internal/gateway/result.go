@@ -54,7 +54,7 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Type = mysql.MYSQL_TYPE_TINY
 			field.ColumnLength = 1
 			field.Flag = 0
-		case "system_bool":
+		case "system_bool", "system_variable":
 			field.Type = mysql.MYSQL_TYPE_BLOB
 			field.Charset = 33
 			field.ColumnLength = 0
@@ -126,7 +126,7 @@ func encodeCell(cell kernel.Cell, kind string, binaryRow bool) ([]byte, error) {
 		if err := json.Unmarshal(cell.Value, &n); err != nil {
 			return nil, err
 		}
-		if kind == "system_bool" && (n == 0 || n == 1) {
+		if kind == "system_variable" || (kind == "system_bool" && (n == 0 || n == 1)) {
 			return mysql.PutLengthEncodedString(strconv.AppendInt(nil, n, 10)), nil
 		}
 		if kind == "boolean" && (n == 0 || n == 1) {
