@@ -143,10 +143,10 @@ fn alter_fault_child() {
     if std::env::var_os("MORS_TEST_ALTER_TRANSACTION").is_some() {
         session.execute("SET autocommit=0", &[], false).unwrap();
     }
-    let statement = if std::env::var_os("MORS_TEST_ALTER_NARROW").is_some() {
-        "ALTER TABLE t ADD COLUMN n TINYINT FIRST"
-    } else {
-        "ALTER TABLE t ADD COLUMN n INT FIRST"
+    let statement = match std::env::var("MORS_TEST_ALTER_KIND").as_deref() {
+        Ok("narrow") => "ALTER TABLE t ADD COLUMN n TINYINT FIRST",
+        Ok("uint32") => "ALTER TABLE t ADD COLUMN n INT UNSIGNED FIRST",
+        _ => "ALTER TABLE t ADD COLUMN n INT FIRST",
     };
     assert!(session.execute(statement, &[], false).is_err());
 }
@@ -154,7 +154,7 @@ fn alter_fault_child() {
 #[test]
 fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
     let executable = std::env::current_exe().unwrap();
-    for narrow in [false, true] {
+    for kind in ["int", "narrow", "uint32"] {
         for transaction in [false, true] {
             let stages: &[&str] = if transaction {
                 &["alter_catalog_written", "alter_rows_written"]
@@ -169,7 +169,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
             for &stage in stages {
                 for mode in ["fail", "crash"] {
                     let path = std::env::temp_dir().join(format!(
-                        "mors-alter-{}-{narrow}-{transaction}-{stage}-{mode}",
+                        "mors-alter-{}-{kind}-{transaction}-{stage}-{mode}",
                         std::process::id()
                     ));
                     fs::create_dir(&path).unwrap();
@@ -206,9 +206,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                     if transaction {
                         command.env("MORS_TEST_ALTER_TRANSACTION", "1");
                     }
-                    if narrow {
-                        command.env("MORS_TEST_ALTER_NARROW", "1");
-                    }
+                    command.env("MORS_TEST_ALTER_KIND", kind);
                     let mut child = command.spawn().unwrap();
                     let deadline = Instant::now() + Duration::from_secs(15);
                     if mode == "crash" {
@@ -265,8 +263,11 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                         }
                     );
                     if committed {
-                        if narrow {
-                            assert_eq!(result.columns[0].kind, "int8");
+                        if kind != "int" {
+                            assert_eq!(
+                                result.columns[0].kind,
+                                if kind == "narrow" { "int8" } else { "uint32" }
+                            );
                         }
                         session
                             .execute("INSERT INTO t(n,id) VALUES(5,7)", &[], false)
@@ -288,13 +289,20 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                         );
                     }
                     drop((session, engine));
-                    if narrow {
+                    if kind != "int" {
                         use redb::ReadableDatabase;
                         let db = redb::Database::open(path.join("mors.redb")).unwrap();
                         let tx = db.begin_read().unwrap();
                         let format = tx.open_table(crate::storage::FORMAT).unwrap();
                         let version = format.get("version").unwrap().unwrap().value();
-                        assert_eq!(version, if committed { 46 } else { 34 });
+                        assert_eq!(
+                            version,
+                            if committed {
+                                if kind == "narrow" { 46 } else { 47 }
+                            } else {
+                                34
+                            }
+                        );
                     }
                     fs::remove_dir_all(path).unwrap();
                 }

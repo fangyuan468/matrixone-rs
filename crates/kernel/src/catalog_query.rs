@@ -36,7 +36,8 @@ fn description_columns(names: &[&str]) -> Vec<Column> {
 fn type_name(kind: &Kind, show_create: bool) -> String {
     match (kind, show_create) {
         (Kind::Int, true) => "bigint".into(),
-        (Kind::Int32, true) => "int".into(),
+        (Kind::Int32 | Kind::Int24, true) => "int".into(),
+        (Kind::Uint32 | Kind::Uint24, true) => "int unsigned".into(),
         (Kind::Int8, true) => "tinyint".into(),
         (Kind::Uint8, true) => "tinyint unsigned".into(),
         (Kind::Int16, true) => "smallint".into(),
@@ -49,6 +50,9 @@ fn type_name(kind: &Kind, show_create: bool) -> String {
         (Kind::Vector64(n), true) => format!("vecf64({n})"),
         (Kind::Int, false) => "BIGINT(64)".into(),
         (Kind::Int32, false) => "INT(32)".into(),
+        (Kind::Uint32, false) => "INT UNSIGNED(32)".into(),
+        (Kind::Int24, false) => "INT(24)".into(),
+        (Kind::Uint24, false) => "INT UNSIGNED(24)".into(),
         (Kind::Int8, false) => "TINYINT(8)".into(),
         (Kind::Uint8, false) => "TINYINT UNSIGNED(8)".into(),
         (Kind::Int16, false) => "SMALLINT(16)".into(),

@@ -31,9 +31,13 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 		switch col.Kind {
 		case "int":
 			field.Type = mysql.MYSQL_TYPE_LONGLONG
-		case "int32":
+			field.ColumnLength = 64
+		case "int32", "uint32":
 			field.Type = mysql.MYSQL_TYPE_LONG
-			field.ColumnLength = 11
+			field.ColumnLength = 32
+			if col.Kind == "uint32" {
+				field.Flag |= mysql.UNSIGNED_FLAG
+			}
 		case "int8", "uint8":
 			field.Type = mysql.MYSQL_TYPE_TINY
 			field.ColumnLength = 8
@@ -164,6 +168,10 @@ func encodeCell(cell kernel.Cell, kind string, binaryRow bool) ([]byte, error) {
 			if n < 0 || n > math.MaxUint16 {
 				return nil, fmt.Errorf("uint16 overflow in native result")
 			}
+		case "uint32":
+			if n < 0 || n > math.MaxUint32 {
+				return nil, fmt.Errorf("uint32 overflow in native result")
+			}
 		case "int", "int32":
 		default:
 			return nil, fmt.Errorf("integer/schema mismatch")
@@ -175,8 +183,8 @@ func encodeCell(cell kernel.Cell, kind string, binaryRow bool) ([]byte, error) {
 			if kind == "int16" || kind == "uint16" {
 				return binary.LittleEndian.AppendUint16(nil, uint16(n)), nil
 			}
-			if kind == "int32" {
-				if n < math.MinInt32 || n > math.MaxInt32 {
+			if kind == "int32" || kind == "uint32" {
+				if kind == "int32" && (n < math.MinInt32 || n > math.MaxInt32) {
 					return nil, fmt.Errorf("int32 overflow in native result")
 				}
 				return binary.LittleEndian.AppendUint32(nil, uint32(n)), nil

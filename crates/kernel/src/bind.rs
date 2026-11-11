@@ -49,7 +49,8 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
                 } else {
                     match kind {
                         Kind::Int => "BIGINT",
-                        Kind::Int32 => "INT",
+                        Kind::Int32 | Kind::Int24 => "INT",
+                        Kind::Uint32 | Kind::Uint24 => "INT UNSIGNED",
                         Kind::Int8 => "TINYINT",
                         Kind::Uint8 => "TINYINT UNSIGNED",
                         Kind::Int16 => "SMALLINT",

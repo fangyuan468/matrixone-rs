@@ -189,7 +189,11 @@ fn failed_and_noop_ddl_does_not_upgrade_format() {
     sql(&mut session, "CREATE TABLE IF NOT EXISTS t(v TINYINT)");
     assert!(
         session
-            .execute("CREATE TABLE bad(v TINYINT(256))", &[], false)
+            .execute(
+                "CREATE TABLE bad(v TINYINT(9223372036854775808))",
+                &[],
+                false
+            )
             .is_err()
     );
     drop(session);

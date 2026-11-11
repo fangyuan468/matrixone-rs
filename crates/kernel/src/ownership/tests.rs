@@ -29,6 +29,7 @@ fn fault_child() {
     let statement = match std::env::var("MORS_TEST_OWNERSHIP_OBJECT").as_deref() {
         Ok("table") => "CREATE TABLE mine.t(id INT)",
         Ok("narrow_table") => "CREATE TABLE mine.t(id TINYINT)",
+        Ok("uint32_table") => "CREATE TABLE mine.t(id INT UNSIGNED)",
         Ok("drop_table") => "DROP TABLE mine.t",
         Ok("drop_database") => "DROP DATABASE mine",
         Ok("view" | "invoker_view") => "CREATE VIEW mine.v AS SELECT id FROM mine.t",
@@ -45,6 +46,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         "database",
         "table",
         "narrow_table",
+        "uint32_table",
         "drop_database",
         "drop_table",
         "view",
@@ -108,6 +110,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                 let mut user = engine.session_for_user(identity).unwrap();
                 if object == "table"
                     || object == "narrow_table"
+                    || object == "uint32_table"
                     || object == "drop_database"
                     || object == "drop_table"
                     || object == "view"
@@ -141,7 +144,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                 }
                 drop((sys, admin, user, engine));
 
-                let previous_version = if object == "narrow_table" {
+                let previous_version = if matches!(object, "narrow_table" | "uint32_table") {
                     use redb::ReadableDatabase;
                     let db = redb::Database::open(path.join("mors.redb")).unwrap();
                     let tx = db.begin_read().unwrap();
@@ -282,7 +285,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     );
                     assert_eq!(admin_result.is_ok(), stage == "after_commit");
                     user.execute("SELECT id FROM mine.v", &[], false)
-                } else if object == "table" || object == "narrow_table" {
+                } else if matches!(object, "table" | "narrow_table" | "uint32_table") {
                     user.execute("SELECT id FROM mine.t", &[], false)
                 } else {
                     user.execute("CREATE TABLE owned.check_t(id INT)", &[], false)
@@ -293,7 +296,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     "{object} {stage} {mode}: {result:?}"
                 );
                 drop((user, engine));
-                if object == "narrow_table" {
+                if matches!(object, "narrow_table" | "uint32_table") {
                     use redb::ReadableDatabase;
                     let db = redb::Database::open(path.join("mors.redb")).unwrap();
                     let tx = db.begin_read().unwrap();
@@ -302,7 +305,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     assert_eq!(
                         version,
                         if stage == "after_commit" {
-                            46
+                            if object == "narrow_table" { 46 } else { 47 }
                         } else {
                             previous_version
                         }

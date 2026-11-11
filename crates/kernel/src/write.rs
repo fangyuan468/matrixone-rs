@@ -29,7 +29,7 @@ mod tests;
 
 pub(crate) enum FormatFeature {
     View,
-    NarrowInteger,
+    PersistedInteger,
 }
 
 pub(crate) fn execute(
@@ -161,6 +161,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
                     Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
                     Kind::Float32 => 6,
                     Kind::Varchar(_) => 4,
@@ -170,8 +171,8 @@ pub(crate) fn execute(
                 .max()
                 .unwrap_or(1)
                 .max(if schema.sequence.is_some() { 3 } else { 1 });
-            if required == 46 {
-                initialize_format(tx, FormatFeature::NarrowInteger)?;
+            if required >= 46 {
+                initialize_format(tx, FormatFeature::PersistedInteger)?;
             }
             if required > 1 {
                 // Atomically prevent older readers from opening an unknown value/schema type.
@@ -218,6 +219,7 @@ pub(crate) fn execute(
                 }
             };
             let required = match field.kind {
+                Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
                 Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
                 Kind::Float32 => 6,
                 Kind::Varchar(_) => 4,
@@ -258,8 +260,8 @@ pub(crate) fn execute(
             }
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             check_cancel(cancel)?;
-            if required == 46 {
-                initialize_format(tx, FormatFeature::NarrowInteger)?;
+            if required >= 46 {
+                initialize_format(tx, FormatFeature::PersistedInteger)?;
             }
             if required > 1 {
                 let mut format = tx.open_table(FORMAT).map_err(storage)?;

@@ -211,7 +211,8 @@ fn maximum(field: &Field) -> u64 {
         Kind::Uint8 => u8::MAX as u64,
         Kind::Int16 => i16::MAX as u64,
         Kind::Uint16 => u16::MAX as u64,
-        Kind::Int32 => i32::MAX as u64,
+        Kind::Int32 | Kind::Int24 => i32::MAX as u64,
+        Kind::Uint32 | Kind::Uint24 => u32::MAX as u64,
         _ => i64::MAX as u64,
     }
 }

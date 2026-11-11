@@ -95,7 +95,7 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 
 ## P3 — OLAP 与资源控制
 
-2026-11-12：已实现统一 COUNT/MIN/MAX、有限 GROUP BY/HAVING 与状态预算拒绝，见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)。解除沙箱限制后，三份官方聚合原文件均实际执行但失败；完整聚合、SUM/AVG、连接、spill 与元数据门禁均未完成；之后 1009 份原 case 的领域运行及含异常文件隔离复跑见[全量回归](mo-regression.md#2026-11-12-官方全量执行与隔离复跑)，不能视为已验收。
+2026-11-12：已实现统一 COUNT/MIN/MAX、有限 GROUP BY/HAVING 与状态预算拒绝，见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)。整数结果字段精度已按 [ADR 0080](adr/0080-integer-32-types.md) 修正；三份官方聚合原文件仍失败，完整聚合、SUM/AVG、连接、spill 与元数据门禁均未完成；之前 1009 份原 case 的领域运行及含异常文件隔离复跑见[全量回归](mo-regression.md#2026-11-12-官方全量执行与隔离复跑)，不能视为新版本全量验收。
 
 实现连接、聚合、排序、子查询、CTE、窗口、统计、规则/代价优化、计划缓存，以及列式扫描、并行和 spill。
 若采用现有执行框架，扩展本项目缺失的语义与计费，不重写其已有功能。

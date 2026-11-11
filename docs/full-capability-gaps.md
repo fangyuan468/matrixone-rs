@@ -14,7 +14,7 @@
 
 **Confirmed（2026-11-12）：** 1009 份原 case 在 72 领域的官方执行均已报告；原始口径 9 通过、765 失败、7 上游忽略、227 异常、1 未执行。含异常文件独立复跑后的混合口径为 19/978/7/4/1，语句 27251/65843/1179/2029；预备/清理错误与状态重叠，见[全量回归](mo-regression.md#2026-11-12-官方全量执行与隔离复跑)。这是旧聚合二进制的结果，不推断后续版本全量结果。
 
-先按建表依赖聚类补 TINYINT/SMALLINT 的四种有符号和无符号窄整数，取值范围、持久格式和客户端边界见 [ADR 0079](adr/0079-narrow-integer-types.md)；混合建表仍被 DECIMAL、日期、CHAR、约束等阻断。函数、语法/表达式和连接/事务是不同根因簇；不能将缺表连锁错误当作独立修复收益。COUNT/MIN/MAX、GROUP BY/HAVING 仍是子集；SUM/AVG、类型/连接依赖、spill 与 COUNT metadata 仍缺失，见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)。
+已按建表依赖聚类补 TINYINT/SMALLINT 的四种有符号和无符号窄整数，取值范围、持久格式和客户端边界见 [ADR 0079](adr/0079-narrow-integer-types.md)；随后补 INT UNSIGNED、MEDIUMINT 和整数声明宽度及所测元数据，详见 [ADR 0080](adr/0080-integer-32-types.md)；混合建表仍被 DECIMAL、日期、CHAR、约束等阻断。函数、语法/表达式和连接/事务是不同根因簇；不能将缺表连锁错误当作独立修复收益。COUNT/MIN/MAX、GROUP BY/HAVING 仍是子集；SUM/AVG、类型/连接依赖、spill 与聚合字段标签/NULL 类型仍有缺口，见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)。
 
 **Confirmed：** 早期 72 领域回归选中 1009 个文件，汇总为 5544 success、24706 failed、
 1179 ignored、64873 abnormal，649 个文件没有比较结果；这些数字来自旧二进制，不能当作当前覆盖率，

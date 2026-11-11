@@ -73,12 +73,21 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
             return Err(Error::unsupported("column collation is not implemented"));
         }
         let kind = match &column.data_type {
-            DataType::BigInt(None) => Kind::Int,
-            DataType::Int(None) | DataType::Integer(None) => Kind::Int32,
-            DataType::TinyInt(width) if width.is_none_or(|n| n <= 255) => Kind::Int8,
-            DataType::UnsignedTinyInt(width) if width.is_none_or(|n| n <= 255) => Kind::Uint8,
-            DataType::SmallInt(width) if width.is_none_or(|n| n <= 255) => Kind::Int16,
-            DataType::UnsignedSmallInt(width) if width.is_none_or(|n| n <= 255) => Kind::Uint16,
+            DataType::BigInt(width) if valid_integer_width(*width) => Kind::Int,
+            DataType::Int(width) | DataType::Integer(width) if valid_integer_width(*width) => {
+                Kind::Int32
+            }
+            DataType::UnsignedInt(width) | DataType::UnsignedInteger(width)
+                if valid_integer_width(*width) =>
+            {
+                Kind::Uint32
+            }
+            DataType::MediumInt(width) if valid_integer_width(*width) => Kind::Int24,
+            DataType::UnsignedMediumInt(width) if valid_integer_width(*width) => Kind::Uint24,
+            DataType::TinyInt(width) if valid_integer_width(*width) => Kind::Int8,
+            DataType::UnsignedTinyInt(width) if valid_integer_width(*width) => Kind::Uint8,
+            DataType::SmallInt(width) if valid_integer_width(*width) => Kind::Int16,
+            DataType::UnsignedSmallInt(width) if valid_integer_width(*width) => Kind::Uint16,
             DataType::Double | DataType::DoublePrecision => Kind::Float,
             DataType::Float(None) => Kind::Float32,
             DataType::Text => Kind::Text,
@@ -200,6 +209,9 @@ pub(crate) fn field_index(schema: &Schema, name: &str) -> Result<usize> {
         .position(|f| f.name.eq_ignore_ascii_case(name))
         .ok_or_else(|| Error::new(1054, "42S22", format!("unknown column {name}")))
 }
+fn valid_integer_width(width: Option<u64>) -> bool {
+    width.is_none_or(|value| i64::try_from(value).is_ok())
+}
 pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
     match (&field.kind, value) {
         (_, Cell::Null) if field.nullable => Ok(Cell::Null),
@@ -211,9 +223,10 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
         (Kind::Int, v @ Cell::Int(_))
         | (Kind::Float, v @ Cell::Float(_))
         | (Kind::Text, v @ Cell::Text(_)) => Ok(v),
-        (Kind::Int32, Cell::Int(v)) if i32::try_from(v).is_ok() => Ok(Cell::Int(v)),
-        (kind, Cell::Int(v)) if kind.is_narrow_integer() => {
+        (kind, Cell::Int(v)) if kind.is_bounded_integer() => {
             let (in_range, name) = match kind {
+                Kind::Int32 | Kind::Int24 => (i32::try_from(v).is_ok(), "int32"),
+                Kind::Uint32 | Kind::Uint24 => (u32::try_from(v).is_ok(), "uint32"),
                 Kind::Int8 => (i8::try_from(v).is_ok(), "int8"),
                 Kind::Uint8 => (u8::try_from(v).is_ok(), "uint8"),
                 Kind::Int16 => (i16::try_from(v).is_ok(), "int16"),

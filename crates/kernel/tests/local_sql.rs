@@ -174,12 +174,10 @@ fn rejected_features_nulls_and_exact_integer_parameters() {
             "silently accepted {text}"
         );
     }
-    assert_eq!(
-        s.execute("INSERT INTO t VALUES(2,2147483648,'[0,0]')", &[], false)
-            .unwrap_err()
-            .state,
-        "22003"
-    );
+    let overflow = s
+        .execute("INSERT INTO t VALUES(2,2147483648,'[0,0]')", &[], false)
+        .unwrap_err();
+    assert_eq!((overflow.code, overflow.state), (1690, "22001"));
     assert!(
         s.execute("INSERT INTO t VALUES(2,1,'[1]')", &[], false)
             .is_err()

@@ -54,6 +54,9 @@ pub(crate) type Row = Vec<Cell>;
 pub(crate) enum Kind {
     Int,
     Int32,
+    Uint32,
+    Int24,
+    Uint24,
     Int8,
     Uint8,
     Int16,
@@ -69,7 +72,15 @@ impl Kind {
     pub(crate) fn is_integer(&self) -> bool {
         matches!(
             self,
-            Self::Int | Self::Int32 | Self::Int8 | Self::Uint8 | Self::Int16 | Self::Uint16
+            Self::Int
+                | Self::Int32
+                | Self::Uint32
+                | Self::Int24
+                | Self::Uint24
+                | Self::Int8
+                | Self::Uint8
+                | Self::Int16
+                | Self::Uint16
         )
     }
 
@@ -77,8 +88,8 @@ impl Kind {
         self.is_integer() || matches!(self, Self::Float | Self::Float32)
     }
 
-    pub(crate) fn is_narrow_integer(&self) -> bool {
-        matches!(self, Self::Int8 | Self::Uint8 | Self::Int16 | Self::Uint16)
+    pub(crate) fn is_bounded_integer(&self) -> bool {
+        self.is_integer() && *self != Self::Int
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,7 +126,8 @@ impl Column {
             name,
             kind: match kind {
                 Kind::Int => "int",
-                Kind::Int32 => "int32",
+                Kind::Int32 | Kind::Int24 => "int32",
+                Kind::Uint32 | Kind::Uint24 => "uint32",
                 Kind::Int8 => "int8",
                 Kind::Uint8 => "uint8",
                 Kind::Int16 => "int16",

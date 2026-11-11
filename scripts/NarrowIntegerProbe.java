@@ -36,10 +36,14 @@ public class NarrowIntegerProbe {
         }
     }
 
-    private static void run(Connection connection, String sql, boolean prepared) {
+    static void run(Connection connection, String sql, boolean prepared) {
+        run(connection, sql, prepared, 1);
+    }
+
+    static void run(Connection connection, String sql, boolean prepared, long parameter) {
         try (Statement statement = prepared ? connection.prepareStatement(sql) : connection.createStatement()) {
             if (sql.contains("?")) {
-                ((PreparedStatement) statement).setInt(1, 1);
+                ((PreparedStatement) statement).setLong(1, parameter);
             }
             boolean hasRows = prepared ? ((PreparedStatement) statement).execute() : statement.execute(sql);
             System.out.print((prepared ? "prepared " : "text ") + sql + "\t");
