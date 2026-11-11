@@ -1,5 +1,25 @@
 # MO 原始用例回归与缺口
 
+## 用户 DDL 拒绝边界阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，原始 case/result 未改；二进制 SHA-256 `7da101e7d38682e6c61d4fc07b030b0703c411d38d01dec22cdbcbb26c4e1a06`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 131/47/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 73/127/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 109/18/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 37/0/0/0 | 11 | 预备/清理阻塞 |
+| `tenant/privilege/owner1.sql` | fixture | 21/0/0/0 | 6 | 预备/清理阻塞 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 118/0/0/0 | 2 | 预备/清理阻塞 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 23/0/0/0 | 3 | 预备/清理阻塞 |
+| `tenant/privilege/alter_user_password.sql` | root | 52/18/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 5/12/0/0 | 0 | 失败 |
+
+九条包装命令均返回 1。四份标记阻塞的文件，其原始 SQL 全部匹配且官方测试器本身返回 0；但其预备/清理的 `mo_ctl` 未实现，包装器标为 `blocked`，不能称为完整通过。其他五份测试器返回 1。无超时、文件级未执行、未报告或解析诊断；忽略、异常和连接异常均为 0，连接异常为零不表示完整租户兼容。与上一阶段逐文件比较完整 SQL 成功多重集，改密新增 4 次、`role6` 新增 1 次，其他不变，均无丢失；不代表未覆盖行为没有回退。
+
+隔离 MO 4.2.8/JDBC 用户 DDL 实验 21 步的差异从 8 降为 0，均无未执行；仅比较状态、错误码、SQLSTATE、文案和重连结果，镜像与固定源码是否同版 Unverified。`alter_user_password.sql` 剩余锁定/解锁、`mo_catalog.mo_user`、其他选项和错误等 18 项不一致。完整测试集和其他领域未重跑。[机器记录](../experiments/results/2026-11-11-user-ddl-boundaries-macos-arm64.json)含前后摘要及实验，本机日志在 `target/mo-regression/user-boundary-*`。
+
 ## 权限拒绝错误阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，原始 case/result 未改；二进制 SHA-256 `04ab758caab0c83e2cea402fbc4d9589eaa30ba6ad5e5eaa739bf21419e5012c`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：

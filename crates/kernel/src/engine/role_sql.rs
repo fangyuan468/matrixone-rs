@@ -203,6 +203,12 @@ pub(super) fn execute(
     } else if alter_user {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
+        if multiple_password_users(&tokens[index..]) {
+            return session
+                .engine
+                .reject_multiple_user_alter(session.tenant, actor)
+                .map(|()| None);
+        }
         let user = match tokens.get(index) {
             Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value)) => {
                 value.trim().to_owned()
@@ -783,6 +789,25 @@ fn mixed_account_privileges(
         actor,
         &session.cancel,
     )
+}
+
+// Password strings are tokens, so a comma inside a password is not a separator.
+fn multiple_password_users(tokens: &[Token]) -> bool {
+    let mut users = tokens.split(|token| *token == Token::Comma);
+    let valid = |user: &[Token]| {
+        user.len() == 4
+            && matches!(
+                user.first(),
+                Some(Token::Word(_) | Token::SingleQuotedString(_) | Token::DoubleQuotedString(_))
+            )
+            && keyword(user.get(1), "identified")
+            && keyword(user.get(2), "by")
+            && matches!(
+                user.get(3),
+                Some(Token::SingleQuotedString(_) | Token::DoubleQuotedString(_))
+            )
+    };
+    users.next().is_some_and(valid) && users.next().is_some_and(valid) && users.all(valid)
 }
 
 fn name(token: Option<&Token>) -> Result<String> {

@@ -513,6 +513,25 @@ fn remove_memberships(
 }
 
 impl Engine {
+    pub(super) fn reject_multiple_user_alter(
+        self: &Arc<Self>,
+        tenant: u64,
+        actor: Actor<'_>,
+    ) -> Result<()> {
+        let (tx, _permit) = self.write()?;
+        check_management(
+            &tx,
+            tenant,
+            actor,
+            crate::account_privileges::Privilege::AlterUser,
+        )?;
+        Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: can only alter one user at a time",
+        ))
+    }
+
     pub(super) fn alter_user_password(
         self: &Arc<Self>,
         tenant: u64,
@@ -585,7 +604,9 @@ impl Engine {
                 Err(Error::new(
                     20101,
                     "HY000",
-                    "internal error: user does not exist",
+                    format!(
+                        "internal error: Operation ALTER USER failed for '{name}'@'%', user does't exist"
+                    ),
                 ))
             };
         }
@@ -709,7 +730,6 @@ impl Engine {
         if users.is_empty()
             || users.iter().any(|(name, _)| !valid_name(name))
             || !valid_name(role_name)
-            || (reserved_role(role_name) && role_name != "public")
         {
             return Err(Error::unsupported("user or role name is not supported"));
         }
@@ -722,6 +742,19 @@ impl Engine {
         )?;
         if role_name != "public" && !has_account_all(&tx, tenant, actor)? {
             return Err(denied());
+        }
+        if matches!(role_name, "moadmin" | "accountadmin") {
+            let belongs_to_tenant = (tenant == 0 && role_name == "moadmin")
+                || (tenant != 0 && role_name == "accountadmin");
+            let message = if belongs_to_tenant {
+                format!(
+                    "internal error: the role {role_name} can not be granted to non administration user {}",
+                    users[0].0
+                )
+            } else {
+                format!("internal error: there is no role {role_name}")
+            };
+            return Err(Error::new(20101, "HY000", message));
         }
         initialize(&tx, tenant)?;
         let role_id = if role_name == "public" {

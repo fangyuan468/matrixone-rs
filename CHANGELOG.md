@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 用户 DDL 拒绝边界
+
+#### Changed
+
+- 对已支持的多用户改密列表先检查 ALTER USER 权限，再按 MO 拒绝，不修改任何用户凭据；密码中的逗号仍按字符串处理。补齐不存在用户的改密错误，以及系统与普通租户各自管理员默认角色对普通用户的拒绝，跨租户管理员角色报不存在。[ADR 0055](docs/adr/0055-user-ddl-boundaries.md)记录参考和取舍；无新增依赖、存储格式或 ABI。
+
+#### Validation / Limitations
+
+- 未修改的 `alter_user_password.sql` 从 48/22/0/0 改善到 52/18/0/0，仍失败；`role6_createuser.sql` 从 22/1/0/0 改善到 23/0/0/0，测试器返回 0，但 3 个 `mo_ctl` 预备/清理错误使包装器仍返回 1。其余七份原始权限文件、忽略/异常和阻塞见[原始回归](docs/mo-regression.md#用户-ddl-拒绝边界阶段复测)。
+- 隔离 MO/JDBC 21 步对照从 8 处差异降为 0，比较状态、错误码、SQLSTATE、文案及重连；镜像与固定源码是否同版 Unverified。账号锁定/解锁、用户系统目录、密码策略和复杂用户选项仍未实现。
+- `make check`、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone`、`make inventory` 通过；默认忽略的历史读取器与 Go 浮点 oracle 本阶段未单独重跑。
+
 ### 2026-11-11 — 权限拒绝错误对齐
 
 #### Changed
