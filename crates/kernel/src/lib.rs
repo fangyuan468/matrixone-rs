@@ -1,6 +1,7 @@
 //! Local SQL kernel. Supported contracts are documented in docs/compatibility.md.
 
 mod account_privileges;
+mod aggregate;
 mod bind;
 mod catalog_query;
 mod database_privileges;

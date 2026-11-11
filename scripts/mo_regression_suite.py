@@ -11,12 +11,58 @@ import shutil
 from mo_regression import ROOT, first_mismatches, run
 
 
+def inventory(case_root):
+    files = sorted(p for p in case_root.rglob("*") if p.suffix in {".sql", ".test"})
+    return [{"file": str(p.relative_to(case_root)),
+             "case_sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+             "result_sha256": (hashlib.sha256(p.with_suffix(".result").read_bytes()).hexdigest()
+                               if p.with_suffix(".result").is_file() else None)} for p in files]
+
+
+def file_outcomes(cases, records):
+    """Preserve missing files and infrastructure separately from SQL comparisons."""
+    outcomes = {case["file"]: dict(case, status="unexecuted", infrastructure_blocked=True)
+                for case in cases}
+    for record in records:
+        for entry in record.get("files", []):
+            name = entry["file"].removeprefix("<workspace>/").removeprefix("cases/")
+            if name not in outcomes:
+                raise ValueError(f"tester reported a file outside inventory: {name}")
+            if entry["failed"]:
+                status = "failed"
+            elif entry["abnormal"]:
+                status = "abnormal"
+            elif entry["success"]:
+                status = "passed"
+            elif entry["ignored"]:
+                status = "upstream_ignored"
+            else:
+                status = "unexecuted"
+            outcomes[name].update(status=status, counts={k: entry[k] for k in
+                                  ["total", "success", "failed", "ignored", "abnormal"]},
+                                  infrastructure_blocked=bool(record.get("error")
+                                      or record.get("timed_out") or record.get("infrastructure_errors")
+                                      or record.get("result_parser_diagnostics")),
+                                  evidence=record["evidence"])
+        for name in record.get("unreported_files", []):
+            if name in outcomes:
+                outcomes[name].update(evidence=record["evidence"],
+                                      reason=record.get("error", "no official file report"))
+    return list(outcomes.values())
+
+
 def suite(args):
     output = ROOT / "target/mo-regression" / args.label
     output.mkdir(parents=True, exist_ok=False)
     binary = output / "mors"
     shutil.copy2(ROOT / "bin/mors", binary)
     case_root = args.mo_source.resolve() / "test/distributed/cases"
+    cases = inventory(case_root)
+    (output / "inventory.json").write_text(json.dumps(cases, indent=2) + "\n")
+    results = {p.with_suffix(".result") for p in case_root.rglob("*")
+               if p.suffix in {".sql", ".test"}}
+    orphan_results = sorted(str(p.relative_to(case_root)) for p in case_root.rglob("*.result")
+                            if p not in results)
     scopes = sorted(p.name for p in case_root.iterdir()
                     if (p.is_dir() and any(f.suffix in {".sql", ".test"} for f in p.rglob("*")))
                     or p.suffix in {".sql", ".test"})
@@ -46,16 +92,24 @@ def suite(args):
             (output / "domains.json").write_text(json.dumps(sorted(records, key=lambda r: r["scope"]), indent=2) + "\n")
     counts = {key: sum((record.get("summary") or {}).get(key, 0) for record in records)
               for key in ["total", "success", "failed", "ignored", "abnormal"]}
+    outcomes = file_outcomes(cases, records)
+    (output / "files.json").write_text(json.dumps(outcomes, indent=2) + "\n")
     summary = {"status": "passed" if all(r["status"] == "passed" for r in records) else "failed",
                "isolation": "fresh engine and official tester per top-level domain; not cross-domain validation",
                "domains": len(scopes), "reported_domains": len(records),
                "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-               "selected_case_files": sum(r.get("case_files", 0) for r in records),
+               "selected_case_files": len(cases),
+               "missing_results": [c["file"] for c in cases if c["result_sha256"] is None],
+               "orphan_results": orphan_results,
+               "file_status_counts": {status: sum(f["status"] == status for f in outcomes)
+                                      for status in ["passed", "failed", "upstream_ignored", "abnormal", "unexecuted"]},
+               "infrastructure_blocked_files": sum(f["infrastructure_blocked"] for f in outcomes),
                "summary": counts,
                "blocked_domains": [r["scope"] for r in records if r["status"] == "blocked"],
                "domains_without_summary": [r["scope"] for r in records if r.get("summary") is None],
                "timed_out_domains": [r["scope"] for r in records if r.get("timed_out")],
-               "files_without_comparison": sum(len(r.get("unexecuted_files", [])) for r in records)}
+               "files_without_comparison": sum(not f.get("counts") or not
+                   (f["counts"]["success"] + f["counts"]["failed"]) for f in outcomes)}
     mismatches = []
     for record in sorted(records, key=lambda r: r["scope"]):
         errors = ROOT / "target/mo-regression" / record["evidence"] / "error.txt"

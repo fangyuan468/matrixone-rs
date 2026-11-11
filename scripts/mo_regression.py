@@ -58,8 +58,9 @@ def assess(entries, expected, timed_out, exit_code):
     files = [entry for entry in entries if entry["file"] != "SUMMARY"]
     names = {entry["file"].removeprefix("<workspace>/").removeprefix("cases/") for entry in files}
     missing = sorted(set(expected) - names)
-    unexecuted = [entry["file"] for entry in files
-                  if entry["success"] + entry["failed"] == 0]
+    unexecuted = sorted([*missing, *[entry["file"] for entry in files
+                  if entry["success"] + entry["failed"] == 0
+                  and (entry["abnormal"] or not entry["total"]) ]])
     status = "blocked"
     if summary and (summary["failed"] or summary["abnormal"]):
         status = "failed"
@@ -83,6 +84,22 @@ def stop(process):
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
+
+
+def wait_for_server(process, log_path, timeout=15):
+    """Only the gateway's readiness message from a live process is an address."""
+    deadline = time.monotonic() + timeout
+    with log_path.open() as log:
+        while time.monotonic() < deadline:
+            line = log.readline()
+            if process.poll() is not None:
+                break
+            ready = re.search(r"mo-rust local-alpha listening on 127\.0\.0\.1:([1-9]\d*);", line)
+            if ready and int(ready.group(1)) <= 65535:
+                return int(ready.group(1))
+            if not line:
+                time.sleep(0.02)
+    raise RuntimeError("mors startup failed: " + log_path.read_text().strip())
 
 
 def run(args):
@@ -137,7 +154,9 @@ def run(args):
     manifest["tester_diff_sha256"] = hashlib.sha256(tester_diff.encode()).hexdigest()
     version = subprocess.run(["java", "-version"], capture_output=True, text=True, check=True)
     (output / "java-version.txt").write_text(version.stderr)
-    with tempfile.TemporaryDirectory(prefix="mors-cases-", dir=output) as temporary:
+    # Keep transient source trees outside the Go module: go test/vet ./... may
+    # otherwise traverse a case directory while this runner is deleting it.
+    with tempfile.TemporaryDirectory(prefix="mors-cases-") as temporary:
         workspace = Path(temporary)
         shutil.copytree(case_root, workspace / "cases")
         shutil.copytree(source / "test/distributed/resources", workspace / "resources")
@@ -151,22 +170,11 @@ def run(args):
         try:
             # Drain all server diagnostics into a file; a full unread stderr pipe
             # must not deadlock a large malformed-protocol regression.
-            with (output / "server.log").open() as ready:
-                deadline = time.monotonic() + 15
-                line = ""
-                while time.monotonic() < deadline and not line:
-                    line = ready.readline()
-                    if server.poll() is not None:
-                        break
-                    if not line:
-                        time.sleep(0.02)
-            port = re.search(r"127\.0\.0\.1:(\d+)", line)
-            if port is None:
-                raise RuntimeError("mors startup failed: " + line)
+            port = wait_for_server(server, output / "server.log")
             (workspace / "mo.yml").write_text(f'''jdbc:
   driver: "com.mysql.cj.jdbc.Driver"
   server:
-    - addr: "127.0.0.1:{port.group(1)}"
+    - addr: "127.0.0.1:{port}"
   database:
     default: ""
   paremeter:
@@ -230,7 +238,8 @@ debug:
         except Exception as error:
             manifest.update(status="blocked", error=f"{type(error).__name__}: {error}",
                             summary=None, files=[], unreported_files=[str(p.relative_to(case_root)) for p in files],
-                            unexecuted_files=[], result_parser_diagnostics=[], infrastructure_errors=[])
+                            unexecuted_files=[str(p.relative_to(case_root)) for p in files],
+                            result_parser_diagnostics=[], infrastructure_errors=[])
         finally:
             stop(server)
             server_log.close()

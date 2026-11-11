@@ -40,6 +40,53 @@ where
             "complete system table columns are not implemented",
         ));
     }
+    let input = || {
+        if let Some(name) = &name {
+            match virtual_rows(name)? {
+                Some(rows) => Ok(rows),
+                None => view.rows(
+                    name,
+                    cancel,
+                    crate::expr::primary_key(
+                        select.selection.as_ref(),
+                        schema.as_ref().unwrap(),
+                        context,
+                    ),
+                ),
+            }
+        } else {
+            Ok(vec![(String::new(), vec![])])
+        }
+    };
+    if crate::aggregate::needed(query) {
+        let (rewritten, output, plan) = crate::aggregate::plan(query, schema.as_ref())?;
+        return select_rows(&rewritten, Some(output), context, cancel, prepare, || {
+            plan.execute(
+                input()?,
+                schema.as_ref(),
+                select.selection.as_ref(),
+                context,
+                cancel,
+            )
+        });
+    }
+    select_rows(query, schema.clone(), context, cancel, prepare, input)
+}
+
+fn select_rows<F>(
+    query: &Query,
+    schema: Option<Schema>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+    input: F,
+) -> Result<Reply>
+where
+    F: FnOnce() -> Result<Vec<(String, Row)>>,
+{
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        unreachable!()
+    };
     let mut expressions = Vec::new();
     let mut columns = Vec::new();
     for projection in &select.projection {
@@ -136,22 +183,7 @@ where
             ..Default::default()
         });
     }
-    let input = if let Some(name) = &name {
-        match virtual_rows(name)? {
-            Some(rows) => rows,
-            None => view.rows(
-                name,
-                cancel,
-                crate::expr::primary_key(
-                    select.selection.as_ref(),
-                    schema.as_ref().unwrap(),
-                    context,
-                ),
-            )?,
-        }
-    } else {
-        vec![(String::new(), vec![])]
-    };
+    let input = input()?;
     let mut rows = Vec::new();
     let mut bytes = 0;
     for (_, input) in input {

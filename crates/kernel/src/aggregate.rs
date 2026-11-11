@@ -1,0 +1,474 @@
+//! Bounded grouping on the caller's rows; scalar projection/order stays in query.
+use crate::bind::validate_expr;
+use crate::expr::{compare, eval, truth};
+use crate::types::*;
+use sqlparser::ast::*;
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    ops::ControlFlow,
+    sync::atomic::AtomicBool,
+};
+
+fn aggregate(expr: &Expr) -> bool {
+    matches!(expr, Expr::Function(f) if matches!(f.name.to_string().to_ascii_lowercase().as_str(), "count" | "min" | "max"))
+}
+
+fn normalized(expr: &Expr) -> Expr {
+    struct Normalize;
+    impl VisitorMut for Normalize {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+            while let Expr::Nested(inner) = expr {
+                *expr = *inner.clone();
+            }
+            if let Expr::Identifier(name) = expr {
+                *name = Ident::new(name.value.to_ascii_lowercase());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut expr = expr.clone();
+    let _ = VisitMut::visit(&mut expr, &mut Normalize);
+    expr
+}
+
+pub(crate) fn needed(query: &Query) -> bool {
+    struct Find(bool);
+    impl Visitor for Find {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            self.0 |= aggregate(expr);
+            ControlFlow::Continue(())
+        }
+    }
+    let mut find = Find(false);
+    let _ = query.visit(&mut find);
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return false;
+    };
+    find.0
+        || select.having.is_some()
+        || !matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if keys.is_empty())
+}
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Count,
+    Min,
+    Max,
+}
+struct Aggregate {
+    expression: Expr,
+    argument: Option<Expr>,
+    operation: Operation,
+    distinct: bool,
+}
+
+pub(crate) struct Plan {
+    groups: Vec<Expr>,
+    aggregates: Vec<Aggregate>,
+}
+
+fn scalar_key(kind: &Kind) -> Result<()> {
+    if matches!(kind, Kind::Vector(_) | Kind::Vector64(_)) {
+        return Err(Error::unsupported(
+            "vector grouping, DISTINCT and extrema are not implemented",
+        ));
+    }
+    Ok(())
+}
+
+struct Binder<'a> {
+    plan: Plan,
+    source: Option<&'a Schema>,
+    fields: Vec<Field>,
+}
+impl Binder<'_> {
+    fn field(&mut self, kind: Kind) -> Expr {
+        let name = format!("__mors_group_{}", self.fields.len());
+        self.fields.push(Field {
+            name: name.clone(),
+            kind,
+            nullable: true,
+            auto_increment: false,
+        });
+        Expr::Identifier(Ident::new(name))
+    }
+    fn bind(&mut self, expr: &mut Expr) -> Result<()> {
+        if let ControlFlow::Break(error) = expr.visit(self) {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+impl VisitorMut for Binder<'_> {
+    type Break = Error;
+    fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+        if let Some(index) = self
+            .plan
+            .groups
+            .iter()
+            .position(|key| normalized(key) == normalized(expr))
+        {
+            *expr = Expr::Identifier(Ident::new(&self.fields[index].name));
+            return ControlFlow::Continue(());
+        }
+        if !aggregate(expr) {
+            if matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+                return ControlFlow::Break(Error::new(
+                    1055,
+                    "42000",
+                    "column must appear in GROUP BY or an aggregate",
+                ));
+            }
+            return ControlFlow::Continue(());
+        }
+        if let Some(index) = self
+            .plan
+            .aggregates
+            .iter()
+            .position(|a| a.expression == *expr)
+        {
+            *expr = Expr::Identifier(Ident::new(
+                &self.fields[self.plan.groups.len() + index].name,
+            ));
+            return ControlFlow::Continue(());
+        }
+        let Expr::Function(f) = expr else {
+            unreachable!()
+        };
+        let result = (|| {
+            let FunctionArguments::List(args) = &f.args else {
+                return Err(bad("aggregate requires one argument"));
+            };
+            if !args.clauses.is_empty() || f.to_string() != format!("{}{}", f.name, f.args) {
+                return Err(Error::unsupported("aggregate modifier is not implemented"));
+            }
+            let operation = match f.name.to_string().to_ascii_lowercase().as_str() {
+                "count" => Operation::Count,
+                "min" => Operation::Min,
+                "max" => Operation::Max,
+                _ => unreachable!(),
+            };
+            let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
+            let argument = match args.args.as_slice() {
+                [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]
+                    if matches!(operation, Operation::Count)
+                        && args.duplicate_treatment.is_none() =>
+                {
+                    None
+                }
+                [FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))] => Some(expr.clone()),
+                _ => {
+                    return Err(Error::unsupported(
+                        "aggregate requires one expression, or COUNT(*)",
+                    ));
+                }
+            };
+            let kind = argument
+                .as_ref()
+                .map(|a| validate_expr(a, self.source))
+                .transpose()?;
+            if distinct || !matches!(operation, Operation::Count) {
+                scalar_key(
+                    kind.as_ref()
+                        .ok_or_else(|| bad("invalid aggregate argument"))?,
+                )?;
+            }
+            Ok((
+                argument,
+                operation,
+                distinct,
+                if matches!(operation, Operation::Count) {
+                    Kind::Int
+                } else {
+                    kind.unwrap()
+                },
+            ))
+        })();
+        match result {
+            Ok((argument, operation, distinct, kind)) => {
+                self.plan.aggregates.push(Aggregate {
+                    expression: expr.clone(),
+                    argument,
+                    operation,
+                    distinct: distinct && matches!(operation, Operation::Count),
+                });
+                *expr = self.field(kind);
+                ControlFlow::Continue(())
+            }
+            Err(error) => ControlFlow::Break(error),
+        }
+    }
+}
+
+pub(crate) fn plan(query: &Query, source: Option<&Schema>) -> Result<(Query, Schema, Plan)> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        unreachable!()
+    };
+    if let Some(selection) = &select.selection {
+        validate_expr(selection, source)?;
+    }
+    let GroupByExpr::Expressions(keys, modifiers) = &select.group_by else {
+        return Err(Error::unsupported("GROUP BY ALL is not implemented"));
+    };
+    if !modifiers.is_empty() {
+        return Err(Error::unsupported("grouping sets are not implemented"));
+    }
+    let mut binder = Binder {
+        plan: Plan {
+            groups: Vec::new(),
+            aggregates: Vec::new(),
+        },
+        source,
+        fields: Vec::new(),
+    };
+    for key in keys {
+        // Ordinals and aliases must be resolved before any input is consumed.
+        let resolved = match key {
+            Expr::Value(Value::Number(n, _)) => {
+                let index = n
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .ok_or_else(|| bad("invalid GROUP BY position"))?;
+                match select.projection.get(index) {
+                    Some(
+                        SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. },
+                    ) => e.clone(),
+                    _ => return Err(bad("invalid GROUP BY position")),
+                }
+            }
+            Expr::Identifier(name)
+                if !source.is_some_and(|s| {
+                    s.fields
+                        .iter()
+                        .any(|f| f.name.eq_ignore_ascii_case(&name.value))
+                }) =>
+            {
+                select
+                    .projection
+                    .iter()
+                    .find_map(|p| match p {
+                        SelectItem::ExprWithAlias { expr, alias }
+                            if alias.value.eq_ignore_ascii_case(&name.value) =>
+                        {
+                            Some(expr.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| key.clone())
+            }
+            _ => key.clone(),
+        };
+        let kind = validate_expr(&resolved, source)?;
+        scalar_key(&kind)?;
+        binder.field(kind);
+        binder.plan.groups.push(resolved);
+    }
+    let mut rewritten = query.clone();
+    let SetExpr::Select(select) = rewritten.body.as_mut() else {
+        unreachable!()
+    };
+    for projection in &mut select.projection {
+        let (expr, alias) = match projection {
+            SelectItem::UnnamedExpr(expr) => {
+                (expr.clone(), Ident::with_quote('`', expr.to_string()))
+            }
+            SelectItem::ExprWithAlias { expr, alias } => (expr.clone(), alias.clone()),
+            _ => {
+                return Err(Error::unsupported(
+                    "wildcard aggregate projection is not implemented",
+                ));
+            }
+        };
+        let mut bound = expr;
+        binder.bind(&mut bound)?;
+        *projection = SelectItem::ExprWithAlias { expr: bound, alias };
+    }
+    select.selection = select.having.take();
+    if let Some(having) = &mut select.selection {
+        binder.bind(having)?;
+    }
+    if let Some(order) = &mut rewritten.order_by {
+        for item in &mut order.exprs {
+            if let Expr::Value(Value::Number(n, _)) = &item.expr
+                && n.bytes().all(|c| c.is_ascii_digit())
+            {
+                let index = n
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .ok_or_else(|| bad("invalid ORDER BY position"))?;
+                let Some(SelectItem::ExprWithAlias { expr, .. }) = select.projection.get(index)
+                else {
+                    return Err(bad("invalid ORDER BY position"));
+                };
+                item.expr = expr.clone();
+                continue;
+            }
+            if let Expr::Identifier(name) = &item.expr
+                && select.projection.iter().any(|p| matches!(p, SelectItem::ExprWithAlias { alias, .. } if alias.value.eq_ignore_ascii_case(&name.value))) {
+                continue;
+            }
+            binder.bind(&mut item.expr)?;
+        }
+    }
+    if binder.plan.groups.is_empty() && binder.plan.aggregates.is_empty() {
+        return Err(Error::unsupported(
+            "HAVING without grouping or an aggregate is not implemented",
+        ));
+    }
+    select.group_by = GroupByExpr::Expressions(Vec::new(), Vec::new());
+    select.from.clear();
+    let schema = Schema {
+        fields: binder.fields,
+        primary: None,
+        sequence: None,
+        view: false,
+    };
+    Ok((rewritten, schema, binder.plan))
+}
+
+// A typed equality key avoids string conversion collisions and groups both zeros.
+// Input expression kinds are fixed by binding; mixed numeric coercion is not added here.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Null,
+    Int(i64),
+    Float(u64),
+    Text(String),
+}
+fn key(value: &Cell) -> Result<Key> {
+    Ok(match value {
+        Cell::Null => Key::Null,
+        Cell::Int(v) => Key::Int(*v),
+        Cell::Float(v) if v.is_finite() => Key::Float(if *v == 0.0 { 0 } else { v.to_bits() }),
+        Cell::Text(v) => Key::Text(v.clone()),
+        _ => return Err(Error::unsupported("aggregate key must be a finite scalar")),
+    })
+}
+fn payload(value: &Cell) -> usize {
+    match value {
+        Cell::Text(v) => v.len(),
+        _ => 0,
+    }
+}
+fn charge(bytes: &mut usize, amount: usize) -> Result<()> {
+    *bytes = bytes.saturating_add(amount);
+    if *bytes > MAX_RESULT {
+        return Err(Error::resource("group/DISTINCT state exceeds 4 MiB"));
+    }
+    Ok(())
+}
+struct Group {
+    keys: Row,
+    values: Row,
+    seen: Vec<BTreeSet<Key>>,
+}
+impl Plan {
+    fn group(&self, keys: Row, bytes: &mut usize) -> Result<Group> {
+        // Charge tree nodes and cell/set headers conservatively, plus text payloads.
+        charge(
+            bytes,
+            256 + keys.len() * 128
+                + self.aggregates.len() * 256
+                + keys.iter().map(payload).sum::<usize>() * 2,
+        )?;
+        Ok(Group {
+            keys,
+            values: self
+                .aggregates
+                .iter()
+                .map(|a| {
+                    if matches!(a.operation, Operation::Count) {
+                        Cell::Int(0)
+                    } else {
+                        Cell::Null
+                    }
+                })
+                .collect(),
+            seen: self.aggregates.iter().map(|_| BTreeSet::new()).collect(),
+        })
+    }
+    pub(crate) fn execute(
+        &self,
+        input: Vec<(String, Row)>,
+        source: Option<&Schema>,
+        selection: Option<&Expr>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, Row)>> {
+        let mut groups = BTreeMap::<Vec<Key>, Group>::new();
+        let mut bytes = 0;
+        if self.groups.is_empty() {
+            groups.insert(Vec::new(), self.group(Vec::new(), &mut bytes)?);
+        }
+        for (_, row) in input {
+            check_cancel(cancel)?;
+            if let Some(selection) = selection
+                && truth(eval(selection, source, &row, context)?)? != Some(true)
+            {
+                continue;
+            }
+            let values = self
+                .groups
+                .iter()
+                .map(|e| eval(e, source, &row, context))
+                .collect::<Result<Row>>()?;
+            let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
+            let group = match groups.entry(keys) {
+                Entry::Vacant(entry) => entry.insert(self.group(values, &mut bytes)?),
+                Entry::Occupied(entry) => entry.into_mut(),
+            };
+            for (index, aggregate) in self.aggregates.iter().enumerate() {
+                let value = aggregate
+                    .argument
+                    .as_ref()
+                    .map(|a| eval(a, source, &row, context))
+                    .transpose()?
+                    .unwrap_or(Cell::Int(1));
+                if value == Cell::Null {
+                    continue;
+                }
+                if aggregate.distinct {
+                    let key = key(&value)?;
+                    if group.seen[index].contains(&key) {
+                        continue;
+                    }
+                    charge(&mut bytes, 128 + payload(&value))?;
+                    group.seen[index].insert(key);
+                }
+                let slot = &mut group.values[index];
+                match aggregate.operation {
+                    Operation::Count => {
+                        let Cell::Int(count) = slot else {
+                            unreachable!()
+                        };
+                        *count = count.checked_add(1).ok_or_else(|| bad("COUNT overflow"))?;
+                    }
+                    Operation::Min | Operation::Max => {
+                        if *slot == Cell::Null
+                            || match aggregate.operation {
+                                Operation::Min => compare(&value, slot)?.is_lt(),
+                                Operation::Max => compare(&value, slot)?.is_gt(),
+                                _ => unreachable!(),
+                            }
+                        {
+                            charge(&mut bytes, payload(&value).saturating_sub(payload(slot)))?;
+                            *slot = value;
+                        }
+                    }
+                }
+            }
+        }
+        groups
+            .into_values()
+            .map(|mut group| {
+                check_cancel(cancel)?;
+                group.keys.append(&mut group.values);
+                Ok((String::new(), group.keys))
+            })
+            .collect()
+    }
+}

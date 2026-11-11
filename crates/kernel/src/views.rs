@@ -257,6 +257,13 @@ pub(crate) fn schema(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Schema> {
+    // Older readers must still understand every persisted view definition.
+    // A format-gated aggregate view is a separate storage capability.
+    if crate::aggregate::needed(query) {
+        return Err(Error::unsupported(
+            "stored grouped/aggregate views are not implemented",
+        ));
+    }
     // Reuse the execution binder so unsupported clauses and expressions fail at CREATE.
     crate::query::select(query, view, context, cancel, true, |_| Ok(None))?;
     let SetExpr::Select(select) = query.body.as_ref() else {

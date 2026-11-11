@@ -59,6 +59,7 @@ crates/kernel/src/
   schema.rs                     表定义、名称规则、约束、写入类型校验
   expr.rs                       标量求值、NULL/比较、保守主键定位选择
   query.rs                      过滤、投影、排序、LIMIT
+  aggregate.rs                  组键/聚合绑定、COUNT/MIN/MAX、分组与 DISTINCT 状态预算
   write.rs                      DDL/DML 校验、写集合与原子应用
   storage.rs                    redb 租户键与视图、目录读取、行定位/扫描
   sequences.rs                  独立序号存储生命周期、格式身份、对象及批量分配

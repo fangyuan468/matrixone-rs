@@ -200,6 +200,23 @@ pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Comma
         return Err(Error::resource("SQL exceeds 64 KiB"));
     }
     let mut statement = parse(sql)?;
+    // Binding replaces parameters with values. A bare grouping/sort parameter
+    // must not become a positional column reference after that replacement.
+    if let Statement::Query(query) = &statement
+        && let SetExpr::Select(select) = query.body.as_ref()
+        && crate::aggregate::needed(query)
+        && (matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if keys.iter().any(|e| matches!(e, Expr::Value(Value::Placeholder(_)))))
+            || query.order_by.as_ref().is_some_and(|order| {
+                order
+                    .exprs
+                    .iter()
+                    .any(|e| matches!(e.expr, Expr::Value(Value::Placeholder(_))))
+            }))
+    {
+        return Err(Error::unsupported(
+            "bare GROUP BY/ORDER BY parameters in aggregate queries are not implemented",
+        ));
+    }
     let mut shape = statement.clone();
     let mut shape_bind = Bind {
         params: &[],
@@ -545,6 +562,17 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                 canonical += &format!(" FROM {}", relation(&select.from[0])?);
             }
             canonical += &where_clause(&select.selection);
+            match &select.group_by {
+                GroupByExpr::Expressions(expressions, modifiers) if modifiers.is_empty() => {
+                    if !expressions.is_empty() {
+                        canonical += &format!(" GROUP BY {}", join(expressions));
+                    }
+                }
+                _ => return Err(Error::unsupported("GROUP BY modifier is not implemented")),
+            }
+            if let Some(having) = &select.having {
+                canonical += &format!(" HAVING {having}");
+            }
             if let Some(order) = &query.order_by {
                 canonical += &format!(" ORDER BY {}", join(&order.exprs));
             }

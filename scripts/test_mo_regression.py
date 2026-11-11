@@ -1,9 +1,43 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
 
-from mo_regression import assess, first_mismatches, infrastructure_errors, parse_report
+from mo_regression import assess, first_mismatches, infrastructure_errors, parse_report, wait_for_server
+from mo_regression_suite import file_outcomes, inventory
 
 
 class ReportTests(unittest.TestCase):
+    def test_failed_bind_is_not_readiness(self):
+        with TemporaryDirectory() as directory:
+            log = Path(directory) / "server.log"
+            log.write_text("listen tcp 127.0.0.1:0: bind: operation not permitted\n")
+            with self.assertRaisesRegex(RuntimeError, "operation not permitted"):
+                wait_for_server(Mock(poll=Mock(return_value=1)), log)
+            log.write_text("diagnostic before ready\nmo-rust local-alpha listening on 127.0.0.1:1234; ready\n")
+            self.assertEqual(wait_for_server(Mock(poll=Mock(return_value=None)), log), 1234)
+            with self.assertRaises(RuntimeError):
+                wait_for_server(Mock(poll=Mock(return_value=1)), log)
+
+    def test_inventory_and_outcomes_preserve_missing_blocked_and_ignored(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ["a.sql", "b.test", "c.sql"]:
+                (root / name).write_text("SELECT 1;")
+            (root / "a.result").write_text("SELECT 1;\n1\n")
+            cases = inventory(root)
+            self.assertIsNone(cases[1]["result_sha256"])
+            records = [{"evidence": "domain", "error": "startup failed", "files": [],
+                        "unreported_files": ["c.sql"]},
+                       {"evidence": "other", "files": [dict(file="cases/a.sql", total=2,
+                        success=0, failed=0, ignored=2, abnormal=0), dict(file="cases/b.test",
+                        total=1, success=0, failed=0, ignored=0, abnormal=1)]}]
+            outcomes = file_outcomes(cases, records)
+            self.assertEqual([f["status"] for f in outcomes],
+                             ["upstream_ignored", "abnormal", "unexecuted"])
+            self.assertTrue(outcomes[2]["infrastructure_blocked"])
+            self.assertIn("startup failed", outcomes[2]["reason"])
+
     def report(self, **changes):
         counts = dict(total=3, success=2, failed=0, ignored=1, abnormal=0)
         counts.update(changes)
@@ -20,6 +54,7 @@ class ReportTests(unittest.TestCase):
         result = assess([], ["vector/a.sql"], False, 0)
         self.assertEqual(result["status"], "blocked")
         self.assertEqual(result["unreported_files"], ["vector/a.sql"])
+        self.assertEqual(result["unexecuted_files"], ["vector/a.sql"])
 
     def test_partial_timeout_ignored_and_abnormal_never_pass(self):
         for entries, expected, timeout, code in [

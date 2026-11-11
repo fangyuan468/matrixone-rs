@@ -1,5 +1,37 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-12 聚合阶段恢复执行
+
+非受限环境已实际验证 loopback 绑定及共享 Git 目录写入。冻结新聚合二进制 SHA-256 `bcdaf8c9dbb36a495cc8ff8030cb10135bcb871e8dc276ad42c2c49b7f9e3153`，使用固定 MO、官方测试器和元数据比较，重跑上一阶段同一夹具的 30 份原文件：8 份通过、22 份失败；匹配/不一致/上游忽略/异常为 1884/862/24/0；未报告、文件级未执行、超时、预备/清理错误均为 0。先前通过的 8 份全部保持通过。与旧成功 SQL 多重集比较，`grant_privs_role.sql` 新增 `select count(*) from mo_catalog.mo_role where role_name='test_role_2'` 一条匹配，其余无增减，未发现丢失；多重集不是唯一 case 身份。
+
+另外直接运行官方 `function/func_aggr_count.test`、`func_aggr_min.test`、`func_aggr_max.test`，匹配/不一致/上游忽略/异常分别为 28/160/0/0、11/53/7/0、20/206/2/0，三份均失败，无文件未执行、超时或预备/清理错误。COUNT 的 `SELECT COUNT(NULL)` 值为 0，但 JDBC 字段标签和 precision 与原结果不同；三份文件的混合类型建表因 TINYINT 不支持而失败，后续缺表错误有连锁影响，不能视作独立根因。完整 SQL 类型、元数据、函数、连接和聚合语义仍待补齐。
+
+[逐文件机器证据](../compatibility/results/2026-11-12-aggregation-verified-macos-arm64.json)包含输入摘要、夹具、前后结果、成功 SQL 多重集变化及聚合首差；详细原始日志位于 `target/mo-regression/cj-agg-guard-*` 和 `cj-aggregate-check-*`。以下受限环境的全量启动失败仍为历史记录；新的 1009 份全量结果不由这 33 份推算。
+
+本次并行运行官方回归和 `make check` 时，`go vet ./...` 真实遇到回归器在模块内删除临时 case 目录导致的 `no such file or directory`；Go race 本身通过。已将临时 case、资源及服务数据移至系统私有临时目录，输出证据仍保留在 `target/mo-regression`，避免 Go 模块遍历竞争。该结论只针对实际观察到的目录竞争，不推断一般构建性能。
+
+## 2026-11-12 接续全量清点与执行阻塞
+
+**Confirmed：** 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`，重新枚举上游 `test/` 下全部 `.sql/.test/.result`：均位于 `test/distributed/cases/`，共 1009 份 case、1010 份 result、72 个顶层领域。每份 case 都有对应 result，另有孤立的 `function/func_args_length.result`，没有对应 case，未虚构 SQL 来执行。原 case/result 没有修改。
+
+实际查看官方 `test/distributed/cases/README.md` 和测试器 `README.md`、`Tester.java`、`Executor.java`：由 Java Tester 的 run 模式执行原始 SQL/result，处理会话、等待、上游 skip/issue、排序/正则和默认 metadata 比较；不使用 genrs 重新生成结果。现有冻结测试器仅保留既有列数校验补丁。分领域独立服务/JVM用于发现缺口，不等同于全服务跨领域验收；嵌套 parallel 账号等上游条件尚未在本次运行中核验。
+
+两次命令分别使用 `cj-full-baseline-20261112` 和 `cj-full-startup-fix-20261112` 标签：
+
+```sh
+python3 scripts/mo_regression_suite.py --mo-source /Users/fangyuan/code/matrixone --label cj-full-startup-fix-20261112 --timeout 90 --jobs 4
+```
+
+均返回 1。72 领域都真实尝试启动临时 mors，但沙箱禁止 loopback bind：`listen tcp 127.0.0.1:0: bind: operation not permitted`。**1009 份 case 全部未进入官方 JDBC 比较**，基础设施阻塞=1009；语句匹配/不一致/上游忽略/异常均为 0，不能理解为通过或不存在上游忽略。文件分类为通过=0、失败=0、上游忽略=0、异常=0、未执行=1009。这是当前执行环境阻塞，不是数据库功能回归结论；之前八份通过文件本轮也没有重新验证。
+
+发现并修复执行器的确定性问题：旧就绪检查从任意日志提取地址，误把 bind 错误里的 `127.0.0.1:0` 当成功，启动 72 次无用 JVM；旧统计只加已报告但零比较的文件，把全部未报告错误报为“无比较文件=0”。新检查只接受活进程的正式 listening 日志和非零有效端口，立即保留启动原因；全量执行前冻结逐文件输入哈希，最终为所有选中文件保留状态和基础设施标记。新增 Python 测试保护拒绝/有效就绪、缺 result、全忽略、异常和未报告等边界。
+
+同一失败条件下，旧版实际累计 tester 等待为 736.249955 秒、72 次 JVM；修正后 0 次 JVM。这里只证明消除了已测的失败等待，未测 SQL 吞吐、资源成本或一般构建收益。另确认 Go 测试夹具先开内核、监听失败后未清理，与 bridge 的 8 引擎上限共同造成 27 个连锁 `too many open engines`；补齐失败分支关闭后，Go race 的 37 个失败全部保留为原始 bind 拒绝，资源耗尽为 0。其他瓶颈没有足够测量，不作推断。对旧全量首差按实际错误分类，998 份记录中 641 份是连接失败，36 份语句未实现、36 份函数未实现，不能逐条打补丁或混入当前运行结果。
+
+按完整输入文本统计，334 份 case 使用 `count(`、191 份使用 `group by`（相互重叠，含文本而非独立语义解析），结合当前 parser/binder/执行器均缺聚合的事实，本阶段实施统一 COUNT/MIN/MAX、有限 GROUP BY/HAVING 基础，见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)。Rust 测试覆盖其结果、事务/重启、授权撤销和预算；不冒充官方回归。COUNT metadata、SUM/AVG、类型/连接和 spill 等仍待后续块状补齐，完整 MO 目标不收缩。
+
+[机器证据](../compatibility/results/2026-11-12-grouped-aggregation-macos-arm64.json)保存全部 1009 份输入哈希、逐文件未执行原因、72 领域摘要及前后执行器统计。本机原日志在 `target/mo-regression/cj-full-{baseline,startup-fix}-20261112*`；两次全量均使用冻结的交接二进制，不能冒充新聚合实现的官方结果。新二进制 SHA-256 `bcdaf8c9dbb36a495cc8ff8030cb10135bcb871e8dc276ad42c2c49b7f9e3153` 另行尝试 `function/func_aggr_count.test`，仍在启动阶段阻塞，详见机器证据 `new_binary_official_attempt`。Rust 238 项通过、29 项既有忽略，Python 9 项通过；构建、Clippy、go vet 和 inventory 通过，完整 make check 因上述网络测试未通过。Git 阶段提交被沙箱拒绝创建共享目录 `index.lock`，并未 commit/push。
+
 ## 会话当前角色阶段复测
 
 2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未改原始 case/result，开启元数据比较，同一原文件前后使用同一合成夹具。数字为匹配/不一致/忽略/异常：

@@ -1,5 +1,20 @@
 # Changelog
 
+### 2026-11-12 — 聚合阶段恢复验证
+
+- Fixed：官方回归的临时用例、资源和数据改放系统私有临时目录，避免并行 `go vet ./...` 在仓库内遍历时遇到删除中的目录；本次首次 `make check` 因该竞争在 vet 阶段报 `no such file or directory`，Go race 已通过。修改后官方 `owner.sql` 以 37/37 通过，完整 `make check` 重跑通过。
+- 原始回归：同一夹具的 30 份历史守护文件为 8 通过、22 失败，匹配/不一致/上游忽略/异常=1884/862/24/0，无文件级未执行、超时或预备/清理错误；此前 8 份通过项保持通过，成功 SQL 多重集新增一条 COUNT 查询且无丢失。COUNT/MIN/MAX 三份聚合原文件分别为 28/160/0/0、11/53/7/0、20/206/2/0，均失败；存在 COUNT 字段标签/precision 不同及混合类型建表失败等前置缺口。详见[回归记录](docs/mo-regression.md#2026-11-12-聚合阶段恢复执行)与[逐文件证据](compatibility/results/2026-11-12-aggregation-verified-macos-arm64.json)。
+- 验证：`make check`、`make inventory` 通过；Rust 默认测试 238 通过、29 项忽略，Python 9 项通过，Go race、vet 及真实 MySQL 客户端/进程恢复检查通过。测试二进制与最终构建 SHA-256 均为 `bcdaf8c9dbb36a495cc8ff8030cb10135bcb871e8dc276ad42c2c49b7f9e3153`。29 项历史读取器/浮点 oracle 等默认忽略未逐项补跑；本阶段未修改实验 feature，未运行 `make experiments`。原始全量仍须重新执行，不能据这 33 份推算；未接触现有 MO 容器或部署。
+
+### 2026-11-12 — 接续全量证据与有界分组聚合基础
+
+- Added：统一 COUNT(*)/COUNT(expr)/单参数 COUNT DISTINCT、MIN/MAX、有限 GROUP BY/HAVING 与别名/位置排序，复用现有快照、授权、标量投影及结果路径；状态超过 4 MiB 明确拒绝，空表/NULL、参数、回滚重启、授权撤销、正负零、取消和预算有内核测试。[ADR 0078](docs/adr/0078-bounded-grouped-aggregation.md)记录实际 MO、SQLite/sqlparser 参考、取舍与边界。没有新增依赖、ABI、磁盘格式或凭证；持久分组/聚合视图明确拒绝，SUM/AVG、spill、完整类型/排序规则及 COUNT JDBC precision=64 仍缺失。
+- Fixed：回归工具只接受活进程的正式就绪日志，避免把 bind 失败里的端口 0 当作就绪；全部未报告文件计入未执行，单范围和套件均保留真实原因，全量执行前记录逐文件 case/result 哈希。1009 份 case/1010 份 result（含一份无 case 的孤立 result）、72 领域全部重新清点并尝试启动；本轮全部受沙箱 `bind: operation not permitted` 阻塞，匹配/不一致/上游忽略/异常=0/0/0/0、未执行=1009，不声称原 case 已跑或先前八份通过文件已守护。
+- Fixed：Go 测试夹具在监听失败时关闭此前打开的内核，避免耗尽 bridge 的 8 个引擎槽位。实际前后 Go race 都有 37 个失败，原为 10 个 bind 拒绝及 27 个连锁引擎耗尽，修正后均保留真实 bind 原因、引擎耗尽为 0。执行器同条件下从 72 次无效 JVM/736.249955 秒累计等待降到 0 次；不作为 SQL 吞吐或一般资源收益。[机器证据](compatibility/results/2026-11-12-grouped-aggregation-macos-arm64.json)包含全量逐文件输入、状态及实验口径。
+- 验证：Python 9 项通过；Rust fmt、Clippy 和 workspace 默认测试通过（238 passed、29 ignored），其中新增聚合 7 项、原有 local_sql 14 项通过；release/Go 构建、Go native/race 包、`go vet ./...`、版本及 `make inventory` 通过。每个代码文件实际物理行数见[自动清单](docs/code-size-report.md)。`make check` 未通过：37 个真实网络测试因沙箱端口限制失败；修正夹具后的 Go race 重跑仍有上述环境失败，不能提升为完整门禁通过。29 项原有忽略（旧读取器/浮点 oracle 等）没有另行补跑，实验 feature 未修改，未额外运行 make experiments。
+- 首次 `cargo check` 因分组键 Clone 要求失败，改为 BTreeMap entry 后解决；后续 normalize visitor 使用了只读接口，改用 VisitMut。首轮新增排序断言放错合成表、以及既有测试仍要求 GROUP BY 拒绝导致定向测试/首轮 make check 失败，已分别修正夹具和将拒绝边界改为 ROLLUP，最终受影响测试全部通过。新二进制单独尝试官方 `func_aggr_count.test`，同样在启动时阻塞，没有用旧二进制全量尝试冒充新功能回归。
+- 交付限制：`git add` 被沙箱拒绝创建共享 Git 目录 `index.lock`，未 commit/push，HEAD 保持 `524ecee`；改动留在指定 `codex/rust-kernel` 工作树。没有新建开发线、操作现有 MO 容器/数据或部署替换；完整 MO 回归、迁移回退和同负载资源比较仍未完成。
+
 ### 2026-11-11 — 会话当前角色函数子集
 
 - 普通查询和有限视图支持 `current_role()` / `current_role_name()`；视图在授权身份切换时仍返回调用会话的角色，主角色变化即时生效。`current_role()` 的 SQL/服务端预处理暂时拒绝：默认 Connector/J 可能回退为客户端执行并返回与 MO 不同的结果；`current_role_id()` 和副角色后主角色选择仍有差异。[ADR 0077](docs/adr/0077-current-role.md)记录参考、实验和取舍；无新增依赖、存储格式或 ABI。

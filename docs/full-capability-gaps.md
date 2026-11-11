@@ -12,6 +12,8 @@
 
 ## 当前最大的执行阻塞
 
+**Confirmed（2026-11-12 接续）：** 全部 1009 份 case/1010 份 result、72 领域已重新清点；先前沙箱禁止 loopback bind，全部文件未进入官方比较。解除限制后已运行 30 份历史守护文件和三份聚合原文件，后者均失败；不能据此推定其余文件状态。[回归证据](mo-regression.md#2026-11-12-聚合阶段恢复执行)记录差异。统一 COUNT/MIN/MAX、GROUP BY/HAVING 子集已有 Rust 测试；SUM/AVG、类型/连接依赖、spill、COUNT metadata 和全量官方重跑仍为缺口，见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)。
+
 **Confirmed：** 早期 72 领域回归选中 1009 个文件，汇总为 5544 success、24706 failed、
 1179 ignored、64873 abnormal，649 个文件没有比较结果；这些数字来自旧二进制，不能当作当前覆盖率，
 也不能把 abnormal 或无结果文件逐条算成 SQL 缺陷。`database/config_1.sql:2` 建账号之后即切换身份，
