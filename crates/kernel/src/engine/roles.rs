@@ -1748,7 +1748,15 @@ impl Engine {
             let (database, table) = scope.split_once('.').ok_or_else(denied)?;
             let view = View::Write(&tx, tenant);
             system_scope = view.virtual_system_database(database)?;
-            if system_scope && tenant != 0 && scope == crate::storage::SYSTEM_ACCOUNT_TABLE {
+            if system_scope
+                && tenant != 0
+                && matches!(
+                    scope,
+                    crate::storage::SYSTEM_ACCOUNT_TABLE
+                        | crate::storage::SYSTEM_DATABASE_TABLE
+                        | crate::storage::SYSTEM_TABLES_TABLE
+                )
+            {
                 return Err(denied());
             }
             match view.database_exists(database) {
@@ -1802,12 +1810,22 @@ impl Engine {
             // Initialize all earlier format tables before raising the reader gate.
             prepare_view_objects_format(&tx)?;
             super::login_control::initialize(&tx)?;
+            let shared_catalog = matches!(
+                scope,
+                crate::storage::SYSTEM_DATABASE_TABLE | crate::storage::SYSTEM_TABLES_TABLE
+            );
+            if shared_catalog {
+                super::password_history::initialize(&tx)?;
+            }
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let version = format
                 .get("version")
                 .map_err(storage)?
                 .map_or(1, |v| v.value());
-            format.insert("version", version.max(38)).map_err(storage)?;
+            let required = if shared_catalog { 41 } else { 38 };
+            format
+                .insert("version", version.max(required))
+                .map_err(storage)?;
         }
         if is_view {
             prepare_view_objects_format(&tx)?;

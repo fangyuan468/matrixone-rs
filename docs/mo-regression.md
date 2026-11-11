@@ -1,5 +1,31 @@
 # MO 原始用例回归与缺口
 
+## 库表目录阶段复测
+
+2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，未修改原始 case/result，保留元数据比较。基线二进制 SHA-256 `5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5`，本阶段 `67a28b0464523ad872815a294a49fc10fa916bed9219c01f4651a24d23741a3e`；同一文件前后使用相同的 root 或 fixture 合成夹具。表中数字为匹配/不一致/忽略/异常：
+
+| 原始文件 | 基线 | 本阶段 | 状态 |
+| --- | --- | --- | --- |
+| `zz_accesscontrol/inner_object.sql` | 39/73/16/52 | 40/72/16/52 | 失败 |
+| `tenant/tenant.test` | 4/6/0/0 | 4/6/0/0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 111/16/0/0 | 111/16/0/0 | 失败 |
+| `tenant/privilege/role.test` | 158/20/0/0 | 158/20/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 107/93/0/0 | 107/93/0/0 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | 65/5/0/0 | 65/5/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_retry.sql` | 35/1/0/0 | 35/1/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | 18/13/0/0 | 18/13/0/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+
+共 26 份文件，7 份通过、19 份失败；失败的包装命令均返回 1。24 条上游 issue 标记忽略分别属于 `inner_object.sql` 16 条、`operate_catalog.sql` 2 条和 `alter_table_AddDrop_column.sql` 6 条。测试器报告的 52 条异常均为 `inner_object.sql` 无有效连接而未执行的语句；该文件第 209、216 行单引号角色创建失败，随后建立角色会话失败并使测试器停止后续连接，不能拆成 52 个独立 SQL 缺陷。未漏执行或漏报文件，预备/清理错误、超时和结果解析异常均为 0。按完整 SQL 成功多重集比较，该文件新匹配 `select relname from mo_tables where relname="mo_user"` 一项，其余 25 份无新增或丢失；多重集不是唯一 case 身份。
+
+`tenant/tenant.test:12` 现在返回四张已实现表，MO 还预期 `mo_columns`，且结果元数据不同；该文件首处差异仍是第 3 行 CREATE ACCOUNT 选项。`create_user_default_role.sql:27` 的系统表完整清单仍不匹配，不能靠虚构表或列过测。其他视图、密码及 DDL 差异仍见各文件实际日志。所有 26 份的完整前后摘要、42 步隔离差分、旧版本与冲突库实验、探针源码见[机器证据](../experiments/results/2026-11-11-relation-catalog-macos-arm64.json)，本机原始日志位于 `target/mo-regression/relation-final-*`。
+
+42 步 MO 4.2.8 隔离 JDBC 差分由 18 降至 2，剩余两步均缺 `mo_columns`；只比较状态、错误码、SQLSTATE、列标签及小数据集全部行，未验证完整元数据。镜像与固定源码是否同版 Unverified。真实 v40 升级 v41、重启与旧读者拒读通过；更早真实物理同名库在新旧程序之间仍保留，其他租户可读取新目录；授撤提交前后注入错误和进程强杀通过。完整 MO 套件、真实断电、满盘、迁移回退及同负载资源对比未执行。实现与参考取舍见 [ADR 0071](adr/0071-relation-catalog.md)。
+
 ## ALTER TABLE 阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，元数据比较开启。密码改密、重试及改密策略文件使用 root 合成夹具，其余使用 fixture，前后相同。数字为匹配/不一致/忽略/异常：

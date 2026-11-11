@@ -81,6 +81,8 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 
 账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐；四个原始权限文件连同预备/清理完整通过，但 [mo_ctl 单机屏障子集](adr/0060-single-node-synccommit.md)的返回值仍与 MO 时间戳不同。`mo_catalog.mo_user`、`mo_role` 和系统租户 `mo_account` 有[有限只读投影](adr/0068-account-role-catalog.md)；完整系统目录、字段元数据及冲突旧库迁移仍缺失，`mo_user.user_host` 也有真实只读投影；其余状态见[最新回归](mo-regression.md#密码历史与-host-阶段复测)。
 
+数据库及关系目录也有[真实只读子集](adr/0071-relation-catalog.md)，按系统/普通租户和实际角色授权限制可见范围；`mo_columns`、大部分系统表、完整元数据和冲突旧物理库迁移仍待实现。`create_user_default_role.sql` 的系统表清单仍失败，不将新增目录项等同于完整对齐，见[库表目录阶段回归](mo-regression.md#库表目录阶段复测)。
+
 门禁：细粒度 MO 回归清单、并发事务历史、跨租户负向测试、视图/过程依赖授权、目录变更导致重绑定、恢复后数据与权限一致。
 所有客户端实际使用的变量和协议能力必须识别，不支持时明确拒绝。
 账号元数据持久化与 Go 策略保持唯一来源；禁止出现绕过租户过滤的管理捷径。

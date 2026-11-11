@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-11-11 — 数据库和关系系统目录只读子集
+
+- 从实际数据库、表和视图状态投影 `mo_database.account_id/datname` 与 `mo_tables.account_id/reldatabase/relname/relkind`；系统租户在获得授权后可查询各租户，普通租户仅可查看自身及共享系统目录。其余列、`SELECT *` 和完整结果元数据明确拒绝，`mo_columns` 等尚未实现的表不会伪造；扫描设有预算，超限明确失败。[ADR 0071](docs/adr/0071-relation-catalog.md)记录 MO、PostgreSQL 和 MySQL 的参考与取舍。
+- 系统租户对两张目录表的具体授权或撤权首次生效时升级至 redb v41；真实 v40 数据升级、重启与旧版拒读，以及提交边界故障注入和进程强杀通过。升级前需一致备份，不支持在线降级；历史物理同名库继续优先，不自动覆盖。无新增依赖或 ABI；真实断电、满盘、完整迁移和回退未验证。
+- 26 份未改原始文件中 7 份通过、19 份失败；24 条上游标记忽略，`inner_object.sql` 因角色连接阻塞有 52 条未执行并由测试器计为异常；未执行文件、预备/清理错误和超时均为 0。`inner_object.sql` 从 39/73/16/52 变为 40/72/16/52，五份既有通过文件继续通过。详情见[回归记录](docs/mo-regression.md#库表目录阶段复测)及[机器证据](experiments/results/2026-11-11-relation-catalog-macos-arm64.json)。
+- 隔离 MO/JDBC 42 步差分从 18 降至 2，剩余均为 `mo_columns` 未实现；比较状态、错误码、SQLSTATE、列名和小结果集全部行，不比较完整字段元数据，镜像与固定源码是否同版 Unverified。初次实验确认现有内核不支持显式事务内 DDL，测试改为验证其拒绝及目录不变，未声称支持 DDL 回滚。
+- `make check` 和 `make inventory` 通过；默认忽略的历史读取器和 Go 浮点 oracle 未全部单独运行，v40 旧程序拒读 v41 已另行验证。
+
 ### 2026-11-11 — ALTER TABLE 授权与可空列子集
 
 - 支持数据库级 ALTER TABLE 权限授撤、继承与有限转授，以及单个可空列的 ADD、FIRST/AFTER；旧行、主键列序和依赖的嵌套通配视图在同一事务更新。非空、非 NULL 默认、多列、DROP/MODIFY 和在线大表变更仍缺失，冲突和预算超限明确拒绝。[ADR 0070](docs/adr/0070-alter-table-add-column.md)记录 MO、SQLite 和 PostgreSQL 的参考与取舍。

@@ -236,6 +236,10 @@ fn fault_child() {
         Ok("table_revoke") => "REVOKE SELECT,INSERT ON TABLE d.t FROM r,s",
         Ok("catalog_grant") => "GRANT SELECT ON TABLE mo_catalog.mo_role TO r,s",
         Ok("catalog_revoke") => "REVOKE SELECT ON TABLE mo_catalog.mo_role FROM r,s",
+        Ok("relation_catalog_grant") => "GRANT SELECT ON TABLE mo_catalog.mo_tables TO r,s",
+        Ok("relation_catalog_revoke") => "REVOKE SELECT ON TABLE mo_catalog.mo_tables FROM r,s",
+        Ok("database_catalog_grant") => "GRANT SELECT ON TABLE mo_catalog.mo_database TO r,s",
+        Ok("database_catalog_revoke") => "REVOKE SELECT ON TABLE mo_catalog.mo_database FROM r,s",
         Ok("password_user") => "ALTER USER u IDENTIFIED BY 'synthetic-new'",
         Ok("password_admin") => "ALTER USER admin IDENTIFIED BY 'synthetic-new'",
         Ok("password_bootstrap") => "ALTER USER root IDENTIFIED BY 'synthetic-new'",
@@ -1317,7 +1321,14 @@ fn table_grants_survive_failures_and_crashes_atomically() {
 
 #[test]
 fn system_catalog_grants_and_reader_gate_commit_atomically() {
-    for object in ["catalog_grant", "catalog_revoke"] {
+    for object in [
+        "catalog_grant",
+        "catalog_revoke",
+        "relation_catalog_grant",
+        "relation_catalog_revoke",
+        "database_catalog_grant",
+        "database_catalog_revoke",
+    ] {
         for stage in [
             "table_grant_record",
             "table_grant_before_commit",
@@ -1338,17 +1349,24 @@ fn system_catalog_grants_and_reader_gate_commit_atomically() {
                 ] {
                     sql(&mut admin, statement);
                 }
-                if object == "catalog_revoke" {
+                let (target, column, minimum) = if object.starts_with("relation_") {
+                    ("mo_tables", "relname", 41)
+                } else if object.starts_with("database_") {
+                    ("mo_database", "datname", 41)
+                } else {
+                    ("mo_role", "role_name", 38)
+                };
+                if object.ends_with("revoke") {
                     sql(
                         &mut admin,
-                        "GRANT SELECT ON TABLE mo_catalog.mo_role TO r,s",
+                        &format!("GRANT SELECT ON TABLE mo_catalog.{target} TO r,s"),
                     );
                 }
                 drop((admin, engine));
                 run_injected(&path, object, stage, mode);
                 let engine = Engine::open(&path).unwrap();
                 let committed = stage.ends_with("after_commit");
-                let expected = if object == "catalog_grant" {
+                let expected = if object.ends_with("grant") {
                     committed
                 } else {
                     !committed
@@ -1361,7 +1379,11 @@ fn system_catalog_grants_and_reader_gate_commit_atomically() {
                     let mut session = engine.session_for_user(identity.session).unwrap();
                     assert_eq!(
                         session
-                            .execute("SELECT role_name FROM mo_catalog.mo_role", &[], false)
+                            .execute(
+                                &format!("SELECT {column} FROM mo_catalog.{target}"),
+                                &[],
+                                false
+                            )
                             .is_ok(),
                         expected,
                         "{object} {stage} {mode} {role}"
@@ -1371,8 +1393,8 @@ fn system_catalog_grants_and_reader_gate_commit_atomically() {
                 let format = tx.open_table(FORMAT).unwrap();
                 let version = format.get("version").unwrap().unwrap().value();
                 assert_eq!(
-                    version >= 38,
-                    object == "catalog_revoke" || committed,
+                    version >= minimum,
+                    object.ends_with("revoke") || committed,
                     "{object} {stage} {mode}"
                 );
                 drop((format, tx, engine));

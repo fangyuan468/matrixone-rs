@@ -11,12 +11,16 @@ pub(crate) const SYSTEM_DATABASE: &str = "mo_catalog";
 pub(crate) const SYSTEM_USER_TABLE: &str = "mo_catalog.mo_user";
 pub(crate) const SYSTEM_ROLE_TABLE: &str = "mo_catalog.mo_role";
 pub(crate) const SYSTEM_ACCOUNT_TABLE: &str = "mo_catalog.mo_account";
+pub(crate) const SYSTEM_DATABASE_TABLE: &str = "mo_catalog.mo_database";
+pub(crate) const SYSTEM_TABLES_TABLE: &str = "mo_catalog.mo_tables";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SystemTable {
     User,
     Role,
     Account,
+    Database,
+    Tables,
 }
 
 // SQL identifiers cannot contain the marker. The system tenant keeps existing
@@ -65,6 +69,8 @@ impl View<'_> {
             SYSTEM_USER_TABLE => SystemTable::User,
             SYSTEM_ROLE_TABLE => SystemTable::Role,
             SYSTEM_ACCOUNT_TABLE => SystemTable::Account,
+            SYSTEM_DATABASE_TABLE => SystemTable::Database,
+            SYSTEM_TABLES_TABLE => SystemTable::Tables,
             _ => return Ok(None),
         };
         Ok(self
@@ -151,6 +157,26 @@ impl View<'_> {
                     nullable: true,
                     auto_increment: false,
                 }],
+                SystemTable::Database | SystemTable::Tables => {
+                    let mut fields = vec![Field {
+                        name: "account_id".into(),
+                        kind: Kind::Int32,
+                        nullable: true,
+                        auto_increment: false,
+                    }];
+                    let names: &[&str] = if table == SystemTable::Database {
+                        &["datname"]
+                    } else {
+                        &["reldatabase", "relname", "relkind"]
+                    };
+                    fields.extend(names.iter().map(|name| Field {
+                        name: (*name).into(),
+                        kind: Kind::Varchar(5000),
+                        nullable: true,
+                        auto_increment: false,
+                    }));
+                    fields
+                }
             };
             return Ok(Schema {
                 fields,
@@ -270,7 +296,12 @@ impl View<'_> {
     }
     pub(crate) fn tables(&self, database: &str) -> Result<Vec<String>> {
         if self.virtual_system_database(database)? {
-            let mut names = vec!["mo_role".into(), "mo_user".into()];
+            let mut names = vec![
+                "mo_database".into(),
+                "mo_role".into(),
+                "mo_tables".into(),
+                "mo_user".into(),
+            ];
             if matches!(self, Self::Read(_, 0) | Self::Write(_, 0)) {
                 names.insert(0, "mo_account".into());
             }
