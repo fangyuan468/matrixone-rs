@@ -206,7 +206,9 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                 };
                 staged.insert(name, cell);
             }
-            if staged.len() > MAX_VARIABLES || variable_bytes(&staged) > MAX_REQUEST {
+            if staged.keys().filter(|key| key.starts_with('@')).count() > MAX_VARIABLES
+                || variable_bytes(&staged) > MAX_REQUEST
+            {
                 return Err(Error::resource("user variable budget exceeded"));
             }
             session.user_variables = staged;
@@ -273,6 +275,8 @@ fn missing(name: &str) -> Error {
 fn variable_bytes(values: &BTreeMap<String, Cell>) -> usize {
     values
         .iter()
+        // System settings use a private namespace in the same session-owned map.
+        .filter(|(name, _)| name.starts_with('@'))
         .map(|(name, value)| {
             name.len()
                 + match value {

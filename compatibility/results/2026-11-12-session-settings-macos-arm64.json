@@ -1,0 +1,2334 @@
+{
+  "schema_version": 1,
+  "scope": "Selected unchanged MO cases; each file starts with a fresh mors and tester. This is not a full-suite rerun.",
+  "source_base_commit": "3d11fac2110fae21882c262a1ebc2e590334177b",
+  "ledger_baseline_commit": "7e1fef5c276b872c3db73c7a207f678ac180dce2",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "metadata_compared": true,
+  "known_issue_blocks_ignored": true,
+  "case_result_integrity": "All selected source case/result hashes equal the 1009-file ledger; source cases were not modified.",
+  "port": 55220,
+  "jobs": 1,
+  "before_binary_sha256": "bcdaf8c9dbb36a495cc8ff8030cb10135bcb871e8dc276ad42c2c49b7f9e3153",
+  "after_binary_sha256": "fc3bc4884c9789bbe0b620c8ddc25b212b9f0ed2a4dfcb1d61d0519df36598c0",
+  "before_evidence_labels": [
+    "cj-settings-before-20261112",
+    "cj-settings-before-extra-20261112"
+  ],
+  "after_evidence_label": "cj-settings-verified-20261112",
+  "file_status_counts": {
+    "passed": 16,
+    "passed_with_upstream_ignored": 3,
+    "failed": 19,
+    "upstream_ignored": 0,
+    "abnormal": 1,
+    "unexecuted": 0,
+    "infrastructure_error": 0
+  },
+  "statement_counts": {
+    "total": 2348,
+    "success": 893,
+    "failed": 1365,
+    "ignored": 45,
+    "abnormal": 45
+  },
+  "guard_files": 19,
+  "guard_regressions": [],
+  "paired_files": 20,
+  "paired_success_multiset_added": 65,
+  "paired_success_multiset_removed": 0,
+  "added_statement_note": "All 65 added success-log occurrences are SET statements, not proof that foreign keys, fulltext or vector indexes work.",
+  "not_selected_from_24_relevant_first_mismatches": [
+    "git4data/clone/clone_in_alter_table_2.sql",
+    "pessimistic_transaction/clone/clone.sql",
+    "pessimistic_transaction/fulltext/fulltext_async.sql",
+    "pessimistic_transaction/vector/vector_hnsw_async.sql",
+    "pessimistic_transaction/vector/vector_hnsw_f64_async.sql",
+    "pessimistic_transaction/vector/vector_ivf_async.sql"
+  ],
+  "files": [
+    {
+      "file": "array/array_index_knn.sql",
+      "case_sha256": "6f2672daa7c91513dac83d93f5c6a20801c8a1d9e0349a104fe5047650c96edf",
+      "result_sha256": "0cee3389adcef7b06a01568eefd2f3856e5fa5d10a819bd06330b56ada26ed0c",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 127,
+        "success": 84,
+        "failed": 43,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-000",
+        "status": "failed",
+        "counts": {
+          "total": 127,
+          "success": 86,
+          "failed": 41,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "f3141bff7aa34d89240bba1156d4f600a13b7d78642c093660839699c86c2826",
+          "error.txt": "9064d2c5fb9f30f64d7500838b6b8f7517533a4cea82f04979fa31757ee1dfee",
+          "success.txt": "e2a3916ba77b99bdeaacf8f840f723e01d0eb08a85a24ac80408822ea9436922",
+          "tester.log": "576622ad1312d8990aa3f3dc9ab09a57da80bc4077a96a9232112e3f6e421626",
+          "server.log": "f418619af93a4c18c74f4f00db39dbce0ea21be1465fbc802c20c311096f27ca"
+        },
+        "first_mismatch": {
+          "row": 18,
+          "statement_sha256": "a38dbc47dfe45de7304d3256f646d6747b6da4260613bf1f9596108b2f7b06ae",
+          "actual_sha256": "800ed2a09463cb86f3db217e80bb0eb7339c7209d0b63ee10e3dec3c8d5556cf"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-20261112-000",
+        "status": "failed",
+        "counts": {
+          "total": 127,
+          "success": 84,
+          "failed": 43,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "fcc34712124d7f13c4e7cf6e31277dbfc21fc62abaf39be6971b38bff531fb8b",
+          "error.txt": "347209f77b24cd622d1674a331e51393ac493e54285c9277dcb658d38faa686d",
+          "success.txt": "de8a008c5fb716ef6243dacb12f60c3d4cac70a3cde5423b747dfc5c8ee44939",
+          "tester.log": "76de872d4cc2b72bd1dffd3e33c5b333fac1325a5aca5a3efd923fe660b73490",
+          "server.log": "0d28cbc8e18a687e5bea9ab4a567da2fe77816031d385030df9bb367a8da1828"
+        },
+        "first_mismatch": {
+          "row": 1,
+          "statement_sha256": "517084c6019fe82da26d7b8765c2fe931628cda8f99994831970122c5a796d01",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 2,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "517084c6019fe82da26d7b8765c2fe931628cda8f99994831970122c5a796d01",
+            "occurrences": 1
+          },
+          {
+            "sha256": "a2f82a2dcb13d6af78adbdb86cd59f2686b80d17b844defc4af5a3a3ca4ede88",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "fulltext/fulltext1.sql",
+      "case_sha256": "c8e77f281152ac408fdc6608f2d1cec7a2c17b9b1fbf6866ce591a83f98d4dff",
+      "result_sha256": "65cdef6eb871ef791e489ee3220304155b9ef471972d239ca9076c6a031ba1e3",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 65,
+        "success": 7,
+        "failed": 58,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-001",
+        "status": "failed",
+        "counts": {
+          "total": 65,
+          "success": 8,
+          "failed": 57,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "2ce2a59c4d4a3efd4f36208a5bdb67710d3a013cc7ba6c5fc7ff9011083aece2",
+          "error.txt": "c7cae2810de91f8b59a838c5ca4a887030bf4735aa863513d07a2587479f1adb",
+          "success.txt": "ba2c2a9d0ee369b4bf3db64df083899bce1d5c2f848b845de2c886ca03fc0a43",
+          "tester.log": "d0be7489ef2789f702ce8cd4c2e699cd44a751d7edcee7edb967df4eb0a53f3d",
+          "server.log": "a523b680d361ec23d2704674050275b9739b080ff4cf1ffe17ff94e7544211df"
+        },
+        "first_mismatch": {
+          "row": 5,
+          "statement_sha256": "5a4b4fddfab8cfe5e441dc454243107647dbe3a024613b300b03d8e94ceb0a58",
+          "actual_sha256": "1620f2ee23a02efe79f5f5304cca96b477362a09c44579629fd1c9e165a21583"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-20261112-001",
+        "status": "failed",
+        "counts": {
+          "total": 65,
+          "success": 7,
+          "failed": 58,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "c00486301962eb1f108d7f3576ffe3ee4c246ae3db102f64ab4be890110f6f47",
+          "error.txt": "a467bbee144e8b114260994a98e59d27ecc5491b6e199f796c8f109dfc667e18",
+          "success.txt": "8341af8761c5f2fc7081ea0358397764123b1ba0df5517e0844fc78716dec4a2",
+          "tester.log": "f69fbd6b7818bc9235043dbc9f8e8e1945011d47d546b2d2cc1de455fb714c78",
+          "server.log": "76bb7fd537089ec21c0f1dd24213629686411b5a2c8459aaac7f8b3d25c90b31"
+        },
+        "first_mismatch": {
+          "row": 1,
+          "statement_sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 1,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "fulltext/fulltext_bm25.sql",
+      "case_sha256": "a78bb63194028f265d63e2044bb4a13730b5d5707d9b95f5da0e5b4020f93a6a",
+      "result_sha256": "a112e85f76fe4a83e378e1454f27cee6174200cfe56e0387f510f2f60857f1b6",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 195,
+        "success": 18,
+        "failed": 177,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-002",
+        "status": "failed",
+        "counts": {
+          "total": 195,
+          "success": 19,
+          "failed": 176,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "6cf50a6bd9f6bf978365616b5452d0403b3111d6162948deaade8afc5d7fc7be",
+          "error.txt": "86a641ae9458845e80d68afb3fea17ba6fcb4c3dfc998ebd01cddaebbbf1e723",
+          "success.txt": "0b49732c61e0c87a760e2d96303fb2347c77f7bb6b0b743af0d13ea323ec6efd",
+          "tester.log": "6a18120adce66f55505e04f38d36a04188397d0900276445c83dccd53291b7ae",
+          "server.log": "a278bfa76c661fbbd39148d7b01bb86b78be6d8ae3c1c365a3af95832debe8da"
+        },
+        "first_mismatch": {
+          "row": 15,
+          "statement_sha256": "cf8ee7f81678627d7e572f5498086a79842d17d1071a8d951e7b068ce18bdeda",
+          "actual_sha256": "89e247e3503b4958ed90d9610bef1fa5d0b11f36b74a1f1f7a95e926e03546b1"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-20261112-002",
+        "status": "failed",
+        "counts": {
+          "total": 195,
+          "success": 18,
+          "failed": 177,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "13aa7dcd419597bf82febce6674532810943411352e7e4537f4be2847514fb34",
+          "error.txt": "b65a4d72dc78e14619d0e6e2ca770b071a6b5ad060244fde03bfcca1a55367c6",
+          "success.txt": "6c1c03dcb85ebb7e5c2bd82f65f5600321e56d3ec31ab58a742f289819b0f8bb",
+          "tester.log": "400182c7e052e369f46c154331a6941cd9ddb310a5bb345aae3805385155a1fa",
+          "server.log": "c02804f4269f612da76b40c12bac78e0051c6c28b0a61e23d0262e53477dfbcd"
+        },
+        "first_mismatch": {
+          "row": 2,
+          "statement_sha256": "48840232935fd29b88ef057c93025c2bbd874d8dda5f47485078022d12c13821",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 1,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "48840232935fd29b88ef057c93025c2bbd874d8dda5f47485078022d12c13821",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "foreign_key/fk_foreign_key_checks.sql",
+      "case_sha256": "d06a22a8dcbd1485f59f160e486977678a7eaeec7c3ba017b8f7f6cae5899968",
+      "result_sha256": "7daa6e660cd03d6df4cc843c520c3c77030ceef0ee540a5be674d0890a4bfcf5",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 97,
+        "success": 31,
+        "failed": 66,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-003",
+        "status": "failed",
+        "counts": {
+          "total": 97,
+          "success": 41,
+          "failed": 56,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "05d4db9237972012fed6b54f10144e88f9497bf652034c76a08c8cf92d5edf94",
+          "error.txt": "f51a3bc41b8695e97abe29ea35ac5a76a8d2131cf6997682e68a673777819ec1",
+          "success.txt": "ef422e9fcc8381d1bf7fc4d20c7ad61974458f8264add4a6ea47d745bebe680f",
+          "tester.log": "73198b67b8f7c228ed5201e7ebc199f829c9be19b4893043f48699b840f2f5c3",
+          "server.log": "58c58480e7b17661f740bdeb0fde68e610c05de6cb4d33587b0e9adbe837cbe4"
+        },
+        "first_mismatch": {
+          "row": 10,
+          "statement_sha256": "bff783099625a35d85ab984af35a7c48c9b5aeb513d0d015ccc01146966e89d0",
+          "actual_sha256": "85b9150f7a9a62b34d021b9b191ae75d36e72888f6f8b0af49681f6541bef56f"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-20261112-003",
+        "status": "failed",
+        "counts": {
+          "total": 97,
+          "success": 31,
+          "failed": 66,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "122ea3acf06de50917d4625d866322e0682913b5c9f4d97f51fa5d5738aeacd4",
+          "error.txt": "784f4a2bcc3c10a4f74733e370c775d06e8bda13bbe7c93221f94f08429e5751",
+          "success.txt": "96cda137a03b44b6fc107e6179aabf599dc2a3132c32cb70fea2bd9a473750ca",
+          "tester.log": "4b7176d78f30849ee00d69870fd7ec6a04308ffd904d29261761a247132d3eca",
+          "server.log": "88474a271beaa671131fd07b35417b2b2d35e261683999d0e8cb01ca960ca9d3"
+        },
+        "first_mismatch": {
+          "row": 5,
+          "statement_sha256": "24d673ad30585f6defcad29ef7ac4bd80590f5349b1e84134369fd39551d82c1",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 10,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "24d673ad30585f6defcad29ef7ac4bd80590f5349b1e84134369fd39551d82c1",
+            "occurrences": 4
+          },
+          {
+            "sha256": "95db564ecf64baa34c648fed7b1c6ddab722cb6812e192d9727adf796dbc0b20",
+            "occurrences": 5
+          },
+          {
+            "sha256": "53217b7e56c4962564556c4af508ac3703cf7908eec0b542ba62bfd72ddd9efb",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "hint/hint.sql",
+      "case_sha256": "681fba4757d0b0803644eb1c0e90062ca0d1ee4b3d793e2cbb7ee7d195960501",
+      "result_sha256": "bc9d03f02864aac58c7181dca71bf108d46fc3773e5030e6bc69c88750d8e1be",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 130,
+        "success": 44,
+        "failed": 86,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-004",
+        "status": "failed",
+        "counts": {
+          "total": 130,
+          "success": 45,
+          "failed": 85,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "7441cdccb71e9a3ac7c815459512b998a6f82ddd4d0c7ea328e07497731fbea9",
+          "error.txt": "5ae51e2e688227a9f0822fa6c497958eff9d058b8206acceb8bf78586c0e5530",
+          "success.txt": "c4439fab71547e709c8bffade486b407cc5b4c69f6a0704072345b9b437cd138",
+          "tester.log": "b1924e9949ef56e650a0db9caef58d1cf679f327069035ceb1c3d366bda42915",
+          "server.log": "3b75e9762fcbc73fcaa224dd08c5bbafe8a69005c6b9d196e8dd99d06d83787c"
+        },
+        "first_mismatch": {
+          "row": 2,
+          "statement_sha256": "89605f1b5371a3e5aea7a4617aafb1109b5eac8e4884c36567ed40a34a5df359",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-20261112-004",
+        "status": "failed",
+        "counts": {
+          "total": 130,
+          "success": 44,
+          "failed": 86,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "f71135fff44e85958ed4a2ae6ab5b4c8cfdcbb609887705153a25cdfb046663a",
+          "error.txt": "c3284934e2f59f8bc88d74674740f459708f38e6ff57e597f39761984becf52e",
+          "success.txt": "b538767e189f7f769809bf569e0575d6612372c6755d94c49b6e137fc7a33b2f",
+          "tester.log": "2c5378deac4819ed21bc4fdf2b27b252a1f8c3dd4b517c76b9d737b57ef8dd71",
+          "server.log": "677e97abb373a807bbd5e82e3e98c40889f565903435693ee541bd0dabe19e6c"
+        },
+        "first_mismatch": {
+          "row": 2,
+          "statement_sha256": "89605f1b5371a3e5aea7a4617aafb1109b5eac8e4884c36567ed40a34a5df359",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 1,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "case_sha256": "ec9fba3963b7efa208778e21aaa3792da2d9f89a2c2e8906daf7fd6cf1aee379",
+      "result_sha256": "61022fdfee7d9ec580b8926a90aab2dd3daa52626868ebea11debe033087cec8",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 170,
+        "success": 25,
+        "failed": 145,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-005",
+        "status": "failed",
+        "counts": {
+          "total": 170,
+          "success": 29,
+          "failed": 141,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "13043693f76cbf9cd840c6d4be1f49e86dd299fad0c5514d8336a6f8ce511361",
+          "error.txt": "2a178583706a554371307b5e5a3e4839900aa02d09a89fab5893040029452759",
+          "success.txt": "fbce81490942bd86b7e0e30fa83e9bd8a95f2ccf3c37645525181029141207f0",
+          "tester.log": "28b1b811bfd4f613e08af10a8da07134c3b567ae900088884bf820ccec0b44da",
+          "server.log": "ec1f37712781002121c2abd72146235c430357a67843256885669f143f33e288"
+        },
+        "first_mismatch": {
+          "row": 9,
+          "statement_sha256": "f42f58b010e5e0e5a9484da70b92e4ad6ce370db198bcb7381a8b20f86bf2c24",
+          "actual_sha256": "a7bb231db3c133321e8ae1b269ec6c08fa5ca5036d1be6c5980f9de47bb779dd"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-20261112-005",
+        "status": "failed",
+        "counts": {
+          "total": 170,
+          "success": 25,
+          "failed": 145,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "d117103c8775ad72db13195fafd3ccc3f668b1ffe2afa7c6309846cf432fef77",
+          "error.txt": "2650785ce7670106f66154c54007b7989df0c00b2d7c7f6838e6ff13916e04ed",
+          "success.txt": "34ae72544d31e98718e0a737ffaa6a17f78692146dabfd9df343cec8489bc8f2",
+          "tester.log": "45cba45ee21bbc1b6459a0df1a5940959b3854801aaef355786a352bfc33b749",
+          "server.log": "85697a2d60d3becb4fe5b87b97badf65cd2a872076ff9e97ae33d10e4b588696"
+        },
+        "first_mismatch": {
+          "row": 3,
+          "statement_sha256": "f8a802edadc0b791e4c4569996432f805562f366eb17a9fbc738d4b4ab5dc6fc",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 4,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "377dfdf82529c7709849d4379437949476a68c69af56bcc0bec9bec4079546e3",
+            "occurrences": 1
+          },
+          {
+            "sha256": "f8a802edadc0b791e4c4569996432f805562f366eb17a9fbc738d4b4ab5dc6fc",
+            "occurrences": 1
+          },
+          {
+            "sha256": "a2f82a2dcb13d6af78adbdb86cd59f2686b80d17b844defc4af5a3a3ca4ede88",
+            "occurrences": 1
+          },
+          {
+            "sha256": "e8cd3d80d5ad44427d60ffec0c4b6fc2f1b783a4ebac9730f37c43374aa2aea9",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "vector/vector_ivf_membership.sql",
+      "case_sha256": "c992a82c51a38b20f47392a00b766021031cb40b5768da773e363a6e8d05fdcd",
+      "result_sha256": "76e2c90f608400be93e7b4e7830a01946ee1d324d81f86579e9d99326269acf0",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 20,
+        "success": 8,
+        "failed": 12,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-006",
+        "status": "failed",
+        "counts": {
+          "total": 20,
+          "success": 12,
+          "failed": 8,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "8727367c71902f0bd4d59dfaa305dbaaa1a88b53f8bfb064f57a006e93dfff52",
+          "error.txt": "cc97e42b44403c819ed8a6931d47a9fd27627e40fed71f6b54f3dc137fbf202f",
+          "success.txt": "8552a8e20f9a93b616b42394d9bb2029e1d49422d82cf609bd59dd69d80b6092",
+          "tester.log": "81c708d4011813de4ff3785b7a05eae508e67a74013ece88d9966e2dcf6f5f56",
+          "server.log": "9d1f33cfeba515fdcde659ba769538dec486c01aedfd8b8497a0d003c1e146f4"
+        },
+        "first_mismatch": {
+          "row": 40,
+          "statement_sha256": "bbcc69c3b798d37aa772565ba6bc77eb9bed2db1466a919ee9c6dc2d1d8b3c17",
+          "actual_sha256": "d0f3edabb36fc7c9848b5acb444a507b695001c40facbf17d12ddc66a92bdd3a"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-20261112-006",
+        "status": "failed",
+        "counts": {
+          "total": 20,
+          "success": 8,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "83073d75061b23f53aa7d0df0163cdae042efede752cbb8b75fb451ce3b79783",
+          "error.txt": "0d1ca5c1235ee55cce7261eea64eea89dc270a08e5de359951fbce0133885aed",
+          "success.txt": "6629dddb73349caa39db76994a6b371fae03373aba96b836bc9b0a52a0034719",
+          "tester.log": "4bc1f4fc2cc108539b380e2b07c02d75e289775971202600642208c7fd60834b",
+          "server.log": "684112a9ec06df48ffcafe07fa600e18b4bb5d82a60ab2545ca893deb8400317"
+        },
+        "first_mismatch": {
+          "row": 12,
+          "statement_sha256": "55c49505db6411e861d278190a0e40493757548ee0a89245473ad22409134be8",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 4,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "55c49505db6411e861d278190a0e40493757548ee0a89245473ad22409134be8",
+            "occurrences": 2
+          },
+          {
+            "sha256": "5a13f02bff35ed619ed43cc6b18826823950a1bc203707a098eac1eb5e78c07a",
+            "occurrences": 2
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "fulltext/fulltext_membership.sql",
+      "case_sha256": "b08a0b515fd33d3b81bef4f9eafac2db3912839a23df462d015aebe19a9b886c",
+      "result_sha256": "e49cb753666f7d98639f75d39c352c2a99a9a98b3ac9820f72bc31b5507926ae",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 22,
+        "success": 8,
+        "failed": 14,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-007",
+        "status": "failed",
+        "counts": {
+          "total": 22,
+          "success": 10,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "7654abaf7f2ec69ad39ac878bcb6982fb1b658ed699561076b7fda0683efbb28",
+          "error.txt": "4fc54abb272187c1180ab63274bb57b053317308f39e89d907a07e081939941a",
+          "success.txt": "a492bc64b976f8131c2ade600accc696116bb50631fe6d733aad9474c4f61be8",
+          "tester.log": "07ced59f0be754e6d151ed6fb0ef946939724f186977df657a5fbe550f2b46bd",
+          "server.log": "c580fb8678d4e324e6f2a476f4f73c6244a52c2ed9b4d6bca545ccafec04a252"
+        },
+        "first_mismatch": {
+          "row": 40,
+          "statement_sha256": "d8276997686a89e5f45f4270078ced03e1e4119ec8462b36f911483b1940da99",
+          "actual_sha256": "89e247e3503b4958ed90d9610bef1fa5d0b11f36b74a1f1f7a95e926e03546b1"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-20261112-007",
+        "status": "failed",
+        "counts": {
+          "total": 22,
+          "success": 8,
+          "failed": 14,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "4e01b201b36d03a4d30390e8ac228ec21ea21753584dfd90c4409473bb59e1c9",
+          "error.txt": "4e874381f8e1f405780542ad598a9bcc3795830f3038be6193a4bd5da36369b4",
+          "success.txt": "f03c7cc3fd747cfd84c98da546d8249356c4d756410802b96dcaccf512d6bf89",
+          "tester.log": "6d2dd3b5e041d745ca8e4e5caa9c7a92f988d1e2f39b045afd57079f736f7dae",
+          "server.log": "c6b456f4e9c06220ebd5a4c91baaa0ecd7d4de20dd12d105f68459d21a423bd2"
+        },
+        "first_mismatch": {
+          "row": 11,
+          "statement_sha256": "16810ad7e30b64fd526896ae2284da14d9376f219f7c28b4410ae2913a08db6a",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 2,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "37e192115cf17e4df68bed33a8a7c65eb9d63ab080eb57e405ef7de1850be6a9",
+            "occurrences": 1
+          },
+          {
+            "sha256": "16810ad7e30b64fd526896ae2284da14d9376f219f7c28b4410ae2913a08db6a",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw.sql",
+      "case_sha256": "62f33d4b244d2df63eb3db3438c9b601f77b98bbf5054c428a0003f2f3b5b029",
+      "result_sha256": "929cc4927af845f87e275b91d6ca2454587d3dd0a720b544d95385d543ff1505",
+      "ledger_baseline_status": "abnormal",
+      "ledger_baseline_counts": {
+        "total": 153,
+        "success": 11,
+        "failed": 76,
+        "ignored": 21,
+        "abnormal": 45
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-008",
+        "status": "abnormal",
+        "counts": {
+          "total": 153,
+          "success": 13,
+          "failed": 74,
+          "ignored": 21,
+          "abnormal": 45
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "346e6f3046173d055a7af0dd9e2944436559a3448533739254cab6a0dce3e7c7",
+          "error.txt": "69e2b6ec714408c4ecb362a38411e81f1b98a525ab855f265d971f4d49b0bd65",
+          "success.txt": "51ac4eda82d98e68c6656cf8e21e626f87939ff2926920cfbf4bd79f7070ac93",
+          "tester.log": "7e0c220889f3fc680ee2e5dc9e3bea66ca34ba867da08a74eabc6ec392697354",
+          "server.log": "08a04c736c072c57218b7a166ba502ee3da8cb3da7b95cf6165ea35ac5e77c5b"
+        },
+        "first_mismatch": {
+          "row": 2,
+          "statement_sha256": "fcc2678e4a58e680981864f547bf2687319c1440c8aaabb82ae50d55662dfa47",
+          "actual_sha256": "8dbbe61ae02302191602bbbb940009caee08369630efd162d83d29061bc1453d"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-20261112-008",
+        "status": "abnormal",
+        "counts": {
+          "total": 153,
+          "success": 11,
+          "failed": 76,
+          "ignored": 21,
+          "abnormal": 45
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "64c6e3753d108371e05054c7967cccec0214d4252f65fd378e4794bc1f0bfe21",
+          "error.txt": "3f911aced2195ca4e0d22fb6f7bbbfb97b5e1da036b0a3adfeda014847b01bad",
+          "success.txt": "e63303670ccb43bc16a05ac137c864e0de5209fc7069ff544b1be7899bd37326",
+          "tester.log": "2eb4d82d699632f30451d87cae8146035ff0ac7f08e9f6a0f2d1a36a4baa7cba",
+          "server.log": "c6b456f4e9c06220ebd5a4c91baaa0ecd7d4de20dd12d105f68459d21a423bd2"
+        },
+        "first_mismatch": {
+          "row": 1,
+          "statement_sha256": "71a15546cd349aeb38809aeb51efc04810285ed134da4f36335a37fbe5aff6ed",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 2,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "71a15546cd349aeb38809aeb51efc04810285ed134da4f36335a37fbe5aff6ed",
+            "occurrences": 1
+          },
+          {
+            "sha256": "d1fdab9ab27ff90856a0c1a0c6dee99ef4470be9c0a73f32361394718b431ac5",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "foreign_key/disable_foreign_key_check.sql",
+      "case_sha256": "97fe93d0f2d5e37220e9d2dc90d9cf0044168ba926a83ccb4e1cfbbf2401d6b9",
+      "result_sha256": "b274e4854ddfceebedcf4b4598fa584b6c608f0a233136a17acb7c320e54da75",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 19,
+        "success": 12,
+        "failed": 7,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-009",
+        "status": "failed",
+        "counts": {
+          "total": 19,
+          "success": 16,
+          "failed": 3,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "16347577ad49d21b701c6530abec8e62cfff3e53c3db3e26cf2531e9a3058819",
+          "error.txt": "c25f94ee22cac6fc793ea146873f0c0b621f85838a43634ccf98754d745bd502",
+          "success.txt": "d1fe7090e02f654eea2ff10fe7e1648a2debe25ac14275f6ddef4ba07409f2f9",
+          "tester.log": "98328c1169197425767887dc7f020c9b5e9695b67b311fb61cd72fb569f4f236",
+          "server.log": "4bdb24bf7aeff373096b2b47000765100506839a3ba5e9ea32b6501cd192a849"
+        },
+        "first_mismatch": {
+          "row": 8,
+          "statement_sha256": "2c4335de61adf4e2818b44d238c948d18acd5ad6685f1e4c6ea1ecc7be9fe375",
+          "actual_sha256": "a7bb231db3c133321e8ae1b269ec6c08fa5ca5036d1be6c5980f9de47bb779dd"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-extra-20261112-000",
+        "status": "failed",
+        "counts": {
+          "total": 19,
+          "success": 12,
+          "failed": 7,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "0dc46d924499d5bd6526642a8f02815f81dd022aa59b8308202fe051c47b849a",
+          "error.txt": "419af131f5b67c5ab3a113ee4ada66ba31f67692f56bdb6fc700f9ba235452c3",
+          "success.txt": "61696a7bd42d7c4f5ebbeb18c4415c3059d326479f1bd070a8b64a1dab911f97",
+          "tester.log": "3123ba69e27c7828239e80916492f339db7ac069e883e1a25ebf0221643f9675",
+          "server.log": "17b3fdfb63c65501b7fa7e232e96cc610572655976c5e522f52dcca308857a89"
+        },
+        "first_mismatch": {
+          "row": 2,
+          "statement_sha256": "5cfe9574132980fcb8474730711d5e1f5276ee552767344da6e9f9388060d6c4",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 4,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "5cfe9574132980fcb8474730711d5e1f5276ee552767344da6e9f9388060d6c4",
+            "occurrences": 2
+          },
+          {
+            "sha256": "807daaa3301377258ba399aadcd18ef70b10ee75d99e6f3e307ab6cfcf8cbca5",
+            "occurrences": 2
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "foreign_key/fk_foreign_key_checks2.sql",
+      "case_sha256": "e756cbdfe42910c15a8210c58c118c5228670da0face17cdc68ae29888425960",
+      "result_sha256": "3f14a82e8890ec69d8daf2707a133266cf9f3b84c57c12ed4095a853157853fd",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 83,
+        "success": 29,
+        "failed": 54,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-010",
+        "status": "failed",
+        "counts": {
+          "total": 83,
+          "success": 37,
+          "failed": 46,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "bd3c0d6c6802832e9f93a2de2e02292b52ecdc6c8931c5158e6c75ed38d9779e",
+          "error.txt": "5b599fef0e086c3d0edfe54dd5aaaaaf18d60387386c2f64eec7d908d7ef313d",
+          "success.txt": "af95e9786a805605def75c24f6850875101ea4bea9ad05b04d356cc61c0567a3",
+          "tester.log": "9eeb66127e8871c18e70043be92c278f2beef30238ad05d4b6257e4533051288",
+          "server.log": "cfcbcb765b8fccd5899daedf48c58f8241c69d7495c891292955dece9c756ac1"
+        },
+        "first_mismatch": {
+          "row": 10,
+          "statement_sha256": "d09ee1f6bd2377b402132d351ad6bab8015d820d5c42e72256bb75d2036111c0",
+          "actual_sha256": "85b9150f7a9a62b34d021b9b191ae75d36e72888f6f8b0af49681f6541bef56f"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-extra-20261112-001",
+        "status": "failed",
+        "counts": {
+          "total": 83,
+          "success": 29,
+          "failed": 54,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "fa7650199aeb677ec3bd23e6e64f441c250a22276df97d30df01dd153de51018",
+          "error.txt": "8353dba27392241635c0189902a7fecc629281810a1e58b9965037ecb02ac522",
+          "success.txt": "78e9d223b92a5c1c3ceeb75762b54fb210977a9c06dc51cdfdbce1197987b6ba",
+          "tester.log": "35b7a76c082781fcc1da64e8dc7134d8edadb10aedfa91db43b1abf92908999d",
+          "server.log": "aaa4e5cad1eafd380dd3192ab32d1bd98d0226dc4b2e1c7d14a5ebed5e7d85b0"
+        },
+        "first_mismatch": {
+          "row": 5,
+          "statement_sha256": "24d673ad30585f6defcad29ef7ac4bd80590f5349b1e84134369fd39551d82c1",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 8,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "24d673ad30585f6defcad29ef7ac4bd80590f5349b1e84134369fd39551d82c1",
+            "occurrences": 4
+          },
+          {
+            "sha256": "95db564ecf64baa34c648fed7b1c6ddab722cb6812e192d9727adf796dbc0b20",
+            "occurrences": 4
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "foreign_key/fk_foreign_key_checks3.sql",
+      "case_sha256": "48c724ff531d4289d1e20600113a4d0480097726e04334af4b1ee72f7cbedf72",
+      "result_sha256": "14b2a3398f853ef1073260f73dc493852d0feafd3f62d5fc7628c1c1866ef953",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 43,
+        "success": 22,
+        "failed": 21,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-011",
+        "status": "failed",
+        "counts": {
+          "total": 43,
+          "success": 26,
+          "failed": 17,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "05d576f731cc42290c0516d4117bb567315fb7a0df2f9456c3253aa58ad22ea3",
+          "error.txt": "bb92817e6afbca43137081de38fa8da2c5e8d58b771707d271eeda2e984997a6",
+          "success.txt": "b1bf97b8a6a80226e03298152b8002b02fd6aa55a6c871cdfb205396622a56c7",
+          "tester.log": "729c5c30c0fa3e6c9e6c9d24684bf006fe391bb5b34e651cba12b041a84331da",
+          "server.log": "a4feb9dd6feb3abf6363f015e2f472bd83773365512ae034b3f4a4cc77bd0407"
+        },
+        "first_mismatch": {
+          "row": 10,
+          "statement_sha256": "b7b92fe4a4cadec5c91ea558756dae14f4bc7c01f51b47d75079cda40e043f8d",
+          "actual_sha256": "be24147d801202c4c853a477adf3313db1174048f231b5b1aeeb74414c6ede1c"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-extra-20261112-002",
+        "status": "failed",
+        "counts": {
+          "total": 43,
+          "success": 22,
+          "failed": 21,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "7b31861d422d4fdfdf5f6186866f15f6f5953c671d25369882e60a8d8d53641d",
+          "error.txt": "7809722cd4f856302fc0c160ad03dc4a820ec011bb1c541dad4de4ca8b807813",
+          "success.txt": "0a6b162d451a6db70ed65a3f9c7fef303e8e8dba9ced3e318048f643c63c9910",
+          "tester.log": "21fcf6eb19d935736068cff45497e4032e37cd5ef978389259ef04bf90eb060b",
+          "server.log": "aaa4e5cad1eafd380dd3192ab32d1bd98d0226dc4b2e1c7d14a5ebed5e7d85b0"
+        },
+        "first_mismatch": {
+          "row": 5,
+          "statement_sha256": "24d673ad30585f6defcad29ef7ac4bd80590f5349b1e84134369fd39551d82c1",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 4,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "24d673ad30585f6defcad29ef7ac4bd80590f5349b1e84134369fd39551d82c1",
+            "occurrences": 2
+          },
+          {
+            "sha256": "95db564ecf64baa34c648fed7b1c6ddab722cb6812e192d9727adf796dbc0b20",
+            "occurrences": 2
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "fulltext/datalink.sql",
+      "case_sha256": "fbbfe5c8505ab9e01ea27763b0c2282b49741e27dbb40aafa707efb9e6d7153b",
+      "result_sha256": "878514fe8bbb0df6d6735dc3eb97c81a9e6aa65f1d56e32c7c9ffa8194ed74a6",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 14,
+        "success": 0,
+        "failed": 14,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-012",
+        "status": "failed",
+        "counts": {
+          "total": 14,
+          "success": 1,
+          "failed": 13,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "11e31c2c70ed6b8f39ed69cfed846de58c3516fee76a7a047861b0a0c9462276",
+          "error.txt": "149060b21c066f1d01b5de7bb430e03635caa43d38e611fd57d9dd302fffc7d5",
+          "success.txt": "b27cb341338641c573938cebf07b6f504394b62a0cea0bbef681bb1e3cf7532a",
+          "tester.log": "66d60e8d57efb307b8d3d7ec5f8511c41151874c647af073a3779d2ffccf89b1",
+          "server.log": "3481db26cae32ff77baa13f92b5fbae2df5b2631261768a9d32ed0a756902fde"
+        },
+        "first_mismatch": {
+          "row": 3,
+          "statement_sha256": "24161da48544053009aa219371aa2e5096b611943c3b5fb96a158b1665a4ca63",
+          "actual_sha256": "72af8e803cea6050c80cc11f7d4833c3fcfac7da90a4d269db89f76fa765d33d"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-extra-20261112-003",
+        "status": "failed",
+        "counts": {
+          "total": 14,
+          "success": 0,
+          "failed": 14,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "17a84199d3eaf392d0b9938eaf7172fc5883e122b90c8badf0d2e5dbe04c7529",
+          "error.txt": "3d5d7e6f2f27d8a3b64e9babffc90939657726df0a0e3b288e83649bf3a9c12b",
+          "success.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tester.log": "3fa67e03806eac7da9e3a8b46bbb536abd78b6dcd9e7d0da34ab3f4f4a9ccd9b",
+          "server.log": "de4ecaa750a0a15cfdcf4ce6528d469727d1849ad2a3e4b792cd3fb4f84cf5e7"
+        },
+        "first_mismatch": {
+          "row": 1,
+          "statement_sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 1,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "fulltext/fulltext.sql",
+      "case_sha256": "de83aa0e0c519f5db28914c0cdb874d499fc8a6a6324bc9d65f86735d86af0f8",
+      "result_sha256": "726ecca2ad485be2938e0f041654a9ad274b1ef508726a4bdc69f59d30f7e314",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 211,
+        "success": 19,
+        "failed": 192,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-013",
+        "status": "failed",
+        "counts": {
+          "total": 211,
+          "success": 22,
+          "failed": 189,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "b2fc5d3cff4fdba8f344562a69ba1adf79f71cc8d5241427ec5ee7d846fc3471",
+          "error.txt": "1a8f6d713f0996b201096574a528169ed7a1071d2bbb96b52af9e9f45782318d",
+          "success.txt": "4d45b26501dc46c07700bcef50a7434f30d0a51dc169652029f0af069cecfc5f",
+          "tester.log": "97e01fdc95058db483c1e689307b84af7af3944f5117be67c4377436332faa14",
+          "server.log": "3481db26cae32ff77baa13f92b5fbae2df5b2631261768a9d32ed0a756902fde"
+        },
+        "first_mismatch": {
+          "row": 20,
+          "statement_sha256": "cf8ee7f81678627d7e572f5498086a79842d17d1071a8d951e7b068ce18bdeda",
+          "actual_sha256": "89e247e3503b4958ed90d9610bef1fa5d0b11f36b74a1f1f7a95e926e03546b1"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-extra-20261112-004",
+        "status": "failed",
+        "counts": {
+          "total": 211,
+          "success": 19,
+          "failed": 192,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "948f33437130524dbc22c728ba61771363c46da5500a7a7082211afd4908ab3f",
+          "error.txt": "927a73db59c8f08a88f0a7e59f1bcd5e2e6bb4852b56f9b72eb7177ff31b1bc9",
+          "success.txt": "d7e8c75e7d6f27373ee0e7558799b25306be9efa3076a5049791e6025af38532",
+          "tester.log": "6841ace68659835cfb7357a95a5e4f10eb4eaa8c2d2660cb688c04fd2e62617c",
+          "server.log": "3927ecdf00d3cad6430abba7c55aaa482da17ca72778e08b4ec01f0c1fa723c8"
+        },
+        "first_mismatch": {
+          "row": 3,
+          "statement_sha256": "84e91b71facfc49d854f3e317ceb91ceb9ac29847327e7504df18d3b8fc2b39c",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 3,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "3a215d3a37a5308abcf1eef21e675a5e921e18bbc1f5063e90d3a519955508d3",
+            "occurrences": 1
+          },
+          {
+            "sha256": "84e91b71facfc49d854f3e317ceb91ceb9ac29847327e7504df18d3b8fc2b39c",
+            "occurrences": 1
+          },
+          {
+            "sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "fulltext/fulltext2.sql",
+      "case_sha256": "e84f6978a952e814698e7bbbf615043d24fe102a2e044339759caf2cef18eeb9",
+      "result_sha256": "0e14c3405389ea6c3ada4614e12d90b7fe5d77aa89c04b26d7aa381b8bd53be6",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 224,
+        "success": 37,
+        "failed": 184,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-014",
+        "status": "failed",
+        "counts": {
+          "total": 224,
+          "success": 38,
+          "failed": 183,
+          "ignored": 3,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "c08936d80522dd1bca6ebbb205f3e34227fc895a772b3bb5006b8afd8fd041f2",
+          "error.txt": "14a2745f628a99eb89102b105a1e7a58e17e22228c3052dd7db6367b66d6fc04",
+          "success.txt": "9b7e4ebc1eee21cbfd3de5d17df3a08ca39f62cb98443f1f8583224e6d07c754",
+          "tester.log": "72b0a25f3233eb070824de5375c0d82324aceea5f7741e11c829f295dc7e0703",
+          "server.log": "afdf5ac07d2639495c37aa9ddd183497e88665903c3ba1a9d191a2de9c760d62"
+        },
+        "first_mismatch": {
+          "row": 15,
+          "statement_sha256": "c1cf6355b0ae57b6316a95c260a5b3d14e0d62495b2e53ac04f178e5bf4e1aae",
+          "actual_sha256": "10ded3aad23f2bd322323d367f3c7c337ebda9c6ca8378c73d8b58587932cc5c"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-extra-20261112-005",
+        "status": "failed",
+        "counts": {
+          "total": 224,
+          "success": 37,
+          "failed": 184,
+          "ignored": 3,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "20e5a6533d3839d8ff28965f4d8de5ccbb7dc3e925563c701e41cd8ac8363560",
+          "error.txt": "4a4a655538e26419e7bf3ff039c3b5a12a1af4e7c75b2054ee640fd0f155412d",
+          "success.txt": "fdb466e41fff434ad619ac8d96631ba541a0aa64a99feaf9b7e4c3121ef66e3c",
+          "tester.log": "c9f3deea69181bee3d1152cb30bca9632bd374b4a0390f1bd3ac29827eea0d3f",
+          "server.log": "cee9b9f3a30093dd0c3152f4b7857205dff76871d5727f80b4f0d9a447985924"
+        },
+        "first_mismatch": {
+          "row": 1,
+          "statement_sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 1,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "fulltext/fulltext_pushdown.sql",
+      "case_sha256": "41faf2babd278b749881b30847d93d1e794c6a7ed88336d07092515637331ea2",
+      "result_sha256": "eca6fae2c76eb3e8aaa4edd7370029f0c75b61f91bdb89a3cbee4f1da0c265c4",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 14,
+        "success": 4,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-015",
+        "status": "failed",
+        "counts": {
+          "total": 14,
+          "success": 6,
+          "failed": 8,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "9c242658fb60ff7a1c901e542727162f4d1477bbeb966040f3cf71bc843ec86d",
+          "error.txt": "6e5c1a40f58ab748bcb6535896d805891e8b803ed44e2e4e23d45222a5f9efb3",
+          "success.txt": "5204f6bbbac58d95e92d8928116ccac9dbcc94da413cfc15bf0c5142051ff8b1",
+          "tester.log": "c5fcfffb8d966e48f60fc8a7af581071828164221ddcbbea426e8f2e9d2fa31b",
+          "server.log": "9e8f40610e4155f7fa176469c4c59ab46774997ef28d136bc2f45219687a835c"
+        },
+        "first_mismatch": {
+          "row": 16,
+          "statement_sha256": "3f2f01ef033219e2bb80ed2388879c42afc665b6e723d278e20083c2d83e4886",
+          "actual_sha256": "37c14df59388bcf66e0c9cce88c916b797c6fcd9eeac02807b226e849a70afac"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-extra-20261112-006",
+        "status": "failed",
+        "counts": {
+          "total": 14,
+          "success": 4,
+          "failed": 10,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "3023c3fd47b6625a515feba646be6479b6be1448b22dec61cfc7e76ac63943f3",
+          "error.txt": "f7461cfaf013eea329017b6dcea4754cae6aa40819fa507d4e2dab9fcabb93fb",
+          "success.txt": "39913426d9f723077462af33cbbe262032877857b075135ccc9c6cf0c98ae466",
+          "tester.log": "07a463ca9d043a814ce7b6b7b26576d1ecc45c8d17fc5a74c0dc69fd231c09fd",
+          "server.log": "7e48647550c920e2fb2e1037f6a918b7d3a02ee3356736b538e35271a654c223"
+        },
+        "first_mismatch": {
+          "row": 4,
+          "statement_sha256": "16810ad7e30b64fd526896ae2284da14d9376f219f7c28b4410ae2913a08db6a",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 2,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "37e192115cf17e4df68bed33a8a7c65eb9d63ab080eb57e405ef7de1850be6a9",
+            "occurrences": 1
+          },
+          {
+            "sha256": "16810ad7e30b64fd526896ae2284da14d9376f219f7c28b4410ae2913a08db6a",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "fulltext/gojieba.sql",
+      "case_sha256": "40d59a44ad8d0a285a37a2b8ad803656795fe51afe5694d94222eed9ee13ec82",
+      "result_sha256": "d4142effca1ae93e8d273f9038e42e1f3b024929da7b9e8a1d62f8b05834b049",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 184,
+        "success": 20,
+        "failed": 164,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-016",
+        "status": "failed",
+        "counts": {
+          "total": 184,
+          "success": 23,
+          "failed": 161,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "a09bd1f07bfebbce23ff37894e65b8529d8afde18dab35f0cc0395fc28cd9883",
+          "error.txt": "bb84b123268a51cc90d4ee0268f0d79f7bee1a7cf9ccee43ec78f3bcb60113f1",
+          "success.txt": "59875b0b7c031b3f3ffa8d1edb6fcaad3df667d1830287df795368e6cf66bf65",
+          "tester.log": "9644cfccb069282c50ef63c27d06343f589bec68a95a432c7c351900ff7dadac",
+          "server.log": "8c905aadc7700cbd42bc6e32271a4f1db733fd4e0f13758ce15eabf7b3e64d6f"
+        },
+        "first_mismatch": {
+          "row": 18,
+          "statement_sha256": "b64fb2287210a2bfc69012f8ee780f47b70a8a998bfca22711be9210b90a9116",
+          "actual_sha256": "89e247e3503b4958ed90d9610bef1fa5d0b11f36b74a1f1f7a95e926e03546b1"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-extra-20261112-007",
+        "status": "failed",
+        "counts": {
+          "total": 184,
+          "success": 20,
+          "failed": 164,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "fa625525091c6efb34805d0b3a40bdf83ff2a779f8a5797029ee46c5ca3eac62",
+          "error.txt": "1b25b6c61a27b41bf6a556facd0a477f786b674dfc5e7feab56148c1714a080b",
+          "success.txt": "bd1ccec4d8dbadd5f42543a8cb2123f6cfcad48c169f1603c66a4167e1230e3e",
+          "tester.log": "d1525cb5d8bb097beb951b3c14e3e01252e5ddd209d2d040743607ba42eb09a3",
+          "server.log": "dac47bae7cf9fbe8a64e4570033e37f780164b4cd9fb92aa33bc0cc73873b918"
+        },
+        "first_mismatch": {
+          "row": 5,
+          "statement_sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 3,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "48840232935fd29b88ef057c93025c2bbd874d8dda5f47485078022d12c13821",
+            "occurrences": 1
+          },
+          {
+            "sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+            "occurrences": 2
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "fulltext/jsonvalue.sql",
+      "case_sha256": "d164f2803c92355923ee1ea9b8cbd0247ae35416c69fd362406ec881e6e8338f",
+      "result_sha256": "8ae3ba148606a5857d3dfe1a600ae99376f873962ec19cf04badc8310e072b51",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 38,
+        "success": 3,
+        "failed": 35,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-017",
+        "status": "failed",
+        "counts": {
+          "total": 38,
+          "success": 4,
+          "failed": 34,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "e8780fb172899f76167edad1da10e866447a735c3e11e94b034e521a80d6addf",
+          "error.txt": "3c25234697b17eba2d260fbd5c0a55557084b0930d7d1c1c78c7138d61a237ff",
+          "success.txt": "a24df2ea157f6bd23277e8b0464a952c60ea7fe8f345ab6bfa1e13efb045b52a",
+          "tester.log": "a9874bbfcbb95ab741928b1409f61621787c5508b6a2db251664842fe7c14969",
+          "server.log": "c4f1d0b18a906ee3bc30199cdfe81e2614cd93e51bd8f13f423c7ae1ad2d5d62"
+        },
+        "first_mismatch": {
+          "row": 5,
+          "statement_sha256": "e10a66fc2f8b939ec1c7b707a754f342d3f86ee52e211988ca34dd4130a9eb72",
+          "actual_sha256": "941224ad5391fa19a2843e2d661703b666509a7bf503b23ffc82595bbaea7266"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-extra-20261112-008",
+        "status": "failed",
+        "counts": {
+          "total": 38,
+          "success": 3,
+          "failed": 35,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "3ac2b281220955ac700ad76cb722c849d8135626aab891f6f33b4689647f225a",
+          "error.txt": "5ddd5f8676836a6f55f442f3188d71afcba60e739ace0d0364c4c244b75a8395",
+          "success.txt": "a54aec63be0fcb6ab08a58bfebf4c43f21b436c6735ce71db66f2ee9402d5503",
+          "tester.log": "2c2016d5f0c573a9e9e9da3ca517b356cecdd0b45a627dfb2c0cddccd99a42bc",
+          "server.log": "48a38fc4fb65b148aba335b4def3511522428ca004f5e9942e646abe80dd00de"
+        },
+        "first_mismatch": {
+          "row": 2,
+          "statement_sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 1,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "459e260ff2b162294334aa3d90d9a54d04017c0faeb025e591aa0d60a06aacf9",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector.sql",
+      "case_sha256": "9d08dc7d28c2bb1dca7e49b1dcf35c1abc071b3cfc33e1ac4f35aabdf2c2d79c",
+      "result_sha256": "f529b32fd043fdb3ce5bf6fd3fd5d60929266333cae9957c69be7c9844f9fef1",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 74,
+        "success": 28,
+        "failed": 46,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-018",
+        "status": "failed",
+        "counts": {
+          "total": 74,
+          "success": 29,
+          "failed": 45,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "ccf7068eb4b74b63a07f268bb39bdd200a0cfb403fdca686e8908b5e4f6bb406",
+          "error.txt": "40c3d14a57097162a71fb10e55d2b5513efad88574b531c4fd2d89a4794eb931",
+          "success.txt": "8a722ae31092e8baf181836663d8eb568abf946ae5bdb383dc48a868633c8692",
+          "tester.log": "d9591eb391c53fa2ea6be610c3f93bd4f0d9e8bf2893bf991c5cc66ce877560a",
+          "server.log": "732e1d2989229d7637fd0d7b99072f1f28813408e3163ca01cb523868545d6b9"
+        },
+        "first_mismatch": {
+          "row": 51,
+          "statement_sha256": "c13a693c702bb16ec4bdc3ea3bb27d758e884c2fff3977e8e75e979f16604917",
+          "actual_sha256": "1d4888d926bd164aef11d04538aa2aab2032da2e007deea5bcba668f54f3e5ac"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-extra-20261112-009",
+        "status": "failed",
+        "counts": {
+          "total": 74,
+          "success": 28,
+          "failed": 46,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "e8964a595d86e32e99f21750277d4c28219412d7c5ecd079520d40a615707329",
+          "error.txt": "4cd94b97232a8436b47a312e5a3b3305e697f5f60e6d4e8c7a9dbc8434ce7406",
+          "success.txt": "d5514a422cf7a0ba316c07d8376da8ef90aa6acdfe74096b59b6f4b465acdbf4",
+          "tester.log": "33b69a2fb849301e861466823e61d6d815b74ced61cac587da98f3689d30e89e",
+          "server.log": "48a38fc4fb65b148aba335b4def3511522428ca004f5e9942e646abe80dd00de"
+        },
+        "first_mismatch": {
+          "row": 7,
+          "statement_sha256": "7abf31ff8093d82adcc0c9cb4b6178f14a4822df092afbbdba7c588b93d16536",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 1,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "7abf31ff8093d82adcc0c9cb4b6178f14a4822df092afbbdba7c588b93d16536",
+            "occurrences": 1
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "vector/vector_ivf_pre_bloomfilter.sql",
+      "case_sha256": "8530f8f666c9ff29b4540ca952d0a05f97e8fcce611afbc9638b634d8d2b14a0",
+      "result_sha256": "2576278fa0b24a2786d339d383200d7b7c333992ce46821e9e2c77d01bbe9620",
+      "ledger_baseline_status": "failed",
+      "ledger_baseline_counts": {
+        "total": 33,
+        "success": 7,
+        "failed": 26,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-019",
+        "status": "failed",
+        "counts": {
+          "total": 33,
+          "success": 17,
+          "failed": 16,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "c28220238b3547a7e5c364894b571a089a2367097f7f18c46efc11d9577be827",
+          "error.txt": "17b31c6aedf828138493a077b77b4f99170f7cde2f31771327738a5dec70dc6b",
+          "success.txt": "66298102fdce239e8434525ece3a4ccb046268fe9852188479d470d7a13241c0",
+          "tester.log": "0beaf08a3d7673deaa740e82dd671ad03efb9970ebef48afa395369681d077b2",
+          "server.log": "25c174bb300631679f6183761fef8d4e3c0a240adbf39ae4d7376e28f8be9602"
+        },
+        "first_mismatch": {
+          "row": 17,
+          "statement_sha256": "0dafe9ec4dc7496c7386db8d507032513874b4069ebfb7ec60b2574d5e21446a",
+          "actual_sha256": "3714ed4585f684e2b9916c38e55603b0d9fe8bba6e66f8aef647e11cd2455f63"
+        }
+      },
+      "before": {
+        "evidence": "cj-settings-before-extra-20261112-010",
+        "status": "failed",
+        "counts": {
+          "total": 33,
+          "success": 7,
+          "failed": 26,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "0fc4057c4ed9117aef518df4bc96042c831b27f6dd48d566b9f4edd2f5a35137",
+          "error.txt": "c74d53e6c09c2a0ec58631ad19ed933913e35e12c471737734bc1b19bb33b6b5",
+          "success.txt": "25ede5f97f1ee3bf204540030a88bd48369e1e619164c25f865778c4c8999b28",
+          "tester.log": "b6f00cddd81959a812cc9c86fef8b39b9f67a8de74f760e4c45b8d0e775d6c50",
+          "server.log": "1fcc1b5f997409e5d8587b318619e85197f631ea07e9de585bc7825d1351c970"
+        },
+        "first_mismatch": {
+          "row": 6,
+          "statement_sha256": "55c49505db6411e861d278190a0e40493757548ee0a89245473ad22409134be8",
+          "actual_sha256": "fa29779f770c98ba44f36dd5c63af5f178cdc3219260ebfe8ba9b46daff5d0b6"
+        }
+      },
+      "success_multiset_difference": {
+        "added": 10,
+        "removed": 0,
+        "added_statement_sha256": [
+          {
+            "sha256": "55c49505db6411e861d278190a0e40493757548ee0a89245473ad22409134be8",
+            "occurrences": 3
+          },
+          {
+            "sha256": "01d6f419e9baf48487a75b3a471eb15540cc2795cb562360353ed297d0780f5b",
+            "occurrences": 2
+          },
+          {
+            "sha256": "7b8172053e6c0fb41034874b87433e8a39cc4612faf7c732735189a48a9d5300",
+            "occurrences": 1
+          },
+          {
+            "sha256": "6622fd95cf85be3b70418f1e4911ee38976a8a504cd8e6530aee5d4191750a58",
+            "occurrences": 4
+          }
+        ],
+        "removed_statement_sha256": []
+      }
+    },
+    {
+      "file": "dataXtest/dataXtest01.sql",
+      "case_sha256": "de191234ed540341c21038f1d6b64c6a757146c2c98a45b4e826e31ca7f885db",
+      "result_sha256": "bbc81b4a6c636469fac609116db351dcfc3711e0710e0d0b37fe912350eef5a0",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 7,
+        "success": 7,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-020",
+        "status": "passed",
+        "counts": {
+          "total": 7,
+          "success": 7,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "4a85444dccdab9b48c9015ad54e39fd48676ccd5b35d31ea6f656113f9ffb2c3",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "8bc9c97295f7580ec6120ae9ea5a45536b0f993fc11cd681bb671939e36b7cc9",
+          "tester.log": "7873baae1913025125c8c5fdfb731ec059d93f6e1d6566181c9dd4b6c80378c5",
+          "server.log": "dc4796fe5d8bc21204215ae814c8873e7ebe7dd2dd121f865f7560f76052dca4"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "function/func_starlark.sql",
+      "case_sha256": "946284fa91e948ece040c5f95e41d7612ef87fd3288d8bfb407a5b658cd1c074",
+      "result_sha256": "7db75784044daadfc75b125cec51458b1af1eed1a9c6061fbd856c7d69925e3d",
+      "ledger_baseline_status": "passed_with_upstream_ignored",
+      "ledger_baseline_counts": {
+        "total": 7,
+        "success": 1,
+        "failed": 0,
+        "ignored": 6,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-021",
+        "status": "passed_with_upstream_ignored",
+        "counts": {
+          "total": 7,
+          "success": 1,
+          "failed": 0,
+          "ignored": 6,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "2dfc41098ea54e6c7e7f892bb6d8e7aab44547c1d12ff68097741dbd28b28a59",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "a65e13ba00aa6f62952daba80cf36ddb4148d2c1688c9ac1150dff83eb757fac",
+          "tester.log": "8349891ead2dcf51a6ce3ff673af3c948ce03b9f3c30a2ebe7c992e31fabad32",
+          "server.log": "4e22a4f7474e25865cbd5af684c0a073d37db027058632cb0080bf83764dc359"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "prepare/prepare_autoincrement.sql",
+      "case_sha256": "02ef408de297d0a72c9b7196846dfc199f2e20e36b95e46869b689cfb5511dbe",
+      "result_sha256": "49927028ae3ab4299f21346a527fb201107c515860b057a397be5fd40b2ed203",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 22,
+        "success": 22,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-022",
+        "status": "passed",
+        "counts": {
+          "total": 22,
+          "success": 22,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "cd5048c5211ef7f7affb4e77c862750754c11960a363c8819d38c8806673e635",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "e52abd97eb32abfc01543609c3d432e344b00ff60e461626592568debee5639f",
+          "tester.log": "1caba0ef2de9eaf1dc9e5111a6c5db9d73143ce6d26283a7279a9fe9dfd6bf6e",
+          "server.log": "4e22a4f7474e25865cbd5af684c0a073d37db027058632cb0080bf83764dc359"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "set/set_keep_user_target.sql",
+      "case_sha256": "80f1ec76e8161d16c8f77f76f195b795e3e0a3ef829ec802a5ba04ee0e56974a",
+      "result_sha256": "868bf5d8a7765cb2a3a2f274b4ebb6f83850848eb64c39bf4422b8c390a7482f",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 15,
+        "success": 15,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-023",
+        "status": "passed",
+        "counts": {
+          "total": 15,
+          "success": 15,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "330e3d7a1773a2301f7b41e89cef353a78c189f0d2d54791604ffff287afd7de",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "d1cbf1786d90f8ce53aec6e94ac794a93c09a882f3b5b54abf2595d945a8f02e",
+          "tester.log": "35ab9e5486abf28817228f0a1a3def19460f44e1102316ec836ef9611f56b516",
+          "server.log": "f1169240a25ff25119c484bd0bedd189d552c629ecce26e3a8b56aa82ff27270"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "statement_query_type/prepare.sql",
+      "case_sha256": "5fbd51d9ab7b4bd8fe9a6010856a7298a3dfa3a776fc1ea45c407c394ad9d4bb",
+      "result_sha256": "23621b1c74a0bb3230e94f89eb23f60a20f605b6aeefbe443b825221a2738235",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 16,
+        "success": 16,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-024",
+        "status": "passed",
+        "counts": {
+          "total": 16,
+          "success": 16,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "ebc7b27dbbe03307c910fa75d14bdf8660d89ba2535397651809e2e04bdb524b",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "7cf4284279162aa7f6f3f00c4016097604920ab0c10ec66d9e2fe0232208be22",
+          "tester.log": "9a6102fd38b0fb13b20130a0fde5cdc321e82f9cba1acac439f6db5e255fe9cc",
+          "server.log": "d823c812b1fcdbacc42d02396d29dba482db1f94a54bf32f171918b28b2a76a5"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "table/drop_table.test",
+      "case_sha256": "ad63087ddf1df152632ee10e3e1135e5ed66a0838c999a9ae8d72a0e5e6ae313",
+      "result_sha256": "aa023f188b817442c7b2f52c44928752d9b699d6a019c206e48eabd62d967f56",
+      "ledger_baseline_status": "passed_with_upstream_ignored",
+      "ledger_baseline_counts": {
+        "total": 12,
+        "success": 4,
+        "failed": 0,
+        "ignored": 8,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-025",
+        "status": "passed_with_upstream_ignored",
+        "counts": {
+          "total": 12,
+          "success": 4,
+          "failed": 0,
+          "ignored": 8,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "e61a5cead6c8c4c00cb7823d4e1c1edb0e31f3df943fc9ec1ff3e748dd641753",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "8eab83633ca7899eaa5e6646a033250b68b6be8171fd899e5f6cd392274461a6",
+          "tester.log": "9a5a59cb2ee785bf1295b2f8a2345e2c9d95c4de34e998262b69872fa0fe3c9f",
+          "server.log": "6d78fbf6b5f2c6a3e2e87d3a6659c5da4cd85e45f21ab2907db03aa876805bad"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "tenant/privilege/create_account_case_insensitive.sql",
+      "case_sha256": "61d41006962f6501564c4377ee41a3dcc8c85fca9b918b94d0dd55a5a1883094",
+      "result_sha256": "2cbd3f330ce43fd9158e0af77105303dfa5cc675db5a5472f3aff1bae7b1d2a7",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 9,
+        "success": 9,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-026",
+        "status": "passed",
+        "counts": {
+          "total": 9,
+          "success": 9,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "8f8d4453c03dbc33d16c1df5ce95a18315322a933d2c458ae629dfdd7a77d577",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "2e022699b724fd104d47a48156a933db15fa2f01ef013c02f9388796a41e7f7e",
+          "tester.log": "820d99f4a908164ec7a649831bb6c70f616d2e7d2830a3284941849dea9b8051",
+          "server.log": "164c33857fbbce3ead70b6ac580841649b5a098f7cc1d18d7d3e3358fa9dea6f"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "tenant/privilege/create_account_case_sensitive.sql",
+      "case_sha256": "b36c99994c97ca8c97d0e2c48ab2b0a6e07cdfe931b831935e2ee99015e5bb37",
+      "result_sha256": "c7ce383f40878194261b4d6a1c3de8a2223b0f484e93cf59bd1c9f18cf3766c9",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 9,
+        "success": 9,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-027",
+        "status": "passed",
+        "counts": {
+          "total": 9,
+          "success": 9,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "a198b266518265ddea614f415393708200e113e3a3153c95068e12c72c692cdd",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "cceacb43e2425ff75a4b0fb8c619a168a9806d683c4668c151f68b600b7661c2",
+          "tester.log": "8aa81fe9c9df354c591ad4c528d99de57e142cebde6db54041e896fe7fa3b130",
+          "server.log": "03e8a531ac96ce2c75675461fe0cff7150d15339652de07031bae569da1e9b4a"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "tenant/privilege/create_user_case_insensitive.sql",
+      "case_sha256": "c32a05e4f5638133509e82db23079605ae82f2f049f8c299db1b7613e33b3869",
+      "result_sha256": "371cbc5fc19da7c1039198046afbf46fdb658de4572b8d8b5bf608a169cf0cfc",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 17,
+        "success": 17,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-028",
+        "status": "passed",
+        "counts": {
+          "total": 17,
+          "success": 17,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "c122fd48d356532d0d0feed9d10bc36a63b891281b5cade19194456dda1b8525",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "f209591ad58c1b86cc4590b831d5551d6d40c09be41d8b2f09e1b6512f94f1c4",
+          "tester.log": "f610872a00c2afcbb2fd10ab1dcdbf6b935d2f7ecebc3d4b1718cac678d44c06",
+          "server.log": "03e8a531ac96ce2c75675461fe0cff7150d15339652de07031bae569da1e9b4a"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "tenant/privilege/create_user_case_sensitive.sql",
+      "case_sha256": "8a8f5db987436a329b5f2094c64253f62113a4665193c30f1ddf4eccaf307469",
+      "result_sha256": "71a5b01df6229e9f2cccfdad17ca76261190607799db3e9689ab6148f7c509d6",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 17,
+        "success": 17,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-029",
+        "status": "passed",
+        "counts": {
+          "total": 17,
+          "success": 17,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "9a049a13006a05f6fb9f8cdc44130fd15e8c085df3ac645918c84a919c3423cb",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "78e2c810d74082dfb4e96acf830dcd7ef865899a2cb81e8066880efc7f186d09",
+          "tester.log": "3b17c410acc4cd61f591bb09c721faf0ce67fbd75a12d1bb071570e0883eaf72",
+          "server.log": "9aabe86195b20f544bda3baed6a60d7a8b94eca12b0f4caf5f9fbebdf29ad238"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "tenant/privilege/owner.sql",
+      "case_sha256": "5074a158e011edffa5f262c5398cc2e01c55cedf711c9a611e91d8d231c91b31",
+      "result_sha256": "62340abe278a8a4382a9e3871647118ea3f1c73bd45c0c4965435d849869c50e",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 37,
+        "success": 37,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-030",
+        "status": "passed",
+        "counts": {
+          "total": 37,
+          "success": 37,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "6ffd25dc34442dada6d44cbffd3c15ae782c2754882fd8ba8a5ce68b3a779d2d",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "1d0e48e090c25b731715e777512afe3bd8d84173861eb3118e4bdfa8bb3b76d7",
+          "tester.log": "8ace5f761b5e2137f101a8434a9a4c4ba081f24ee3645834c6dc410882122065",
+          "server.log": "366f1c7996d7810eff3fd3946a8dd1156ca0f7fc7f185c5d9d210536cd820929"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "tenant/privilege/owner1.sql",
+      "case_sha256": "f7056f49ad1c80884e2f636ed9489ca0c48c4d68f2b1c2094853948e4e1a9e75",
+      "result_sha256": "4d5883d9773cf65ac7d5285f7adab32f38ad1a066b01a5b7345687d5c2dd4655",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 21,
+        "success": 21,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-031",
+        "status": "passed",
+        "counts": {
+          "total": 21,
+          "success": 21,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "3b9b2f83f0146bfb1d3f429840c392101bd530902f6c07c87ec2d7dce3772ce5",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "1c049364b74e425e193bfece5115618065dc111d24b0644e4f34c00e8c8c3ec3",
+          "tester.log": "d4810a7923b6a8a27a7c406d8f8ee944c3c4ccd6aec5f33de463186c906f7d11",
+          "server.log": "dac7092e14996c3325762d3e81f106d3a6b4b2098d1830a55b69ee34705364eb"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "tenant/privilege/role5_inherit.sql",
+      "case_sha256": "3d0375dc3b97707cdc62a4910bff90ffe6b6ca0124778195ee0c7b8eb3f47604",
+      "result_sha256": "8be896dd106fa9ba482958a5ed00e0968fb28a77af75254a640d890e4f5ec879",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 118,
+        "success": 118,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-032",
+        "status": "passed",
+        "counts": {
+          "total": 118,
+          "success": 118,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "1bc1a6348f1c361e8502d749c1673c0415afd2611b93f976c6336de1be9bd77f",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "04af2831be569b112d76faa801fe7ff8cd375657813e832ea55b45091adbc615",
+          "tester.log": "1bc70702564b612047762f72ecd361a04b023019fc9150202deceace03138373",
+          "server.log": "69ef6b9d5122464182450523aee6763395ae463fe66b847419e15a5607afe1b6"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "tenant/privilege/role6_createuser.sql",
+      "case_sha256": "04310ab198287917b6711e58d6d244b9efe0722f1cbfcc2fc9d9faa82567b4d3",
+      "result_sha256": "10b39cbedfad6befdc39c11b3f93bd320916de897d5f69b235566f00e926d944",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 23,
+        "success": 23,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-033",
+        "status": "passed",
+        "counts": {
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "d770155567311e4d81c17be236b39851c8c7b4b20cba38cb3273e98fad4e4730",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "d965ec47db41ad75e0e577b665a6364566de83d5595a83a9f4dc2e59dbc6573f",
+          "tester.log": "3805091a2b7fd0f129299bc6b129471ff127487a6bc860b0cd6be353828f41ea",
+          "server.log": "5bf8c8d5adb40b937be49482cf26944465bf6cb22aebc7e0e4b3cd7fa45a645a"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "tenant/privilege/role_inherited_table_view_wgo.sql",
+      "case_sha256": "55758c748d37c0675a5a9eb28c568a0a2ef575227213ab6026078821b6f46054",
+      "result_sha256": "a3dbc303708fb566f373f11eb574398529788c750819cab8d1007923f8f0b836",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 26,
+        "success": 26,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-034",
+        "status": "passed",
+        "counts": {
+          "total": 26,
+          "success": 26,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "0dbf9fe9a32b09c406f99c555ba458f2b9c6117e66b86e6d3386834dc2975227",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "2cc33aac84330d0bd1e4c25c9e5f83e27073bff63b2ca93f8900ec257de14d6e",
+          "tester.log": "13ecaf04873d757dbd5d204c7e4bf0ef68a652d56b4dddf7add0eef28772d977",
+          "server.log": "fe6ae1a92b563ad7829c421227624fecdbb13951ad6081f5c661bff7f1039a5a"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "tenant/role.test",
+      "case_sha256": "e9135a1e45b5a287610e6e5991cb9557328ab37dbed1c476c89ed8bbbb1b0066",
+      "result_sha256": "2e37b24219df3d10f14c2d08576fe31c79a0658aca8ef01141994b488ec7266d",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 11,
+        "success": 11,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-035",
+        "status": "passed",
+        "counts": {
+          "total": 11,
+          "success": 11,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "9287cc630482421ccfb9c6e37a573b3d51ef5382e63d4a6ce3caaf05e165f587",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "4871548e8364984dbd5d47ba43d9d4a87cd2aa3ad69c2ee592d6c8021a8abd10",
+          "tester.log": "7e4bc2090d728c6c63de75b6e7e5040b4a5bd6c6d8d1f76521701492228d9cb0",
+          "server.log": "d23a7db804ec80eec9cd12b753e18f5bf301a9a95050bcaa78e229939c0083be"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "tenxcloud_xx/tenxcloudtest.sql",
+      "case_sha256": "d12650c79d8b332faaabe08038ddb73b6c775d84ab0cafda201b5b4e4339591f",
+      "result_sha256": "4d06ebf86e6882ee285c55447c78c056f1855e70856b86c9b6de45f75017b370",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 6,
+        "success": 6,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-036",
+        "status": "passed",
+        "counts": {
+          "total": 6,
+          "success": 6,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "90d3d8d3e9ab343f7695115628421910d701acf0e653bcde0b91f338b6634d39",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "5277079e6d20a7fdf397ebe7b0be4a406e0c41da85bb59fd7939cb2ca11d2505",
+          "tester.log": "38cab82052c03c0e6751f7610acafa40387ecf6b4600892751ae61351691272a",
+          "server.log": "64dfbd397026d22702d19aa019ec25182550a5be5af57fbbf110e6f54013dc0f"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "window/cube.sql",
+      "case_sha256": "1883590acfaad64144cfa1e23bb15c371567d7b370d2f7dc2d72e0035538498a",
+      "result_sha256": "d06692865de954a873368abcac96ceede50fa952d886b529610f9ad98b772696",
+      "ledger_baseline_status": "passed_with_upstream_ignored",
+      "ledger_baseline_counts": {
+        "total": 11,
+        "success": 4,
+        "failed": 0,
+        "ignored": 7,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-037",
+        "status": "passed_with_upstream_ignored",
+        "counts": {
+          "total": 11,
+          "success": 4,
+          "failed": 0,
+          "ignored": 7,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "1d245832d56b145f281f34c3b6906c9f8116948426edada7acfe7cd520cfd001",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "3b8b8d2ebfddede25bc19460acfa3c01aacf74ec6a5a54a992b0876f924ee685",
+          "tester.log": "d5c4627a309760d6f0c904b83ada4ee2e5dd6a15e8de90d5c834ab2ce869db62",
+          "server.log": "3b40784412a2e0570cc4aaaa06cd6db64d7a4c35713fa12bdc40d2f1729cde24"
+        },
+        "first_mismatch": null
+      }
+    },
+    {
+      "file": "zz_accesscontrol/password_management/password_management_system_variable.sql",
+      "case_sha256": "4db488199c4f2659d8fd0d2a0f42c37ae186c8d8f3612f068cc67925aea630a8",
+      "result_sha256": "53f65ad074dca6834db481a1bf83ccce9e5c5902df593c00f1b8ebc25ab8b5e7",
+      "ledger_baseline_status": "passed",
+      "ledger_baseline_counts": {
+        "total": 48,
+        "success": 48,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-settings-verified-20261112-038",
+        "status": "passed",
+        "counts": {
+          "total": 48,
+          "success": 48,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "artifact_sha256": {
+          "report.txt": "1cdffca1a14be7edca0ba4bdc1e868598ea089a2e7261c6e293150f1e9713cc5",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "0b197fe9a106599edbcc226b8c05879114947dcb027f33ce09d16a0d1f43a255",
+          "tester.log": "dd33f23e69a5200eb5ab2cf53bc13f883abd25f4b5f1bf6ecaef9a78dcc363ee",
+          "server.log": "a3a19613f98503955d758d07600107a4c4da0506daea53d0908ba9b54368031b"
+        },
+        "first_mismatch": null
+      }
+    }
+  ]
+}

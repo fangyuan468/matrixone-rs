@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-12 — 会话系统设置子集（协作分支）
+
+- Added：八项会话系统设置的有限赋值及 SELECT 读取，按连接隔离且回滚不改变设置，复用现有参数绑定并检查 SQL AST 往返；另加独立回归分类脚本和 Connector/J 探针。[ADR 0081](docs/adr/0081-session-setting-values.md)记录固定 MO 源码、隔离实验和实现边界；[开发及集成说明](docs/mo-session-settings.md)列出设置和值域。本功能在 `cj/full-case-attribution` 开发，尚未主线集成。全局设置、预处理设置、复杂赋值、全文和向量索引、外键及 hint 语义仍未实现；未加引号 `TRUE` 的处理依据固定 MO 源码，未单独进行固定版本 MO 运行时差分。
+- 原始回归：39 份未修改的官方原 case 串行执行，16 份完整通过、3 份已比较范围匹配但含上游忽略、19 份不一致、1 份异常；整文件上游忽略、文件级未执行、基础设施错误均为 0。原有 19 份守护的已比较范围未减少；20 份前后配对的成功 SQL 多重集新增 65 次且减少 0 次，新增均为 `SET`，不代表关联功能通过。异常文件的 45 条语句为测试器连接连锁；该局部回归以 1 退出，不能计为全量通过。[机器证据](compatibility/results/2026-11-12-session-settings-macos-arm64.json)记录逐文件报告和哈希。
+- 验证：定向 Rust 测试及既有 SQL PREPARE 测试共 6 项、Rust fmt、内核 Clippy、回归分类与退出状态脚本 4 项测试、双连接 Connector/J 探针及 `make inventory` 通过；脚本对含上游忽略的非完整通过运行返回 1。最终测试二进制 SHA-256 为 `fc3bc4884c9789bbe0b620c8ddc25b212b9f0ed2a4dfcb1d61d0519df36598c0`。按并行协作资源限制未运行完整 `make check`、`make experiments` 或全量 1009 份原 case；没有部署或接触现有 MO 容器和数据。
+
 ### 2026-11-12 — 官方原 case 去重总账
 
 - Added：[1009 份官方原 case 文件级去重总账](docs/mo-case-ledger.md)及[机器证据](compatibility/results/2026-11-12-full-case-ledger-macos-arm64.json)，保留首轮、逐文件隔离和长时复跑的来源、哈希及重叠异常，记录共同拒绝入口与待核实现象。最终为 16 份完整通过、3 份部分匹配且含上游忽略、948 份不一致、7 份整文件上游忽略、22 份异常、2 份无比较、11 份预备/清理错误；不将忽略或连接连锁计为通过或独立功能缺陷。

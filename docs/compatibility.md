@@ -63,7 +63,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 | 快照、时间旅行、分支/合并 | `snapshot`、`pitr`、`git4data` | Planned | 目录与数据历史、冲突、权限、保留水位；P5 |
 | 发布订阅及变更交换 | `publication_subscription`；CDC 具体协议待调查 | Planned；CDC 契约 Unverified | 位点、顺序、重放、租户与保留关系；P5 |
 | 分布式存储、事务及扩缩容 | `disttae`、`pkg/vm/engine/tae/`；节点协议专项调查 | Planned；故障语义 Unverified | fencing、副本、跨片提交、分区与恢复；P6 |
-| 运维、配置、指标和系统任务 | `system`、`system_variable`、`task`、`feature_limit` | Planned | 可服务状态、参数、关闭、资源限制与外部管理契约；贯穿各阶段 |
+| 运维、配置、指标和系统任务 | `system`、`system_variable`、`task`、`feature_limit` | 少量会话设置的赋值和读取已实现；完整能力 Planned | [会话设置范围和原 case](mo-session-settings.md)：设置存取不等于支持全文、向量索引或外键；全局设置、更多表达式、可服务状态、参数、关闭、资源限制与外部管理契约仍待实现；贯穿各阶段 |
 | 应用替换、数据迁移与回退 | 需引入实际应用查询/驱动清单 | Planned；业务覆盖 Unverified | 迁移前后数据、并发行为、性能及故障演练；P7 |
 
 以上为领域清单，不是完整 SQL/函数枚举。P1/P2 必须从上游测试和真实调用中生成更细的机器可执行清单。
