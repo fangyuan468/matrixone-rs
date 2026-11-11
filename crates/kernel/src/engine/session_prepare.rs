@@ -186,6 +186,10 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                             tenant: session.tenant,
                             last_insert_id: session.last_insert_id,
                             autocommit: session.autocommit,
+                            privilege_cache_enabled: session.privilege_cache_enabled,
+                            privilege_cache_global: session
+                                .engine
+                                .privilege_cache_global(session.tenant),
                         },
                     )?,
                 };

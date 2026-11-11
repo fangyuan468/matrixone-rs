@@ -1,0 +1,128 @@
+//! The implemented privilege-cache system variable; unrelated SETs use the SQL parser.
+use super::{Error, MAX_REQUEST, Reply, Result, Session, roles};
+use crate::types::Cell;
+use sqlparser::{
+    dialect::MySqlDialect,
+    tokenizer::{Token, Tokenizer, Whitespace},
+};
+
+fn word(token: Option<&Token>, value: &str) -> bool {
+    matches!(token, Some(Token::Word(w)) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(value))
+}
+
+pub(super) fn execute(
+    session: &mut Session,
+    sql: &str,
+    params: &[Cell],
+    prepare: bool,
+) -> Result<Option<Reply>> {
+    if !sql
+        .trim_start()
+        .get(..3)
+        .is_some_and(|s| s.eq_ignore_ascii_case("set"))
+    {
+        return Ok(None);
+    }
+    if sql.len() > MAX_REQUEST {
+        return Err(Error::resource("SQL exceeds 64 KiB"));
+    }
+    let Ok(raw) = Tokenizer::new(&MySqlDialect {}, sql).tokenize() else {
+        return Ok(None);
+    };
+    let comments = raw.iter().any(|t| {
+        matches!(
+            t,
+            Token::Whitespace(
+                Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
+            )
+        )
+    });
+    let mut tokens: Vec<_> = raw
+        .into_iter()
+        .filter(|t| !matches!(t, Token::Whitespace(_)))
+        .collect();
+    if tokens.last() == Some(&Token::SemiColon) {
+        tokens.pop();
+    }
+    if !word(tokens.first(), "set") {
+        return Ok(None);
+    }
+    let mut index = 1;
+    let mut global = false;
+    if word(tokens.get(index), "global")
+        || word(tokens.get(index), "session")
+        || word(tokens.get(index), "local")
+    {
+        global = word(tokens.get(index), "global");
+        index += 1;
+    } else if word(tokens.get(index), "@@global") || word(tokens.get(index), "@@session") {
+        global = word(tokens.get(index), "@@global");
+        index += 1;
+        if tokens.get(index) != Some(&Token::Period) {
+            return Ok(None);
+        }
+        index += 1;
+    }
+    if !word(tokens.get(index), "enable_privilege_cache")
+        && !word(tokens.get(index), "@@enable_privilege_cache")
+    {
+        return Ok(None);
+    }
+    if prepare
+        || !params.is_empty()
+        || comments
+        || tokens.get(index + 1) != Some(&Token::Eq)
+        || tokens.len() != index + 3
+    {
+        return Err(Error::unsupported(
+            "privilege cache assignment options are not implemented",
+        ));
+    }
+    if global && session.principal.is_some() {
+        return Err(roles::denied());
+    }
+    let raw_value = match &tokens[index + 2] {
+        Token::Word(w) if w.quote_style.is_none() => w.value.as_str(),
+        Token::Number(v, _) | Token::SingleQuotedString(v) | Token::DoubleQuotedString(v) => {
+            v.as_str()
+        }
+        _ => {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "internal error: convert to the system variable bool type failed",
+            ));
+        }
+    };
+    let enabled = match raw_value.to_ascii_uppercase().as_str() {
+        "ON" | "1" | "TRUE" => true,
+        "OFF" | "0" | "FALSE" => false,
+        "DEFAULT" => true,
+        _ => {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "internal error: convert to the system variable bool type failed",
+            ));
+        }
+    };
+    if global {
+        if session.transaction.is_some() {
+            return Err(Error::unsupported(
+                "SET GLOBAL in a transaction is not implemented",
+            ));
+        }
+        session
+            .engine
+            .set_privilege_cache_global(session.tenant, enabled)?;
+    } else {
+        session.privilege_cache_enabled = enabled;
+    }
+    if !enabled {
+        session.privilege_cache.borrow_mut().take();
+    }
+    Ok(Some(Reply {
+        in_transaction: session.transaction.is_some(),
+        ..Reply::default()
+    }))
+}

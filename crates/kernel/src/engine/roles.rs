@@ -236,6 +236,11 @@ pub(super) fn initialize_system_catalog(tx: &WriteTransaction) -> Result<()> {
     crate::database_privileges::initialize_display(tx)
 }
 
+pub(super) fn prepare_privilege_cache_format(tx: &WriteTransaction) -> Result<()> {
+    initialize(tx, 0)?;
+    grant_options::initialize(tx)
+}
+
 pub(super) fn system_name_conflict(tx: &WriteTransaction, name: &str) -> Result<bool> {
     let name = name.to_ascii_lowercase();
     Ok(tx

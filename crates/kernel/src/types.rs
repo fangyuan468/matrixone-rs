@@ -122,6 +122,8 @@ pub(crate) struct EvalContext<'a> {
     pub tenant: u64,
     pub last_insert_id: u64,
     pub autocommit: bool,
+    pub privilege_cache_enabled: bool,
+    pub privilege_cache_global: bool,
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {

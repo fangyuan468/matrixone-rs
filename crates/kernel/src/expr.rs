@@ -87,7 +87,12 @@ pub(crate) fn eval(
     row: &[Cell],
     context: EvalContext<'_>,
 ) -> Result<Cell> {
-    if let Some(value) = crate::variables::read(expr, context.autocommit) {
+    if let Some(value) = crate::variables::read(
+        expr,
+        context.autocommit,
+        context.privilege_cache_enabled,
+        context.privilege_cache_global,
+    ) {
         return value;
     }
     let recurse = |e| eval(e, schema, row, context);

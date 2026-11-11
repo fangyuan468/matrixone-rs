@@ -213,6 +213,7 @@ impl Engine {
         checkpoint("drop_catalog")?;
         crate::ownership::remove_tenant(&tx, account.tenant, cancel)?;
         super::roles::delete_tenant(&tx, account.tenant, cancel)?;
+        super::privilege_cache::remove_tenant(&tx, account.tenant)?;
         tx.open_table(ADMINS)
             .map_err(storage)?
             .remove(tenant_key(account.tenant, &account.admin).as_str())
@@ -240,6 +241,7 @@ impl Engine {
         tx.commit().map_err(|error| {
             storage(format!("account deletion commit outcome unknown: {error}"))
         })?;
+        self.forget_privilege_cache_global(account.tenant);
         #[cfg(test)]
         checkpoint("drop_after_commit")?;
         Ok(())

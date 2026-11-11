@@ -95,7 +95,7 @@ fn comparable(left: &Kind, right: &Kind) -> bool {
 }
 
 pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind> {
-    if let Some(value) = crate::variables::read(expr, true) {
+    if let Some(value) = crate::variables::read(expr, true, true, true) {
         return Ok(match value? {
             Cell::Int(_) => Kind::Int,
             _ => Kind::Text,

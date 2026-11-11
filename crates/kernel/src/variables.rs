@@ -28,7 +28,7 @@ pub(crate) fn boolean_label(expr: &Expr) -> Option<String> {
     let name = name.to_ascii_lowercase();
     if !matches!(
         name.as_str(),
-        "autocommit" | "transaction_read_only" | "tx_read_only"
+        "autocommit" | "transaction_read_only" | "tx_read_only" | "enable_privilege_cache"
     ) {
         return None;
     }
@@ -36,10 +36,20 @@ pub(crate) fn boolean_label(expr: &Expr) -> Option<String> {
 }
 
 // Read-only facts about the currently implemented local engine, not MO defaults.
-pub(crate) fn read(expr: &Expr, autocommit: bool) -> Option<Result<Cell>> {
+pub(crate) fn read(
+    expr: &Expr,
+    autocommit: bool,
+    privilege_cache_enabled: bool,
+    privilege_cache_global: bool,
+) -> Option<Result<Cell>> {
     let (name, global) = variable(expr)?;
     let value = match name.to_ascii_lowercase().as_str() {
         "autocommit" => Cell::Int(i64::from(global || autocommit)),
+        "enable_privilege_cache" => Cell::Int(i64::from(if global {
+            privilege_cache_global
+        } else {
+            privilege_cache_enabled
+        })),
         "auto_increment_increment" | "auto_increment_offset" | "lower_case_table_names" => {
             Cell::Int(1)
         }

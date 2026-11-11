@@ -1,5 +1,25 @@
 # MO 原始用例回归与缺口
 
+## 权限缓存阶段复测
+
+2026-11-11，固定 MO `f964de9b…` 与官方测试器 `309a0ca6…`，原始 case/result 未改；执行二进制 SHA-256 `a7595d87f4e2a68785e7daa3a4582a0040a625dc7987dac3e5d83020c48fa49b`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+|---|---|---:|---:|---|
+| `tenant/privilege/role.test` | fixture | 111/67/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 60/140/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 98/29/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 30/7/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | fixture | 20/1/0/0 | 6 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 83/35/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 22/1/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 40/30/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 5/12/0/0 | 0 | 失败 |
+
+九条命令均返回 1，无超时、文件级未执行、未报告或解析诊断；预备/清理错误均为未实现的 `mo_ctl`。每个文件相比上一阶段增加的两条匹配对应同一 `SET GLOBAL enable_privilege_cache` 开关，不是 18 个独立能力；其他权限和错误语义仍失败。隔离 MO/JDBC 的 48 步变量、租户、撤权和事务对照零差异、零未执行，只比较首行与错误码/状态，镜像与固定源码是否同版 Unverified；不替代原始 case。完整测试集和其他领域未跑。
+
+一次重建因旧版归档与当前构建共用 Cargo 输出目录而错误复用了旧静态库，`target/privilege-cache-after-v2` 的对照结果作废；强制重建后按相同输入重跑，最终二进制哈希与上述九项、最终探针对齐。完整日志位于 `target/mo-regression/cache-final-*`；[机器记录](../experiments/results/2026-11-11-privilege-cache-macos-arm64.json)保存摘要与对照，未修改预期。
+
 ## 删除权限与转授阶段复测
 
 2026-11-11，固定源码 `f964de9b…` 与官方测试器 `309a0ca6…`，使用未修改的原始 case/result；执行二进制 SHA-256 `7e98b3c648d48e8231227bf423876d45db73cf1753d6025f1d98daeb0d153a52`。下列四个数字为匹配/不一致/忽略/异常，工具预备与清理错误单列：

@@ -4,21 +4,24 @@ pub use crate::types::{Cell, Column, Error, MAX_REQUEST, MAX_RESULT, Reply, Resu
 use crate::types::{EvalContext, Kind, check_cancel, storage};
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableHandle, WriteTransaction};
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     path::Path,
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
 mod account_sql;
 mod accounts;
 mod bootstrap;
+mod privilege_cache;
 mod role_sql;
 mod roles;
 mod session_prepare;
 mod session_roles;
+mod session_vars;
 pub use accounts::InternalAccountIdentity;
 pub use roles::{InternalUserIdentity, UserSessionIdentity};
 
@@ -26,11 +29,17 @@ pub struct Engine {
     db: Database,
     sequences: Sequences,
     writing: AtomicBool,
+    cache_epoch: AtomicU64,
+    privilege_cache_globals: RwLock<BTreeMap<u64, bool>>,
     stopped: AtomicBool,
 }
 struct Permit(Arc<Engine>);
 impl Drop for Permit {
     fn drop(&mut self) {
+        let _ = self
+            .0
+            .cache_epoch
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
         self.0.writing.store(false, Ordering::Release);
     }
 }
@@ -39,6 +48,10 @@ pub struct Session {
     tenant: u64,
     principal: Option<UserSessionIdentity>,
     secondary_roles: bool,
+    privilege_cache_enabled: bool,
+    privilege_cache: RefCell<Option<privilege_cache::CachedSelect>>,
+    #[cfg(test)]
+    privilege_cache_hits: std::cell::Cell<u64>,
     pub(crate) database: String,
     transaction: Option<WriteTransaction>,
     permit: Option<Permit>,
@@ -69,7 +82,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=22) {
+            if !matches!(version, 1..=23) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -86,6 +99,7 @@ impl Engine {
         if version >= 17 {
             bootstrap::validate(&tx)?;
         }
+        let privilege_cache_globals = privilege_cache::load(&tx, version)?;
         tx.open_table(CATALOG).map_err(storage)?;
         tx.open_table(ROWS).map_err(storage)?;
         tx.open_table(DATABASES)
@@ -98,6 +112,8 @@ impl Engine {
             db,
             sequences,
             writing: AtomicBool::new(false),
+            cache_epoch: AtomicU64::new(0),
+            privilege_cache_globals: RwLock::new(privilege_cache_globals),
             stopped: AtomicBool::new(false),
         }))
     }
@@ -110,6 +126,10 @@ impl Engine {
             tenant,
             principal: None,
             secondary_roles: false,
+            privilege_cache_enabled: self.privilege_cache_global(tenant),
+            privilege_cache: RefCell::new(None),
+            #[cfg(test)]
+            privilege_cache_hits: std::cell::Cell::new(0),
             database: "default".into(),
             transaction: None,
             permit: None,
@@ -226,6 +246,9 @@ impl Engine {
                     "another write transaction is active; retry the transaction",
                 )
             })?;
+        let _ = self
+            .cache_epoch
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_add(1));
         let permit = Permit(self.clone());
         let mut tx = self.db.begin_write().map_err(storage)?;
         tx.set_durability(Durability::Immediate).map_err(storage)?;
@@ -296,6 +319,9 @@ impl Session {
         if self.tenant != 0 || self.principal.is_some() {
             self.with_view(|_| Ok(()))?;
         }
+        if let Some(reply) = session_vars::execute(self, sql, params, prepare)? {
+            return Ok(reply);
+        }
         if let Some(reply) = account_sql::execute(self, sql, params, prepare)? {
             return Ok(reply);
         }
@@ -330,6 +356,8 @@ impl Session {
             tenant: self.tenant,
             last_insert_id: self.last_insert_id,
             autocommit: self.autocommit,
+            privilege_cache_enabled: self.privilege_cache_enabled,
+            privilege_cache_global: self.engine.privilege_cache_global(self.tenant),
         };
         let drops_current = !prepare
             && matches!(&command, crate::sql::Command::DropDatabase(name, _) if name == &self.database);
@@ -441,16 +469,47 @@ impl Session {
                 crate::catalog_query::show_create(&view, &name, &self.database, prepare)
             }),
             crate::sql::Command::Select(query, parameters) => self
-                .with_view(|view| {
+                .with_view_epoch(|view, epoch| {
                     if let Some(principal) = &self.principal {
-                        roles::authorize(
-                            &view,
-                            principal,
-                            &crate::sql::Command::Select(query.clone(), parameters),
-                            &self.database,
-                            self.secondary_roles,
-                            &self.cancel,
-                        )?;
+                        let command = crate::sql::Command::Select(query.clone(), parameters);
+                        let cache_key = if !prepare
+                            && self.privilege_cache_enabled
+                            && crate::table_privileges::target(&command, &self.database)?.is_some()
+                        {
+                            let text = query.to_string();
+                            epoch.filter(|_| text.len() <= 4096).map(|epoch| {
+                                privilege_cache::CachedSelect {
+                                    epoch,
+                                    role: principal.role_id,
+                                    secondary: self.secondary_roles,
+                                    database: self.database.clone(),
+                                    query: text,
+                                }
+                            })
+                        } else {
+                            None
+                        };
+                        let hit = cache_key
+                            .as_ref()
+                            .is_some_and(|key| self.privilege_cache.borrow().as_ref() == Some(key));
+                        #[cfg(test)]
+                        if hit {
+                            self.privilege_cache_hits
+                                .set(self.privilege_cache_hits.get() + 1);
+                        }
+                        if !hit {
+                            roles::authorize(
+                                &view,
+                                principal,
+                                &command,
+                                &self.database,
+                                self.secondary_roles,
+                                &self.cancel,
+                            )?;
+                            if let Some(key) = cache_key {
+                                *self.privilege_cache.borrow_mut() = Some(key);
+                            }
+                        }
                     }
                     crate::query::select(&query, &view, context, &self.cancel, prepare)
                 })
@@ -581,6 +640,10 @@ impl Session {
         result
     }
     fn with_view<T>(&self, f: impl FnOnce(View<'_>) -> Result<T>) -> Result<T> {
+        self.with_view_epoch(|view, _| f(view))
+    }
+
+    fn with_view_epoch<T>(&self, f: impl FnOnce(View<'_>, Option<u64>) -> Result<T>) -> Result<T> {
         match &self.transaction {
             Some(tx) => {
                 let view = View::Write(tx, self.tenant);
@@ -588,16 +651,19 @@ impl Session {
                 if let Some(principal) = &self.principal {
                     roles::check(&view, principal, false, false, &self.cancel)?;
                 }
-                f(view)
+                f(view, None)
             }
             None => {
+                let before = self.engine.cache_epoch.load(Ordering::SeqCst);
                 let tx = self.engine.db.begin_read().map_err(storage)?;
+                let after = self.engine.cache_epoch.load(Ordering::SeqCst);
+                let epoch = (before == after && before.is_multiple_of(2)).then_some(before);
                 let view = View::Read(&tx, self.tenant);
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
                     roles::check(&view, principal, false, false, &self.cancel)?;
                 }
-                f(view)
+                f(view, epoch)
             }
         }
     }
