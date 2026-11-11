@@ -1,0 +1,154 @@
+{
+  "description": "Direct invocation of unchanged official tester RSCell.equals; not an SQL execution or pass count.",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "java_version": "openjdk version \"17.0.19\" 2026-04-21",
+  "tester_cell_source_git_blob": "bf147abc4ac430780b583c089b942632c22a14d8",
+  "tester_cell_source_sha256": "98ed01523723e50ffbf724676665dfd36c5620d41714d6dd8f7cca0edaf20bf6",
+  "tester_cell_class_sha256": "4f195641d6187da615bd225a67205b0a15e53ad89b276ba1a5d4ddefc2d66cf5",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "probe_sha256": "5c23b48c5f1b170267fd6829ee4701e55f5531a9fdd83b94e2e454a98ec881f6",
+  "observations": [
+    {
+      "actual_jdbc_type": "FLOAT",
+      "expected": "-1",
+      "actual": "-999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "FLOAT",
+      "expected": "-1",
+      "actual": "999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "FLOAT",
+      "expected": "1",
+      "actual": "999",
+      "tester_equal": false
+    },
+    {
+      "actual_jdbc_type": "REAL",
+      "expected": "-1",
+      "actual": "-999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "REAL",
+      "expected": "-1",
+      "actual": "999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "REAL",
+      "expected": "1",
+      "actual": "999",
+      "tester_equal": false
+    },
+    {
+      "actual_jdbc_type": "DOUBLE",
+      "expected": "-1",
+      "actual": "-999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "DOUBLE",
+      "expected": "-1",
+      "actual": "999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "DOUBLE",
+      "expected": "1",
+      "actual": "999",
+      "tester_equal": false
+    },
+    {
+      "actual_jdbc_type": "DECIMAL",
+      "expected": "-1",
+      "actual": "-999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "DECIMAL",
+      "expected": "-1",
+      "actual": "999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "DECIMAL",
+      "expected": "1",
+      "actual": "999",
+      "tester_equal": false
+    },
+    {
+      "actual_jdbc_type": "BIGINT",
+      "expected": "-1",
+      "actual": "-999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "BIGINT",
+      "expected": "-1",
+      "actual": "999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "BIGINT",
+      "expected": "1",
+      "actual": "999",
+      "tester_equal": false
+    },
+    {
+      "actual_jdbc_type": "VARCHAR",
+      "expected": "-1",
+      "actual": "-999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "VARCHAR",
+      "expected": "-1",
+      "actual": "999",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "VARCHAR",
+      "expected": "1",
+      "actual": "999",
+      "tester_equal": false
+    },
+    {
+      "actual_jdbc_type": "INTEGER",
+      "expected": "-1",
+      "actual": "-999",
+      "tester_equal": false
+    },
+    {
+      "actual_jdbc_type": "INTEGER",
+      "expected": "-1",
+      "actual": "999",
+      "tester_equal": false
+    },
+    {
+      "actual_jdbc_type": "INTEGER",
+      "expected": "1",
+      "actual": "999",
+      "tester_equal": false
+    },
+    {
+      "actual_jdbc_type": "DOUBLE",
+      "expected": "1e100",
+      "actual": "1.0000000000000002e100",
+      "tester_equal": true
+    },
+    {
+      "actual_jdbc_type": "DOUBLE",
+      "expected": "null",
+      "actual": "999",
+      "tester_equal": false
+    }
+  ],
+  "limits": [
+    "Direct cell comparison only; no SQL or JDBC execution.",
+    "Actual SQL exposure depends on returned JDBC type and test result path."
+  ]
+}

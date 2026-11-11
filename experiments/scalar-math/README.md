@@ -36,3 +36,18 @@ python3 experiments/scalar-math/run_official.py \
 `upstream/mo-tester-metadata.patch`；结果保存 tester 修改、类文件和原文件哈希。
 六文件计数和失败原因见 [ADR 0080](../../docs/adr/0080-scalar-math-isolation.md)与
 [机器证据](../results/2026-11-12-scalar-math-official-baseline-macos-arm64.json)。
+
+测试器 `RSCell` 对负数误差的行为可用原始编译类独立复现；此探针不更改测试器：
+
+```sh
+MO_TESTER_DIR=/path/to/pinned/mo-tester
+mkdir -p target/scalar-math/tester-cell target/scalar-math/tmp
+javac -cp "$MO_TESTER_DIR/target/classes:$MO_TESTER_DIR/lib/*" -d target/scalar-math/tester-cell \
+  experiments/scalar-math/ComparatorProbe.java
+java -Djava.io.tmpdir="$PWD/target/scalar-math/tmp" -Duser.home="$PWD/target/scalar-math/tmp" \
+  -cp "target/scalar-math/tester-cell:$MO_TESTER_DIR/target/classes:$MO_TESTER_DIR/lib/*" ComparatorProbe
+```
+
+观测包括 FLOAT、REAL、DOUBLE、DECIMAL、BIGINT 和数字形式的 VARCHAR；INTEGER、正数
+及 NULL 为对照。该实验只调用 cell 比较器，不模拟真实 SQL/驱动。类哈希和结果见
+[测试器证据](../results/2026-11-12-scalar-tester-comparison-macos-arm64.json)。
