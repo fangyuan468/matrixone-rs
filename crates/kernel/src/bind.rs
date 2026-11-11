@@ -63,6 +63,7 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
                         Kind::Date => "DATE",
                         Kind::DateTime(_) => "DATETIME",
                         Kind::Timestamp(_) => "TIMESTAMP",
+                        Kind::Json => "JSON",
                         Kind::Vector(_) => "VECF32",
                         Kind::Vector64(_) => "VECF64",
                         Kind::Text | Kind::Char(_) | Kind::Varchar(_) => "VARCHAR",
@@ -93,6 +94,17 @@ fn null_literal(expr: &Expr) -> bool {
         Expr::Nested(inner) => null_literal(inner),
         _ => false,
     }
+}
+
+fn reject_json(kind: &Kind) -> Result<()> {
+    if *kind == Kind::Json {
+        return Err(Error::unsupported("JSON operation is not implemented"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_predicate(expr: &Expr, schema: Option<&Schema>) -> Result<()> {
+    reject_json(&validate_expr(expr, schema)?)
 }
 
 fn comparable(left: &Kind, right: &Kind) -> bool {
@@ -176,6 +188,7 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
             format: None,
         } => {
             let input = validate_expr(expr, schema)?;
+            reject_json(&input)?;
             if *data_type == DataType::Date {
                 if input.is_integer() && !null_literal(expr) {
                     return Err(Error::new(
@@ -230,6 +243,9 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                 .iter()
                 .map(|value| validate_expr(value, schema))
                 .collect::<Result<Vec<_>>>()?;
+            for kind in &kinds {
+                reject_json(kind)?;
+            }
             for item in list {
                 let right = row_values(item);
                 if left.len() != right.len() {
@@ -237,6 +253,7 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                 }
                 for ((left, kind), right) in left.iter().zip(&kinds).zip(right) {
                     let right_kind = validate_expr(right, schema)?;
+                    reject_json(&right_kind)?;
                     decimal_comparison(kind, right, &right_kind)?;
                     decimal_comparison(&right_kind, left, kind)?;
                     if !null_literal(left) && !null_literal(right) && !comparable(kind, &right_kind)
@@ -254,6 +271,7 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
             expr,
         } => {
             let kind = validate_expr(expr, schema)?;
+            reject_json(&kind)?;
             if *op == UnaryOperator::Minus
                 && matches!(expr.as_ref(), Expr::Value(Value::Number(value, _)) if !value.contains(['.', 'e', 'E']))
             {
@@ -282,12 +300,14 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
             op: UnaryOperator::Not,
             expr,
         } => {
-            validate_expr(expr, schema)?;
+            validate_predicate(expr, schema)?;
             Ok(Kind::Int)
         }
         Expr::BinaryOp { left, op, right } => {
             let l = validate_expr(left, schema)?;
             let r = validate_expr(right, schema)?;
+            reject_json(&l)?;
+            reject_json(&r)?;
             match op {
                 BinaryOperator::Plus
                 | BinaryOperator::Minus
@@ -354,6 +374,9 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
         }
         Expr::Function(f) => {
             let values = args(f)?;
+            for value in &values {
+                reject_json(&validate_expr(value, schema)?)?;
+            }
             match f.name.to_string().to_ascii_lowercase().as_str() {
                 "subvector" if (2..=3).contains(&values.len()) => {
                     let kind = validate_expr(values[0], schema)?;

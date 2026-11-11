@@ -71,6 +71,11 @@ pub(crate) struct Plan {
 }
 
 fn scalar_key(kind: &Kind) -> Result<()> {
+    if *kind == Kind::Json {
+        return Err(Error::unsupported(
+            "JSON grouping, DISTINCT and extrema are not implemented",
+        ));
+    }
     if matches!(kind, Kind::Vector(_) | Kind::Vector64(_)) {
         return Err(Error::unsupported(
             "vector grouping, DISTINCT and extrema are not implemented",
@@ -209,7 +214,7 @@ pub(crate) fn plan(query: &Query, source: Option<&Schema>) -> Result<(Query, Sch
         unreachable!()
     };
     if let Some(selection) = &select.selection {
-        validate_expr(selection, source)?;
+        crate::bind::validate_predicate(selection, source)?;
     }
     let GroupByExpr::Expressions(keys, modifiers) = &select.group_by else {
         return Err(Error::unsupported("GROUP BY ALL is not implemented"));

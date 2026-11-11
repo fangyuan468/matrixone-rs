@@ -250,6 +250,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::Json => 57,
                     Kind::Uint64 => 56,
                     Kind::Bool => 55,
                     Kind::Timestamp(_) => 54,
@@ -327,6 +328,7 @@ pub(crate) fn execute(
                 }
             };
             let required = match field.kind {
+                Kind::Json => 57,
                 Kind::Uint64 => 56,
                 Kind::Bool => 55,
                 Kind::Timestamp(_) => 54,
@@ -458,6 +460,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|field| match field.kind {
+                    Kind::Json => 57,
                     Kind::Uint64 => 56,
                     Kind::Bool => 55,
                     Kind::Timestamp(_) => 54,
@@ -601,7 +604,7 @@ pub(crate) fn execute(
                 ));
             }
             if let Some(e) = selection {
-                validate_expr(e, Some(&schema))?;
+                crate::bind::validate_predicate(e, Some(&schema))?;
             }
             let mut changes: Vec<(String, Option<Vec<u8>>)> = Vec::new();
             let mut changed_bytes = 0;

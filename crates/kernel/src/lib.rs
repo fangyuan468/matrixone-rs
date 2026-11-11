@@ -12,6 +12,7 @@ mod datetime;
 mod decimal;
 pub mod engine;
 mod expr;
+mod json;
 mod ownership;
 mod password_policy;
 mod query;

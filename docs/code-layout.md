@@ -29,6 +29,7 @@ internal/gateway/
   catalog_test.go               真实驱动目录查询与预处理结果验收
   autocommit_test.go            真实驱动自动提交、状态与会话隔离验收
   varchar_test.go               VARCHAR 文本/二进制元数据、Unicode 约束及恢复验收
+  json_test.go                  JSON 元数据、预处理写入、原子性和重启验收
   scalar_float_test.go          FLOAT 字段、二进制/文本结果及真实驱动验收
   vector_metrics_test.go        指标与归一化的文本/二进制字段和真实驱动验收
   vector_ops_test.go            向量及布尔字段、参数、空结果的真实驱动验收
@@ -58,6 +59,7 @@ crates/kernel/src/
   bind.rs                       名称/表达式类型与函数形状校验
   context.rs                    语句求值使用的会话状态
   schema.rs                     表定义、名称规则、约束、写入类型校验
+  json.rs                       JSON 赋值校验及 MO 可见文本格式
   expr.rs                       标量求值、NULL/比较、保守主键定位选择
   time_zone.rs                  会话时区解析、UTC 与本地日历转换
   timestamp.rs                  TIMESTAMP 赋值、比较、展示与主键编码

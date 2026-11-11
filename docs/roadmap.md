@@ -62,6 +62,8 @@
 
 ## P2 — OLTP、系统语义与隔离
 
+JSON 列读写、SQL NULL 区分和有限客户端路径已有[子集](adr/0090-json-columns.md)；比较、排序、JSON 函数及完整转换仍缺失，原始 JSON 文件仍失败。首次有效持久化相关 schema 提升存储格式至 v57，旧程序拒读，不代表迁移回退已完成。
+
 DATE 列和单列主键已有[有限基础](adr/0084-date-columns.md)；整数比较及删除在官方 result 与隔离 MO 镜像之间有影响数据的差异，DATETIME 列和精度有[有限基础](adr/0085-datetime-columns.md)，TIMESTAMP 和会话时区有[有限基础](adr/0087-timestamp-session-time-zone.md)。完整日期运算、函数、转换及夏令时语义仍待对齐。
 
 列字面量默认值已有[有限基础](adr/0086-literal-column-defaults.md)，包括插入、加列回填和目录展示；默认表达式、完整隐式转换和其他 ALTER 仍待对齐。持久化非空默认值会提升存储格式，不能据此认为迁移或回退已完成。

@@ -108,6 +108,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
                 Kind::Decimal(precision as usize, scale as usize)
             }
             DataType::Date => Kind::Date,
+            DataType::JSON => Kind::Json,
             DataType::Datetime(scale) => Kind::DateTime(crate::datetime::precision(*scale)?),
             DataType::Timestamp(scale, TimezoneInfo::None) => {
                 Kind::Timestamp(crate::datetime::precision(*scale)?)
@@ -249,6 +250,18 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
         }
     }
     if let Some(primary) = primary
+        && fields[primary].kind == Kind::Json
+    {
+        return Err(Error::new(
+            20105,
+            "HY000",
+            format!(
+                "not supported: JSON column '{}' cannot be in primary key",
+                fields[primary].name
+            ),
+        ));
+    }
+    if let Some(primary) = primary
         && !fields[primary].kind.is_integer()
         && fields[primary].kind != Kind::Bool
         && fields[primary].kind != Kind::Date
@@ -305,6 +318,16 @@ fn literal_default(
 ) -> Result<Option<ColumnDefault>> {
     if is_null_literal(expr) {
         return Ok(None);
+    }
+    if field.kind == Kind::Json {
+        return Err(Error::new(
+            20105,
+            "HY000",
+            format!(
+                "not supported: JSON column '{}' cannot have default value",
+                field.name
+            ),
+        ));
     }
     if matches!(field.kind, Kind::Vector(_) | Kind::Vector64(_)) {
         return Err(Error::unsupported(
@@ -447,6 +470,7 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
             crate::decimal::coerce(value, *precision, *scale)
         }
         (Kind::Date, value) => crate::date::assignment(value),
+        (Kind::Json, value) => crate::json::assignment(value),
         (Kind::Bool, value) => crate::boolean::assignment(value),
         (Kind::DateTime(scale), value) => crate::datetime::assignment(value, *scale),
         (kind, Cell::Int(v)) if kind.is_bounded_integer() => {

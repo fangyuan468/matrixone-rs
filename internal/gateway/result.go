@@ -100,6 +100,11 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Type = mysql.MYSQL_TYPE_TINY
 			field.ColumnLength = 1
 			field.Flag = 0
+		case "json":
+			field.Type = mysql.MYSQL_TYPE_JSON
+			field.Charset = 63
+			field.ColumnLength = math.MaxUint32
+			field.Flag = 0
 		case "char":
 			if col.Length == nil || *col.Length > 255 {
 				return nil, fmt.Errorf("invalid native CHAR length")
@@ -273,6 +278,18 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 		var value string
 		if err := json.Unmarshal(cell.Value, &value); err != nil {
 			return nil, err
+		}
+		text = []byte(value)
+	case "json":
+		if kind != "json" {
+			return nil, fmt.Errorf("JSON/schema mismatch")
+		}
+		var value string
+		if err := json.Unmarshal(cell.Value, &value); err != nil {
+			return nil, err
+		}
+		if !json.Valid([]byte(value)) {
+			return nil, fmt.Errorf("invalid native JSON result")
 		}
 		text = []byte(value)
 	case "date_time", "timestamp":

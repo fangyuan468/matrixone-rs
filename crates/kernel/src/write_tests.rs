@@ -267,6 +267,7 @@ fn alter_fault_child() {
             "ALTER TABLE t ADD COLUMN n TIMESTAMP(3) DEFAULT '2024-01-01 12:00:00' FIRST"
         }
         Ok("boolean") => "ALTER TABLE t ADD COLUMN n BOOL DEFAULT true FIRST",
+        Ok("json") => "ALTER TABLE t ADD COLUMN n JSON FIRST",
         Ok("default") => "ALTER TABLE t ADD COLUMN n INT NOT NULL DEFAULT 9 FIRST",
         Ok("hyphen") => "ALTER TABLE t ADD COLUMN `n-x` INT FIRST",
         _ => "ALTER TABLE t ADD COLUMN n INT FIRST",
@@ -289,6 +290,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
         "datetime",
         "timestamp",
         "boolean",
+        "json",
         "default",
     ] {
         for transaction in [false, true] {
@@ -423,6 +425,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "datetime" => "datetime",
                                     "timestamp" => "timestamp",
                                     "boolean" => "boolean",
+                                    "json" => "json",
                                     "hyphen" => "int32",
                                     "default" => "int32",
                                     _ => unreachable!(),
@@ -451,6 +454,10 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                 Cell::Timestamp("2024-01-01 04:00:00.000000".into()),
                             ),
                             "boolean" => ("INSERT INTO t(id) VALUES(7)", Cell::Int(1)),
+                            "json" => (
+                                "INSERT INTO t(n,id) VALUES('{\"a\":1}',7)",
+                                Cell::Json("{\"a\": 1}".into()),
+                            ),
                             "uint64" => ("INSERT INTO t(id) VALUES(7)", Cell::UInt(u64::MAX)),
                             "hyphen" => ("INSERT INTO t(`n-x`,id) VALUES(5,7)", Cell::Int(5)),
                             "default" => ("INSERT INTO t(id) VALUES(7)", Cell::Int(9)),
@@ -509,6 +516,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "datetime" => 52,
                                     "timestamp" => 54,
                                     "boolean" => 55,
+                                    "json" => 57,
                                     "hyphen" => 50,
                                     "default" => 53,
                                     _ => unreachable!(),

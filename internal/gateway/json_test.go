@@ -1,0 +1,143 @@
+package gateway
+
+import (
+	"database/sql"
+	"math"
+	"testing"
+
+	"github.com/fangyuan468/matrixone-rs/internal/kernel"
+	"github.com/go-mysql-org/go-mysql/mysql"
+)
+
+func TestJSONResultMetadata(t *testing.T) {
+	for _, binary := range []bool{false, true} {
+		res, err := result(kernel.Reply{Columns: []kernel.Column{{Name: "j", Kind: "json"}}}, binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		field := res.Resultset.Fields[0]
+		if field.Type != mysql.MYSQL_TYPE_JSON || field.Charset != 63 || field.ColumnLength != math.MaxUint32 {
+			t.Fatalf("binary=%v metadata: %+v", binary, field)
+		}
+	}
+}
+
+func TestJSONMySQLPreparedAtomicityAndRestart(t *testing.T) {
+	path := t.TempDir()
+	db, stop := startTestServer(t, path)
+	execSQL(t, db, "CREATE TABLE docs(id INT PRIMARY KEY, j JSON)")
+
+	// Binding must reject operations that do not yet have JSON semantics even
+	// when no rows exist or a client only prepares the statement.
+	for _, query := range []string{
+		"SELECT j=j FROM docs", "SELECT +j FROM docs", "SELECT j+1 FROM docs",
+		"SELECT id FROM docs WHERE j", "SELECT id FROM docs WHERE j IN (NULL)",
+		"SELECT j AS x FROM docs ORDER BY x", "SELECT MIN(j) FROM docs",
+		"SELECT COUNT(DISTINCT j) FROM docs", "SELECT COUNT(*) FROM docs GROUP BY j",
+	} {
+		if stmt, err := db.Prepare(query); err == nil {
+			stmt.Close()
+			t.Fatalf("unsupported JSON operation prepared: %s", query)
+		}
+		if rows, err := db.Query(query); err == nil {
+			rows.Close()
+			t.Fatalf("unsupported JSON operation executed on empty table: %s", query)
+		}
+	}
+	insert, err := db.Prepare("INSERT INTO docs VALUES(?,?)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		id    int
+		value any
+	}{
+		{1, `{"z":[true,null,2],"a":1,"a":2}`}, {2, "null"}, {3, nil},
+		{4, `[1e2,-0.0,0.0000001,1e21]`},
+	} {
+		if _, err := insert.Exec(row.id, row.value); err != nil {
+			t.Fatalf("insert %d: %v", row.id, err)
+		}
+	}
+	insert.Close()
+	if _, err := db.Exec("INSERT INTO docs VALUES(5,'{}'),(6,'{bad}')"); err == nil {
+		t.Fatal("invalid JSON accepted")
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM docs WHERE id=5").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("invalid batch was not atomic: %d %v", count, err)
+	}
+	for _, query := range []string{
+		"CREATE TABLE pk(j JSON PRIMARY KEY)", "CREATE TABLE def(j JSON DEFAULT '{}')",
+		"SELECT j=j FROM docs", "SELECT j AS x FROM docs ORDER BY x",
+	} {
+		if _, err := db.Exec(query); err == nil {
+			t.Fatalf("unsupported JSON statement accepted: %s", query)
+		}
+	}
+	execSQL(t, db, "CREATE TABLE extra(id INT PRIMARY KEY)")
+	execSQL(t, db, "INSERT INTO extra VALUES(1)")
+	execSQL(t, db, "ALTER TABLE extra ADD COLUMN j JSON")
+	execSQL(t, db, "ALTER TABLE extra ADD COLUMN k JSON")
+	execSQL(t, db, "UPDATE extra SET j='[3,2,1]' WHERE id=1")
+	execSQL(t, db, "UPDATE extra SET k=j WHERE id=1")
+	execSQL(t, db, "CREATE VIEW json_view AS SELECT k FROM extra")
+	check := func() {
+		t.Helper()
+		for _, item := range []struct {
+			id    int
+			value string
+			valid bool
+		}{
+			{1, `{"a": 2, "z": [true, null, 2]}`, true}, {2, "null", true},
+			{3, "", false}, {4, "[100, -0, 1e-07, 1e+21]", true},
+		} {
+			for _, prepared := range []bool{false, true} {
+				var value sql.NullString
+				var err error
+				if prepared {
+					err = db.QueryRow("SELECT j FROM docs WHERE id=?", item.id).Scan(&value)
+				} else {
+					rows, e := db.Query("SELECT j FROM docs ORDER BY id")
+					if e != nil {
+						t.Fatal(e)
+					}
+					for id := 1; id <= item.id && rows.Next(); id++ {
+						err = rows.Scan(&value)
+					}
+					if err == nil {
+						err = rows.Err()
+					}
+					rows.Close()
+				}
+				if err != nil || value.Valid != item.valid || (item.valid && value.String != item.value) {
+					t.Fatalf("id %d prepared=%v: %+v %v", item.id, prepared, value, err)
+				}
+			}
+		}
+		var j string
+		if err := db.QueryRow("SELECT k FROM json_view").Scan(&j); err != nil || j != "[3, 2, 1]" {
+			t.Fatalf("view: %q %v", j, err)
+		}
+		if err := db.QueryRow("SELECT COUNT(j) FROM docs").Scan(&count); err != nil || count != 3 {
+			t.Fatalf("count: %d %v", count, err)
+		}
+		if err := db.QueryRow("SELECT COUNT(*) FROM docs WHERE j IS NULL").Scan(&count); err != nil || count != 1 {
+			t.Fatalf("SQL NULL: %d %v", count, err)
+		}
+		rows, err := db.Query("SELECT j FROM docs WHERE id=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		columns, err := rows.ColumnTypes()
+		if err != nil || len(columns) != 1 || columns[0].DatabaseTypeName() != "JSON" {
+			t.Fatalf("JSON metadata: %+v %v", columns, err)
+		}
+		rows.Close()
+	}
+	check()
+	stop()
+	db, stop = startTestServer(t, path)
+	defer stop()
+	check()
+}

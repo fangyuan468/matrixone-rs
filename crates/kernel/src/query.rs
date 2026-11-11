@@ -153,7 +153,7 @@ where
         }
     }
     if let Some(selection) = &select.selection {
-        validate_expr(selection, schema.as_ref())?;
+        crate::bind::validate_predicate(selection, schema.as_ref())?;
     }
     let mut orders = Vec::new();
     if let Some(order) = &query.order_by {
@@ -170,7 +170,9 @@ where
             } else {
                 item.expr.clone()
             };
-            validate_expr(&expression, schema.as_ref())?;
+            if validate_expr(&expression, schema.as_ref())? == Kind::Json {
+                return Err(Error::unsupported("JSON ordering is not implemented"));
+            }
             orders.push((expression, item.asc.unwrap_or(true)));
         }
     }

@@ -283,6 +283,7 @@ fn variable_bytes(values: &BTreeMap<String, Cell>) -> usize {
                     | Cell::Decimal(value)
                     | Cell::Date(value)
                     | Cell::DateTime(value)
+                    | Cell::Json(value)
                     | Cell::Timestamp(value) => value.len(),
                     Cell::Vector(value) => value.len() * 4,
                     Cell::Vector64(value) => value.len() * 8,
