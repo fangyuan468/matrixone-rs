@@ -8,6 +8,10 @@ use redb::{ReadableTable, WriteTransaction};
 use sqlparser::ast::*;
 use std::{collections::HashSet, sync::atomic::AtomicBool};
 
+#[cfg(test)]
+#[path = "write_tests.rs"]
+mod tests;
+
 pub(crate) fn execute(
     command: Command,
     tx: &WriteTransaction,
@@ -178,6 +182,32 @@ pub(crate) fn execute(
             crate::table_privileges::remove_table(tx, context.tenant, &name, &finish_cleanup)?;
             #[cfg(test)]
             crate::ownership::checkpoint("table_grants_removed")?;
+            Ok(Reply::default())
+        }
+        Command::Truncate(name) => {
+            let name = table_name(&name, database)?;
+            let mut schema = view.schema(&name)?;
+            // Stage errors and cancellation before changing an existing transaction.
+            let rows = view.rows(&name, cancel, None)?;
+            check_cancel(cancel)?;
+            if schema.sequence.is_some() {
+                // The durable sidecar object can be orphaned on rollback; its ID is never reused.
+                sequences.create(tx, &mut schema, 1)?;
+                #[cfg(test)]
+                crate::ownership::checkpoint("truncate_sequence")?;
+                let data = serde_json::to_vec(&schema).map_err(storage)?;
+                tx.open_table(CATALOG)
+                    .map_err(storage)?
+                    .insert(view.key(&name).as_str(), data.as_slice())
+                    .map_err(storage)?;
+            }
+            let mut data = tx.open_table(ROWS).map_err(storage)?;
+            for (key, _) in rows {
+                data.remove(key.as_str()).map_err(storage)?;
+            }
+            drop(data);
+            #[cfg(test)]
+            crate::ownership::checkpoint("truncate_rows")?;
             Ok(Reply::default())
         }
         command => {

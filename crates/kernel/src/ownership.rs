@@ -101,6 +101,7 @@ pub(crate) fn authorize(
             }
         }
         Command::Insert(insert, _) => table(&insert.table_name)?,
+        Command::Truncate(name) => table(name)?,
         Command::Update(Statement::Update { table: target, .. }, _) => table(relation(target)?)?,
         Command::Delete(delete, _) => {
             let FromTable::WithFromKeyword(from) = &delete.from else {

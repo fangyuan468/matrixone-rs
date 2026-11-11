@@ -18,6 +18,7 @@ pub(crate) enum Command {
     CreateDatabase(String, bool),
     DropDatabase(String, bool),
     Drop(ObjectName, bool),
+    Truncate(ObjectName),
     Insert(Insert, usize),
     Update(Statement, usize),
     Delete(Delete, usize),
@@ -376,6 +377,16 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                 ),
             )?;
             Ok(Command::Drop(names[0].clone(), *if_exists))
+        }
+        Statement::Truncate {
+            table_names, table, ..
+        } if table_names.len() == 1 => {
+            let name = &table_names[0].name;
+            supported(
+                &statement,
+                format!("TRUNCATE {}{name}", if *table { "TABLE " } else { "" }),
+            )?;
+            Ok(Command::Truncate(name.clone()))
         }
         Statement::Insert(insert) => {
             let source = insert

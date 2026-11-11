@@ -606,6 +606,8 @@ impl Session {
                                 | crate::sql::Command::Drop(..)
                                 | crate::sql::Command::DropDatabase(..)
                         );
+                    #[cfg(test)]
+                    let truncate = matches!(command, crate::sql::Command::Truncate(_));
                     let reply = crate::write::execute(
                         command,
                         &tx,
@@ -618,11 +620,19 @@ impl Session {
                     if owned_ddl {
                         crate::ownership::checkpoint("before_commit")?;
                     }
+                    #[cfg(test)]
+                    if truncate {
+                        crate::ownership::checkpoint("truncate_before_commit")?;
+                    }
                     tx.commit()
                         .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
                     #[cfg(test)]
                     if owned_ddl {
                         crate::ownership::checkpoint("after_commit")?;
+                    }
+                    #[cfg(test)]
+                    if truncate {
+                        crate::ownership::checkpoint("truncate_after_commit")?;
                     }
                     Ok(reply)
                 }

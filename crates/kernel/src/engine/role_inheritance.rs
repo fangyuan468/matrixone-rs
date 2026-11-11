@@ -493,6 +493,12 @@ pub(super) fn authorize(
         {
             return Ok(());
         }
+        if let crate::sql::Command::Truncate(name) = command {
+            let table = crate::schema::table_name(name, database)?;
+            if crate::table_privileges::allows_all(view, identity.tenant, &table, role, false)? {
+                return Ok(());
+            }
+        }
         Err(denied())
     };
     match authorize_role(identity.role_id, false) {

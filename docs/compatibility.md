@@ -48,7 +48,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 | SQL 方言、类型、NULL、转换 | `pkg/sql/parsers/`、`pkg/sql/plan/`；`dtype`、`expression`、`charset_collation`、`pg_cast` | 子集 Verified；完整类型 Gap | 不止语法，含精度、排序、时区和错误；P1/P2 |
 | DDL、目录、系统表 | `ddl`、`database`、`table`、`metadata`、`view`、`temporary` | 建库/删库/建表与目录查询子集 Verified；系统表/DDL 提交 Gap | 已核对样例的目录结果及执行字段，大小写、其余 metadata 和建库 affected rows 仍有差异；内建 default 不可删；依赖、原子变更、隐式提交、information_schema；P1/P2 |
 | DML、主键、约束和索引 | `dml`、`replace_statement`、`foreign_key`、`auto_increment`、`sequence`、`fake_pk` | 整数主键、无主键重复行 CRUD 及 signed 自增子集 Verified；完整自增/其他约束/索引 Gap | 错误及 affected rows、回滚、唯一性、并发冲突；P1/P2 |
-| 事务与隔离、锁、取消 | `pkg/vm/engine/tae/`；`optimistic`、`pessimistic_transaction`、`disttae` | 本地单写者自动提交、隐式事务与部分事务 DDL 子集 Verified；MO 隔离/锁 Gap | 自动提交关闭时 SELECT 也占用唯一写者，事务内删库有 16 MiB/10 万行总扫描预算；自动提交开启时显式事务 DDL 拒绝；并发历史、死锁和未知提交结果仍待验证；P1/P2/P6 |
+| 事务与隔离、锁、取消 | `pkg/vm/engine/tae/`；`optimistic`、`pessimistic_transaction`、`disttae` | 本地单写者自动提交、隐式事务与部分事务 DDL 子集 Verified；MO 隔离/锁 Gap | 自动提交关闭时 SELECT 也占用唯一写者，事务内删库/截表有 16 MiB/10 万行扫描预算；自动提交开启时显式事务内其他 DDL 仍拒绝，截表允许回滚；并发历史、死锁和未知提交结果仍待验证；P1/P2/P6 |
 | 连接、聚合、子查询、CTE、窗口 | `join`、`subquery`、`cte`、`recursive_cte`、`window`、`union`、`time_window` | Planned | 结果多重集、NULL、相关查询、内存压力与 spill；P3 |
 | 优化器、统计、EXPLAIN、计划缓存 | `optimizer`、`analyze`、`hint`、`plan_cache` | Planned | 语义等价、失效、真实计划、关键业务性能；P3 |
 | 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | 账号、初始管理员、系统及非系统普通用户默认角色、库/表所有权和有限删除有子集；完整能力 Gap，原始账号及连接用例整体失败 | public 与批量用户直接角色成员仅有子集（[ADR 0032](adr/0032-batch-role-membership.md)），多级继承仅支持部分建库和对象权限（[ADR 0033](adr/0033-role-inheritance.md)），普通用户会话支持有限主副角色切换（[ADR 0034](adr/0034-set-role.md)、[ADR 0036](adr/0036-secondary-roles.md)），库级建表授权/撤销有子集（[ADR 0035](adr/0035-database-create-table-grants.md)）；管理员及事务角色切换、完整副角色、其他通用对象授权、账号状态、主动断连、所有对象与旁路隔离、完整撤权及重绑定待实现；P2，[ADR 0029](adr/0029-public-and-role-membership.md) |
@@ -106,7 +106,8 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 | 角色管理权限子集 | `manage_grants.rs`、`role_lifecycle_tests.rs`；[原始回归](mo-regression.md#角色管理权限阶段复测)、[ADR 0047](adr/0047-manage-grants.md) | `MANAGE GRANTS` 可授撤普通角色成员，支持继承、副角色、条件撤权和有限转授；授撤具体权限仍需对应授权，不能凭该权限绕过。public 授权、其他权限转授和完整角色管理未完成；原始文件仍失败；P2 |
 | 账号级 ALL 子集 | `account_all.rs`、`role_lifecycle_tests.rs`；[原始回归](mo-regression.md#账号级-all-阶段复测)、[ADR 0048](adr/0048-account-all.md) | 账号级 ALL 的普通角色授撤、角色继承、副角色和有限转授；不授予库表权限，与单项权限分别撤销。public 授权及大部分单项权限的转授选项仍缺失；九个原始文件仍失败；P2 |
 | 数据库级 ALL 子集 | `database_all.rs`、`role_lifecycle_tests.rs`；[原始回归](mo-regression.md#数据库级-all-阶段复测)、[ADR 0049](adr/0049-database-all.md) | 按具体库或通配库授撤、继承、副角色及有限转授；覆盖已实现的建表、删表和查看表，不授予 CONNECT、删库和表数据权限。视图、其他单项转授及完整库权限未实现；原始文件仍失败；P2 |
-| 表级 ALL 子集 | `table_all.rs`、`role_lifecycle_tests.rs`；[原始回归](mo-regression.md#表级-all-阶段复测)、[ADR 0050](adr/0050-table-all.md) | 按表和通配范围授撤、继承、副角色及所有者/持选项者有限转授，覆盖已实现的表数据读写；单项权限独立撤销。单项转授选项、public 自定义授权、INDEX/TRUNCATE/关联查询及完整权限仍缺失；九个原始文件仍失败；P2 |
+| 表级 ALL 子集 | `table_all.rs`、`role_lifecycle_tests.rs`；[原始回归](mo-regression.md#表级-all-阶段复测)、[ADR 0050](adr/0050-table-all.md) | 按表和通配范围授撤、继承、副角色及所有者/持选项者有限转授，覆盖已实现的表数据读写和截表；单项权限独立撤销。单项转授选项、public 自定义授权、INDEX/单独 TRUNCATE 授权/关联查询及完整权限仍缺失；九个原始文件仍失败；P2 |
+| 事务截表子集 | `truncate.rs`、`write_tests.rs`；[原始回归](mo-regression.md#事务截表阶段复测)、[ADR 0051](adr/0051-truncate-table.md) | 支持单个普通表截表、所有者/表 ALL 授权、事务回滚及自增重置；最多扫描 16 MiB/10 万行。单独 `GRANT TRUNCATE`、视图/外键/索引及完整 DDL 仍缺失；相关原始文件全部失败；P1/P2 |
 | 会话 SQL PREPARE/EXECUTE/DEALLOCATE 与用户变量子集 | `crates/kernel/tests/sql_prepare.rs`；[原始用例](mo-regression.md#默认角色连接子集阶段复测)；[ADR 0018](adr/0018-session-sql-prepare.md) | 字符串/直接 SQL 源、部分 `SET @var` 和 `EXECUTE ... USING`；最新原始 prepare 323/508 匹配、185 不一致、0 异常，整体失败。用户变量作为 SQL 源/查询表达式、完整类型/字段/权限及重绑定均未对齐；存在固定会话预算，不能代表完整 SQL PREPARE；P2 |
 | 标量及行值 `IN/NOT IN` 列表子集 | [MO 原始回归](mo-regression.md#in-列表阶段复测)、[ADR 0024](adr/0024-in-list.md) | 原始行值 IN 的 10 条匹配，整文件 22/167 匹配；NULL 三值、部分数值/文本及参数已支持。数字和字符串混合转换、完整类型/collation、子查询及索引优化未对齐；P2/P3 |
 | 建库/删库/切库/SHOW、整数主键或无主键表、CRUD、过滤投影排序 LIMIT | crates/kernel/tests/local_sql.rs | 无 decimal/日期/完整排序规则、系统目录与复杂查询；P2/P3 |
@@ -124,7 +125,7 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 | 类型化向量 abs/sqrt | Rust/Go 测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-unary-macos-arm64.json)；[原始回归](mo-regression.md#向量-abs-与-sqrt-增量复测) | 58 步中 45 步与参考完全一致；标量 abs/sqrt 重载、建库影响行数仍不同；P4 |
 | 向量切片和类型化可变长度写入 | Rust/Go/进程恢复测试；[隔离 MO 差分](../compatibility/results/2026-11-10-vector-slice-macos-arm64.json)；[最新对照](../compatibility/results/2026-11-10-scalar-float-macos-arm64.json) | 83 步中 78 步完全一致，剩余有 INT 字段和 affected rows 差异；支持已验证起点、长度、NULL、空值、嵌套及事务写入，其他类型转换和 MO 的 65535 元素上限未对齐；P4 |
 | 向量文本和错误子集 | Rust/Go 测试；[十六进制隔离 MO 差分及原始回归](../compatibility/results/2026-11-10-vector-hex-macos-arm64.json)；[ADR 0012](adr/0012-vector-literal-errors.md) | 十六进制探针 67 步中 65 步一致，原有文本探针 77 步中 71 步一致；有限十六进制值及错误已覆盖所测样例；NaN/Inf、预处理错误码和建库影响行数仍未对齐；P4 |
-| INT/BIGINT 自增、多个独立列、起始值、零/NULL/省略生成、LAST_INSERT_ID()、客户端生成键 | Rust SQL、真实驱动/强杀恢复；[自增原始回归](mo-regression.md#目录字段与重复键差分)；ADR 0004 | auto_increment 332/607，整体失败；其他整数类型、更新自增列、NO_AUTO_VALUE_ON_ZERO、表起始值超过 parser u32、预分配边界下的混合批次、完整错误/metadata 未对齐；P2 |
+| INT/BIGINT 自增、多个独立列、起始值、零/NULL/省略生成、LAST_INSERT_ID()、客户端生成键 | Rust SQL、真实驱动/强杀恢复；[自增原始回归](mo-regression.md#事务截表阶段复测)；ADR 0004 | 两个原始自增文件合计 340/607 匹配，均失败；其他整数类型、更新自增列、NO_AUTO_VALUE_ON_ZERO、表起始值超过 parser u32、预分配边界下的混合批次、完整错误/metadata 未对齐；P2 |
 | 有界请求/结果/扫描、并发关闭/取消 | database_test.go、bridge 单测、组件取消实验 | 无全局内存计费、Arrow 流/背压/spill，原生 I/O 不能立即取消；P1/P3 |
 
 这些是子集与明确差异，不将整领域提升为 Verified，也不把未实现能力永久删除。

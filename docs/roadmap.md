@@ -65,6 +65,8 @@
 
 账号级用户增删改、角色增删改的普通角色授权及撤销已有有限实现，见 [ADR 0041](adr/0041-account-management-grants.md)、[ADR 0046](adr/0046-alter-role.md)；角色修改目前只有改名。库级 CREATE TABLE 和普通角色转授见 [ADR 0042](adr/0042-create-table-grant-option.md)、[ADR 0043](adr/0043-role-grant-option.md)；账号级 DROP DATABASE 与库级 DROP TABLE 授撤和有限转授见 [ADR 0044](adr/0044-drop-privileges.md)。权限缓存变量和单表 SELECT 缓存切片见 [ADR 0045](adr/0045-privilege-cache.md)；角色成员管理权限及其转授见 [ADR 0047](adr/0047-manage-grants.md)，账号、数据库和表级 `ALL` 的有限授撤及转授见 [ADR 0048](adr/0048-account-all.md)、[ADR 0049](adr/0049-database-all.md)、[ADR 0050](adr/0050-table-all.md)。单项表权限转授选项、其他权限及内置角色转授、默认角色转授和完整缓存仍待按原始用例完成。
 
+普通表事务截表及自增重置已有[有限切片](adr/0051-truncate-table.md)，单独截表授权、完整 DDL 与相关原始 case 仍未完成。
+
 门禁：细粒度 MO 回归清单、并发事务历史、跨租户负向测试、视图/过程依赖授权、目录变更导致重绑定、恢复后数据与权限一致。
 所有客户端实际使用的变量和协议能力必须识别，不支持时明确拒绝。
 账号元数据持久化与 Go 策略保持唯一来源；禁止出现绕过租户过滤的管理捷径。

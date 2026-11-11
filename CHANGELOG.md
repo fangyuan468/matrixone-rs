@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 事务截表子集
+
+#### Added / Changed
+
+- 支持普通表的 `TRUNCATE [TABLE]`，按表所有权或表级 ALL 检查权限，保留表定义及其他角色授权；事务可回滚，自增列重置至 1。参考 MO、PostgreSQL 和 MySQL 的语义及取舍见 [ADR 0051](docs/adr/0051-truncate-table.md)。
+- 通过已有 redb 主事务和独立序列对象实现原子切换，不新增依赖、存储格式或 ABI；两个持久化文件仍须一起备份，v28 授权数据无法由 v27 读取。
+
+#### Validation / Limitations
+
+- 16 个未修改官方原始文件均失败：`owner.sql` 从 32/5/0/0 变为 34/3/0/0，截表权限文件从 27/9/0/0 变为 29/7/0/0，事务截表文件从 14/24/0/0 变为 19/19/0/0。`truncate_table_2.sql` 有 3 条上游 issue 忽略，其余文件忽略为 0；预备/清理 `mo_ctl` 错误、异常及文件级未执行分别记录，详见[原始回归](docs/mo-regression.md#事务截表阶段复测)。
+- 45 步隔离 MO/JDBC 对照无差异、无未执行，只比较首行首列、状态及错误码/SQLSTATE；镜像与固定源码是否同版 Unverified。主事务/序列切换检查点故障注入和进程强杀、真实 v27 数据往返、权限撤销、回滚及重启通过；真实断电、满盘及大表未测。
+- `make check`、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone`、`make inventory` 通过；完整 MO 测试集未运行。截表受 16 MiB/10 万行扫描预算限制，单独 `GRANT TRUNCATE`、视图/外键/索引及完整 DDL 尚未实现。
+
 ### 2026-11-11 — 表级 ALL 授权子集
 
 #### Added / Changed

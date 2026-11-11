@@ -1,0 +1,674 @@
+{
+  "date": "2026-11-11",
+  "note": "Unchanged official MO cases/results are the primary acceptance; every official file failed. The probe compares only first column of first row and status/error code/SQLSTATE. Image/source equivalence is unverified. The initial probe aborted after rejected user DDL and was corrected before the recorded baseline.",
+  "official_before": {
+    "owner": {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "tenant/privilege/owner.sql",
+      "case_files": 1,
+      "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "671736191f0a7027aca5ee9d97b5881bdbb2f618490a8be480bdbb608939c2c2",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.6043722499161959,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 37,
+        "success": 32,
+        "failed": 5,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/tenant/privilege/owner.sql",
+          "total": 37,
+          "success": 32,
+          "failed": 5,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+      ]
+    },
+    "privilege": {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "zz_accesscontrol/grant_privs_truncate.sql",
+      "case_files": 1,
+      "case_result_sha256": "0f54690cbf35548851cf232b64ec672d8c8e16c4b848b8308cec9d5cec4f73fb",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "671736191f0a7027aca5ee9d97b5881bdbb2f618490a8be480bdbb608939c2c2",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.603336333297193,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 36,
+        "success": 27,
+        "failed": 9,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/zz_accesscontrol/grant_privs_truncate.sql",
+          "total": 36,
+          "success": 27,
+          "failed": 9,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+        "2026-11-11 12:07:54 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+      ]
+    },
+    "table": {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "table/truncate_table_3.sql",
+      "case_files": 1,
+      "case_result_sha256": "e9e115b256a967392897a55894aef3c586bb8c9f1ae5d70080a07431b18b9ee3",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "671736191f0a7027aca5ee9d97b5881bdbb2f618490a8be480bdbb608939c2c2",
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.49835695791989565,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 38,
+        "success": 14,
+        "failed": 24,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/table/truncate_table_3.sql",
+          "total": 38,
+          "success": 14,
+          "failed": 24,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": []
+    }
+  },
+  "official_after": [
+    {
+      "scope": "tenant/privilege/role.test",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 178,
+        "success": 131,
+        "failed": 47,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 0,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "tenant/privilege/role3.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 200,
+        "success": 73,
+        "failed": 127,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 0,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "tenant/privilege/create_user_default_role.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 127,
+        "success": 98,
+        "failed": 29,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 45,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "tenant/privilege/owner.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 37,
+        "success": 34,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 11,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "tenant/privilege/owner1.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 21,
+        "success": 20,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 6,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "tenant/privilege/role5_inherit.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 118,
+        "success": 83,
+        "failed": 35,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 2,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "tenant/privilege/role6_createuser.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 23,
+        "success": 22,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 3,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "tenant/privilege/alter_user_password.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 70,
+        "success": 40,
+        "failed": 30,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 14,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "tenant/privilege/create_user_case_sensitive.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 17,
+        "success": 5,
+        "failed": 12,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 0,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "zz_accesscontrol/grant_privs_truncate.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 36,
+        "success": 29,
+        "failed": 7,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 7,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "table/truncate_table.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 26,
+        "success": 1,
+        "failed": 25,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 0,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "table/truncate_table_2.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 94,
+        "success": 7,
+        "failed": 84,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "infrastructure": 0,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "table/truncate_table_3.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 38,
+        "success": 19,
+        "failed": 19,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 0,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "table/truncate_table_4.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 39,
+        "success": 21,
+        "failed": 18,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 0,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "auto_increment/auto_increment.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 321,
+        "success": 146,
+        "failed": 175,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 0,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    },
+    {
+      "scope": "auto_increment/auto_increment_columns.sql",
+      "exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 286,
+        "success": 194,
+        "failed": 92,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "infrastructure": 0,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "sha": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d"
+    }
+  ],
+  "probe_before": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "671736191f0a7027aca5ee9d97b5881bdbb2f618490a8be480bdbb608939c2c2",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "8948530182aedab6c6a952d810bc5402d9c6e9b15a29c52f165dce09dd9c7046",
+    "reference": {
+      "account": "OK",
+      "roles": "OK",
+      "actor": "OK",
+      "observer": "OK",
+      "db": "OK",
+      "table": "OK",
+      "seed": "OK",
+      "read-grant": "OK",
+      "denied": "ERROR 20101 HY000",
+      "delete-grant": "OK",
+      "delete-denied": "ERROR 20101 HY000",
+      "all-grant": "OK",
+      "all-truncate": "OK",
+      "read-after-truncate": "EMPTY",
+      "reinsert": "OK",
+      "grant-preserved": "43",
+      "revoke-all": "OK",
+      "after-revoke-denied": "ERROR 20101 HY000",
+      "create-grant": "OK",
+      "owner-create": "OK",
+      "owner-insert": "OK",
+      "owner-truncate": "OK",
+      "owner-empty": "EMPTY",
+      "tx-table": "OK",
+      "tx-seed": "OK",
+      "begin": "OK",
+      "tx-truncate": "OK",
+      "tx-inside": "EMPTY",
+      "rollback": "OK",
+      "tx-after": "1",
+      "seq-table": "OK",
+      "seq-insert": "OK",
+      "seq-before": "7",
+      "seq-truncate": "OK",
+      "seq-reinsert": "OK",
+      "seq-after": "1",
+      "drop-account": "OK"
+    },
+    "mors": {
+      "account": "OK",
+      "roles": "OK",
+      "actor": "OK",
+      "observer": "OK",
+      "db": "OK",
+      "table": "OK",
+      "seed": "OK",
+      "read-grant": "OK",
+      "denied": "ERROR 1235 0A000",
+      "delete-grant": "OK",
+      "delete-denied": "ERROR 1235 0A000",
+      "all-grant": "OK",
+      "all-truncate": "ERROR 1235 0A000",
+      "read-after-truncate": "42",
+      "reinsert": "OK",
+      "grant-preserved": "42",
+      "revoke-all": "OK",
+      "after-revoke-denied": "ERROR 1235 0A000",
+      "create-grant": "OK",
+      "owner-create": "OK",
+      "owner-insert": "OK",
+      "owner-truncate": "ERROR 1235 0A000",
+      "owner-empty": "1",
+      "tx-table": "OK",
+      "tx-seed": "OK",
+      "begin": "OK",
+      "tx-truncate": "ERROR 1235 0A000",
+      "tx-inside": "1",
+      "rollback": "OK",
+      "tx-after": "1",
+      "seq-table": "OK",
+      "seq-insert": "OK",
+      "seq-before": "7",
+      "seq-truncate": "ERROR 1235 0A000",
+      "seq-reinsert": "OK",
+      "seq-after": "7",
+      "drop-account": "OK"
+    },
+    "differences": {
+      "after-revoke-denied": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1235 0A000"
+      },
+      "all-truncate": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "delete-denied": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1235 0A000"
+      },
+      "denied": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1235 0A000"
+      },
+      "grant-preserved": {
+        "reference": "43",
+        "mors": "42"
+      },
+      "owner-empty": {
+        "reference": "EMPTY",
+        "mors": "1"
+      },
+      "owner-truncate": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "read-after-truncate": {
+        "reference": "EMPTY",
+        "mors": "42"
+      },
+      "seq-after": {
+        "reference": "1",
+        "mors": "7"
+      },
+      "seq-truncate": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      },
+      "tx-inside": {
+        "reference": "EMPTY",
+        "mors": "1"
+      },
+      "tx-truncate": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000"
+      }
+    }
+  },
+  "probe_after": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "9862d779af0d68277ae17932ed6885d1de697178d263396d4f4827ae3d07884b",
+    "reference": {
+      "account": "OK",
+      "roles": "OK",
+      "actor": "OK",
+      "observer": "OK",
+      "db": "OK",
+      "table": "OK",
+      "seed": "OK",
+      "read-grant": "OK",
+      "denied": "ERROR 20101 HY000",
+      "delete-grant": "OK",
+      "delete-denied": "ERROR 20101 HY000",
+      "all-grant": "OK",
+      "all-truncate": "OK",
+      "read-after-truncate": "EMPTY",
+      "reinsert": "OK",
+      "grant-preserved": "43",
+      "revoke-all": "OK",
+      "after-revoke-denied": "ERROR 20101 HY000",
+      "create-grant": "OK",
+      "owner-create": "OK",
+      "owner-insert": "OK",
+      "owner-truncate": "OK",
+      "owner-empty": "EMPTY",
+      "tx-table": "OK",
+      "tx-seed": "OK",
+      "begin": "OK",
+      "tx-truncate": "OK",
+      "tx-inside": "EMPTY",
+      "rollback": "OK",
+      "tx-after": "1",
+      "seq-table": "OK",
+      "seq-insert": "OK",
+      "seq-before": "7",
+      "seq-truncate": "OK",
+      "seq-reinsert": "OK",
+      "seq-after": "1",
+      "seq-tx-begin": "OK",
+      "seq-tx-truncate": "OK",
+      "seq-tx-insert": "OK",
+      "seq-tx-insert-id": "1",
+      "seq-tx-rollback": "OK",
+      "seq-tx-row-after": "1",
+      "seq-tx-insert-after": "OK",
+      "seq-tx-insert-id-after": "2",
+      "drop-account": "OK"
+    },
+    "mors": {
+      "account": "OK",
+      "roles": "OK",
+      "actor": "OK",
+      "observer": "OK",
+      "db": "OK",
+      "table": "OK",
+      "seed": "OK",
+      "read-grant": "OK",
+      "denied": "ERROR 20101 HY000",
+      "delete-grant": "OK",
+      "delete-denied": "ERROR 20101 HY000",
+      "all-grant": "OK",
+      "all-truncate": "OK",
+      "read-after-truncate": "EMPTY",
+      "reinsert": "OK",
+      "grant-preserved": "43",
+      "revoke-all": "OK",
+      "after-revoke-denied": "ERROR 20101 HY000",
+      "create-grant": "OK",
+      "owner-create": "OK",
+      "owner-insert": "OK",
+      "owner-truncate": "OK",
+      "owner-empty": "EMPTY",
+      "tx-table": "OK",
+      "tx-seed": "OK",
+      "begin": "OK",
+      "tx-truncate": "OK",
+      "tx-inside": "EMPTY",
+      "rollback": "OK",
+      "tx-after": "1",
+      "seq-table": "OK",
+      "seq-insert": "OK",
+      "seq-before": "7",
+      "seq-truncate": "OK",
+      "seq-reinsert": "OK",
+      "seq-after": "1",
+      "seq-tx-begin": "OK",
+      "seq-tx-truncate": "OK",
+      "seq-tx-insert": "OK",
+      "seq-tx-insert-id": "1",
+      "seq-tx-rollback": "OK",
+      "seq-tx-row-after": "1",
+      "seq-tx-insert-after": "OK",
+      "seq-tx-insert-id-after": "2",
+      "drop-account": "OK"
+    },
+    "differences": {}
+  },
+  "old_reader_roundtrip": {
+    "old": "v27-e82a538",
+    "old_sha256": "ccf772c2f1300bec6ecd6c35a363d7906126dd7673578410099a8f9388ec3dc0",
+    "new_sha256": "3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d",
+    "result": "old->new truncate->old read/write->new read succeeded",
+    "data": "synthetic temporary database"
+  }
+}

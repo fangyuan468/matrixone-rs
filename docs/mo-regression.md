@@ -1,5 +1,32 @@
 # MO 原始用例回归与缺口
 
+## 事务截表阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；case/result 未改；二进制 SHA-256 `3104588fe8a2b088d50bf0e8e07024fcfc8546a5e81150f7b3e1888e88cc6c4d`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 131/47/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 73/127/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 98/29/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 34/3/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | fixture | 20/1/0/0 | 6 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 83/35/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 22/1/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 40/30/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 5/12/0/0 | 0 | 失败 |
+| `zz_accesscontrol/grant_privs_truncate.sql` | fixture | 29/7/0/0 | 7 | 失败 |
+| `table/truncate_table.sql` | fixture | 1/25/0/0 | 0 | 失败 |
+| `table/truncate_table_2.sql` | fixture | 7/84/3/0 | 0 | 失败 |
+| `table/truncate_table_3.sql` | fixture | 19/19/0/0 | 0 | 失败 |
+| `table/truncate_table_4.sql` | fixture | 21/18/0/0 | 0 | 失败 |
+| `auto_increment/auto_increment.sql` | fixture | 146/175/0/0 | 0 | 失败 |
+| `auto_increment/auto_increment_columns.sql` | fixture | 194/92/0/0 | 0 | 失败 |
+
+16 条官方命令均返回 1，无超时、文件级未执行、未报告或结果解析诊断，异常为 0；预备/清理错误均为未实现的 `mo_ctl`，不计入匹配。测试器开启上游 ignore 模式，`truncate_table_2.sql` 的 3 条忽略来自上游 `@bvt:issue`，与失败分别记录。`owner.sql` 截表前为 32/5，当前 34/3，剩余三项为权限拒绝文案不一致；截表权限文件前为 27/9，当前 29/7，剩余包括系统目录、列 metadata 和 `ALTER TABLE`；`truncate_table_3.sql` 前为 14/24，当前 19/19，仍有 `COUNT(*)`、事务内其他 DDL 等阻塞。其他新增文件在本阶段未记录前置基线，不能推断增减。没有连接异常不代表完整租户兼容。
+
+隔离 MO 4.2.8/JDBC 首次实验因批量用户创建语法不被 MO 接受而中止，修正后旧程序 37 步有 12 处差异；扩展事务与序列检查后，最终程序 45 步无差异和未执行。只比较查询首行首列、执行状态与错误码/SQLSTATE，不比较完整结果集，镜像与固定源码是否同版 Unverified。真实 v27 进程写入、自增重置后由 v27 读写、再由新版读回通过；本实验不能覆盖已经升级到 v28 的数据。故障注入与进程强杀、[机器记录](../experiments/results/2026-11-11-truncate-macos-arm64.json)和 [ADR 0051](adr/0051-truncate-table.md)列出边界；原始完整测试集、断电和满盘未执行。
+
 ## 表级 ALL 阶段复测
 
 2026-11-11，固定 MO `f964de9b…` 和官方测试器 `309a0ca6…`，原始 case/result 未改；运行二进制 SHA-256 `671736191f0a7027aca5ee9d97b5881bdbb2f618490a8be480bdbb608939c2c2`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：
