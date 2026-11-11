@@ -129,6 +129,7 @@ pub(crate) struct EvalContext<'a> {
     pub autocommit: bool,
     pub privilege_cache_enabled: bool,
     pub privilege_cache_global: bool,
+    pub view_security_invoker: bool,
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {

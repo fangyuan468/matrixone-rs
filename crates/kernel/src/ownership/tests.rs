@@ -23,11 +23,14 @@ fn fault_child() {
         .unwrap()
         .session;
     let mut user = engine.session_for_user(identity).unwrap();
+    if std::env::var("MORS_TEST_OWNERSHIP_OBJECT").as_deref() == Ok("invoker_view") {
+        sql(&mut user, "SET view_security_type = 'INVOKER'");
+    }
     let statement = match std::env::var("MORS_TEST_OWNERSHIP_OBJECT").as_deref() {
         Ok("table") => "CREATE TABLE mine.t(id INT)",
         Ok("drop_table") => "DROP TABLE mine.t",
         Ok("drop_database") => "DROP DATABASE mine",
-        Ok("view") => "CREATE VIEW mine.v AS SELECT id FROM mine.t",
+        Ok("view" | "invoker_view") => "CREATE VIEW mine.v AS SELECT id FROM mine.t",
         Ok("drop_view") => "DROP VIEW mine.v",
         _ => "CREATE DATABASE owned",
     };
@@ -43,6 +46,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         "drop_database",
         "drop_table",
         "view",
+        "invoker_view",
         "drop_view",
     ] {
         let stages: &[&str] = if object == "drop_database" {
@@ -51,7 +55,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
             &["table_grants_removed", "before_commit", "after_commit"]
         } else if object == "drop_view" {
             &["view_grants_removed", "before_commit", "after_commit"]
-        } else if object == "view" {
+        } else if matches!(object, "view" | "invoker_view") {
             &[
                 "view_catalog_written",
                 "view_definition_written",
@@ -104,11 +108,12 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     || object == "drop_database"
                     || object == "drop_table"
                     || object == "view"
+                    || object == "invoker_view"
                     || object == "drop_view"
                 {
                     sql(&mut user, "CREATE DATABASE mine");
                 }
-                if object == "view" || object == "drop_view" {
+                if matches!(object, "view" | "invoker_view" | "drop_view") {
                     sql(&mut user, "CREATE TABLE mine.t (id INT)");
                     sql(&mut user, "INSERT INTO mine.t VALUES (42)");
                 }
@@ -255,7 +260,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     continue;
                 }
                 let result = user.execute(
-                    if object == "view" {
+                    if matches!(object, "view" | "invoker_view") {
                         "SELECT id FROM mine.v"
                     } else if object == "table" {
                         "SELECT id FROM mine.t"

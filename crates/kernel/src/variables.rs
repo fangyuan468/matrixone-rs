@@ -41,6 +41,7 @@ pub(crate) fn read(
     autocommit: bool,
     privilege_cache_enabled: bool,
     privilege_cache_global: bool,
+    view_security_invoker: bool,
 ) -> Option<Result<Cell>> {
     let (name, global) = variable(expr)?;
     let value = match name.to_ascii_lowercase().as_str() {
@@ -50,6 +51,21 @@ pub(crate) fn read(
         } else {
             privilege_cache_enabled
         })),
+        "view_security_type" if !global => Cell::Text(
+            if view_security_invoker {
+                "INVOKER"
+            } else {
+                "DEFINER"
+            }
+            .into(),
+        ),
+        "view_security_type" => {
+            return Some(Err(Error::new(
+                20101,
+                "HY000",
+                "view_security_type is a session variable",
+            )));
+        }
         "auto_increment_increment" | "auto_increment_offset" | "lower_case_table_names" => {
             Cell::Int(1)
         }

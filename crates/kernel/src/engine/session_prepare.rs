@@ -190,6 +190,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                             privilege_cache_global: session
                                 .engine
                                 .privilege_cache_global(session.tenant),
+                            view_security_invoker: session.view_security_invoker,
                         },
                     )?,
                 };

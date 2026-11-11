@@ -1,5 +1,26 @@
 # MO 原始用例回归与缺口
 
+## 调用者视图阶段复测
+
+原始 case/result 未改，计数依次为匹配/不一致/忽略/异常；使用固定 MO 源码和测试器，十份独立隔离运行。
+
+| 原始文件 | 上阶段 | 本阶段 | 结果 |
+|---|---:|---:|---|
+| `view/view.test` | 62/39/0/0 | 62/39/0/0 | 失败 |
+| `zz_accesscontrol/grant_view.sql` | 45/11/0/0 | 48/8/0/0 | 失败 |
+| `zz_accesscontrol/grant_view_nested_security.sql` | 62/5/0/0 | 65/2/0/0 | 失败 |
+| `tenant/privilege/role.test` | 152/26/0/0 | 152/26/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 104/96/0/0 | 104/96/0/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+
+五份通过文件的测试器及包装命令返回 0，其他五份均返回 1；忽略、异常、超时、文件级未执行、未报告、解析诊断及预备/清理错误均为 0。按完整 SQL 成功多重集比较，两份授权视图文件各增加 3 次，其余无增减，均无丢失；多重集不是唯一 case 身份。上一阶段因未实现 INVOKER 丢失的拒绝语句已恢复匹配。
+
+首处剩余差异分别是 `view.test` 的多表查询、`grant_view.sql` 的 `current_role()`、嵌套视图文件的结果列元数据；两份角色文件首处均为 ALTER TABLE 权限。隔离参考、角色权限拼接修复、已知撤权差异、格式升级和恢复边界见 [ADR 0065](adr/0065-invoker-views.md)；[机器记录](../experiments/results/2026-11-11-view-invoker-macos-arm64.json)保存摘要和实验源码，完整日志在 `target/mo-regression/view-invoker-final-*`。完整 MO 测试集及本阶段密码原始用例未运行。
+
 ## 定义者视图对象阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result。变更后二进制 SHA-256 `d2b7a147515def45b3125dce505fecb020d375b07d536a299a71771fe3e2dfdd`，以下数字为匹配/不一致/忽略/异常：

@@ -18,6 +18,12 @@ pub(crate) struct Definition {
     pub database: String,
     // The role ID outlives its user, and is never reassigned to a new role.
     pub role: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invoker: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
@@ -29,6 +35,16 @@ pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
         .map_err(storage)?
         .map_or(1, |v| v.value());
     format.insert("version", version.max(34)).map_err(storage)?;
+    Ok(())
+}
+
+pub(crate) fn require_invoker_format(tx: &WriteTransaction) -> Result<()> {
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |v| v.value());
+    format.insert("version", version.max(35)).map_err(storage)?;
     Ok(())
 }
 
@@ -310,6 +326,7 @@ pub(crate) fn remove_role(tx: &WriteTransaction, tenant: u64, role: u64) -> Resu
 
 pub(crate) fn validate_catalog(
     tx: &WriteTransaction,
+    version: u64,
     role_ids: &impl ReadableTable<u64, u64>,
     retired: &impl ReadableTable<u64, u64>,
     tenants: &impl ReadableTable<u64, u8>,
@@ -362,6 +379,7 @@ pub(crate) fn validate_catalog(
         };
         let mut fields = HashSet::new();
         if !scope_valid(name, false)
+            || (definition.invoker && version < 35)
             || !schema.view
             || schema.primary.is_some()
             || schema.sequence.is_some()

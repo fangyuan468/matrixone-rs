@@ -52,6 +52,7 @@ pub struct Session {
     tenant: u64,
     principal: Option<UserSessionIdentity>,
     secondary_roles: bool,
+    view_security_invoker: bool,
     privilege_cache_enabled: bool,
     privilege_cache: RefCell<Option<privilege_cache::CachedSelect>>,
     #[cfg(test)]
@@ -86,7 +87,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=34) {
+            if !matches!(version, 1..=35) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -134,6 +135,7 @@ impl Engine {
             tenant,
             principal: None,
             secondary_roles: false,
+            view_security_invoker: false,
             privilege_cache_enabled: self.privilege_cache_global(tenant),
             privilege_cache: RefCell::new(None),
             #[cfg(test)]
@@ -371,6 +373,7 @@ impl Session {
             autocommit: self.autocommit,
             privilege_cache_enabled: self.privilege_cache_enabled,
             privilege_cache_global: self.engine.privilege_cache_global(self.tenant),
+            view_security_invoker: self.view_security_invoker,
         };
         let drops_current = !prepare
             && matches!(&command, crate::sql::Command::DropDatabase(name, _) if name == &self.database);
@@ -531,7 +534,15 @@ impl Session {
                                 }
                             }
                         }
-                        view_query::select(&query, &view, context, &self.cancel, prepare)
+                        view_query::select(
+                            &query,
+                            &view,
+                            context,
+                            &self.cancel,
+                            prepare,
+                            self.principal.as_ref(),
+                            self.secondary_roles,
+                        )
                     })
                     .map(|mut r| {
                         r.parameters = parameters;

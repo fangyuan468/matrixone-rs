@@ -1,4 +1,4 @@
-//! The implemented privilege-cache system variable; unrelated SETs use the SQL parser.
+//! Implemented session and global settings; unrelated SETs use the SQL parser.
 use super::{Error, MAX_REQUEST, Reply, Result, Session, roles};
 use crate::types::Cell;
 use sqlparser::{
@@ -63,7 +63,10 @@ pub(super) fn execute(
         }
         index += 1;
     }
-    if !word(tokens.get(index), "enable_privilege_cache")
+    let view_security = word(tokens.get(index), "view_security_type")
+        || word(tokens.get(index), "@@view_security_type");
+    if !view_security
+        && !word(tokens.get(index), "enable_privilege_cache")
         && !word(tokens.get(index), "@@enable_privilege_cache")
     {
         return Ok(None);
@@ -74,9 +77,34 @@ pub(super) fn execute(
         || tokens.get(index + 1) != Some(&Token::Eq)
         || tokens.len() != index + 3
     {
-        return Err(Error::unsupported(
-            "privilege cache assignment options are not implemented",
-        ));
+        return Err(Error::unsupported(if view_security {
+            "view security assignment options are not implemented"
+        } else {
+            "privilege cache assignment options are not implemented"
+        }));
+    }
+    if view_security {
+        if global {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "view_security_type is a session variable",
+            ));
+        }
+        let value = match &tokens[index + 2] {
+            Token::Word(w) if w.quote_style.is_none() => w.value.as_str(),
+            Token::SingleQuotedString(v) | Token::DoubleQuotedString(v) => v.as_str(),
+            _ => return Err(Error::new(20101, "HY000", "invalid view_security_type")),
+        };
+        session.view_security_invoker = match value.to_ascii_uppercase().as_str() {
+            "INVOKER" => true,
+            "DEFINER" | "DEFAULT" => false,
+            _ => return Err(Error::new(20101, "HY000", "invalid view_security_type")),
+        };
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
     }
     if global && session.principal.is_some() {
         return Err(roles::denied());

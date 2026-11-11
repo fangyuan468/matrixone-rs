@@ -92,6 +92,7 @@ pub(crate) fn eval(
         context.autocommit,
         context.privilege_cache_enabled,
         context.privilege_cache_global,
+        context.view_security_invoker,
     ) {
         return value;
     }

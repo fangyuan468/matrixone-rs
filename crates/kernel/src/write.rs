@@ -208,9 +208,13 @@ pub(crate) fn execute(
                 sql: query.to_string(),
                 database: database.to_owned(),
                 role,
+                invoker: context.view_security_invoker,
             };
             check_cancel(cancel)?;
             initialize_view_format(tx)?;
+            if definition.invoker {
+                crate::views::require_invoker_format(tx)?;
+            }
             tx.open_table(CATALOG)
                 .map_err(storage)?
                 .insert(key.as_str(), data.as_slice())

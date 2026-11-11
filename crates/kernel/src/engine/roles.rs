@@ -19,7 +19,7 @@ const VALIDATION_ROLES: TableDefinition<u64, u64> =
     TableDefinition::new("role_validation_roles_tmp");
 const VALIDATION_USERS: TableDefinition<u64, u64> =
     TableDefinition::new("role_validation_users_tmp");
-const PUBLIC_ROLE_ID: u64 = u64::MAX;
+pub(super) const PUBLIC_ROLE_ID: u64 = u64::MAX;
 const MAX_RECORD: usize = 4096;
 
 #[derive(Serialize, Deserialize)]
@@ -2734,6 +2734,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     if version >= 34 {
         crate::views::validate_catalog(
             tx,
+            version,
             &role_ids,
             &tx.open_table(RETIRED_ROLES).map_err(storage)?,
             &tenants,

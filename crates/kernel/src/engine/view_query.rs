@@ -4,14 +4,88 @@ use crate::types::{Row, Schema};
 use sqlparser::ast::{Query, SetExpr};
 use std::collections::HashSet;
 
+#[derive(Clone, Copy)]
+enum SecurityContext<'a> {
+    Administrator,
+    Session(&'a UserSessionIdentity),
+    Definer(u64),
+}
+
 pub(super) fn select(
     query: &Query,
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     prepare: bool,
+    principal: Option<&UserSessionIdentity>,
+    secondary_roles: bool,
 ) -> Result<Reply> {
-    execute(query, view, context, cancel, prepare, &mut HashSet::new())
+    let Some(identity) = principal else {
+        return execute(
+            query,
+            view,
+            context,
+            cancel,
+            prepare,
+            &mut HashSet::new(),
+            SecurityContext::Administrator,
+        );
+    };
+    // The same active role must authorize the entire invoker chain. Trying
+    // each role separately also preserves DEFINER transitions further down.
+    let source = match query.body.as_ref() {
+        SetExpr::Select(select) => select
+            .from
+            .first()
+            .map(|from| crate::schema::table_name(crate::sql::relation(from)?, context.database))
+            .transpose()?,
+        _ => None,
+    };
+    if secondary_roles
+        && source
+            .as_ref()
+            .map(|name| crate::views::definition(view, name))
+            .transpose()?
+            .flatten()
+            .is_some()
+    {
+        let mut candidates = vec![identity.clone()];
+        if identity.role_id != roles::PUBLIC_ROLE_ID {
+            candidates.push(roles::select(view, identity, "public", cancel)?);
+        }
+        candidates.extend(roles::direct_roles(view, identity, cancel)?);
+        let command = crate::sql::Command::Select(query.clone(), 0);
+        for candidate in &candidates {
+            let attempt =
+                roles::authorize(view, candidate, &command, context.database, false, cancel)
+                    .and_then(|()| {
+                        execute(
+                            query,
+                            view,
+                            context,
+                            cancel,
+                            prepare,
+                            &mut HashSet::new(),
+                            SecurityContext::Session(candidate),
+                        )
+                    });
+            match attempt {
+                Ok(reply) => return Ok(reply),
+                Err(error) if error.code == 20101 && !error.fatal => (),
+                Err(error) => return Err(error),
+            }
+        }
+        return Err(roles::denied());
+    }
+    execute(
+        query,
+        view,
+        context,
+        cancel,
+        prepare,
+        &mut HashSet::new(),
+        SecurityContext::Session(identity),
+    )
 }
 
 fn same_columns(left: &Schema, right: &Schema) -> bool {
@@ -30,6 +104,7 @@ fn execute(
     cancel: &AtomicBool,
     prepare: bool,
     stack: &mut HashSet<String>,
+    security: SecurityContext<'_>,
 ) -> Result<Reply> {
     check_cancel(cancel)?;
     let SetExpr::Select(select) = query.body.as_ref() else {
@@ -54,17 +129,42 @@ fn execute(
                 database: &definition.database,
                 ..context
             };
-            if let Some(role) = definition.role {
-                roles::authorize_view_definer(
+            let security = if definition.invoker {
+                security
+            } else {
+                definition
+                    .role
+                    .map_or(SecurityContext::Administrator, SecurityContext::Definer)
+            };
+            let inner_command = crate::sql::Command::Select(inner.clone(), 0);
+            match security {
+                SecurityContext::Administrator => (),
+                SecurityContext::Session(identity) => roles::authorize(
+                    view,
+                    identity,
+                    &inner_command,
+                    &definition.database,
+                    false,
+                    cancel,
+                )?,
+                SecurityContext::Definer(role) => roles::authorize_view_definer(
                     view,
                     context.tenant,
                     role,
-                    &crate::sql::Command::Select(inner.clone(), 0),
+                    &inner_command,
                     &definition.database,
                     cancel,
-                )?;
+                )?,
             }
-            let inner_reply = execute(&inner, view, inner_context, cancel, prepare, stack)?;
+            let inner_reply = execute(
+                &inner,
+                view,
+                inner_context,
+                cancel,
+                prepare,
+                stack,
+                security,
+            )?;
             let current = crate::views::schema(&inner, view, inner_context, cancel)?;
             if !same_columns(&view.schema(name)?, &current) {
                 return Err(Error::unsupported(
@@ -246,6 +346,156 @@ mod tests {
     }
 
     #[test]
+    fn invoker_views_keep_the_callers_permissions_across_nested_views_and_restart() {
+        let path = std::env::temp_dir().join(format!("mors-view-invoker-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut admin = engine.session();
+        for statement in [
+            "CREATE DATABASE d",
+            "CREATE TABLE d.t (a INT)",
+            "INSERT INTO d.t VALUES (42)",
+            "CREATE ROLE maker, reader",
+            "CREATE USER m IDENTIFIED BY 'synthetic' DEFAULT ROLE maker",
+            "CREATE USER r IDENTIFIED BY 'synthetic' DEFAULT ROLE reader",
+            "GRANT CREATE VIEW ON DATABASE d TO maker",
+            "SET view_security_type = 'INVOKER'",
+            "CREATE VIEW d.vi AS SELECT a FROM d.t",
+            "CREATE VIEW d.vii AS SELECT a FROM d.vi",
+            "SET view_security_type = 'DEFINER'",
+            "CREATE VIEW d.vd AS SELECT a FROM d.t",
+            "CREATE VIEW d.vdi AS SELECT a FROM d.vi",
+            "GRANT SELECT ON VIEW d.vi TO reader",
+            "GRANT SELECT ON VIEW d.vii TO reader",
+            "GRANT SELECT ON VIEW d.vd TO reader",
+            "GRANT SELECT ON VIEW d.vdi TO reader",
+        ] {
+            sql(&mut admin, statement);
+        }
+        let mut maker = user(&engine, "m");
+        let mut reader = user(&engine, "r");
+        sql(&mut maker, "SET view_security_type = 'INVOKER'");
+        sql(&mut maker, "CREATE VIEW d.vm AS SELECT a FROM d.t");
+        sql(&mut admin, "GRANT SELECT ON VIEW d.vm TO reader");
+        assert_eq!(
+            sql(&mut reader, "SELECT @@session.view_security_type").rows,
+            vec![vec![Cell::Text("DEFINER".into())]]
+        );
+        denied(&mut reader, "SELECT * FROM d.vi");
+        denied(&mut reader, "SELECT * FROM d.vii");
+        denied(&mut reader, "SELECT * FROM d.vm");
+        assert_eq!(
+            sql(&mut reader, "SELECT * FROM d.vd").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        assert_eq!(
+            sql(&mut reader, "SELECT * FROM d.vdi").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        sql(&mut admin, "GRANT SELECT ON TABLE d.t TO reader");
+        assert_eq!(
+            sql(&mut reader, "SELECT * FROM d.vii").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        sql(&mut admin, "DROP USER m");
+        sql(&mut admin, "DROP ROLE maker");
+        assert_eq!(
+            sql(&mut reader, "SELECT * FROM d.vm").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        sql(&mut admin, "REVOKE SELECT ON VIEW d.vi FROM reader");
+        denied(&mut reader, "SELECT * FROM d.vi");
+        denied(&mut reader, "SELECT * FROM d.vii");
+        assert_eq!(
+            sql(&mut reader, "SELECT * FROM d.vdi").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        drop((maker, reader, admin, engine));
+        let engine = Engine::open(&path).unwrap();
+        let mut reader = user(&engine, "r");
+        assert_eq!(
+            sql(&mut reader, "SELECT * FROM d.vm").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        denied(&mut reader, "SELECT * FROM d.vii");
+        drop((reader, engine));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn secondary_role_must_cover_the_whole_invoker_chain() {
+        let path = std::env::temp_dir().join(format!("mors-view-secondary-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut admin = engine.session();
+        for statement in [
+            "CREATE DATABASE d",
+            "CREATE TABLE d.t (a INT)",
+            "INSERT INTO d.t VALUES (42)",
+            "SET view_security_type = 'INVOKER'",
+            "CREATE VIEW d.v AS SELECT a FROM d.t",
+            "CREATE VIEW d.nested AS SELECT a FROM d.v",
+            "CREATE ROLE a,b",
+            "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE a",
+            "GRANT b TO u",
+            "GRANT SELECT ON VIEW d.v TO a",
+            "GRANT SELECT ON VIEW d.nested TO a",
+            "GRANT SELECT ON TABLE d.t TO b",
+        ] {
+            sql(&mut admin, statement);
+        }
+        let mut reader = user(&engine, "u");
+        sql(&mut reader, "SET SECONDARY ROLE ALL");
+        denied(&mut reader, "SELECT * FROM d.v");
+        denied(&mut reader, "SELECT * FROM d.nested");
+        sql(&mut admin, "GRANT SELECT ON TABLE d.t TO a");
+        assert_eq!(
+            sql(&mut reader, "SELECT * FROM d.nested").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        sql(&mut admin, "REVOKE SELECT ON TABLE d.t FROM a");
+        denied(&mut reader, "SELECT * FROM d.nested");
+        sql(&mut admin, "GRANT SELECT ON VIEW d.v TO b");
+        sql(&mut admin, "GRANT SELECT ON VIEW d.nested TO b");
+        assert_eq!(
+            sql(&mut reader, "SELECT * FROM d.nested").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        sql(&mut admin, "REVOKE SELECT ON VIEW d.v FROM b");
+        denied(&mut reader, "SELECT * FROM d.nested");
+        drop((reader, admin, engine));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn invoker_setting_is_session_scoped_and_rejects_invalid_values_without_changing() {
+        let path = std::env::temp_dir().join(format!("mors-view-setting-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut one = engine.session();
+        let mut two = engine.session();
+        sql(&mut one, "SET view_security_type = 'invoker'");
+        for bad in [
+            "SET GLOBAL view_security_type = 'DEFINER'",
+            "SET view_security_type = 'INVALID'",
+        ] {
+            assert!(one.execute(bad, &[], false).is_err());
+        }
+        assert_eq!(
+            sql(&mut one, "SELECT @@session.view_security_type").rows,
+            vec![vec![Cell::Text("INVOKER".into())]]
+        );
+        assert_eq!(
+            sql(&mut two, "SELECT @@session.view_security_type").rows,
+            vec![vec![Cell::Text("DEFINER".into())]]
+        );
+        sql(&mut one, "SET view_security_type = DEFAULT");
+        assert_eq!(
+            sql(&mut one, "SELECT @@view_security_type").rows,
+            vec![vec![Cell::Text("DEFINER".into())]]
+        );
+        drop((one, two, engine));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn dropping_one_tenant_does_not_remove_another_tenants_views() {
         let path = std::env::temp_dir().join(format!("mors-view-tenants-{}", std::process::id()));
         let engine = Engine::open(&path).unwrap();
@@ -298,12 +548,16 @@ mod tests {
             "unknown_role",
             "missing_grants",
             "old_version",
+            "invoker_in_v34",
             "orphan_grant",
         ] {
             let path = std::env::temp_dir()
                 .join(format!("mors-view-corrupt-{}-{damage}", std::process::id()));
             let engine = Engine::open(&path).unwrap();
             let mut admin = engine.session();
+            if damage == "invoker_in_v34" {
+                sql(&mut admin, "SET view_security_type = 'INVOKER'");
+            }
             sql(&mut admin, "CREATE VIEW default.v AS SELECT 1 AS a");
             drop((admin, engine));
             let db = Database::create(path.join("mors.redb")).unwrap();
@@ -337,6 +591,12 @@ mod tests {
                     tx.open_table(FORMAT)
                         .unwrap()
                         .insert("version", 33)
+                        .unwrap();
+                }
+                "invoker_in_v34" => {
+                    tx.open_table(FORMAT)
+                        .unwrap()
+                        .insert("version", 34)
                         .unwrap();
                 }
                 "orphan_grant" => {
