@@ -12,7 +12,9 @@
 
 ## 当前最大的执行阻塞
 
-**Confirmed（2026-11-12 接续）：** 全部 1009 份 case/1010 份 result、72 领域已重新清点；先前沙箱禁止 loopback bind，全部文件未进入官方比较。解除限制后已运行 30 份历史守护文件和三份聚合原文件，后者均失败；不能据此推定其余文件状态。[回归证据](mo-regression.md#2026-11-12-聚合阶段恢复执行)记录差异。统一 COUNT/MIN/MAX、GROUP BY/HAVING 子集已有 Rust 测试；SUM/AVG、类型/连接依赖、spill、COUNT metadata 和全量官方重跑仍为缺口，见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)。
+**Confirmed（2026-11-12）：** 1009 份原 case 在 72 领域的官方执行均已报告；原始口径 9 通过、765 失败、7 上游忽略、227 异常、1 未执行。含异常文件独立复跑后的混合口径为 19/978/7/4/1，语句 27251/65843/1179/2029；预备/清理错误与状态重叠，见[全量回归](mo-regression.md#2026-11-12-官方全量执行与隔离复跑)。这是旧聚合二进制的结果，不推断后续版本全量结果。
+
+先按建表依赖聚类补 TINYINT/SMALLINT 的四种有符号和无符号窄整数，取值范围、持久格式和客户端边界见 [ADR 0079](adr/0079-narrow-integer-types.md)；混合建表仍被 DECIMAL、日期、CHAR、约束等阻断。函数、语法/表达式和连接/事务是不同根因簇；不能将缺表连锁错误当作独立修复收益。COUNT/MIN/MAX、GROUP BY/HAVING 仍是子集；SUM/AVG、类型/连接依赖、spill 与 COUNT metadata 仍缺失，见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)。
 
 **Confirmed：** 早期 72 领域回归选中 1009 个文件，汇总为 5544 success、24706 failed、
 1179 ignored、64873 abnormal，649 个文件没有比较结果；这些数字来自旧二进制，不能当作当前覆盖率，
@@ -26,7 +28,7 @@
 
 CREATE/DROP/ALTER USER 和 CREATE/DROP/ALTER ROLE 的账号级授权已有普通角色子集，并在实际操作的写事务内检查权限；角色修改目前只有改名，限制和格式见 [ADR 0041](adr/0041-account-management-grants.md)、[ADR 0046](adr/0046-alter-role.md)。库级 CREATE TABLE 和普通角色转授有有限实现，见 [ADR 0042](adr/0042-create-table-grant-option.md) 和 [ADR 0043](adr/0043-role-grant-option.md)；账号级 DROP DATABASE 与库级 DROP TABLE 的授撤和转授见 [ADR 0044](adr/0044-drop-privileges.md)。权限缓存开关和单表 SELECT 缓存见 [ADR 0045](adr/0045-privilege-cache.md)；`MANAGE GRANTS` 角色成员管理及其转授选项见 [ADR 0047](adr/0047-manage-grants.md)，账号、数据库和表级 `ALL` 的有限转授见 [ADR 0048](adr/0048-account-all.md)、[ADR 0049](adr/0049-database-all.md)、[ADR 0050](adr/0050-table-all.md)。单项表权限和视图 SELECT 已有有限转授选项，见 [ADR 0074](adr/0074-individual-table-grant-option.md)、[ADR 0075](adr/0075-view-select-grant-option.md)；其他权限及内置角色转授、完整 public 自定义授权和完整缓存仍为缺口。
 
-2026-11-11 已补视图 DDL 权限、定义者/调用者视图及有限 SELECT/OWNERSHIP 授撤和转授，见 [ADR 0062](adr/0062-view-privileges.md)、[ADR 0064](adr/0064-definer-view-slice.md)、[ADR 0065](adr/0065-invoker-views.md) 和 [ADR 0076](adr/0076-view-ownership.md)；多表视图、完整权限、视图元数据与依赖重绑定仍缺失。密码强度、认证重试及租户级历史已有有限实现，见 [ADR 0066](adr/0066-password-validation.md)、[ADR 0067](adr/0067-login-retry.md)、[ADR 0069](adr/0069-password-history.md)；完整密码生命周期仍缺失。`mo_user`、`mo_role`、`mo_account`、`mo_database`、`mo_tables` 只有真实状态的有限只读投影，`mo_columns`、`mo_role_privs` 及完整系统表/列仍未实现，旧物理 `mo_catalog` 未迁移或覆盖。当前 30 份原始文件的结果与 `current_role()` 预处理回退差异见[最新回归](mo-regression.md#会话当前角色阶段复测)，不能据此推断其他 979 份原始文件的结果。
+2026-11-11 已补视图 DDL 权限、定义者/调用者视图及有限 SELECT/OWNERSHIP 授撤和转授，见 [ADR 0062](adr/0062-view-privileges.md)、[ADR 0064](adr/0064-definer-view-slice.md)、[ADR 0065](adr/0065-invoker-views.md) 和 [ADR 0076](adr/0076-view-ownership.md)；多表视图、完整权限、视图元数据与依赖重绑定仍缺失。密码强度、认证重试及租户级历史已有有限实现，见 [ADR 0066](adr/0066-password-validation.md)、[ADR 0067](adr/0067-login-retry.md)、[ADR 0069](adr/0069-password-history.md)；完整密码生命周期仍缺失。`mo_user`、`mo_role`、`mo_account`、`mo_database`、`mo_tables` 只有真实状态的有限只读投影，`mo_columns`、`mo_role_privs` 及完整系统表/列仍未实现，旧物理 `mo_catalog` 未迁移或覆盖。会话角色的阶段结果与 `current_role()` 预处理回退差异见[当时回归](mo-regression.md#会话当前角色阶段复测)；全量证据以本页上方链接的独立运行口径为准。
 
 ## 领域与依赖
 

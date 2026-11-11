@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
-from mo_regression import assess, first_mismatches, infrastructure_errors, parse_report, wait_for_server
+from mo_regression import assess, first_mismatches, infrastructure_errors, parse_report, tester_events, wait_for_server
 from mo_regression_suite import file_outcomes, inventory
 
 
@@ -37,6 +37,30 @@ class ReportTests(unittest.TestCase):
                              ["upstream_ignored", "abnormal", "unexecuted"])
             self.assertTrue(outcomes[2]["infrastructure_blocked"])
             self.assertIn("startup failed", outcomes[2]["reason"])
+
+    def test_official_file_skip_and_serial_preparation_error_are_attributed(self):
+        log = ("Start to execute the script file[cases/a.sql] now\n"
+               "ERROR Failed to execute sql create database a\n"
+               "The script file[cases/a.sql] has been executed\n"
+               "Has skipped the script file [cases/b.sql]\n"
+               "Start to execute the script file[cases/c.sql] now\n"
+               "The script file[cases/c.sql] has been executed\n")
+        skipped, errors, global_errors = tester_events(log)
+        self.assertEqual(skipped, ["b.sql"])
+        self.assertEqual(list(errors), ["a.sql"])
+        self.assertEqual(global_errors, [])
+        cases = [dict(file=f) for f in ["a.sql", "b.sql", "c.sql"]]
+        entries = [dict(file="cases/a.sql", total=1, success=0, failed=1, ignored=0, abnormal=0),
+                   dict(file="cases/b.sql", total=0, success=0, failed=0, ignored=0, abnormal=0),
+                   dict(file="cases/c.sql", total=1, success=1, failed=0, ignored=0, abnormal=0)]
+        outcomes = file_outcomes(cases, [dict(evidence="domain", files=entries,
+                                  upstream_skipped_files=skipped, file_infrastructure_errors=errors,
+                                  global_infrastructure_errors=global_errors)])
+        self.assertEqual([f["status"] for f in outcomes], ["failed", "upstream_ignored", "passed"])
+        self.assertEqual([f["infrastructure_blocked"] for f in outcomes], [True, False, False])
+        summary = dict(file="SUMMARY", total=2, success=1, failed=1, ignored=0, abnormal=0)
+        self.assertEqual(assess([summary, *entries], ["a.sql", "b.sql", "c.sql"], False, 1, skipped)
+                         ["unexecuted_files"], [])
 
     def report(self, **changes):
         counts = dict(total=3, success=2, failed=0, ignored=1, abnormal=0)

@@ -27,6 +27,11 @@ fn protect_system_table(view: &View<'_>, name: &str) -> Result<()> {
 #[path = "write_tests.rs"]
 mod tests;
 
+pub(crate) enum FormatFeature {
+    View,
+    NarrowInteger,
+}
+
 pub(crate) fn execute(
     command: Command,
     tx: &WriteTransaction,
@@ -34,7 +39,7 @@ pub(crate) fn execute(
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
     role: Option<u64>,
-    initialize_view_format: fn(&WriteTransaction) -> Result<()>,
+    initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
 ) -> Result<Reply> {
     let database = context.database;
     let view = View::Write(tx, context.tenant);
@@ -156,6 +161,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
                     Kind::Float32 => 6,
                     Kind::Varchar(_) => 4,
                     Kind::Vector64(_) => 2,
@@ -164,6 +170,9 @@ pub(crate) fn execute(
                 .max()
                 .unwrap_or(1)
                 .max(if schema.sequence.is_some() { 3 } else { 1 });
+            if required == 46 {
+                initialize_format(tx, FormatFeature::NarrowInteger)?;
+            }
             if required > 1 {
                 // Atomically prevent older readers from opening an unknown value/schema type.
                 // Existing rows need no rewrite; the minimum reader is never downgraded.
@@ -209,6 +218,7 @@ pub(crate) fn execute(
                 }
             };
             let required = match field.kind {
+                Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
                 Kind::Float32 => 6,
                 Kind::Varchar(_) => 4,
                 Kind::Vector64(_) => 2,
@@ -248,6 +258,9 @@ pub(crate) fn execute(
             }
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             check_cancel(cancel)?;
+            if required == 46 {
+                initialize_format(tx, FormatFeature::NarrowInteger)?;
+            }
             if required > 1 {
                 let mut format = tx.open_table(FORMAT).map_err(storage)?;
                 let version = format
@@ -307,7 +320,7 @@ pub(crate) fn execute(
                 invoker: context.view_security_invoker,
             };
             check_cancel(cancel)?;
-            initialize_view_format(tx)?;
+            initialize_format(tx, FormatFeature::View)?;
             if definition.invoker {
                 crate::views::require_invoker_format(tx)?;
             }

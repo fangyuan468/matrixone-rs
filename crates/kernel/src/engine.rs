@@ -92,7 +92,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=45) {
+            if !matches!(version, 1..=46) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -274,6 +274,19 @@ impl Engine {
         tx.set_durability(Durability::Immediate).map_err(storage)?;
         Ok((tx, permit))
     }
+}
+
+// New persisted schema types advance the same reader gate as identity and view
+// metadata. Prepare every earlier format prerequisite in this transaction.
+fn initialize_format(tx: &WriteTransaction, feature: crate::write::FormatFeature) -> Result<()> {
+    roles::prepare_view_objects_format(tx)?;
+    if matches!(feature, crate::write::FormatFeature::NarrowInteger) {
+        login_control::initialize(tx)?;
+        password_history::initialize(tx)?;
+        crate::table_privileges::initialize_extended(tx)?;
+        crate::table_privileges::initialize_options(tx)?;
+    }
+    Ok(())
 }
 
 fn validate_tenant_format(tx: &WriteTransaction, version: u64) -> Result<()> {
@@ -644,7 +657,7 @@ impl Session {
                         &self.cancel,
                         &self.engine.sequences,
                         self.principal.as_ref().map(|p| p.role_id),
-                        roles::prepare_view_objects_format,
+                        initialize_format,
                     )
                 } else {
                     let (tx, _permit) = self.engine.write()?;
@@ -689,7 +702,7 @@ impl Session {
                         &self.cancel,
                         &self.engine.sequences,
                         self.principal.as_ref().map(|p| p.role_id),
-                        roles::prepare_view_objects_format,
+                        initialize_format,
                     )?;
                     #[cfg(test)]
                     if owned_ddl {

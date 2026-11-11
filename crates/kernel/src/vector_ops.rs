@@ -10,6 +10,10 @@ fn type_name(kind: &Kind, expr: &Expr) -> &'static str {
     match kind {
         Kind::Int => "BIGINT",
         Kind::Int32 => "INT",
+        Kind::Int8 => "TINYINT",
+        Kind::Uint8 => "TINYINT UNSIGNED",
+        Kind::Int16 => "SMALLINT",
+        Kind::Uint16 => "SMALLINT UNSIGNED",
         Kind::Float if matches!(expr, Expr::Value(Value::Number(v, _)) if v.contains('.') && !v.contains(['e', 'E'])) => {
             "DECIMAL64"
         }
@@ -32,7 +36,7 @@ pub(crate) fn arithmetic_kind(
     if !is_vector(left) && !is_vector(right) {
         return Ok(None);
     }
-    let scalar_left = matches!(left, Kind::Int | Kind::Int32 | Kind::Float | Kind::Float32);
+    let scalar_left = left.is_number();
     let rejected = (scalar_left && matches!(op, BinaryOperator::Minus | BinaryOperator::Divide))
         || (*op == BinaryOperator::Divide
             && matches!((left, right), (Kind::Vector(_), Kind::Vector64(_))));

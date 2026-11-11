@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import shutil
 
-from mo_regression import ROOT, first_mismatches, run
+from mo_regression import ROOT, case_name, first_mismatches, run
 
 
 def inventory(case_root):
@@ -25,7 +25,7 @@ def file_outcomes(cases, records):
                 for case in cases}
     for record in records:
         for entry in record.get("files", []):
-            name = entry["file"].removeprefix("<workspace>/").removeprefix("cases/")
+            name = case_name(entry["file"])
             if name not in outcomes:
                 raise ValueError(f"tester reported a file outside inventory: {name}")
             if entry["failed"]:
@@ -34,14 +34,16 @@ def file_outcomes(cases, records):
                 status = "abnormal"
             elif entry["success"]:
                 status = "passed"
-            elif entry["ignored"]:
+            elif entry["ignored"] or name in record.get("upstream_skipped_files", []):
                 status = "upstream_ignored"
             else:
                 status = "unexecuted"
             outcomes[name].update(status=status, counts={k: entry[k] for k in
                                   ["total", "success", "failed", "ignored", "abnormal"]},
                                   infrastructure_blocked=bool(record.get("error")
-                                      or record.get("timed_out") or record.get("infrastructure_errors")
+                                      or record.get("timed_out")
+                                      or record.get("global_infrastructure_errors", record.get("infrastructure_errors"))
+                                      or name in record.get("file_infrastructure_errors", {})
                                       or record.get("result_parser_diagnostics")),
                                   evidence=record["evidence"])
         for name in record.get("unreported_files", []):

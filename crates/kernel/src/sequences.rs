@@ -206,10 +206,13 @@ fn identity(tx: &WriteTransaction) -> Result<Identity> {
     Ok((required(&meta, "id_hi")?, required(&meta, "id_lo")?))
 }
 fn maximum(field: &Field) -> u64 {
-    if field.kind == Kind::Int32 {
-        i32::MAX as u64
-    } else {
-        i64::MAX as u64
+    match field.kind {
+        Kind::Int8 => i8::MAX as u64,
+        Kind::Uint8 => u8::MAX as u64,
+        Kind::Int16 => i16::MAX as u64,
+        Kind::Uint16 => u16::MAX as u64,
+        Kind::Int32 => i32::MAX as u64,
+        _ => i64::MAX as u64,
     }
 }
 fn out_of_range() -> Error {

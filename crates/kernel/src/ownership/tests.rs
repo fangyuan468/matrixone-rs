@@ -28,6 +28,7 @@ fn fault_child() {
     }
     let statement = match std::env::var("MORS_TEST_OWNERSHIP_OBJECT").as_deref() {
         Ok("table") => "CREATE TABLE mine.t(id INT)",
+        Ok("narrow_table") => "CREATE TABLE mine.t(id TINYINT)",
         Ok("drop_table") => "DROP TABLE mine.t",
         Ok("drop_database") => "DROP DATABASE mine",
         Ok("view" | "invoker_view") => "CREATE VIEW mine.v AS SELECT id FROM mine.t",
@@ -43,6 +44,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
     for object in [
         "database",
         "table",
+        "narrow_table",
         "drop_database",
         "drop_table",
         "view",
@@ -105,6 +107,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     .session;
                 let mut user = engine.session_for_user(identity).unwrap();
                 if object == "table"
+                    || object == "narrow_table"
                     || object == "drop_database"
                     || object == "drop_table"
                     || object == "view"
@@ -137,6 +140,18 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     sql(&mut admin, "GRANT SELECT ON TABLE mine.t TO worker");
                 }
                 drop((sys, admin, user, engine));
+
+                let previous_version = if object == "narrow_table" {
+                    use redb::ReadableDatabase;
+                    let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                    let tx = db.begin_read().unwrap();
+                    let format = tx.open_table(crate::storage::FORMAT).unwrap();
+                    let version = format.get("version").unwrap().unwrap().value();
+                    assert!(version < 46);
+                    version
+                } else {
+                    0
+                };
 
                 let log_path = path.join("child.log");
                 let log = fs::File::create(&log_path).unwrap();
@@ -267,7 +282,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     );
                     assert_eq!(admin_result.is_ok(), stage == "after_commit");
                     user.execute("SELECT id FROM mine.v", &[], false)
-                } else if object == "table" {
+                } else if object == "table" || object == "narrow_table" {
                     user.execute("SELECT id FROM mine.t", &[], false)
                 } else {
                     user.execute("CREATE TABLE owned.check_t(id INT)", &[], false)
@@ -278,6 +293,21 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     "{object} {stage} {mode}: {result:?}"
                 );
                 drop((user, engine));
+                if object == "narrow_table" {
+                    use redb::ReadableDatabase;
+                    let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                    let tx = db.begin_read().unwrap();
+                    let format = tx.open_table(crate::storage::FORMAT).unwrap();
+                    let version = format.get("version").unwrap().unwrap().value();
+                    assert_eq!(
+                        version,
+                        if stage == "after_commit" {
+                            46
+                        } else {
+                            previous_version
+                        }
+                    );
+                }
                 fs::remove_dir_all(path).unwrap();
             }
         }

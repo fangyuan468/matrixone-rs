@@ -13,6 +13,7 @@ import (
 	server "github.com/fangyuan468/matrixone-rs/internal/gateway/mysqlproto"
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
 	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/go-mysql-org/go-mysql/stmt"
 )
 
 // MaxConnections matches the bridge's process-wide native session limit.
@@ -286,11 +287,22 @@ func (h *handler) HandleStmtPrepare(query string) (int, int, any, error) {
 	if err != nil {
 		return 0, 0, nil, protocolError(err)
 	}
+	metadata, err := result(reply, true)
+	if err != nil {
+		return 0, 0, nil, protocolError(err)
+	}
+	prepared := &stmt.PreparedStmt{}
+	if metadata.Resultset != nil {
+		for _, field := range metadata.Resultset.Fields {
+			prepared.RawColumnFields = append(prepared.RawColumnFields, field.Dump())
+		}
+	}
 	h.prepared++
-	return reply.Parameters, len(reply.Columns), query, nil
+	return reply.Parameters, len(reply.Columns), prepared, nil
 }
 func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mysql.Result, error) {
-	if text, ok := context.(string); !ok || text != query {
+	prepared, ok := context.(*stmt.PreparedStmt)
+	if !ok {
 		return nil, fmt.Errorf("invalid prepared statement context")
 	}
 	// v1.16 attaches a wire type to length-encoded parameters. The kernel's
@@ -304,6 +316,22 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 	if err == nil {
 		// go-mysql clears these arguments only after a successful callback.
 		h.bounded.releaseLongData(h.bounded.commandID)
+		if result.Resultset != nil {
+			fields, fieldErr := prepared.GetColumnFields()
+			if fieldErr != nil {
+				return nil, protocolError(fieldErr)
+			}
+			if len(fields) != len(result.Resultset.Fields) {
+				return nil, mysql.NewDefaultError(mysql.ER_NEED_REPREPARE)
+			}
+			for i, field := range fields {
+				// Connector/J merges prepare-time flags into execution metadata.
+				// Reject changed signedness instead of decoding a different value.
+				if (field.Flag^result.Resultset.Fields[i].Flag)&mysql.UNSIGNED_FLAG != 0 {
+					return nil, mysql.NewDefaultError(mysql.ER_NEED_REPREPARE)
+				}
+			}
+		}
 	}
 	return result, err
 }

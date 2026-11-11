@@ -75,6 +75,10 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
         let kind = match &column.data_type {
             DataType::BigInt(None) => Kind::Int,
             DataType::Int(None) | DataType::Integer(None) => Kind::Int32,
+            DataType::TinyInt(width) if width.is_none_or(|n| n <= 255) => Kind::Int8,
+            DataType::UnsignedTinyInt(width) if width.is_none_or(|n| n <= 255) => Kind::Uint8,
+            DataType::SmallInt(width) if width.is_none_or(|n| n <= 255) => Kind::Int16,
+            DataType::UnsignedSmallInt(width) if width.is_none_or(|n| n <= 255) => Kind::Uint16,
             DataType::Double | DataType::DoublePrecision => Kind::Float,
             DataType::Float(None) => Kind::Float32,
             DataType::Text => Kind::Text,
@@ -108,8 +112,8 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
                     if tokens.len() == 1
                         && tokens[0].to_string().eq_ignore_ascii_case("AUTO_INCREMENT") =>
                 {
-                    if auto_increment || !matches!(kind, Kind::Int | Kind::Int32) {
-                        return Err(Error::unsupported("AUTO_INCREMENT requires INT or BIGINT"));
+                    if auto_increment || !kind.is_integer() {
+                        return Err(Error::unsupported("AUTO_INCREMENT requires an integer"));
                     }
                     auto_increment = true;
                 }
@@ -172,9 +176,9 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
         }
     }
     if let Some(primary) = primary
-        && !matches!(fields[primary].kind, Kind::Int | Kind::Int32)
+        && !fields[primary].kind.is_integer()
     {
-        return Err(Error::unsupported("primary key must be INT or BIGINT"));
+        return Err(Error::unsupported("primary key must be an integer"));
     }
     if create.auto_increment_offset.is_some() && !fields.iter().any(|f| f.auto_increment) {
         return Err(Error::unsupported(
@@ -208,6 +212,24 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
         | (Kind::Float, v @ Cell::Float(_))
         | (Kind::Text, v @ Cell::Text(_)) => Ok(v),
         (Kind::Int32, Cell::Int(v)) if i32::try_from(v).is_ok() => Ok(Cell::Int(v)),
+        (kind, Cell::Int(v)) if kind.is_narrow_integer() => {
+            let (in_range, name) = match kind {
+                Kind::Int8 => (i8::try_from(v).is_ok(), "int8"),
+                Kind::Uint8 => (u8::try_from(v).is_ok(), "uint8"),
+                Kind::Int16 => (i16::try_from(v).is_ok(), "int16"),
+                Kind::Uint16 => (u16::try_from(v).is_ok(), "uint16"),
+                _ => unreachable!(),
+            };
+            if in_range {
+                Ok(Cell::Int(v))
+            } else {
+                Err(Error::new(
+                    1690,
+                    "22001",
+                    format!("data out of range: data type {name}, value '{v}'"),
+                ))
+            }
+        }
         (Kind::Varchar(length), Cell::Text(v)) => {
             if v.chars().count() > *length {
                 Err(Error::new(

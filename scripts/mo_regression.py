@@ -53,14 +53,40 @@ def infrastructure_errors(text):
     return [line for line in text.splitlines() if any(marker in line for marker in markers)]
 
 
-def assess(entries, expected, timed_out, exit_code):
+def case_name(name):
+    return name.removeprefix("<workspace>/").removeprefix("cases/")
+
+
+def tester_events(text):
+    """Attribute serial tester preparation/cleanup errors and explicit file skips."""
+    skipped, per_file, global_errors = [], {}, []
+    current = None
+    for line in text.splitlines():
+        start = re.search(r"Start to execute the script file\[(.*?)\] now", line)
+        if start:
+            current = case_name(start.group(1))
+        skip = re.search(r"Has skipped the script file \[(.*?)\]", line)
+        if skip:
+            skipped.append(case_name(skip.group(1)))
+        if infrastructure_errors(line):
+            if current is None:
+                global_errors.append(line)
+            else:
+                per_file.setdefault(current, []).append(line)
+        if re.search(r"The script file\[.*?\] has been executed", line):
+            current = None
+    return skipped, per_file, global_errors
+
+
+def assess(entries, expected, timed_out, exit_code, skipped=()):
     summary = next((entry for entry in entries if entry["file"] == "SUMMARY"), None)
     files = [entry for entry in entries if entry["file"] != "SUMMARY"]
-    names = {entry["file"].removeprefix("<workspace>/").removeprefix("cases/") for entry in files}
+    names = {case_name(entry["file"]) for entry in files}
     missing = sorted(set(expected) - names)
     unexecuted = sorted([*missing, *[entry["file"] for entry in files
                   if entry["success"] + entry["failed"] == 0
-                  and (entry["abnormal"] or not entry["total"]) ]])
+                  and (entry["abnormal"] or not entry["total"])
+                  and case_name(entry["file"]) not in skipped]])
     status = "blocked"
     if summary and (summary["failed"] or summary["abnormal"]):
         status = "failed"
@@ -227,9 +253,13 @@ debug:
             (output / "first-mismatches.json").write_text(json.dumps(
                 first_mismatches(errors.read_text()) if errors.exists() else [], indent=2) + "\n")
             entries = parse_report(report.read_text()) if report.exists() else []
-            manifest.update(assess(entries, [str(p.relative_to(case_root)) for p in files],
-                                   manifest["timed_out"], manifest["tester_exit_code"]))
             log_text = (output / "tester.log").read_text()
+            skipped, file_errors, global_errors = tester_events(log_text)
+            manifest.update(assess(entries, [str(p.relative_to(case_root)) for p in files],
+                                   manifest["timed_out"], manifest["tester_exit_code"], skipped))
+            manifest["upstream_skipped_files"] = skipped
+            manifest["file_infrastructure_errors"] = file_errors
+            manifest["global_infrastructure_errors"] = global_errors
             manifest["result_parser_diagnostics"] = [line for line in log_text.splitlines()
                                                      if "ResultParser:" in line]
             manifest["infrastructure_errors"] = infrastructure_errors(log_text)

@@ -54,12 +54,32 @@ pub(crate) type Row = Vec<Cell>;
 pub(crate) enum Kind {
     Int,
     Int32,
+    Int8,
+    Uint8,
+    Int16,
+    Uint16,
     Float,
     Float32,
     Text,
     Varchar(usize),
     Vector(usize),
     Vector64(usize),
+}
+impl Kind {
+    pub(crate) fn is_integer(&self) -> bool {
+        matches!(
+            self,
+            Self::Int | Self::Int32 | Self::Int8 | Self::Uint8 | Self::Int16 | Self::Uint16
+        )
+    }
+
+    pub(crate) fn is_number(&self) -> bool {
+        self.is_integer() || matches!(self, Self::Float | Self::Float32)
+    }
+
+    pub(crate) fn is_narrow_integer(&self) -> bool {
+        matches!(self, Self::Int8 | Self::Uint8 | Self::Int16 | Self::Uint16)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Field {
@@ -96,6 +116,10 @@ impl Column {
             kind: match kind {
                 Kind::Int => "int",
                 Kind::Int32 => "int32",
+                Kind::Int8 => "int8",
+                Kind::Uint8 => "uint8",
+                Kind::Int16 => "int16",
+                Kind::Uint16 => "uint16",
                 Kind::Float => "float",
                 Kind::Float32 => "float32",
                 Kind::Varchar(_) => "varchar",

@@ -39,10 +39,7 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
         .iter()
         .map(|e| validate_expr(e, schema))
         .collect::<Result<Vec<_>>>()?;
-    if kinds
-        .iter()
-        .any(|kind| matches!(kind, Kind::Int | Kind::Int32 | Kind::Float | Kind::Float32))
-    {
+    if kinds.iter().any(Kind::is_number) {
         let labels = values
             .iter()
             .zip(&kinds)
@@ -53,6 +50,10 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
                     match kind {
                         Kind::Int => "BIGINT",
                         Kind::Int32 => "INT",
+                        Kind::Int8 => "TINYINT",
+                        Kind::Uint8 => "TINYINT UNSIGNED",
+                        Kind::Int16 => "SMALLINT",
+                        Kind::Uint16 => "SMALLINT UNSIGNED",
                         Kind::Float => "DOUBLE",
                         Kind::Float32 => "FLOAT",
                         Kind::Vector(_) => "VECF32",
@@ -88,10 +89,8 @@ fn null_literal(expr: &Expr) -> bool {
 }
 
 fn comparable(left: &Kind, right: &Kind) -> bool {
-    let number =
-        |kind: &Kind| matches!(kind, Kind::Int | Kind::Int32 | Kind::Float | Kind::Float32);
     let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Varchar(_));
-    (number(left) && number(right)) || (text(left) && text(right))
+    (left.is_number() && right.is_number()) || (text(left) && text(right))
 }
 
 pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind> {

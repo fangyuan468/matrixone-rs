@@ -1,0 +1,2113 @@
+{
+  "description": "Unchanged official case/result with metadata comparison. Each file runs on its own disposable server and tester; previous full-suite result is a separate earlier binary, not recomputed here. Success SQL multiset is not unique test identity.",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+  "files_count": 48,
+  "status_counts": {
+    "passed": 19,
+    "failed": 29
+  },
+  "statement_counts": {
+    "success": 2434,
+    "failed": 1651,
+    "ignored": 69,
+    "abnormal": 0
+  },
+  "previous_guard_lost_success_sql_count": 0,
+  "unreported_files": 0,
+  "unexecuted_files": 0,
+  "timed_out": 0,
+  "infrastructure_errors": 0,
+  "result_parser_diagnostics": 0,
+  "jdbc_probe": {
+    "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+    "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "steps": 20,
+    "mors_assertions": "passed",
+    "mors_schema_change": "schema_changed\tERR 1615 HY000",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "common_steps_identical": true,
+    "reference_schema_change": "schema_changed\t255",
+    "java_probe_sha256": "003437d3985752b7e8d1be85fe83ef1b99920dca523dbbbe410c37912654e6a5",
+    "runner_sha256": "a74d3e80be86db85b562ac25aff135cce658022d8379da368dda1b1eb513d0a3",
+    "reference_output_sha256": "d9f31c34917613da36eb0c63d0608bd578b5bbf510469a895fcd9d9b71c89df2",
+    "mors_output_sha256": "f7edb59337d2a4ff90ffe5a0226ec9070a04669e942f4f81ff8934e560d51192",
+    "output": "text CREATE DATABASE IF NOT EXISTS narrowprobe\tok\ntext USE narrowprobe\tok\ntext CREATE TABLE nums(id INT PRIMARY KEY, a TINYINT,b TINYINT UNSIGNED,c SMALLINT,d SMALLINT UNSIGNED)\tok\ntext INSERT INTO nums VALUES(1,-128,255,-32768,65535),(2,127,0,32767,0)\tok\ntext SELECT a,b,c,d FROM nums WHERE id=1\t[a,-6,8,true][b,-6,8,false][c,5,16,true][d,5,16,false]{-128,255,-32768,65535}\nprepared SELECT a,b,c,d FROM nums WHERE id=1\t[a,-6,8,true][b,-6,8,false][c,5,16,true][d,5,16,false]{-128,255,-32768,65535}\nprepared SELECT a,b,c,d FROM nums WHERE id=?\t[a,-6,8,true][b,-6,8,false][c,5,16,true][d,5,16,false]{-128,255,-32768,65535}\nprepared SELECT MIN(a),MAX(b),MIN(c),MAX(d) FROM nums\t[MIN(a),-6,8,true][MAX(b),-6,8,false][MIN(c),5,16,true][MAX(d),5,16,false]{-128,255,-32768,65535}\ntext DESCRIBE nums\t[Field,1,0,false][Type,1,0,false][Null,1,0,false][Key,1,0,false][Default,1,0,false][Extra,1,0,false][Comment,1,0,false]{id,INT(32),NO,PRI,null,,}{a,TINYINT(8),YES,,null,,}{b,TINYINT UNSIGNED(8),YES,,null,,}{c,SMALLINT(16),YES,,null,,}{d,SMALLINT UNSIGNED(16),YES,,null,,}\ntext SHOW CREATE TABLE nums\t[Table,12,715827882,false][Create Table,12,715827882,false]{nums,CREATE TABLE `nums` (\n  `id` int NOT NULL,\n  `a` tinyint DEFAULT NULL,\n  `b` tinyint unsigned DEFAULT NULL,\n  `c` smallint DEFAULT NULL,\n  `d` smallint unsigned DEFAULT NULL,\n  PRIMARY KEY (`id`)\n)}\nERR 1690 22001 Data truncation: data out of range: data type int8, value '-129'\nERR 1690 22001 Data truncation: data out of range: data type int8, value '-129'\nERR 1690 22001 Data truncation: data out of range: data type uint8, value '256'\nERR 1690 22001 Data truncation: data out of range: data type uint8, value '-1'\nERR 1690 22001 Data truncation: data out of range: data type int16, value '-32769'\nERR 1690 22001 Data truncation: data out of range: data type uint16, value '65536'\ntext CREATE TABLE widths(a TINYINT(3),b SMALLINT(6) UNSIGNED)\tok\ntext DESCRIBE widths\t[Field,1,0,false][Type,1,0,false][Null,1,0,false][Key,1,0,false][Default,1,0,false][Extra,1,0,false][Comment,1,0,false]{a,TINYINT(8),YES,,null,,}{b,SMALLINT UNSIGNED(16),YES,,null,,}\ntext SHOW CREATE TABLE widths\t[Table,12,715827882,false][Create Table,12,715827882,false]{widths,CREATE TABLE `widths` (\n  `a` tinyint DEFAULT NULL,\n  `b` smallint unsigned DEFAULT NULL\n)}\nschema_changed\tERR 1615 HY000\n"
+  },
+  "files": [
+    {
+      "scope": "dataXtest/dataXtest01.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-030",
+      "case_result_sha256": "af29df2bb68d099e42ac656afa21164a61707131eb220863533098a2e8b6643e",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 7,
+        "success": 7,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "530ef0b30e4a51474f47dffe66d3a0024722757e86f975ebb69c161dfa9da22a",
+        "report.txt": "7854488abd0cc9b9000857e94c8328a814ae9c39b648cf40927d6d5002e468eb",
+        "tester.log": "62c0ab32823aab2814fdd8002bffed16e63f3e9d65cfbbfbc69165a14985c5db",
+        "success.txt": "8bc9c97295f7580ec6120ae9ea5a45536b0f993fc11cd681bb671939e36b7cc9",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "ddl/alter_table_AddDrop_column.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-006",
+      "case_result_sha256": "266aa1283458183263dbd93dc4c93cf19df0924585f06bf522c94943d5369f68",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 472,
+        "success": 185,
+        "failed": 281,
+        "ignored": 6,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "ab1537c2e6bc4b773405f4ec1d946664a94a1e6adc8099830203129e40f67af1",
+        "report.txt": "7a4a104eba1b8d26acf9a8d6879459542d47821b414d8174de47848693da4207",
+        "tester.log": "11ee0fc12cbbbdbd2bfe1089551d22c31f1748e0a97111de9671566b9a281754",
+        "success.txt": "849d0deb2cc574334ae465c365d64bf2a93414b5344e2e7c144193479b9c22e4",
+        "error.txt": "bdbb2c6741168908d2e2854be6cb929525f551322e45b89d6c410b69e93e8343"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-ddl-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 472,
+          "success": 185,
+          "failed": 281,
+          "ignored": 6,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "dml/select/select.test",
+      "fixture_user": "fixture",
+      "reasons": [
+        "affected"
+      ],
+      "evidence": "cj-narrow-final-20261112-046",
+      "case_result_sha256": "1bc48fec292ab8c8259f9669aadf347e323ecc851d10a8d868ab1b66841eaa0f",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 283,
+        "success": 132,
+        "failed": 151,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "a9336e37e8de3e2c6b4eaf68461350368f97561be1c955a921b6d6b583431205",
+        "report.txt": "bf59223c2d64d3542d9ff4d0a45cb69179a944ec156d5ce871fd739e8d8591e8",
+        "tester.log": "819a122117e3bf74411a3dc966722c11e2691c4458732aaba5b9c363e86e1b61",
+        "success.txt": "78c702b3ac25392d13dc46a9cc97af201f000463eccc1545fced07b59de9929c",
+        "error.txt": "9b5c23d251d7c6473efff97e9a3202fcec68d9369f1bf0166d07641ab1a686b3"
+      },
+      "baseline": {
+        "evidence": "cj-narrow-int-base-20261112-04",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 283,
+          "success": 114,
+          "failed": 169,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 18,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "dtype/smallint.test",
+      "fixture_user": "fixture",
+      "reasons": [
+        "affected"
+      ],
+      "evidence": "cj-narrow-final-20261112-042",
+      "case_result_sha256": "bbc4eb4cb39b9abd976f1d13b312ab1bfb8e60c14adb6d293b22f8c9798378e1",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 222,
+        "success": 111,
+        "failed": 99,
+        "ignored": 12,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "a532bc4bf59ecef30cb2289ca4327a1d6aaa51e7ad29156455fb25e0d3e60f0a",
+        "report.txt": "01d964d207a0dea57af337e6fcf1fa9440010d4274da32b63a246593df655907",
+        "tester.log": "4c985a84e0a7720f7e201b02fa8df3a91ff722c3d1572515e7f72662c76eb1c9",
+        "success.txt": "889c1deefbcbea40a935ca14bdb6b4eb8fbd80c82bca83fe790769480fc0c7da",
+        "error.txt": "d17a46334edd41c4c4c70585bc11eed7ccca80f50e206bc6f9e8e3e63dee2acd"
+      },
+      "baseline": {
+        "evidence": "cj-narrow-int-base-20261112-01",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 222,
+          "success": 36,
+          "failed": 174,
+          "ignored": 12,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 75,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "dtype/tinyint.test",
+      "fixture_user": "fixture",
+      "reasons": [
+        "affected"
+      ],
+      "evidence": "cj-narrow-final-20261112-041",
+      "case_result_sha256": "57fa7b686d0338124890c69309636f3d5ee83c8d854c7c0e370e6387ac93a32b",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 244,
+        "success": 130,
+        "failed": 111,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "3cc2c2d7febd74dca231cc09212765226055707dfeffb2042db4462e364f9903",
+        "report.txt": "84af99517a473dbd0dfc7936604c8dbd9618c775140e1eedb8482983388e9340",
+        "tester.log": "b5774ba20d756cbd1827014ffdf7fc6d8bba6b418d478039f0bfb869e7ea2872",
+        "success.txt": "7f9bf1a9b118306663713d104354a5550916bf0c0fb3e09c971eee3a01566a17",
+        "error.txt": "2d5fd88d7886f153d68b4ab768bcd54d603ba5151dffbdfcf0e5fe721842a5c8"
+      },
+      "baseline": {
+        "evidence": "cj-narrow-int-base-20261112-00",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 244,
+          "success": 36,
+          "failed": 205,
+          "ignored": 3,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 94,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "function/func_aggr_count.test",
+      "fixture_user": "fixture",
+      "reasons": [
+        "affected"
+      ],
+      "evidence": "cj-narrow-final-20261112-045",
+      "case_result_sha256": "114a72d342d4eaaac0d48fcdb33ee7595985a838ebbdd73567835de9c1083daf",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 188,
+        "success": 28,
+        "failed": 160,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "5d5b513b58478e6dbd8efdf8c2ab362a563d1a235946599a26662b8c0165ff00",
+        "report.txt": "5ac33997e672a170257100bf350460b69ad29293d640b4c1efedc75f1994609e",
+        "tester.log": "f527700943e8d3548b3cd5854da123942ff94e7a0661ea600abb9b7aaa6df8ee",
+        "success.txt": "afaf685483168e8dabaa002820e7a1216e0c9e39672b4cea4839b76a1d55de5c",
+        "error.txt": "3c94e00113c00a751c03c3e4eefab9e84d645709f676fc632d45b490b330190f"
+      },
+      "baseline": {
+        "evidence": "cj-aggregate-check-count-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 188,
+          "success": 28,
+          "failed": 160,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "function/func_aggr_max.test",
+      "fixture_user": "fixture",
+      "reasons": [
+        "affected"
+      ],
+      "evidence": "cj-narrow-final-20261112-044",
+      "case_result_sha256": "0f5be22510f714db75d3c8a4b5c5963a9662c23f9f115b42d21f634ea8f23979",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 228,
+        "success": 20,
+        "failed": 206,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "2025b6dd20c0e0f41640e4f38364abe207174b89d84b59960a99c62182a94a24",
+        "report.txt": "b6920ff3eb1a0b0eb7d37cec54d42f01c00d0f3394b91e2a5a05d5e29ef5cc64",
+        "tester.log": "a4e432ddf543289486c225ad6753fede6e8eafd412eb8bc64029c315e6f26736",
+        "success.txt": "703137a83d6c249cc37ff81b1e9e63965144d4d8df218eff22bd6e45c9b00bb9",
+        "error.txt": "337311cd9738bf12663106df8815865ef05b01331f0dd9a82a3239c5660cdfda"
+      },
+      "baseline": {
+        "evidence": "cj-narrow-int-base-20261112-03",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 228,
+          "success": 20,
+          "failed": 206,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "function/func_aggr_min.test",
+      "fixture_user": "fixture",
+      "reasons": [
+        "affected"
+      ],
+      "evidence": "cj-narrow-final-20261112-043",
+      "case_result_sha256": "ec2b315a10649dd04b8a92bf8f46e093e9e6029c42ee2a3a5cb58c01c553ebf3",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 71,
+        "success": 11,
+        "failed": 53,
+        "ignored": 7,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "185f712216e3aab194838d751d2e27ebd11f3ef5e5ad8dd4350537170de55b60",
+        "report.txt": "1f767a9e4b836e63b449523536d29b76a9c8cafbefb7f4fd72121c4674a0b10e",
+        "tester.log": "0965633803bcabf49c5165e3ee3c0ed3ba9aa060b20869e8e29d38e41a99c822",
+        "success.txt": "0e8feef4b3d96cee391d861048a077d66842c13c86f75d076022d0abcc8e4348",
+        "error.txt": "024eff91d2fe7c26fd9aec196f4bf02f8c5bd40999c5aa3f882d1ae11fe4b1cd"
+      },
+      "baseline": {
+        "evidence": "cj-narrow-int-base-20261112-02",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 71,
+          "success": 11,
+          "failed": 53,
+          "ignored": 7,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "function/func_starlark.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-031",
+      "case_result_sha256": "61ccc20dff752ec5caf0659107e8ca939f0dce8f424feec99cd648eef787df54",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 7,
+        "success": 1,
+        "failed": 0,
+        "ignored": 6,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "de3af402763fc3c3c1d47da8b51be048d67a0f7157dd9f7115256c6fde94834b",
+        "report.txt": "08eb0683f8a43ef25f4aec9772e989ae145b247886784d15327c2d5610affbf5",
+        "tester.log": "23e7de810f01708d6b0cbb2daea16d700b2e55970f03b53923e28ce9f6d65594",
+        "success.txt": "a65e13ba00aa6f62952daba80cf36ddb4148d2c1688c9ac1150dff83eb757fac",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "optimizer/associative.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "affected"
+      ],
+      "evidence": "cj-narrow-final-20261112-047",
+      "case_result_sha256": "664f3ef0d7c7ed5e830b1531aa4f9b6affcb0220278886c40085d1421585cba2",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 17,
+        "success": 8,
+        "failed": 9,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "dfcafb2208505fca04ab64b51fc81eb4b472324ddb992f61240ca307b180608b",
+        "report.txt": "d26e446539243fa043a6377b825c47784149a90f75e2eacb83c97f2197c10ab5",
+        "tester.log": "8daa8262dbe270a184c5a254a9d01c8d972fe53c8938192e61b914be4b8ac73a",
+        "success.txt": "d3649ffdea6849e33ef91c00c0d766e8195709aa6e18b9de94aedfa3fcd98a7b",
+        "error.txt": "e7044b498b3b4e392a34ca6a23271330bda3573dac256172a3ff5cd506d67c0f"
+      },
+      "baseline": {
+        "evidence": "cj-narrow-int-base-20261112-05",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 7,
+          "failed": 10,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 1,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "prepare/prepare_autoincrement.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-032",
+      "case_result_sha256": "c53e72ef6bdf4d7e0b00ce39c288bf2a00348b119941d6e4bd07a6a0181b06ec",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 22,
+        "success": 22,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "421c8358247a809b0c9e86028842a457e8838d3b3cbf77d3931c72936e964c6e",
+        "report.txt": "8d87fda316ded981abf5c3be0f7c24286ee72667c73d08e8a0172cbbe9ac14b8",
+        "tester.log": "f2a09d0bcc9fc47631d92c962f207802c3a0a60d72b9f3b67bb5b882223e6eb7",
+        "success.txt": "e52abd97eb32abfc01543609c3d432e344b00ff60e461626592568debee5639f",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "set/set_keep_user_target.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-033",
+      "case_result_sha256": "16d614fd1cff6ab22eeb0965cf7ee17caaf648dd90c3a34f4dcee7a9375bee4a",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 15,
+        "success": 15,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "fc8efd1fe7d054f88327cc9f405ed76b9539cff160742d5ea3c2e4b4bb3bbfac",
+        "report.txt": "b552d634d3042ec2a0691c19364d00f71b3be466ab57e1976d0f8027eda732e4",
+        "tester.log": "8bb2330bbf56f992453f8895988a18d99480aa9c3bf8ff99702a7a77ce437885",
+        "success.txt": "d1cbf1786d90f8ce53aec6e94ac794a93c09a882f3b5b54abf2595d945a8f02e",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "statement_query_type/prepare.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-034",
+      "case_result_sha256": "658162ef0a3449b2fe7ca5576d3a322a81bd3b4a6781c62fa95c0aca262996cc",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 16,
+        "success": 16,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "06bc41973e9b8f7daac0690b902236c8459802016052286416933fab09910f7c",
+        "report.txt": "3d01d8c192b82eac743a3e6103f13712e89504096c8ba84c43021eb32ccc5471",
+        "tester.log": "10cc111bf65f09bfd82ce724aba409dabb7f9471f8a963c72c7a20ea68f971dc",
+        "success.txt": "7cf4284279162aa7f6f3f00c4016097604920ab0c10ec66d9e2fe0232208be22",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "table/drop_table.test",
+      "fixture_user": "fixture",
+      "reasons": [
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-035",
+      "case_result_sha256": "ce3f7ca04bfaa28480c4cb5498aada45445d4d6b7f9d9461422439017f1c0008",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 12,
+        "success": 4,
+        "failed": 0,
+        "ignored": 8,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "3b6ecb8b2f59ccc0f899b63b85f4627f7043917c96e1fe05c1883ddc0138962d",
+        "report.txt": "32e919e94cfc52258245c46d108a3b8e7edd0459ec01542300f9e18f89bacf2c",
+        "tester.log": "05615244555da587c9c60374493f6531856a43960ddf6410f0d77afb8871c422",
+        "success.txt": "8eab83633ca7899eaa5e6646a033250b68b6be8171fd899e5f6cd392274461a6",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/alter_user_password.sql",
+      "fixture_user": "root",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-000",
+      "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 70,
+        "success": 65,
+        "failed": 5,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "64440d2d487649cabaac8e14c16cc601ccab90362a7ac754ea75d4d0f7daf000",
+        "report.txt": "668026a14d9a9e5e892387d752ffc74910881ba63eeee8c30effed4314d62ac3",
+        "tester.log": "9377bb10b0cb3ceb03bc5951b99e86ad21e0115b473356e336d9efff46896230",
+        "success.txt": "f8e490d72e5628319a64fa25e5c33b99afc7dc99a3b129a260f11414f82ae92d",
+        "error.txt": "c4cdcc6696240081f462b0a83149391d90bcfce8fc092dfb68a4db09d2a88631"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-alter-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 70,
+          "success": 65,
+          "failed": 5,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_account_case_insensitive.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-036",
+      "case_result_sha256": "9b2de50f56fa52db027a8a742d03622a52748570429098926472f38bda689293",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 9,
+        "success": 9,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "15f880eb25f1ae153c212817909ca8af349a963df463cc4ec35fb5e3eea97e1c",
+        "report.txt": "f197cb0cbcd665c55a926f89b8c0cbdf53da535b721154c3ac7a2fd086291051",
+        "tester.log": "c216ddd84367a2505fb727882f02079c1f2cdedf0d461d331d483378e3de4eb8",
+        "success.txt": "2e022699b724fd104d47a48156a933db15fa2f01ef013c02f9388796a41e7f7e",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_account_case_sensitive.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-037",
+      "case_result_sha256": "0b75ad6422a5d2e835d9420659233b5a01ca6411917b9e02144448a50eac0576",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 9,
+        "success": 9,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "7d229cf934b973b693cee6af329953870dd7a993bda1f0b21e6311d7d76056d7",
+        "report.txt": "4708106f8262280f856fe3439a5f1e49a51b8f693c17bd625487cd58a82d9b36",
+        "tester.log": "97aec7d445f9dc993d9b8c5908f35c5f87d7c483a11295fedd4ce2fabc339000",
+        "success.txt": "cceacb43e2425ff75a4b0fb8c619a168a9806d683c4668c151f68b600b7661c2",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_user_case_insensitive.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-038",
+      "case_result_sha256": "13b084b9f378199879810acfaec2c72331e14c2f19a2b74594687a307e349b1a",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 17,
+        "success": 17,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "08d84cc7313ed253100c64186b301613464fd8a07baada509a20ffbd96a21846",
+        "report.txt": "c122fd48d356532d0d0feed9d10bc36a63b891281b5cade19194456dda1b8525",
+        "tester.log": "69fcf71df5717ea78b695bbd1affc731e08955eb4277cff87f2a6c7668ac3a74",
+        "success.txt": "f209591ad58c1b86cc4590b831d5551d6d40c09be41d8b2f09e1b6512f94f1c4",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_user_case_sensitive.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard",
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-001",
+      "case_result_sha256": "07877670607a66b9aa9fbc28d97a426b44f4ad7778695c0d6cd270f710ff212c",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 17,
+        "success": 17,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "a9ac87b8b4a6830c203bfec55e85fbeeff75e6cc9deec381bb9cdf72d69f861b",
+        "report.txt": "33c5195ad28abc6bd9f6700e1154d6393fe10861be2f05af8b1cb71083e6357c",
+        "tester.log": "01fc9aa9b70112e8d3b8f2352065d5a34df1795781d47bcfe05240d49e17b7b7",
+        "success.txt": "78e2c810d74082dfb4e96acf830dcd7ef865899a2cb81e8066880efc7f186d09",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-case-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 17,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_user_default_role.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-007",
+      "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 127,
+        "success": 111,
+        "failed": 16,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "27f2740552db800fd35747e61fa6c24b66e37a78b2d328abc3a7e6be627183e0",
+        "report.txt": "3a6728e804f9499b0b6fa1ba06d1229463e23f80ad57025f1b28b6e7e99bceb0",
+        "tester.log": "5aacd4f64b693ecbaf4c947e776afccc90ce594542c58c760b0df15d97a8f279",
+        "success.txt": "7fa012a854d2c2f0a684784a7e4dea479062cc719852b258cc09738ef1d6227e",
+        "error.txt": "9e7d9e5e142d08866d0c05395c800eeb44dff37d995a7ecd795415fda12b0283"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-default-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 127,
+          "success": 111,
+          "failed": 16,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/privilege/operate_catalog.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-014",
+      "case_result_sha256": "924fb95637243f2e6209031721c7d690832a447404e28d7a7243db57493d17cc",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 119,
+        "success": 63,
+        "failed": 54,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "11f7229a1f5d011e36f43b5232eb26e8cf4d1ce55bba8a7fb7d66a76dd7d172c",
+        "report.txt": "afc0094079dec712ef17db2acc6d383b22760e1a3fdf5541aa457410394351da",
+        "tester.log": "33a73ec8c11354bda742d5cba29487bd23d1150691763e5c5ff3f4b93ba167a8",
+        "success.txt": "e8907c616369ce9e81ad5e3dc6df59e03482326da4093455ffd08ceb26dcf387",
+        "error.txt": "9ce1453a0e88a69319bc00a8eb5cdd97a6aae954475fa687df0d249977940eca"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-operate-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 119,
+          "success": 63,
+          "failed": 54,
+          "ignored": 2,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/privilege/owner.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard",
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-015",
+      "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 37,
+        "success": 37,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "af1e7e68827d61cec4bc46bf98c6eab5a062a44d9900616479e3ccca04ed3897",
+        "report.txt": "33cdbdb26e6bac59cc697f2e2b01a6a5cf2a408f4b908ea2b6ad43b3102bd0a6",
+        "tester.log": "74a883cfe7c20fd5d68f125a4cbe9c1a87fa7aaba41e084ccbd64ecbb48313c6",
+        "success.txt": "1d0e48e090c25b731715e777512afe3bd8d84173861eb3118e4bdfa8bb3b76d7",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-owner-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 37,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/privilege/owner1.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard",
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-016",
+      "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 21,
+        "success": 21,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "91780f92940ca3c854bbe0963d902268a8a150e9347869e04f5b8fdd3406cfe6",
+        "report.txt": "96a65ac642cbf406b3654b06590a97ee14df17e2f94ef31523f957509442ad62",
+        "tester.log": "893f21e9cf2a720b4eff8898ab7403d4e31de9bd55b07780ab8a482018bde136",
+        "success.txt": "1c049364b74e425e193bfece5115618065dc111d24b0644e4f34c00e8c8c3ec3",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-owner1-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 21,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/privilege/role.test",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-020",
+      "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 178,
+        "success": 158,
+        "failed": 20,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "e60803e74e1f43bce266cd24271b435e6f233f4540e2b78fc5d03ebc34a081f3",
+        "report.txt": "a561c39a836869caaf6c9133843f506ca3fd88dbf888add54d3a2d687ffdcc5a",
+        "tester.log": "2dbe59ddf8be39086a77c015c4d6d220a45cbc209db56934fbe3e7553a4ac30b",
+        "success.txt": "ea91904051ec5aa42da16bd3b1c440510d023088180e6ba9c675282f1d793b27",
+        "error.txt": "65a8de6a356e306f3cc3174c184113212576a11ddd083e7c5ea761324bc43af0"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-role-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 178,
+          "success": 158,
+          "failed": 20,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/privilege/role3.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-021",
+      "case_result_sha256": "256cf27ff2957c7716f97bc1bfffb5ad3f5cfd01797884ceb23bcc515cad926c",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 200,
+        "success": 112,
+        "failed": 88,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "2440cb0245359c2acc8267d312fb53ad6f2be1c3d3b8a37af681c1459a3a10c6",
+        "report.txt": "d6275bd72c80456c11ec084dec91a087529bd428c0760e43e952d41112d986ab",
+        "tester.log": "f2bcc0136500f830ec5778f936fc8b3348e814c01279a83cb1d964687309ccaf",
+        "success.txt": "f0376fb9f7f73b46b24ad9c60007107b9143f6b0ad559e611662d507859cb0d3",
+        "error.txt": "af1297e32f117565e18e9d6ff16e1f9d00e553eafdc313594f9b8704c5df8d72"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-role3-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 200,
+          "success": 112,
+          "failed": 88,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/privilege/role5_inherit.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard",
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-022",
+      "case_result_sha256": "d311b56b64340d6f2e936357f9e05791dad8f162008ab032bca728137f8014fe",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 118,
+        "success": 118,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "6ebb9eb56868c23e31a2052ec15dfa9d6daf32d4641c54bb503d5e2a404c5d53",
+        "report.txt": "86271084b59230c0eccc91e177b66c0fa22f703d76e685c932fb23aeba3ff625",
+        "tester.log": "ee8f847220007c5316bc8bf50b1fbcb86a38b752ba326f01844fe437e6b4a8a1",
+        "success.txt": "04af2831be569b112d76faa801fe7ff8cd375657813e832ea55b45091adbc615",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-role5-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 118,
+          "success": 118,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/privilege/role6_createuser.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard",
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-023",
+      "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 23,
+        "success": 23,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "5f89d0cabeea63dcc96a5f453aa9a15a6d071eb330d2bbce3d745023966b28e7",
+        "report.txt": "f15da4b3e8937ca62672e528c3b6a5ff9b09c29e54875e9ea1d23f3e6e953100",
+        "tester.log": "65bcd6f1b96c8df3a6e7d1595160182623f4223424ef8bc8ac74cf7daa237a40",
+        "success.txt": "d965ec47db41ad75e0e577b665a6364566de83d5595a83a9f4dc2e59dbc6573f",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-role6-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/privilege/role_inherited_table_view_wgo.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard",
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-029",
+      "case_result_sha256": "820dc41383b9fa542030ec8d5dae98647d47fdeb0c0ea2dda9b173b4947368fd",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 26,
+        "success": 26,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "73f271e902c0a45f47f31b1d0d61176282b84a7a20652ff390bc7cb76d2fef1e",
+        "report.txt": "254d333a27905aab1ec199ebc406f716150bc179c3f34d25d80f58aec5225627",
+        "tester.log": "c2b3bb6aa9e490cae49d5636522d857a0cd7364d1642a7951672f360724cadca",
+        "success.txt": "2cc33aac84330d0bd1e4c25c9e5f83e27073bff63b2ca93f8900ec257de14d6e",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-view-option-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 26,
+          "success": 26,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/role.test",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard",
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-025",
+      "case_result_sha256": "fd2967c3ad18c261f51baa257e91fd100b9abe571e16cc6ab82d086bfa9f205d",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 11,
+        "success": 11,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "c261d9cecbe0d0e81e3acd3e1ab04b3b00ed54ca24c9cfd227096fc487a04793",
+        "report.txt": "53a997de2eb71a169be3988d3b75e30ab98a487f4395c537b06fe5c264991572",
+        "tester.log": "ca088a94bebfc88e9714e63c66ea9ae210271bffa4d589de452dea2958e6408e",
+        "success.txt": "4871548e8364984dbd5d47ba43d9d4a87cd2aa3ad69c2ee592d6c8021a8abd10",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-tenant-role-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 11,
+          "success": 11,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenant/tenant.test",
+      "fixture_user": "root",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-024",
+      "case_result_sha256": "1110ee00327d8ec25938346ee97f3b21c187429522b2f58bc4138b0161753b02",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 10,
+        "success": 4,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "879f46a37771d66785fd5347c610886c0de860e3651efaa7a18968dd7f8dba61",
+        "report.txt": "416e2073eb82bf4e94abbe40ec089656a93f8a4a19b7ea99cceac3252882740d",
+        "tester.log": "cf4c28a61695b46ca4f790b1ba82bda0181ea0ce462dff5f3fcb42ce52f277c4",
+        "success.txt": "ae722e36403d27642fd62347b03e99e6ff8888d9ddae057f90f34aa805409772",
+        "error.txt": "49d0286d38bf09d801c6672072e2a92115dac4cb9f368e1a13fff440a9940630"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-tenant-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 10,
+          "success": 4,
+          "failed": 6,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "tenxcloud_xx/tenxcloudtest.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-039",
+      "case_result_sha256": "1bd09cb7a44143a81caeafe75a1fc9b8a1447ead4099219d040b4cd3c1da375b",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 6,
+        "success": 6,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "82fc8955a3423a2876a19d9902adf26f14c3bdac8aa4543209534065601653ae",
+        "report.txt": "b35a0d69eecbf2fbde3122b1bd21073d4c2b6010a6dc3aeee560e87108870f93",
+        "tester.log": "ca7f3e01dc571b41e6f667637c0e5d645401d06f28ec0f23f496e59c4b6873c9",
+        "success.txt": "5277079e6d20a7fdf397ebe7b0be4a406e0c41da85bb59fd7939cb2ca11d2505",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "view/view.test",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-028",
+      "case_result_sha256": "6c806ce4a94d68576df3dc16fb1e7276ebc26eab226850706699b23c680e74a6",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 101,
+        "success": 62,
+        "failed": 39,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "cc6603b640f2de2f0c6ca7263297bdf6e295818fac1a55349c67941e4843c3f2",
+        "report.txt": "06ec8ad011a4542e3b89137da96989556f8895ad5e380b092a4f28c29a7ba65b",
+        "tester.log": "80778f2332cfe47a4e48b606fc9297d7c52a307a1700373335d46916210d5e4c",
+        "success.txt": "03db7916d24078190dae5e0f594ff49c6482048357158f9e998a7383337d4e52",
+        "error.txt": "b56e2ffca9cbde09c5c0cc75d19fd0fcb071db986feb799dd8575727378cff78"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-view-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 101,
+          "success": 62,
+          "failed": 39,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "window/cube.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-040",
+      "case_result_sha256": "556b0e34a8728d4f4588d834ba003cdb4a295dd56449325c0bf2fb537185c07d",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 11,
+        "success": 4,
+        "failed": 0,
+        "ignored": 7,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "1a9ec04d56629f187650e6008ceabf6b5ea034e60d6f7362855ca70dc2344919",
+        "report.txt": "0b0b82d265d9064d48db474f1ad31aefb43b45f527c40d1765cb455281311f73",
+        "tester.log": "d2ade865abab24d769d57e954e7ee0325e2632eaa3779840c077f2efb5ad3547",
+        "success.txt": "3b8b8d2ebfddede25bc19460acfa3c01aacf74ec6a5a54a992b0876f924ee685",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/create_account.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-004",
+      "case_result_sha256": "bde27177a86c9cd656eec3c104e9402790363e1bf2d24ceb59698a2f74f20ebb",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 150,
+        "success": 96,
+        "failed": 54,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "a97e7a0ee6ec59c3d722fdd2e9d9e88e8f6d61636c8b211fcfc9aa4052184da2",
+        "report.txt": "5fe413bbcbf5732d7b8bd2ab8d5a49b1974628536b39a246708b5442d7b67f7b",
+        "tester.log": "530f838a057e88b8175729f2a202555aca59728bd27ef341d94934d835fe20cc",
+        "success.txt": "ee981a0d866d1b0cb7cb28947ca187fbea1deb2a0bfa90f7c8f52957344b6c7e",
+        "error.txt": "f3e5ac6cbfdda3fa51607c74d07a37b204e1c79a10250b9740e934734c75d708"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-create-account-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 150,
+          "success": 96,
+          "failed": 54,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/create_role.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-005",
+      "case_result_sha256": "22ba06bd66e145562e970c7804dbe4a8dac737cabacb6df21a64d65458b5c0fd",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 105,
+        "success": 54,
+        "failed": 51,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "90edb8e324dce9a8bbda238f29387474ea62653c0f97ccb40b46df864592edf3",
+        "report.txt": "a7ffbdb13b4d6d4a8bda2ffc18c98dec61d6b760868b0bf0e49cbe65ea60fc3e",
+        "tester.log": "cea51d5ea9209394752e831183f092156dfd1cf21d9904e2b8501a716462cc88",
+        "success.txt": "fc043ee1aed7d3eb2fe100a8613654271d68c24a1a48421d648ffde21999f62d",
+        "error.txt": "c1cb787346fe351a57745ddc3e7457cc878ca72761b8c9764f2ac09f29937cfc"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-create-role-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 105,
+          "success": 54,
+          "failed": 51,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/drop_account.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-008",
+      "case_result_sha256": "e126281c44db3179e028b32b70851df775e35568d9feb37e8513892326a5bc87",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 65,
+        "success": 55,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "16d6bb66141a0e0b3cdad9c912b0a2175df9b97114cea840905173b861dba923",
+        "report.txt": "db350ccfa0df9e6ce90428b6b02bca0e698809e95a4414c1a32da7e85077c466",
+        "tester.log": "22f6844c7d3523bbd6ae2c52086ea583634f6bb014ff3aee346bfb1eef15293d",
+        "success.txt": "39a1fe5de3ef824ecfe45388b5eefbaeeadac84c07f05be7a3f02110e0be1dab",
+        "error.txt": "78cd0d9822af67c7135a48324305a81ac30c95416d7d1b7e88a8aabad4a11bd5"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-drop-account-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 65,
+          "success": 55,
+          "failed": 10,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/drop_role.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-009",
+      "case_result_sha256": "3e4fe55da5cb9da61472f8d7462399bdfee2d64b82b4eb0636fd7688f48daa56",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 37,
+        "success": 32,
+        "failed": 5,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "8d7a5dd907622eb032e96c39ee717e8078f0c15dbd424c4722ab8f034870957a",
+        "report.txt": "4fa48f95d72b7c3195640dea81d9b1c649c6d3effc8cfcb25e34eec741b061a7",
+        "tester.log": "9352fca4d058e6ecd233a41391895df2755bc9496e775acc38fe410f6110d09f",
+        "success.txt": "85bdf05dce58c596e02917adb48f1299773b52e958b1bc0d9e016af09a9b348a",
+        "error.txt": "869711b4ff7843093beda9762511202b437df8b7677d8da6ff9639e486aee186"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-drop-role-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 32,
+          "failed": 5,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/grant_privs_role.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-017",
+      "case_result_sha256": "11030cded5eed1a349124f23cc3024a317f8d00280dd803bacbf8b652ee3dbaf",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 226,
+        "success": 161,
+        "failed": 65,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "18020274b3bb02b869578550f7fbf74359d047dd7dbef50e5a0f2196c31254ab",
+        "report.txt": "e4de75edc7d3d6d36963b2330f49dc132b5acd92765328c182f2b1251773be46",
+        "tester.log": "9c4f61693c93131bf9656689368c0e93719f21ad0fff38f930c8d9449a239892",
+        "success.txt": "e4ea219b9bdd3cb92f363a12d56927abd2c383e72d78a4ff2b8651c5610ca609",
+        "error.txt": "9086ef58f653e9cec6664c16f710c78ecbbef5cca16a047f6dc54b9be3b6b49a"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-privileges-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 226,
+          "success": 161,
+          "failed": 65,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/grant_privs_truncate.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-026",
+      "case_result_sha256": "0f54690cbf35548851cf232b64ec672d8c8e16c4b848b8308cec9d5cec4f73fb",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 36,
+        "success": 29,
+        "failed": 7,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "a6bc093411d49fe31fc191e2c4cd00c0e9824518be5904be057558bde1b087a3",
+        "report.txt": "ec2880f1454e49f5118ec8ad7a92a411cad77e322d39d95bbd4660313426b420",
+        "tester.log": "a8ebbba3c0f11b48989417abeba6dce39ca4cd9e71873de5a22b9ecd1a40d990",
+        "success.txt": "d410344d5831692bce6ef378e2997cd575710ca923ce5778e7ee2d043b8b898e",
+        "error.txt": "37d04005e274f6c8f7b817a5f0addb526083491dd98f27c64f1935b82c0dfd09"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-truncate-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 36,
+          "success": 29,
+          "failed": 7,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/grant_view.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-010",
+      "case_result_sha256": "0c3701a45749924e0a4dee229e84aac1dea42331f7c64665290e700b4edeb04d",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 56,
+        "success": 49,
+        "failed": 7,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "1a58d2f533f2ca359c05fbe68b64f722371d44c389b8854c6b19f2e0f91ff2c3",
+        "report.txt": "ec4fd44a998d0f05e739fad925b06e8ddb0a3bee062cefa7160e168cbcd196ce",
+        "tester.log": "3aa66cdb0851baa3cbb73246f1ef4a0c3c5e242ee0bbca07289ec144aacbf11e",
+        "success.txt": "a1ef4c9a24d33392d219e22d07c79a1bd8bfe85332050d5367a31cff2542a5c0",
+        "error.txt": "16fe75ff11dca3d1e131d1832927fadefae06900ffd59d53e54f32a4cf5d23c6"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-grant-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 56,
+          "success": 49,
+          "failed": 7,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/grant_view_complex.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-002",
+      "case_result_sha256": "f0386ddbd1459feddf109cac692381dcf8e31e904d7627f9cd9b502520aebc4a",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 37,
+        "success": 27,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "c3d7f18078b579f5954ff942278ff0c44d33d32d57556f0369fa3f24d2bfd368",
+        "report.txt": "404b1552645d2f0689aca5a2a51082c19ca0da696038fce48786114d51e2eaf0",
+        "tester.log": "527e6a013587f52f019f56fa9b78528378dacdec1784e144a9e5715473f43f8d",
+        "success.txt": "cea55aa2d4ab1ea21475c8bcafe64397c43d6ce5746d7cb6d985d6624e0126ff",
+        "error.txt": "ea26a9579a8d16f8905240b4b2575077fecd1407b622d84487ba0ff7673252b8"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-complex-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 27,
+          "failed": 10,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/grant_view_nested_security.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-013",
+      "case_result_sha256": "48af1f3770d2905df0a85a59b7bcc74c3cc1b88bf5e0a3df93d3d84ef62abe30",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 67,
+        "success": 65,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "487bfd76b6349d8b9b9a4c9059913ebefcbd9a8dd0f8bfc09f2b7e1389771f4f",
+        "report.txt": "48ed49e79dd94350a2ae6f3ebc93486e94f3214460239e54a8745c0152cfb2dd",
+        "tester.log": "64ecc34d8111b54eac623fbf1d35923749cc188e3950ff04683b5ce3b142474f",
+        "success.txt": "8778b97265e8397f73fba652c6c64bdc4485357a50185e5c44e9f92cd8a32f71",
+        "error.txt": "a9dec9bb4c997747f965db8e62ab8a9c53e726cb8e504256c52ddca96a076ee0"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-nested-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 67,
+          "success": 65,
+          "failed": 2,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/inner_object.sql",
+      "fixture_user": "root",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-011",
+      "case_result_sha256": "fd7b44db08871bfe990ef4b294eaf57e3f2cce285593f26b1387ef4cfe16732f",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 72,
+        "failed": 92,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "2d11c942bf971e2bf31f446ad675a0f2ae6fab8cea404a23723d722d73fc4f93",
+        "report.txt": "0c7b283dea57497cd987e4a1cb8a6eac36edbc87c972ff051858dda2677a1cef",
+        "tester.log": "3c16a5050aadf1309c5e0921e6a134eeabc797b219327bca6811ef6b3aeaf978",
+        "success.txt": "7f1c908b49454b4d58298ece2866a7b18667972cd0a3baef3ea2c4a702c4c85e",
+        "error.txt": "cf732887735aa65a5964dc43f6b1c2a94ff9186b4e70020fde5bf4e4fb27e966"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-inner-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 180,
+          "success": 72,
+          "failed": 92,
+          "ignored": 16,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_management_alter_user.sql",
+      "fixture_user": "root",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-012",
+      "case_result_sha256": "090b9ce9bcf3f22995255ee4fae56ef880a981d613808e4732f41c15f2a354f2",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 31,
+        "success": 18,
+        "failed": 13,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "7693afb67b68cbf7d963991c2daa2f749d949264a6261b1dee69e70ec3ba0247",
+        "report.txt": "47946c6946430c7b935d64e0a8a51b1b442912836f4aafb9d65328d6d79a5068",
+        "tester.log": "fb7e98058f8b5fdf5a2307833b0c88164142140cd6c046cb1d9bc68f6dd6d266",
+        "success.txt": "594af31cbf897ccb873eb1644935e3b9129ebd85ea77e3bc5ebb4978ec59d244",
+        "error.txt": "06378f3f6394a97a70f844f06a5562f5f8cc4db985d8278b33e13aece7be9d4e"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-management-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 31,
+          "success": 18,
+          "failed": 13,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_management_create_user.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-003",
+      "case_result_sha256": "6f1df9700cbe96b1dff18743da22b3bb6c10194d1bd7a65dfb740cdf6515b42d",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 59,
+        "success": 47,
+        "failed": 12,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "a2a422e93803860899d6b5d6a830c8b28e35adaac23573d04fe0da21dc226dca",
+        "report.txt": "75098ec7f223953ce039f0fbc884c8ae91acc0f00203fc948e5344fbbc4a50de",
+        "tester.log": "3533b1b60ec5a04e905c475ef592c6759b0814f1bbed19cc9452a475260f9c5e",
+        "success.txt": "c588eba5dadd1421a9d8f58654ee831bcab04e2b889652040d14e0cd885b63ec",
+        "error.txt": "fe66b09b3344f4fd3f85b73600504adb10869ac70936d28776d7175ee4cb93d9"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-create-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 59,
+          "success": 47,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_management_system_variable.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard",
+        "full_suite_passed"
+      ],
+      "evidence": "cj-narrow-final-20261112-027",
+      "case_result_sha256": "6082625ced4bac9e2455a5edbe0fea55a6d8fc1611fe4742d794ca428f5ed767",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 48,
+        "success": 48,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "passed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "70b498e7b0b029e200c76f56743f9ff77bc40f190980db30dafd84b8c6ec0b2c",
+        "report.txt": "74036133cb5cc05f2afec873e002ac2e05cb0a547bcd536c6f2b20f440c5d8c1",
+        "tester.log": "75bb3bf3f46ef6c2907705940fa7cdb820306489ddb135e7d91fd57918a15ba2",
+        "success.txt": "0b197fe9a106599edbcc226b8c05879114947dcb027f33ce09d16a0d1f43a255",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-vars-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 48,
+          "success": 48,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_retry.sql",
+      "fixture_user": "root",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-018",
+      "case_result_sha256": "77e2420fa676bfb78b1549dbd5c742bb3214b6b4b4d508a934dbc30286543a95",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 36,
+        "success": 35,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "1607a49ca01e23ad24ec2e2bd3ceb337ee46412f0577467e336ac13c1508be57",
+        "report.txt": "3c2b45afb1760dfcb768c756b11af8b87027d250bd989905c0e092a84a322d7c",
+        "tester.log": "8ce35eea7696ab340268f2677ebd39565eb85137bf2833193914f4e01b04f7a4",
+        "success.txt": "5aed417d9fea640a3476c37d93c7e7be7800560c5b71683c9ee12e5099cb411a",
+        "error.txt": "ac4fffe775c00962246047a15b42fdf1cca9d2ec07d17138e1dd7fe14ae91ecc"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-retry-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 36,
+          "success": 35,
+          "failed": 1,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_reuse.sql",
+      "fixture_user": "fixture",
+      "reasons": [
+        "previous_guard"
+      ],
+      "evidence": "cj-narrow-final-20261112-019",
+      "case_result_sha256": "d745f1395868d6ec30102ce19b97a005f86445855b26ea870919750e70a4396d",
+      "binary_sha256": "469dbeecce08b12c98f7444dffb61f3a83d14117845fe3d09411818ef764269d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 107,
+        "success": 83,
+        "failed": 24,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "status": "failed",
+      "timed_out": false,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "artifact_sha256": {
+        "summary.json": "21bc9935d80e16decbae2e50d1cacb50f257f441a96510cdecf96346f8bc5802",
+        "report.txt": "1fc31c7c68e9a6bd05b9a2bbb92649354d08aec26b829f6dff4b3f0645b14a86",
+        "tester.log": "fd6064dfc23e657b21b1233b894926c978d420c6c6c4cc5c29b2309cfc741b75",
+        "success.txt": "5fcb42a66ff47add954c9c3de97302d3325d9bf555713f7f5c62a48f28c90a62",
+        "error.txt": "daa82a37f5bd47d3df06e3cb70383fdd15ebde05bac925baa4205ae486753c46"
+      },
+      "baseline": {
+        "evidence": "cj-agg-guard-reuse-20261112",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 107,
+          "success": 83,
+          "failed": 24,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "success_sql_added_count": 0,
+        "success_sql_lost_count": 0
+      }
+    }
+  ]
+}
