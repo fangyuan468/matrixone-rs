@@ -73,7 +73,7 @@
 
 普通表事务截表及自增重置已有[有限切片](adr/0051-truncate-table.md)，单独截表授权、完整 DDL 与相关原始 case 仍未完成。
 
-账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐；四个原始权限文件 SQL 全匹配但仍被 `mo_ctl` 预备/清理阻塞，其余状态见[最新回归](mo-regression.md#客户端会话缺省库阶段复测)。`mo_catalog.mo_user` 等仍缺失。
+账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐；四个原始权限文件连同预备/清理完整通过，但 [mo_ctl 单机屏障子集](adr/0060-single-node-synccommit.md)的返回值仍与 MO 时间戳不同，其余状态见[最新回归](mo-regression.md#单机提交可见性屏障阶段复测)。`mo_catalog.mo_user` 等仍缺失。
 
 门禁：细粒度 MO 回归清单、并发事务历史、跨租户负向测试、视图/过程依赖授权、目录变更导致重绑定、恢复后数据与权限一致。
 所有客户端实际使用的变量和协议能力必须识别，不支持时明确拒绝。

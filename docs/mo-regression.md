@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 单机提交可见性屏障阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `a519dcc7958849477e842b3d10cc1d323be303da5dc5dfd152bef07dbb3986ed`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 134/44/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 95/105/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 110/17/0/0 | 0 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 37/0/0/0 | 0 | 通过 |
+| `tenant/privilege/owner1.sql` | fixture | 21/0/0/0 | 0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 118/0/0/0 | 0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 23/0/0/0 | 0 | 通过 |
+| `tenant/privilege/alter_user_password.sql` | root | 57/13/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 17/0/0/0 | 0 | 通过 |
+| `zz_accesscontrol/password_management/password_retry.sql` | root | 29/7/0/0 | 0 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | root | 8/23/0/0 | 0 | 失败 |
+
+五份通过文件的测试器及包装命令均返回 0，六份失败文件均返回 1；忽略、异常、超时、文件级未执行、未报告及结果解析诊断均为 0，所选文件不含上游忽略标记。与上一阶段按完整 SQL 成功多重集比较均无增减，这不是唯一 case 身份，也不能证明未覆盖行为无回退。默认角色文件首处差异仍是第 26 行 `use mo_catalog`，`role.test` 和 `role3.sql` 首处剩余差异为视图权限。
+
+官方预备/清理不比较 `mo_ctl` 返回值，不能由四个文件通过推断该函数完全兼容。隔离 MO 4.2.8/JDBC 28 步实验差异从 12 降为 7，7 处均为 MO 的真实 CN 时间戳与本实现的单机快照屏障状态不同，无未执行；只比较首值、执行状态、错误码和 SQLSTATE，未比较完整结果集。实验镜像与固定源码是否同版 Unverified。独立 redb 代码实验以及真实客户端确认旧事务保留原快照、新读取可见已提交数据且不提交其他连接的未提交写入。实现范围见 [ADR 0060](adr/0060-single-node-synccommit.md)。[机器记录](../experiments/results/2026-11-11-synccommit-macos-arm64.json)包含前后原始摘要、未归一化的差异和实验代码，本机日志在 `target/mo-regression/synccommit-ship-*`。完整 MO 测试集和其他领域未重跑。
+
 ## 客户端会话缺省库阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `2dc9d9a05c81ce5ef8050ee64ed83da534c9ad3a2b8acd33f7f1dc09910a6818`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：

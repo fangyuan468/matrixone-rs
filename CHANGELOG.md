@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-11 — 单机提交可见性屏障子集
+
+- 系统启动用户可在独立常量查询中调用 `mo_ctl(...,'synccommit',...)`；单机实现创建 redb 已提交快照作为可见性屏障，不提交或刷新现有事务，其他身份和未支持的命令受限。无新增依赖、磁盘格式或 ABI；参考 MO 和 redb 的取舍见 [ADR 0060](docs/adr/0060-single-node-synccommit.md)。
+- 未修改的 `owner.sql`、`owner1.sql`、`role5_inherit.sql`、`role6_createuser.sql` 及其预备/清理均已通过，`create_user_case_sensitive.sql` 继续通过；六份复测文件仍失败。十一份文件的预备/清理错误、忽略、异常和文件级未执行均为 0，详见[原始回归](docs/mo-regression.md#单机提交可见性屏障阶段复测)。
+- 补充的隔离 MO/JDBC 28 步差异从 12 降为 7，均为返回值：MO 返回真实 CN 提交时间戳，本实现返回单机快照屏障状态。官方预备/清理没有比较该结果，不能据此声称完整兼容；多 CN 同步及其他 `mo_ctl` 命令仍缺失，镜像与固定源码是否同版 Unverified。`make check`、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone`、`make inventory` 通过；默认忽略的历史读取器和 Go 浮点 oracle 本阶段未单独重跑。
+- 初次 JDBC 临时实验因 MO 的多行 JSON 导致输出解析失败，修正转义后通过；首次 `cargo check` 因返回引用的闭包生命周期推导失败，改为具名函数后通过。
+
 ### 2026-11-11 — 客户端会话初始数据库子集
 
 - 未指定库的客户端连接从无当前库开始；握手显式选库和 `USE` 仍经原有权限及存在性校验。无当前库的 `SHOW TABLES` 在权限检查后返回 1046，删除当前库后同样生效；`DATABASE()` 保留 MO 实测的空字符串。[ADR 0059](docs/adr/0059-session-default-database.md)记录 MO/MySQL 参考与取舍。

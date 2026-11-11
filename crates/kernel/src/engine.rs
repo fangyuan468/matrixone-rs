@@ -22,6 +22,7 @@ mod roles;
 mod session_prepare;
 mod session_roles;
 mod session_vars;
+mod sync_commit;
 mod user_locks;
 pub use accounts::InternalAccountIdentity;
 pub use roles::{InternalUserIdentity, UserSessionIdentity};
@@ -479,55 +480,61 @@ impl Session {
                 }
                 crate::catalog_query::show_create(&view, &name, &self.database, prepare)
             }),
-            crate::sql::Command::Select(query, parameters) => self
-                .with_view_epoch(|view, epoch| {
-                    if let Some(principal) = &self.principal {
-                        let command = crate::sql::Command::Select(query.clone(), parameters);
-                        let cache_key = if !prepare
-                            && self.privilege_cache_enabled
-                            && crate::table_privileges::target(&command, &self.database)?.is_some()
-                        {
-                            let text = query.to_string();
-                            epoch.filter(|_| text.len() <= 4096).map(|epoch| {
-                                privilege_cache::CachedSelect {
-                                    epoch,
-                                    role: principal.role_id,
-                                    secondary: self.secondary_roles,
-                                    database: self.database.clone(),
-                                    query: text,
+            crate::sql::Command::Select(query, parameters) => {
+                if let Some(reply) = sync_commit::execute(self, &query, parameters, prepare) {
+                    reply
+                } else {
+                    self.with_view_epoch(|view, epoch| {
+                        if let Some(principal) = &self.principal {
+                            let command = crate::sql::Command::Select(query.clone(), parameters);
+                            let cache_key = if !prepare
+                                && self.privilege_cache_enabled
+                                && crate::table_privileges::target(&command, &self.database)?
+                                    .is_some()
+                            {
+                                let text = query.to_string();
+                                epoch.filter(|_| text.len() <= 4096).map(|epoch| {
+                                    privilege_cache::CachedSelect {
+                                        epoch,
+                                        role: principal.role_id,
+                                        secondary: self.secondary_roles,
+                                        database: self.database.clone(),
+                                        query: text,
+                                    }
+                                })
+                            } else {
+                                None
+                            };
+                            let hit = cache_key.as_ref().is_some_and(|key| {
+                                self.privilege_cache.borrow().as_ref() == Some(key)
+                            });
+                            #[cfg(test)]
+                            if hit {
+                                self.privilege_cache_hits
+                                    .set(self.privilege_cache_hits.get() + 1);
+                            }
+                            if !hit {
+                                roles::authorize(
+                                    &view,
+                                    principal,
+                                    &command,
+                                    &self.database,
+                                    self.secondary_roles,
+                                    &self.cancel,
+                                )?;
+                                if let Some(key) = cache_key {
+                                    *self.privilege_cache.borrow_mut() = Some(key);
                                 }
-                            })
-                        } else {
-                            None
-                        };
-                        let hit = cache_key
-                            .as_ref()
-                            .is_some_and(|key| self.privilege_cache.borrow().as_ref() == Some(key));
-                        #[cfg(test)]
-                        if hit {
-                            self.privilege_cache_hits
-                                .set(self.privilege_cache_hits.get() + 1);
-                        }
-                        if !hit {
-                            roles::authorize(
-                                &view,
-                                principal,
-                                &command,
-                                &self.database,
-                                self.secondary_roles,
-                                &self.cancel,
-                            )?;
-                            if let Some(key) = cache_key {
-                                *self.privilege_cache.borrow_mut() = Some(key);
                             }
                         }
-                    }
-                    crate::query::select(&query, &view, context, &self.cancel, prepare)
-                })
-                .map(|mut r| {
-                    r.parameters = parameters;
-                    r
-                }),
+                        crate::query::select(&query, &view, context, &self.cancel, prepare)
+                    })
+                    .map(|mut r| {
+                        r.parameters = parameters;
+                        r
+                    })
+                }
+            }
             command => {
                 if prepare {
                     if let Some(principal) = &self.principal {

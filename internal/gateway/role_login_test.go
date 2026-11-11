@@ -83,6 +83,13 @@ func TestRoleLoginAndLiveRevocation(t *testing.T) {
 		t.Fatalf("ungranted role login returned %v", err)
 	}
 	member := connect("a:member:r1", "synthetic-user", "")
+	for _, db := range []*sql.DB{admin, member} {
+		_, err := db.Exec("SELECT mo_ctl('cn','synccommit','')")
+		var mysqlErr *driver.MySQLError
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 20101 {
+			t.Fatalf("unauthorized control call: %v", err)
+		}
+	}
 	for _, query := range []string{
 		"SELECT id FROM default.private_t", "SELECT (SELECT id FROM default.private_t)",
 		"CREATE DATABASE before_grant", "CREATE ROLE unauthorized", "USE default",

@@ -20,7 +20,7 @@
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 266 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
 | [crates/kernel/src/database_privileges.rs](../crates/kernel/src/database_privileges.rs) | 471 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 837 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 844 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 211 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 752 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 221 |
@@ -34,6 +34,7 @@
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 276 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 99 |
 | [crates/kernel/src/engine/session_vars.rs](../crates/kernel/src/engine/session_vars.rs) | 128 |
+| [crates/kernel/src/engine/sync_commit.rs](../crates/kernel/src/engine/sync_commit.rs) | 108 |
 | [crates/kernel/src/engine/user_locks.rs](../crates/kernel/src/engine/user_locks.rs) | 159 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 406 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 34 |
@@ -130,10 +131,11 @@
 | [internal/gateway/packet_budget_test.go](../internal/gateway/packet_budget_test.go) | 135 |
 | [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 198 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 233 |
-| [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 120 |
+| [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 127 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
 | [internal/gateway/server.go](../internal/gateway/server.go) | 292 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 353 |
+| [internal/gateway/sync_commit_test.go](../internal/gateway/sync_commit_test.go) | 72 |
 | [internal/gateway/system_role_test.go](../internal/gateway/system_role_test.go) | 82 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
 | [internal/gateway/vector_literal_test.go](../internal/gateway/vector_literal_test.go) | 40 |
@@ -183,6 +185,7 @@
 | [scripts/RoleSwitchProbe.java](../scripts/RoleSwitchProbe.java) | 50 |
 | [scripts/ScalarFloatProbe.java](../scripts/ScalarFloatProbe.java) | 97 |
 | [scripts/SecondaryRoleProbe.java](../scripts/SecondaryRoleProbe.java) | 90 |
+| [scripts/SyncCommitProbe.java](../scripts/SyncCommitProbe.java) | 52 |
 | [scripts/SystemRoleProbe.java](../scripts/SystemRoleProbe.java) | 57 |
 | [scripts/TableAllProbe.java](../scripts/TableAllProbe.java) | 116 |
 | [scripts/TableGrantProbe.java](../scripts/TableGrantProbe.java) | 82 |
@@ -218,6 +221,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 211 个代码文件，40562 行。
+合计 214 个代码文件，40808 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
