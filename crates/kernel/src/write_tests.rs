@@ -148,6 +148,7 @@ fn alter_fault_child() {
         Ok("uint32") => "ALTER TABLE t ADD COLUMN n INT UNSIGNED FIRST",
         Ok("char") => "ALTER TABLE t ADD COLUMN n CHAR(3) FIRST",
         Ok("decimal") => "ALTER TABLE t ADD COLUMN n DECIMAL(65,30) FIRST",
+        Ok("date") => "ALTER TABLE t ADD COLUMN n DATE FIRST",
         Ok("hyphen") => "ALTER TABLE t ADD COLUMN `n-x` INT FIRST",
         _ => "ALTER TABLE t ADD COLUMN n INT FIRST",
     };
@@ -157,7 +158,9 @@ fn alter_fault_child() {
 #[test]
 fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
     let executable = std::env::current_exe().unwrap();
-    for kind in ["int", "narrow", "uint32", "char", "decimal", "hyphen"] {
+    for kind in [
+        "int", "narrow", "uint32", "char", "decimal", "hyphen", "date",
+    ] {
         for transaction in [false, true] {
             let stages: &[&str] = if transaction {
                 &["alter_catalog_written", "alter_rows_written"]
@@ -274,6 +277,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "uint32" => "uint32",
                                     "char" => "char",
                                     "decimal" => "decimal",
+                                    "date" => "date",
                                     "hyphen" => "int32",
                                     _ => unreachable!(),
                                 }
@@ -287,6 +291,10 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                             "decimal" => (
                                 "INSERT INTO t(n,id) VALUES(1.25,7)",
                                 Cell::Decimal("1.250000000000000000000000000000".into()),
+                            ),
+                            "date" => (
+                                "INSERT INTO t(n,id) VALUES('2024-02-29',7)",
+                                Cell::Date("2024-02-29".into()),
                             ),
                             "hyphen" => ("INSERT INTO t(`n-x`,id) VALUES(5,7)", Cell::Int(5)),
                             _ => ("INSERT INTO t(n,id) VALUES(5,7)", Cell::Int(5)),
@@ -339,6 +347,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "uint32" => 47,
                                     "char" => 48,
                                     "decimal" => 49,
+                                    "date" => 51,
                                     "hyphen" => 50,
                                     _ => unreachable!(),
                                 }

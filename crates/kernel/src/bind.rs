@@ -58,6 +58,7 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
                         Kind::Float => "DOUBLE",
                         Kind::Float32 => "FLOAT",
                         Kind::Decimal(..) => "DECIMAL",
+                        Kind::Date => "DATE",
                         Kind::Vector(_) => "VECF32",
                         Kind::Vector64(_) => "VECF64",
                         Kind::Text | Kind::Char(_) | Kind::Varchar(_) => "VARCHAR",
@@ -96,6 +97,9 @@ fn comparable(left: &Kind, right: &Kind) -> bool {
         || (text(left) && text(right))
         || (matches!(left, Kind::Decimal(..)) && text(right))
         || (matches!(right, Kind::Decimal(..)) && text(left))
+        || (matches!(left, Kind::Date)
+            && (matches!(right, Kind::Date) || text(right) || right.is_integer()))
+        || (matches!(right, Kind::Date) && (text(left) || left.is_integer()))
 }
 
 fn decimal_comparison(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()> {
@@ -153,8 +157,22 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
             data_type,
             format: None,
         } => {
-            validate_expr(expr, schema)?;
-            vector_kind(data_type)
+            let input = validate_expr(expr, schema)?;
+            if *data_type == DataType::Date {
+                if input.is_integer() && !null_literal(expr) {
+                    return Err(Error::new(
+                        20203,
+                        "HY000",
+                        format!(
+                            "invalid argument operator cast, bad value [{} DATE]",
+                            crate::vector_ops::type_name(&input, expr)
+                        ),
+                    ));
+                }
+                Ok(Kind::Date)
+            } else {
+                vector_kind(data_type)
+            }
         }
         Expr::IsNull(e) | Expr::IsNotNull(e) => {
             validate_expr(e, schema)?;
@@ -207,6 +225,9 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                 | BinaryOperator::Minus
                 | BinaryOperator::Multiply
                 | BinaryOperator::Divide => {
+                    if matches!(l, Kind::Date) || matches!(r, Kind::Date) {
+                        return Err(Error::unsupported("DATE arithmetic is not implemented"));
+                    }
                     if matches!(l, Kind::Decimal(..)) || matches!(r, Kind::Decimal(..)) {
                         return Err(Error::unsupported("DECIMAL arithmetic is not implemented"));
                     }

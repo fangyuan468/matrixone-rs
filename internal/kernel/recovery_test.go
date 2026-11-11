@@ -44,7 +44,10 @@ func TestSQLCrashWorker(t *testing.T) {
 	execute("INSERT INTO slices VALUES(1,'[1,2]')")
 	execute("CREATE TABLE floats(id INT PRIMARY KEY, x FLOAT)")
 	execute("INSERT INTO floats VALUES(1,0.1)")
+	execute("CREATE TABLE dates(id DATE PRIMARY KEY, d DATE)")
+	execute("INSERT INTO dates VALUES('2024-02-29','2020-01-01')")
 	execute("BEGIN")
+	execute("UPDATE dates SET d='2021-12-31' WHERE id='2024-02-29'")
 	execute("UPDATE floats SET x=1.5 WHERE id=1")
 	execute("UPDATE slices SET v=subvector(v,3) WHERE id=1")
 	execute("UPDATE labels SET name='已更新' WHERE id=1")
@@ -107,6 +110,14 @@ func TestSQLProcessCrashRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer session.Close()
+			dates, err := session.Execute(context.Background(), "SELECT id,d FROM dates")
+			wantDate := `"2020-01-01"`
+			if stage == "committed" {
+				wantDate = `"2021-12-31"`
+			}
+			if err != nil || len(dates.Rows) != 1 || dates.Columns[0].Kind != "date" || dates.Rows[0][0].Type != "date" || string(dates.Rows[0][0].Value) != `"2024-02-29"` || string(dates.Rows[0][1].Value) != wantDate {
+				t.Fatalf("DATE after %s: %+v %v", stage, dates, err)
+			}
 			floats, err := session.Execute(context.Background(), "SELECT x FROM floats WHERE id=1")
 			wantFloat := "0.10000000149011612"
 			if stage == "committed" {

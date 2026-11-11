@@ -1,5 +1,15 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-12 DATE 列子集阶段回归
+
+固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`，不改原 case/result，启用元数据比较。冻结 DATE 二进制 SHA-256 `ca17221cf533540e80acf94c9e8af065d85f67a86d12331e07f7f973806a71b5`；DATE、MIN 和 23 份历史通过文件分别在独立临时服务/JVM 中运行，另按原领域顺序运行完整 benchmark 的 39 份文件。合计 **64 份文件，30 通过、34 失败、0 整文件上游忽略、0 异常、0 未执行、0 基础设施阻塞**；语句匹配/不一致/上游忽略/异常为 **1528/603/28/0**，无超时、未报告、预备或清理错误及结果解析诊断。28 份历史通过文件均在原上下文继续通过，其中 5 份 TPC-H 文件依赖 benchmark 领域前置状态。
+
+同夹具下 `dtype/date.test` 从 **16/113/0/0** 到 **57/72/0/0**，新增 41 条成功 SQL、丢失 0，整文件仍失败；`function/func_aggr_min.test` 为 **15/49/7/0**，仍因 DATETIME 等未实现而失败。benchmark 同领域从 **94/1237/0/0** 到 **849/482/0/0**，新增 755 条成功 SQL、丢失 0，其中 lineitem 601 条、orders 150 条；该领域仍失败，不能把语句增长等同于全量能力完成。
+
+UTC 下隔离 MO 4.2.8/Connector-J 实测 DATE `setDate/getDate`、NULL、基本聚合和所测转换值一致；NULL 约束错误码和 CAST 列标签不同。固定 `dtype/date.result` 预期整数日期谓词不匹配，并预期对应 DELETE 不删除；同一场景在隔离 MO 4.2.8 和本实现均匹配并删除。该差异影响数据，固定源码对应运行版本行为和参考镜像是否同版均为 **Unverified**，见 [ADR 0084](adr/0084-date-columns.md)。
+
+原始 1009 份 case/result 的哈希与 DECIMAL 全量清单一致。真实 v50 旧读取器分别拒读 DATE 表、加列和视图造成的 v51 格式，实际 ABI 7/8 双向交叉链接拒绝；建表、加列和视图的故障注入/强杀及 SQL 进程恢复通过。逐文件计数、输入/报告摘要、守护清单和 JDBC 完整输出见[机器证据](../compatibility/results/2026-11-12-date-columns-macos-arm64.json)，本机原日志位于 `target/mo-regression/cj-date-final-*`、`target/cj-date-jdbc-final2-20261112/`。这 64 份不是新二进制的全量回归。
+
 ## 2026-11-12 连字符标识符阶段回归
 
 固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`，不改原 case/result，启用元数据比较。冻结二进制 SHA-256 `db8f68f3758032874eccd69a200b2a0995922e2b3242e5193342037be0badb6b`，94 份相关及守护原文件分别在独立临时服务和 JVM 中运行：**23 通过、70 失败、1 异常、0 整文件上游忽略、0 未执行**；匹配/不一致/上游忽略/异常语句为 **5880/5702/240/70**，无超时、未报告、测试器准备或清理错误、结果解析诊断。异常文件 `snapshot/snapshot_restore_keyword.sql` 的新身份连接失败，70 条异常包含后续未执行语句，不能当作 70 个独立 SQL 缺陷。回归后检查 1009 份原文件及对应 result 的摘要均未改变。

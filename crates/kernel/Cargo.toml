@@ -9,6 +9,7 @@ experiments = ["dep:rusqlite", "dep:usearch"]
 
 [dependencies]
 bigdecimal = "=0.4.11"
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 fhex = "=2.0.2"
 redb = "=4.5.0"
 rusqlite = { version = "=0.41.1", features = ["bundled"], optional = true }

@@ -196,6 +196,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::Date => 51,
                     Kind::Decimal(..) => 49,
                     Kind::Char(_) => 48,
                     Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
@@ -260,6 +261,7 @@ pub(crate) fn execute(
                 }
             };
             let required = match field.kind {
+                Kind::Date => 51,
                 Kind::Decimal(..) => 49,
                 Kind::Char(_) => 48,
                 Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
@@ -374,6 +376,15 @@ pub(crate) fn execute(
             }
             if name.contains('-') || schema.fields.iter().any(|field| field.name.contains('-')) {
                 require_hyphen_format(tx, initialize_format)?;
+            }
+            if schema.fields.iter().any(|field| field.kind == Kind::Date) {
+                initialize_format(tx, FormatFeature::PersistedType)?;
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |v| v.value());
+                format.insert("version", version.max(51)).map_err(storage)?;
             }
             tx.open_table(CATALOG)
                 .map_err(storage)?
@@ -567,10 +578,11 @@ pub(crate) fn execute(
                     for row in rows {
                         check_cancel(cancel)?;
                         let id = if let Some(primary) = schema.primary {
-                            let Cell::Int(id) = row[primary] else {
-                                return Err(bad("invalid primary key"));
-                            };
-                            id
+                            match &row[primary] {
+                                Cell::Int(id) => *id,
+                                Cell::Date(value) => crate::date::primary(value)?,
+                                _ => return Err(bad("invalid primary key")),
+                            }
                         } else {
                             let id = hidden
                                 .ok_or_else(|| Error::resource("hidden row identity exhausted"))?;

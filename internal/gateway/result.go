@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"time"
 
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -68,6 +69,10 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 				field.ColumnLength++
 			}
 			field.Decimal = uint8(*col.Scale)
+			field.Flag = 0
+		case "date":
+			field.Type = mysql.MYSQL_TYPE_DATE
+			field.ColumnLength = 64
 			field.Flag = 0
 		case "vector_normalized", "vector":
 			if col.Dimension == 0 || col.Dimension > 65535 {
@@ -250,6 +255,22 @@ func encodeCell(cell kernel.Cell, kind string, binaryRow bool) ([]byte, error) {
 		var value string
 		if err := json.Unmarshal(cell.Value, &value); err != nil {
 			return nil, err
+		}
+		text = []byte(value)
+	case "date":
+		if kind != "date" {
+			return nil, fmt.Errorf("date/schema mismatch")
+		}
+		var value string
+		if err := json.Unmarshal(cell.Value, &value); err != nil {
+			return nil, err
+		}
+		date, err := time.Parse("2006-01-02", value)
+		if err != nil || date.Year() < 1 || date.Format("2006-01-02") != value {
+			return nil, fmt.Errorf("invalid native date result")
+		}
+		if binaryRow {
+			return []byte{4, byte(date.Year()), byte(date.Year() >> 8), byte(date.Month()), byte(date.Day())}, nil
 		}
 		text = []byte(value)
 	case "vector", "vector64":

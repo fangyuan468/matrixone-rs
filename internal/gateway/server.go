@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log"
@@ -305,11 +306,32 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 	if !ok {
 		return nil, fmt.Errorf("invalid prepared statement context")
 	}
-	// v1.16 attaches a wire type to length-encoded parameters. The kernel's
-	// existing interface accepts their raw bytes as it did with v1.13.
+	// DATE parameters carry a binary calendar tuple rather than UTF-8 text.
 	for i, arg := range args {
 		if value, ok := arg.(mysql.TypedBytes); ok {
-			args[i] = value.Bytes
+			if value.Type == mysql.MYSQL_TYPE_DATE || value.Type == mysql.MYSQL_TYPE_NEWDATE {
+				switch len(value.Bytes) {
+				case 0:
+					args[i] = "0000-00-00"
+				case 4, 7, 11:
+					date := fmt.Sprintf("%04d-%02d-%02d", binary.LittleEndian.Uint16(value.Bytes), value.Bytes[2], value.Bytes[3])
+					if len(value.Bytes) >= 7 {
+						date += fmt.Sprintf(" %02d:%02d:%02d", value.Bytes[4], value.Bytes[5], value.Bytes[6])
+					}
+					if len(value.Bytes) == 11 {
+						microseconds := binary.LittleEndian.Uint32(value.Bytes[7:])
+						if microseconds > 999999 {
+							return nil, mysql.ErrMalformPacket
+						}
+						date += fmt.Sprintf(".%06d", microseconds)
+					}
+					args[i] = date
+				default:
+					return nil, mysql.ErrMalformPacket
+				}
+			} else {
+				args[i] = value.Bytes
+			}
 		}
 	}
 	result, err := h.query(query, args, true)
@@ -325,9 +347,11 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 				return nil, mysql.NewDefaultError(mysql.ER_NEED_REPREPARE)
 			}
 			for i, field := range fields {
-				// Connector/J merges prepare-time flags into execution metadata.
-				// Reject changed signedness instead of decoding a different value.
-				if (field.Flag^result.Resultset.Fields[i].Flag)&mysql.UNSIGNED_FLAG != 0 {
+				// Connector/J retains prepare-time signedness and may decode DATE
+				// rows using the prepare-time type even if the table was replaced.
+				actual := result.Resultset.Fields[i]
+				dateTypeChanged := field.Type != actual.Type && (field.Type == mysql.MYSQL_TYPE_DATE || actual.Type == mysql.MYSQL_TYPE_DATE)
+				if dateTypeChanged || (field.Flag^actual.Flag)&mysql.UNSIGNED_FLAG != 0 {
 					return nil, mysql.NewDefaultError(mysql.ER_NEED_REPREPARE)
 				}
 			}

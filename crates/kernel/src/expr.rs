@@ -32,6 +32,7 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
             .partial_cmp(b)
             .ok_or_else(|| bad("non-finite float comparison")),
         (Cell::Text(a), Cell::Text(b)) => Ok(a.cmp(b)),
+        (Cell::Date(a), Cell::Date(b)) => Ok(a.cmp(b)),
         (Cell::Vector(_) | Cell::Vector64(_), _) | (_, Cell::Vector(_) | Cell::Vector64(_)) => {
             crate::vector_ops::compare(a, b)
         }
@@ -48,6 +49,9 @@ fn comparison_value(
     row: &[Cell],
     context: EvalContext<'_>,
 ) -> Result<Cell> {
+    if matches!(crate::bind::validate_expr(other, schema)?, Kind::Date) {
+        return crate::date::comparison(eval(expr, schema, row, context)?);
+    }
     if matches!(
         crate::bind::validate_expr(other, schema)?,
         Kind::Decimal(..)
@@ -152,7 +156,13 @@ pub(crate) fn eval(
             expr,
             data_type,
             format: None,
-        } => crate::vector::cast(recurse(expr)?, &vector_kind(data_type)?),
+        } => {
+            if *data_type == DataType::Date {
+                crate::date::cast(recurse(expr)?)
+            } else {
+                crate::vector::cast(recurse(expr)?, &vector_kind(data_type)?)
+            }
+        }
         Expr::IsNull(e) => Ok(Cell::Int(i64::from(recurse(e)? == Cell::Null))),
         Expr::IsNotNull(e) => Ok(Cell::Int(i64::from(recurse(e)? != Cell::Null))),
         Expr::InList {
@@ -440,6 +450,10 @@ pub(crate) fn primary_key(
     schema: &Schema,
     context: EvalContext<'_>,
 ) -> Option<i64> {
+    // DATE comparison has different coercions than integer primary keys.
+    if !schema.fields[schema.primary?].kind.is_integer() {
+        return None;
+    }
     let Expr::BinaryOp {
         left,
         op: BinaryOperator::Eq,

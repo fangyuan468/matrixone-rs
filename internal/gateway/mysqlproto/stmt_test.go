@@ -99,6 +99,27 @@ func TestStmtExecuteReusesAndChangesParameterTypes(t *testing.T) {
 	}
 }
 
+func TestStmtExecuteDateParametersAndMalformedLengths(t *testing.T) {
+	h := &recordingStmtHandler{}
+	c := &Conn{h: h, stmts: map[uint32]*Stmt{1: newTestStmt(2)}}
+	types := []byte{mysql.MYSQL_TYPE_DATE, 0, mysql.MYSQL_TYPE_LONG, 0}
+	for _, date := range [][]byte{{}, {0xe8, 7, 2, 29}, {0xe8, 7, 2, 29, 0, 0, 0}, {0xe8, 7, 2, 29, 1, 2, 3, 4, 0, 0, 0}} {
+		values := append([]byte{byte(len(date))}, date...)
+		values = append(values, 7, 0, 0, 0)
+		if _, err := c.handleStmtExecute(executePacket(1, 0, types, values)); err != nil {
+			t.Fatalf("date %v: %v", date, err)
+		}
+		if !reflect.DeepEqual(h.args, []any{mysql.TypedBytes{Type: mysql.MYSQL_TYPE_DATE, Bytes: date}, int32(7)}) {
+			t.Fatalf("date %v: %#v", date, h.args)
+		}
+	}
+	for _, values := range [][]byte{{1, 0, 7, 0, 0, 0}, {4, 0xe8, 7}} {
+		if _, err := c.handleStmtExecute(executePacket(1, 0, types, values)); err == nil {
+			t.Fatalf("accepted malformed DATE %v", values)
+		}
+	}
+}
+
 func TestStmtExecuteLongDataAndReset(t *testing.T) {
 	h := &recordingStmtHandler{}
 	c := &Conn{h: h, stmts: map[uint32]*Stmt{1: newTestStmt(2)}}

@@ -6,7 +6,7 @@ pub(crate) fn is_vector(kind: &Kind) -> bool {
     matches!(kind, Kind::Vector(_) | Kind::Vector64(_))
 }
 
-fn type_name(kind: &Kind, expr: &Expr) -> &'static str {
+pub(crate) fn type_name(kind: &Kind, expr: &Expr) -> &'static str {
     match kind {
         Kind::Int => "BIGINT",
         Kind::Int32 | Kind::Int24 => "INT",
@@ -21,6 +21,7 @@ fn type_name(kind: &Kind, expr: &Expr) -> &'static str {
         Kind::Float => "DOUBLE",
         Kind::Float32 => "FLOAT",
         Kind::Decimal(..) => "DECIMAL",
+        Kind::Date => "DATE",
         Kind::Vector(_) => "VECF32",
         Kind::Vector64(_) => "VECF64",
         Kind::Text | Kind::Char(_) | Kind::Varchar(_)
