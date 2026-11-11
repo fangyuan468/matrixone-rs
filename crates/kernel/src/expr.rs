@@ -9,6 +9,7 @@ pub(crate) fn truth(value: Cell) -> Result<Option<bool>> {
     match value {
         Cell::Null => Ok(None),
         Cell::Int(v) => Ok(Some(v != 0)),
+        Cell::UInt(v) => Ok(Some(v != 0)),
         _ => Err(Error::unsupported(
             "predicate must be an integer or boolean expression",
         )),
@@ -20,7 +21,15 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
         (Cell::Null, _) => Ok(Ordering::Less),
         (_, Cell::Null) => Ok(Ordering::Greater),
         (Cell::Int(a), Cell::Int(b)) => Ok(a.cmp(b)),
+        (Cell::UInt(a), Cell::UInt(b)) => Ok(a.cmp(b)),
+        (Cell::Int(a), Cell::UInt(b)) => Ok(u64::try_from(*a).map_or(Ordering::Less, |a| a.cmp(b))),
+        (Cell::UInt(a), Cell::Int(b)) => {
+            Ok(u64::try_from(*b).map_or(Ordering::Greater, |b| a.cmp(&b)))
+        }
         (Cell::Decimal(_), Cell::Decimal(_) | Cell::Int(_)) | (Cell::Int(_), Cell::Decimal(_)) => {
+            crate::decimal::compare(a, b)
+        }
+        (Cell::Decimal(_), Cell::UInt(_)) | (Cell::UInt(_), Cell::Decimal(_)) => {
             crate::decimal::compare(a, b)
         }
         (Cell::Float(a), Cell::Float(b)) => a
@@ -54,6 +63,14 @@ fn comparison_value(
 ) -> Result<Cell> {
     if matches!(crate::bind::validate_expr(other, schema)?, Kind::Bool) {
         return crate::boolean::comparison(eval(expr, schema, row, context)?);
+    }
+    if matches!(crate::bind::validate_expr(other, schema)?, Kind::Uint64)
+        && let Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) =
+            expr
+    {
+        return value.trim().parse::<u64>().map(Cell::UInt).map_err(|_| {
+            Error::unsupported("unsigned integer text comparison is not implemented")
+        });
     }
     if matches!(crate::bind::validate_expr(other, schema)?, Kind::Date) {
         return crate::date::comparison(eval(expr, schema, row, context)?);
@@ -162,9 +179,13 @@ pub(crate) fn eval(
                 }
                 Ok(Cell::Float(n))
             } else {
-                Ok(Cell::Int(v.parse().map_err(|_| {
-                    Error::new(1264, "22003", "integer out of range")
-                })?))
+                if let Ok(value) = v.parse::<i64>() {
+                    Ok(Cell::Int(value))
+                } else {
+                    v.parse::<u64>()
+                        .map(Cell::UInt)
+                        .map_err(|_| Error::new(1264, "22003", "integer out of range"))
+                }
             }
         }
         Expr::Nested(e) => recurse(e),
@@ -391,7 +412,9 @@ pub(crate) fn eval(
                     "mo-rust-{}-local-alpha",
                     crate::VERSION
                 ))),
-                "last_insert_id" => Ok(Cell::Int(context.last_insert_id as i64)),
+                "last_insert_id" => i64::try_from(context.last_insert_id)
+                    .map(Cell::Int)
+                    .map_err(|_| Error::unsupported("unsigned LAST_INSERT_ID is not implemented")),
                 "database" => Ok(Cell::Text(context.database.into())),
                 "current_role" | "current_role_name" if values.is_empty() => {
                     Ok(Cell::Text(context.current_role.into()))
@@ -491,9 +514,19 @@ pub(crate) fn primary_key(
             && name
                 .value
                 .eq_ignore_ascii_case(&schema.fields[schema.primary?].name)
-            && let Ok(Cell::Int(id)) = eval(literal, None, &[], context)
         {
-            return Some(id);
+            let value = eval(literal, None, &[], context).ok()?;
+            if schema.fields[schema.primary?].kind == Kind::Uint64 {
+                let id = match value {
+                    Cell::UInt(id) => id,
+                    Cell::Int(id) => u64::try_from(id).ok()?,
+                    _ => return None,
+                };
+                return Some((id ^ (1 << 63)) as i64);
+            }
+            if let Cell::Int(id) = value {
+                return Some(id);
+            }
         }
     }
     None

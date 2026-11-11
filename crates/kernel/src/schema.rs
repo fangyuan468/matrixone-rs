@@ -77,6 +77,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
         let kind = match &column.data_type {
             DataType::Bool | DataType::Boolean => Kind::Bool,
             DataType::BigInt(width) if valid_integer_width(*width) => Kind::Int,
+            DataType::UnsignedBigInt(width) if valid_integer_width(*width) => Kind::Uint64,
             DataType::Int(width) | DataType::Integer(width) if valid_integer_width(*width) => {
                 Kind::Int32
             }
@@ -337,6 +338,14 @@ fn literal_default(
                 return Err(bad("non-finite default number"));
             }
             Cell::Float(value)
+        } else if field.kind == Kind::Uint64 {
+            Cell::UInt(number.parse().map_err(|_| {
+                Error::new(
+                    1690,
+                    "22001",
+                    format!("data out of range: data type uint64, value '{number}'"),
+                )
+            })?)
         } else {
             Cell::Int(
                 number
@@ -363,6 +372,9 @@ fn literal_default(
         }
     };
     let value = match (&field.kind, value) {
+        (Kind::Uint64, Cell::Text(text)) => Cell::UInt(text.trim().parse().map_err(|_| {
+            Error::unsupported("unsigned integer default conversion is not implemented")
+        })?),
         (kind, Cell::Text(text)) if kind.is_integer() => Cell::Int(
             text.trim()
                 .parse()
@@ -418,6 +430,19 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
         (Kind::Int, v @ Cell::Int(_))
         | (Kind::Float, v @ Cell::Float(_))
         | (Kind::Text, v @ Cell::Text(_)) => Ok(v),
+        (Kind::Uint64, v @ Cell::UInt(_)) => Ok(v),
+        (Kind::Uint64, Cell::Int(v)) => u64::try_from(v).map(Cell::UInt).map_err(|_| {
+            Error::new(
+                1690,
+                "22001",
+                format!("data out of range: data type uint64, value '{v}'"),
+            )
+        }),
+        (Kind::Uint64, Cell::Text(v)) => {
+            v.trim().parse::<u64>().map(Cell::UInt).map_err(|_| {
+                Error::unsupported("unsigned integer text conversion is not implemented")
+            })
+        }
         (Kind::Decimal(precision, scale), value) => {
             crate::decimal::coerce(value, *precision, *scale)
         }

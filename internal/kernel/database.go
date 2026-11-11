@@ -420,7 +420,8 @@ func parameter(value any) (Cell, error) {
 		kind = "int"
 	case uint64:
 		if v > math.MaxInt64 {
-			return Cell{}, &Error{1264, "22003", "unsigned integer exceeds supported signed range"}
+			kind = "uint"
+			break
 		}
 		value = int64(v)
 		kind = "int"

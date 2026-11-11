@@ -10,6 +10,7 @@ pub(crate) fn type_name(kind: &Kind, expr: &Expr) -> &'static str {
     match kind {
         Kind::Bool => "BOOL",
         Kind::Int => "BIGINT",
+        Kind::Uint64 => "BIGINT UNSIGNED",
         Kind::Int32 | Kind::Int24 => "INT",
         Kind::Uint32 | Kind::Uint24 => "INT UNSIGNED",
         Kind::Int8 => "TINYINT",

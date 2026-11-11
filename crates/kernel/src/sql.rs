@@ -169,6 +169,7 @@ impl VisitorMut for Bind<'_> {
                     },
                     _ => return ControlFlow::Break(bad("invalid integer parameter")),
                 },
+                Cell::UInt(v) => Expr::Value(Value::Number(v.to_string(), false)),
                 Cell::Float(v) if v.is_finite() => {
                     Expr::Value(Value::Number(format!("{v:e}"), false))
                 }

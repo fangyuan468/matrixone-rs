@@ -69,6 +69,18 @@ fn assignment(
     if crate::schema::is_default(expr) {
         return default_assignment(field);
     }
+    if field.kind == Kind::Uint64
+        && let Some(value) = crate::decimal::literal(expr)
+        && !value.contains(['.', 'e', 'E'])
+    {
+        return value.parse().map(Cell::UInt).map_err(|_| {
+            Error::new(
+                1690,
+                "22001",
+                format!("data out of range: data type uint64, value '{value}'"),
+            )
+        });
+    }
     if matches!(field.kind, Kind::Decimal(..))
         && let Some(value) = crate::decimal::literal(expr)
     {
@@ -238,6 +250,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::Uint64 => 56,
                     Kind::Bool => 55,
                     Kind::Timestamp(_) => 54,
                     Kind::DateTime(_) => 52,
@@ -314,6 +327,7 @@ pub(crate) fn execute(
                 }
             };
             let required = match field.kind {
+                Kind::Uint64 => 56,
                 Kind::Bool => 55,
                 Kind::Timestamp(_) => 54,
                 Kind::DateTime(_) => 52,
@@ -444,6 +458,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|field| match field.kind {
+                    Kind::Uint64 => 56,
                     Kind::Bool => 55,
                     Kind::Timestamp(_) => 54,
                     Kind::DateTime(_) => 52,
@@ -665,6 +680,9 @@ pub(crate) fn execute(
                         let id = if let Some(primary) = schema.primary {
                             match &row[primary] {
                                 Cell::Int(id) => *id,
+                                Cell::UInt(id) if schema.fields[primary].kind == Kind::Uint64 => {
+                                    (id ^ (1 << 63)) as i64
+                                }
                                 Cell::Date(value) => crate::date::primary(value)?,
                                 Cell::DateTime(value) => crate::datetime::primary(value)?,
                                 Cell::Timestamp(value) => crate::timestamp::primary(value)?,
@@ -681,10 +699,12 @@ pub(crate) fn execute(
                             || data.get(key.as_str()).map_err(storage)?.is_some()
                         {
                             let message = if let Some(primary) = schema.primary {
-                                let value = if schema.fields[primary].kind == Kind::Bool {
-                                    (id != 0).to_string()
-                                } else {
-                                    id.to_string()
+                                let value = match &row[primary] {
+                                    Cell::UInt(value) => value.to_string(),
+                                    _ if schema.fields[primary].kind == Kind::Bool => {
+                                        (id != 0).to_string()
+                                    }
+                                    _ => id.to_string(),
                                 };
                                 format!(
                                     "Duplicate entry '{value}' for key '{}'",

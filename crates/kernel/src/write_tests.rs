@@ -8,6 +8,111 @@ use std::{
 };
 
 #[test]
+fn uint64_sequence_fault_child() {
+    let Ok(path) = std::env::var("MORS_TEST_UINT64_SEQUENCE_PATH") else {
+        return;
+    };
+    let engine = Engine::open(Path::new(&path)).unwrap();
+    let mut session = engine.session();
+    assert!(
+        session
+            .execute("INSERT INTO seq VALUES(NULL)", &[], false)
+            .is_err()
+    );
+}
+
+#[test]
+fn uint64_sequence_exhaustion_survives_fault_and_kill() {
+    let executable = std::env::current_exe().unwrap();
+    for stage in [
+        "uint64_sequence_before_commit",
+        "uint64_sequence_after_commit",
+    ] {
+        for mode in ["fail", "crash"] {
+            let path = std::env::temp_dir().join(format!(
+                "mors-uint64-sequence-{}-{stage}-{mode}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
+            let mut session = engine.session();
+            session
+                .execute(
+                    "CREATE TABLE seq(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY)",
+                    &[],
+                    false,
+                )
+                .unwrap();
+            session
+                .execute("INSERT INTO seq VALUES(18446744073709551614)", &[], false)
+                .unwrap();
+            drop((session, engine));
+            let log_path = path.join("child.log");
+            let mut child = Command::new(&executable)
+                .args([
+                    "--exact",
+                    "write::tests::uint64_sequence_fault_child",
+                    "--nocapture",
+                ])
+                .env("MORS_TEST_UINT64_SEQUENCE_PATH", &path)
+                .env(
+                    if mode == "fail" {
+                        "MORS_TEST_OWNERSHIP_FAIL"
+                    } else {
+                        "MORS_TEST_OWNERSHIP_CRASH"
+                    },
+                    stage,
+                )
+                .stdout(Stdio::from(fs::File::create(&log_path).unwrap()))
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                if mode == "crash"
+                    && fs::read_to_string(&log_path)
+                        .unwrap()
+                        .contains(&format!("ownership-checkpoint:{stage}"))
+                {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    break;
+                }
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(
+                        mode == "fail" && status.success(),
+                        "child exited unexpectedly: {stage} {mode}"
+                    );
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("sequence checkpoint timed out: {stage} {mode}");
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let engine = Engine::open(&path).unwrap();
+            let mut session = engine.session();
+            assert_eq!(
+                session
+                    .execute("SELECT id FROM seq", &[], false)
+                    .unwrap()
+                    .rows,
+                vec![vec![Cell::UInt(u64::MAX - 1)]]
+            );
+            let next = session.execute("INSERT INTO seq VALUES(NULL)", &[], false);
+            if stage == "uint64_sequence_before_commit" {
+                assert_eq!(next.unwrap().insert_id, u64::MAX);
+            } else {
+                assert_eq!(next.unwrap_err().code, 1690);
+            }
+            drop((session, engine));
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+}
+
+#[test]
 fn truncate_fault_child() {
     let Ok(path) = std::env::var("MORS_TEST_TRUNCATE_PATH") else {
         return;
@@ -151,6 +256,9 @@ fn alter_fault_child() {
     let statement = match std::env::var("MORS_TEST_ALTER_KIND").as_deref() {
         Ok("narrow") => "ALTER TABLE t ADD COLUMN n TINYINT FIRST",
         Ok("uint32") => "ALTER TABLE t ADD COLUMN n INT UNSIGNED FIRST",
+        Ok("uint64") => {
+            "ALTER TABLE t ADD COLUMN n BIGINT UNSIGNED DEFAULT 18446744073709551615 FIRST"
+        }
         Ok("char") => "ALTER TABLE t ADD COLUMN n CHAR(3) FIRST",
         Ok("decimal") => "ALTER TABLE t ADD COLUMN n DECIMAL(65,30) FIRST",
         Ok("date") => "ALTER TABLE t ADD COLUMN n DATE FIRST",
@@ -173,6 +281,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
         "int",
         "narrow",
         "uint32",
+        "uint64",
         "char",
         "decimal",
         "hyphen",
@@ -271,7 +380,9 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                     let engine = Engine::open(&path).unwrap();
                     let mut session = engine.session();
                     let committed = stage == "alter_after_commit";
-                    let added = if kind == "default" {
+                    let added = if kind == "uint64" {
+                        Cell::UInt(u64::MAX)
+                    } else if kind == "default" {
                         Cell::Int(9)
                     } else if kind == "boolean" {
                         Cell::Int(1)
@@ -305,6 +416,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                 match kind {
                                     "narrow" => "int8",
                                     "uint32" => "uint32",
+                                    "uint64" => "uint64",
                                     "char" => "char",
                                     "decimal" => "decimal",
                                     "date" => "date",
@@ -339,6 +451,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                 Cell::Timestamp("2024-01-01 04:00:00.000000".into()),
                             ),
                             "boolean" => ("INSERT INTO t(id) VALUES(7)", Cell::Int(1)),
+                            "uint64" => ("INSERT INTO t(id) VALUES(7)", Cell::UInt(u64::MAX)),
                             "hyphen" => ("INSERT INTO t(`n-x`,id) VALUES(5,7)", Cell::Int(5)),
                             "default" => ("INSERT INTO t(id) VALUES(7)", Cell::Int(9)),
                             _ => ("INSERT INTO t(n,id) VALUES(5,7)", Cell::Int(5)),
@@ -389,6 +502,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                 match kind {
                                     "narrow" => 46,
                                     "uint32" => 47,
+                                    "uint64" => 56,
                                     "char" => 48,
                                     "decimal" => 49,
                                     "date" => 51,

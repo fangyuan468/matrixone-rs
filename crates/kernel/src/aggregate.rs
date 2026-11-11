@@ -342,6 +342,7 @@ pub(crate) fn plan(query: &Query, source: Option<&Schema>) -> Result<(Query, Sch
 enum Key {
     Null,
     Int(i64),
+    UInt(u64),
     Float(u64),
     Decimal(String),
     Date(String),
@@ -353,6 +354,7 @@ fn key(value: &Cell) -> Result<Key> {
     Ok(match value {
         Cell::Null => Key::Null,
         Cell::Int(v) => Key::Int(*v),
+        Cell::UInt(v) => Key::UInt(*v),
         Cell::Float(v) if v.is_finite() => Key::Float(if *v == 0.0 { 0 } else { v.to_bits() }),
         Cell::Decimal(v) => Key::Decimal(v.clone()),
         Cell::Date(v) => Key::Date(v.clone()),

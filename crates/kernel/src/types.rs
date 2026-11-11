@@ -44,6 +44,8 @@ pub(crate) fn storage(error: impl Display) -> Error {
 pub enum Cell {
     Null,
     Int(i64),
+    #[serde(rename = "uint")]
+    UInt(u64),
     Float(f64),
     Decimal(String),
     Date(String),
@@ -58,6 +60,7 @@ pub(crate) type Row = Vec<Cell>;
 pub(crate) enum Kind {
     Bool,
     Int,
+    Uint64,
     Int32,
     Uint32,
     Int24,
@@ -83,6 +86,7 @@ impl Kind {
         matches!(
             self,
             Self::Int
+                | Self::Uint64
                 | Self::Int32
                 | Self::Uint32
                 | Self::Int24
@@ -150,6 +154,7 @@ impl Column {
             kind: match kind {
                 Kind::Bool => "boolean",
                 Kind::Int => "int",
+                Kind::Uint64 => "uint64",
                 Kind::Int32 | Kind::Int24 => "int32",
                 Kind::Uint32 | Kind::Uint24 => "uint32",
                 Kind::Int8 => "int8",

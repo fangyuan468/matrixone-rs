@@ -30,9 +30,12 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 	for i, col := range reply.Columns {
 		field := &mysql.Field{Name: []byte(col.Name), Charset: 63, ColumnLength: 20, Flag: mysql.NUM_FLAG | mysql.BINARY_FLAG}
 		switch col.Kind {
-		case "int":
+		case "int", "uint64":
 			field.Type = mysql.MYSQL_TYPE_LONGLONG
 			field.ColumnLength = 64
+			if col.Kind == "uint64" {
+				field.Flag |= mysql.UNSIGNED_FLAG
+			}
 		case "int32", "uint32":
 			field.Type = mysql.MYSQL_TYPE_LONG
 			field.ColumnLength = 32
@@ -173,6 +176,18 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 	kind := column.Kind
 	var text []byte
 	switch cell.Type {
+	case "uint":
+		if kind != "uint64" {
+			return nil, fmt.Errorf("unsigned integer/schema mismatch")
+		}
+		var n uint64
+		if err := json.Unmarshal(cell.Value, &n); err != nil {
+			return nil, err
+		}
+		if binaryRow {
+			return binary.LittleEndian.AppendUint64(nil, n), nil
+		}
+		text = strconv.AppendUint(nil, n, 10)
 	case "int":
 		var n int64
 		if err := json.Unmarshal(cell.Value, &n); err != nil {

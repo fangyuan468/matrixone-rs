@@ -278,7 +278,7 @@ fn variable_bytes(values: &BTreeMap<String, Cell>) -> usize {
             name.len()
                 + match value {
                     Cell::Null => 0,
-                    Cell::Int(_) | Cell::Float(_) => 8,
+                    Cell::Int(_) | Cell::UInt(_) | Cell::Float(_) => 8,
                     Cell::Text(value)
                     | Cell::Decimal(value)
                     | Cell::Date(value)

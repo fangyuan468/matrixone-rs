@@ -74,6 +74,7 @@ pub(crate) fn comparison_literal(expr: &Expr) -> Result<Option<String>> {
 pub(crate) fn coerce(value: Cell, precision: usize, scale: usize) -> Result<Cell> {
     let value = match value {
         Cell::Int(value) => value.to_string(),
+        Cell::UInt(value) => value.to_string(),
         Cell::Text(value) | Cell::Decimal(value) => value,
         Cell::Float(_) => {
             return Err(Error::unsupported(
@@ -117,6 +118,7 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
     fn number(value: &Cell) -> Result<BigDecimal> {
         match value {
             Cell::Int(value) => Ok(BigDecimal::from(*value)),
+            Cell::UInt(value) => Ok(BigDecimal::from(*value)),
             Cell::Decimal(value) => parse(value)?.ok_or_else(|| bad("invalid DECIMAL value")),
             _ => Err(Error::unsupported(
                 "mixed DECIMAL comparison is not implemented",

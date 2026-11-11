@@ -143,6 +143,8 @@ impl Sequences {
         let mut tx = guard.as_ref().unwrap().begin_write().map_err(storage)?;
         tx.set_durability(Durability::Immediate).map_err(storage)?;
         let mut last = 0;
+        #[cfg(test)]
+        let mut test_unsigned = false;
         {
             let mut counters = tx.open_table(COUNTERS).map_err(storage)?;
             for (index, field) in schema
@@ -154,6 +156,43 @@ impl Sequences {
                 last = 0;
                 let key = format!("{object}/{index}");
                 let mut next = required(&counters, &key)?;
+                if field.kind == Kind::Uint64 {
+                    #[cfg(test)]
+                    {
+                        test_unsigned = true;
+                    }
+                    // Zero is reserved as the exhausted sentinel for this type.
+                    let manuals: HashSet<u64> = rows
+                        .iter()
+                        .filter_map(|row| match row[index] {
+                            Cell::UInt(v) if v != 0 => Some(v),
+                            _ => None,
+                        })
+                        .collect();
+                    for row in rows.iter_mut() {
+                        match row[index] {
+                            Cell::Null | Cell::UInt(0) => {
+                                while next != 0 && manuals.contains(&next) {
+                                    next = next.checked_add(1).unwrap_or(0);
+                                }
+                                if next == 0 {
+                                    return Err(unsigned_out_of_range());
+                                }
+                                row[index] = Cell::UInt(next);
+                                last = next;
+                                next = next.checked_add(1).unwrap_or(0);
+                            }
+                            Cell::UInt(value) => {
+                                if next != 0 && value >= next {
+                                    next = value.checked_add(1).unwrap_or(0);
+                                }
+                            }
+                            _ => return Err(storage("unvalidated auto-increment value")),
+                        }
+                    }
+                    counters.insert(key.as_str(), next).map_err(storage)?;
+                    continue;
+                }
                 let manuals: HashSet<u64> = rows
                     .iter()
                     .filter_map(|row| match row[index] {
@@ -188,8 +227,16 @@ impl Sequences {
                     .map_err(storage)?;
             }
         }
+        #[cfg(test)]
+        if test_unsigned {
+            crate::ownership::checkpoint("uint64_sequence_before_commit")?;
+        }
         tx.commit()
             .map_err(|e| storage(format!("sequence commit outcome unknown: {e}")))?;
+        #[cfg(test)]
+        if test_unsigned {
+            crate::ownership::checkpoint("uint64_sequence_after_commit")?;
+        }
         Ok(last)
     }
 }
@@ -213,11 +260,19 @@ fn maximum(field: &Field) -> u64 {
         Kind::Uint16 => u16::MAX as u64,
         Kind::Int32 | Kind::Int24 => i32::MAX as u64,
         Kind::Uint32 | Kind::Uint24 => u32::MAX as u64,
+        Kind::Uint64 => u64::MAX,
         _ => i64::MAX as u64,
     }
 }
 fn out_of_range() -> Error {
     Error::new(1264, "22003", "AUTO_INCREMENT value out of range")
+}
+fn unsigned_out_of_range() -> Error {
+    Error::new(
+        1690,
+        "22001",
+        "data out of range: data type bigint unsigned, auto_incrment column constant value overflows bigint unsigned",
+    )
 }
 
 pub(crate) fn expected(main: &WriteTransaction, version: u64) -> Result<Option<Identity>> {

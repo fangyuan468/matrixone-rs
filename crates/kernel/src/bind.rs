@@ -50,6 +50,7 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
                     match kind {
                         Kind::Bool => "BOOL",
                         Kind::Int => "BIGINT",
+                        Kind::Uint64 => "BIGINT UNSIGNED",
                         Kind::Int32 | Kind::Int24 => "INT",
                         Kind::Uint32 | Kind::Uint24 => "INT UNSIGNED",
                         Kind::Int8 => "TINYINT",
@@ -103,6 +104,8 @@ fn comparable(left: &Kind, right: &Kind) -> bool {
         || (text(left) && text(right))
         || (matches!(left, Kind::Decimal(..)) && text(right))
         || (matches!(right, Kind::Decimal(..)) && text(left))
+        || (matches!(left, Kind::Uint64) && text(right))
+        || (matches!(right, Kind::Uint64) && text(left))
         || (matches!(left, Kind::Date)
             && (matches!(right, Kind::Date) || text(right) || right.is_integer()))
         || (matches!(right, Kind::Date) && (text(left) || left.is_integer()))
@@ -155,6 +158,8 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
         Expr::Value(Value::Number(value, _)) => {
             if value.contains(['.', 'e', 'E']) {
                 Ok(Kind::Float)
+            } else if value.parse::<i64>().is_err() && value.parse::<u64>().is_ok() {
+                Ok(Kind::Uint64)
             } else {
                 Ok(Kind::Int)
             }
@@ -249,6 +254,16 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
             expr,
         } => {
             let kind = validate_expr(expr, schema)?;
+            if *op == UnaryOperator::Minus
+                && matches!(expr.as_ref(), Expr::Value(Value::Number(value, _)) if !value.contains(['.', 'e', 'E']))
+            {
+                return Ok(Kind::Int);
+            }
+            if *op == UnaryOperator::Minus && kind == Kind::Uint64 {
+                return Err(Error::unsupported(
+                    "unsigned integer negation is not implemented",
+                ));
+            }
             if kind == Kind::Bool {
                 let name = if *op == UnaryOperator::Minus {
                     "unary_minus"
@@ -278,6 +293,11 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                 | BinaryOperator::Minus
                 | BinaryOperator::Multiply
                 | BinaryOperator::Divide => {
+                    if l == Kind::Uint64 || r == Kind::Uint64 {
+                        return Err(Error::unsupported(
+                            "unsigned integer arithmetic is not implemented",
+                        ));
+                    }
                     if matches!(l, Kind::Date) || matches!(r, Kind::Date) {
                         return Err(Error::unsupported("DATE arithmetic is not implemented"));
                     }
