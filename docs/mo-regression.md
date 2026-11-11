@@ -1,5 +1,30 @@
 # MO 原始用例回归与缺口
 
+## 带引号角色阶段复测
+
+2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，原始 case/result 未修改、元数据比较开启；同一文件前后使用相同 root 或 fixture 合成夹具。数字为匹配/不一致/忽略/异常：
+
+| 原始文件 | 上阶段 | 本阶段 | 状态 |
+| --- | --- | --- | --- |
+| `zz_accesscontrol/inner_object.sql` | 40/72/16/52 | 72/92/16/0 | 失败 |
+| `zz_accesscontrol/create_role.sql` | 48/57/0/0 | 54/51/0/0 | 失败 |
+| `zz_accesscontrol/drop_role.sql` | 32/5/0/0 | 32/5/0/0 | 失败 |
+| `tenant/privilege/role.test` | 158/20/0/0 | 158/20/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 107/93/0/0 | 107/93/0/0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 111/16/0/0 | 111/16/0/0 | 失败 |
+| `tenant/tenant.test` | 4/6/0/0 | 4/6/0/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+
+26 份文件中 7 份通过、19 份失败；失败文件的包装命令返回 1。24 条上游 issue 标记忽略，分别为 `inner_object.sql` 16、`operate_catalog.sql` 2、`alter_table_AddDrop_column.sql` 6；异常、文件未执行或漏报、预备/清理错误、超时和结果解析异常均为 0。按原始日志行号对照，`inner_object.sql` 上阶段因指定角色连接失败未执行的 52 条中，本阶段 22 条匹配、30 条不一致；另有原来已执行但失败的 10 条转为匹配。不能把 52 条原异常当成独立缺陷，也不能把新暴露的 30 条失败归为回退。完整 SQL 成功多重集除 `inner_object.sql` 新增 32 条及 `create_role.sql` 新增 6 条外不变、无丢失；多重集并非唯一 case 身份。
+
+`inner_object.sql` 仍有系统表缺列、`information_schema`、故障注入函数等缺口；其第 8 行查询 `mo_user.owner` 仍失败。`create_role.sql` 尚有 51 条不一致，不能把带引号角色的 ASCII 子集视为完整角色支持；其他密码、视图、系统目录和 DDL 缺口仍在。26 份完整前后摘要、合成 JDBC 差分及探针源码见[机器证据](../experiments/results/2026-11-11-quoted-roles-macos-arm64.json)，本机日志位于 `target/mo-regression/role-quote-final-*`，其中 `inner` 和 `tenant` 使用与基线一致的 `role-quote-root-*`。最初两份误用 fixture 夹具，证据核对发现后以 root 夹具另起标签重跑，没有用不同夹具制造前后比较。
+
+隔离 MO/JDBC 37 个参考步骤差异从 32 变为 10；此前 4 个参考步骤因连接失败未执行，修复后均执行。只比较状态、错误码、SQLSTATE 或首个值，不比较完整元数据和错误文案；镜像与固定源码是否同版 Unverified。[ADR 0072](adr/0072-quoted-roles.md)说明参考、取舍和剩余范围。完整 MO 原始套件、迁移回退与同负载资源对比未执行。
+
 ## 库表目录阶段复测
 
 2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，未修改原始 case/result，保留元数据比较。基线二进制 SHA-256 `5bd2c4a72a8102c69bd5fcba27cf668b679f89c5f798e4cc1ebcd85a55aebfc5`，本阶段 `67a28b0464523ad872815a294a49fc10fa916bed9219c01f4651a24d23741a3e`；同一文件前后使用相同的 root 或 fixture 合成夹具。表中数字为匹配/不一致/忽略/异常：

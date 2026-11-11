@@ -283,8 +283,8 @@ pub(super) fn execute(
         {
             return Err(Error::unsupported("ALTER ROLE option is not implemented"));
         }
-        let old = name(tokens.get(index))?;
-        let new = name(tokens.get(index + 3))?;
+        let old = role_name(tokens.get(index))?;
+        let new = role_name(tokens.get(index + 3))?;
         session.engine.rename_role(
             session.tenant,
             &old,
@@ -385,7 +385,7 @@ pub(super) fn execute(
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
         let names = if drop_role {
-            names(&tokens[index..])?
+            role_names(&tokens[index..])?
         } else {
             user_names(&tokens[index..])?
         };
@@ -397,7 +397,7 @@ pub(super) fn execute(
             && keyword(tokens.get(3), "not")
             && keyword(tokens.get(4), "exists");
         let index = if if_not_exists { 5 } else { 2 };
-        let names = names(tokens.get(index..).unwrap_or_default())?;
+        let names = role_names(tokens.get(index..).unwrap_or_default())?;
         session
             .engine
             .create_roles(session.tenant, &names, if_not_exists, actor)?;
@@ -510,7 +510,7 @@ pub(super) fn execute(
         if !keyword(tokens.get(separator), if grant { "to" } else { "from" }) {
             return Err(Error::unsupported("ownership syntax is not implemented"));
         }
-        let names = names(tokens.get(separator + 1..).unwrap_or_default())?;
+        let names = role_names(tokens.get(separator + 1..).unwrap_or_default())?;
         session.engine.set_ownership_grants(
             session.tenant,
             object,
@@ -563,7 +563,7 @@ pub(super) fn execute(
                 "ALL privilege syntax is not implemented",
             ));
         }
-        let roles = names(tokens.get(separator + 1..).unwrap_or_default())?;
+        let roles = role_names(tokens.get(separator + 1..).unwrap_or_default())?;
         session.engine.set_scoped_privilege(
             session.tenant,
             &scope,
@@ -598,7 +598,7 @@ pub(super) fn execute(
                 "manage grants syntax is not implemented",
             ));
         }
-        let roles = names(tokens.get(7..).unwrap_or_default())?;
+        let roles = role_names(tokens.get(7..).unwrap_or_default())?;
         session.engine.set_account_management(
             session.tenant,
             &roles,
@@ -652,7 +652,7 @@ pub(super) fn execute(
                 "account management grant syntax is not implemented",
             ));
         }
-        let roles = names(tokens.get(7..).unwrap_or_default())?;
+        let roles = role_names(tokens.get(7..).unwrap_or_default())?;
         use crate::account_privileges::Privilege;
         let privilege = match (verb, object) {
             ("create", "user") => Some(Privilege::CreateUser),
@@ -743,7 +743,7 @@ pub(super) fn execute(
                 "table privilege statement is not implemented",
             ));
         }
-        let roles = names(tokens.get(separator + 1..).unwrap_or_default())?;
+        let roles = role_names(tokens.get(separator + 1..).unwrap_or_default())?;
         session.engine.set_table_privileges(
             session.tenant,
             &scope,
@@ -771,7 +771,7 @@ pub(super) fn execute(
                 "create database grant option is not implemented",
             ));
         }
-        let roles = names(&tokens[7..])?;
+        let roles = role_names(&tokens[7..])?;
         session.engine.set_create_database(
             session.tenant,
             &roles,
@@ -807,7 +807,7 @@ pub(super) fn execute(
                 "CREATE TABLE privilege statement is not implemented",
             ));
         }
-        let roles = names(tokens.get(separator + 1..).unwrap_or_default())?;
+        let roles = role_names(tokens.get(separator + 1..).unwrap_or_default())?;
         let privilege = if keyword(tokens.get(2), "view") && keyword(tokens.get(1), "create") {
             crate::database_privileges::Privilege::CreateView
         } else if keyword(tokens.get(2), "view") && keyword(tokens.get(1), "drop") {
@@ -863,7 +863,7 @@ pub(super) fn execute(
         {
             return Err(roles::denied());
         }
-        let roles = names(tokens.get(on + 4..).unwrap_or_default())?;
+        let roles = role_names(tokens.get(on + 4..).unwrap_or_default())?;
         if !grant && connect && roles.iter().any(|name| name == "public") {
             return Err(roles::denied());
         }
@@ -893,7 +893,7 @@ pub(super) fn execute(
             .iter()
             .position(|token| keyword(Some(token), if grant { "to" } else { "from" }))
             .ok_or_else(|| Error::unsupported("role grant statement is not implemented"))?;
-        let roles = names(&tokens[1..separator])
+        let roles = role_names(&tokens[1..separator])
             .map_err(|_| Error::unsupported("role or privilege statement is not implemented"))?;
         let users = user_names(&tokens[separator + 1..])?;
         session.engine.set_user_roles(
@@ -1011,7 +1011,7 @@ fn mixed_account_privileges(
             "account privilege syntax is not implemented",
         ));
     }
-    let names = names(tokens.get(on + 4..).unwrap_or_default())?;
+    let names = role_names(tokens.get(on + 4..).unwrap_or_default())?;
     if !grant
         && names.iter().any(|name| name == "public")
         && privileges
@@ -1060,6 +1060,20 @@ fn name(token: Option<&Token>) -> Result<String> {
     }
 }
 
+// MO's role grammar case-folds string-quoted role names as well as identifiers.
+// User grantees have different casing rules and continue through user_name.
+pub(super) fn role_name(token: Option<&Token>) -> Result<String> {
+    match token {
+        Some(Token::Word(word)) if matches!(word.quote_style, None | Some('`')) => {
+            Ok(word.value.trim().to_ascii_lowercase())
+        }
+        Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value)) => {
+            Ok(value.trim().to_ascii_lowercase())
+        }
+        _ => Err(bad("expected role name")),
+    }
+}
+
 fn user_name(token: Option<&Token>) -> Result<String> {
     match token {
         Some(Token::Word(word)) if matches!(word.quote_style, None | Some('`')) => {
@@ -1088,6 +1102,10 @@ fn user_name(token: Option<&Token>) -> Result<String> {
 
 fn names(tokens: &[Token]) -> Result<Vec<String>> {
     parse_names(tokens, name)
+}
+
+fn role_names(tokens: &[Token]) -> Result<Vec<String>> {
+    parse_names(tokens, role_name)
 }
 
 fn user_names(tokens: &[Token]) -> Result<Vec<String>> {

@@ -66,9 +66,7 @@ pub(super) fn execute(
     view.check_tenant()?;
     let (selected, secondary_roles) = if primary {
         let name = match tokens.as_slice() {
-            [_, _, Token::Word(word)] if matches!(word.quote_style, None | Some('`')) => {
-                word.value.to_ascii_lowercase()
-            }
+            [_, _, role] => super::role_sql::role_name(Some(role))?,
             _ => return Err(Error::unsupported("SET ROLE syntax is not implemented")),
         };
         (
