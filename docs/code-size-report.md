@@ -131,11 +131,11 @@
 | [internal/gateway/mysqlproto/stmt.go](../internal/gateway/mysqlproto/stmt.go) | 385 |
 | [internal/gateway/packet_budget.go](../internal/gateway/packet_budget.go) | 143 |
 | [internal/gateway/packet_budget_test.go](../internal/gateway/packet_budget_test.go) | 135 |
-| [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 198 |
+| [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 220 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 233 |
 | [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 192 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
-| [internal/gateway/server.go](../internal/gateway/server.go) | 292 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 297 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 353 |
 | [internal/gateway/sync_commit_test.go](../internal/gateway/sync_commit_test.go) | 72 |
 | [internal/gateway/system_catalog_test.go](../internal/gateway/system_catalog_test.go) | 25 |
@@ -225,6 +225,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 218 个代码文件，41719 行。
+合计 218 个代码文件，41746 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

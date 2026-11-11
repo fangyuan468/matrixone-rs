@@ -90,6 +90,13 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	if err := member.Ping(); err != nil {
 		t.Fatal(err)
 	}
+	check(addr, "member", "synthetic-user-old", false) // bare names never search another account
+	execSQL(t, system, "CREATE USER member IDENTIFIED BY 'synthetic-system-member'")
+	check(addr, "member", "synthetic-system-member", true)
+	check(addr, "member", "synthetic-user-old", false)
+	check(addr, "a:member", "synthetic-system-member", false)
+	check(addr, "a:member", "synthetic-user-old", true)
+	execSQL(t, system, "DROP USER member")
 	for _, statement := range []string{
 		"ALTER USER member IDENTIFIED BY 'synthetic-denied'",
 		"ALTER USER admin IDENTIFIED BY 'synthetic-denied'",
@@ -123,11 +130,18 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	execSQL(t, system, "ALTER USER sysuser IDENTIFIED BY 'synthetic-sys-new'")
 	check(addr, "sys:sysuser", "synthetic-sys-old", false)
 	check(addr, "sys:sysuser", "synthetic-sys-new", true)
+	check(addr, "sysuser", "synthetic-sys-old", false)
+	check(addr, "sysuser", "synthetic-sys-new", true)
 	sysuser := connect(addr, "sys:sysuser", "synthetic-sys-new")
 	if _, err := sysuser.Exec("ALTER USER fixture IDENTIFIED BY 'synthetic-denied'"); err == nil {
 		t.Fatal("ordinary system user changed the bootstrap credential")
 	}
 	sysuser.Close()
+	bareSysuser := connect(addr, "sysuser", "synthetic-sys-new")
+	if _, err := bareSysuser.Exec("ALTER USER fixture IDENTIFIED BY 'synthetic-denied'"); err == nil {
+		t.Fatal("bare system user gained bootstrap privileges")
+	}
+	bareSysuser.Close()
 	execSQL(t, system, "ALTER USER IF EXISTS fixture IDENTIFIED BY 'synthetic-bootstrap-new'")
 	execSQL(t, system, "SELECT 1") // Existing authenticated connection remains usable.
 	check(addr, "fixture", "fixture-only", false)
@@ -166,6 +180,7 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	check(addr, "a:admin", "synthetic-admin-new", true)
 	check(addr, "a:member", "synthetic-user-new", true)
 	check(addr, "sys:sysuser", "synthetic-sys-new", true)
+	check(addr, "sysuser", "synthetic-sys-new", true)
 	check(addr, "b:admin", "synthetic-admin-old", true)
 
 	// Locking is checked by each authentication path, not by existing sessions.
@@ -177,10 +192,12 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	}
 	execSQL(t, admin, "ALTER USER member LOCK")
 	execSQL(t, admin, "ALTER USER admin LOCK")
+	execSQL(t, system, "ALTER USER sysuser LOCK")
 	execSQL(t, system, "ALTER USER fixture LOCK")
 	check(addr, "a:member", "synthetic-user-new", false)
 	check(addr, "a:admin:accountadmin", "synthetic-admin-new", false)
 	check(addr, "sys:fixture", "synthetic-bootstrap-new", false)
+	check(addr, "sysuser", "synthetic-sys-new", false)
 	check(addr, "b:admin", "synthetic-admin-old", true)
 	execSQL(t, member, "SELECT 1")
 	execSQL(t, admin, "SELECT 1")
@@ -190,8 +207,13 @@ func TestPasswordChangeReconnectAndRecovery(t *testing.T) {
 	check(addr, "a:member", "synthetic-user-new", false)
 	check(addr, "a:admin", "synthetic-admin-new", false)
 	check(addr, "fixture", "synthetic-bootstrap-new", true)
+	check(addr, "sysuser", "synthetic-sys-new", false)
 	check(addr, "b:admin", "synthetic-admin-old", true)
 	system = connect(addr, "fixture", "synthetic-bootstrap-new")
+	execSQL(t, system, "ALTER USER sysuser UNLOCK")
+	check(addr, "sysuser", "synthetic-sys-new", true)
+	execSQL(t, system, "DROP USER sysuser")
+	check(addr, "sysuser", "synthetic-sys-new", false)
 	execSQL(t, system, "DROP ACCOUNT a")
 	execSQL(t, system, "CREATE ACCOUNT a ADMIN_NAME 'admin' IDENTIFIED BY 'synthetic-recreated'")
 	check(addr, "a:admin", "synthetic-recreated", true)

@@ -1,5 +1,26 @@
 # MO 原始用例回归与缺口
 
+## 无前缀系统用户连接阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，未修改原始 case/result；变更后二进制 SHA-256 `c5cb53af6c19edc17142b089f43a07185c506bc2221b7e5a1d9fce226cd2fa6b`。以下为匹配/不一致/忽略/异常；均使用 fixture 用户：
+
+| 原始文件 | 变更前 | 变更后 | 状态 |
+| --- | --- | --- | --- |
+| `view/view.test` | 47/54/0/0 | 47/54/0/0 | 失败 |
+| `zz_accesscontrol/grant_view.sql` | 12/3/0/41 | 37/19/0/0 | 失败 |
+| `zz_accesscontrol/grant_view_nested_security.sql` | 28/0/0/39 | 55/12/0/0 | 失败 |
+| `tenant/privilege/role.test` | 152/26/0/0 | 152/26/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 104/96/0/0 | 104/96/0/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+
+变更前两份视图权限文件的异常来自首次普通系统用户连接失败及此后未执行语句，不能计作 80 条独立 SQL 缺陷。变更后十份文件均无忽略、异常、超时、文件级未执行、未报告、解析诊断和预备/清理错误；五份通过文件的测试器及包装命令返回 0，另五份均返回 1。`grant_view.sql` 首处差异仍是 `CREATE VIEW` 未实现；嵌套文件首处差异是 `SET view_security_type` 未实现。文件级未执行为 0 并不代表之前连接失败后的语句执行过。
+
+独立 MO/JDBC 登录实验与网关 race 测试的范围和剩余错误码差异见 [ADR 0063](adr/0063-unqualified-system-user.md)；[机器记录](../compatibility/results/2026-11-11-unqualified-system-user-macos-arm64.json)保存原测试器摘要与补充实验。其余原始文件和完整 MO 测试集本阶段未运行。
+
 ## 视图数据库权限阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，未修改原始 case/result；二进制 SHA-256 `3725320d9a15b651ab669d9fe2ae201eb137bea7b0884f51e1264af8cefef806`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：

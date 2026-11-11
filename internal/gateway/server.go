@@ -126,6 +126,11 @@ func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, err
 	if user == a.user {
 		return a.bootstrapCredential()
 	}
+	// MatrixOne interprets a bare username as a user of the system account.
+	// Route it through the same role, password and lock checks as sys:user.
+	if !strings.ContainsAny(user, ":#") {
+		user = "sys:" + user
+	}
 	separator := ":"
 	if !strings.Contains(user, separator) {
 		separator = "#"
