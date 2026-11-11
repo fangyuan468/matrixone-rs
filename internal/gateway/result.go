@@ -58,6 +58,17 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Type = mysql.MYSQL_TYPE_FLOAT
 			field.ColumnLength = 23
 			field.Flag = 0
+		case "decimal":
+			if col.Length == nil || col.Scale == nil || *col.Length < 1 || *col.Length > 65 || *col.Scale > *col.Length {
+				return nil, fmt.Errorf("invalid native DECIMAL precision or scale")
+			}
+			field.Type = mysql.MYSQL_TYPE_DECIMAL
+			field.ColumnLength = *col.Length + 1
+			if *col.Scale != 0 {
+				field.ColumnLength++
+			}
+			field.Decimal = uint8(*col.Scale)
+			field.Flag = 0
 		case "vector_normalized", "vector":
 			if col.Dimension == 0 || col.Dimension > 65535 {
 				return nil, fmt.Errorf("invalid native vector dimension")
@@ -226,6 +237,15 @@ func encodeCell(cell kernel.Cell, kind string, binaryRow bool) ([]byte, error) {
 	case "text":
 		if kind != "text" && kind != "char" && kind != "varchar" && kind != "catalog" && kind != "catalog_collation" {
 			return nil, fmt.Errorf("text/schema mismatch")
+		}
+		var value string
+		if err := json.Unmarshal(cell.Value, &value); err != nil {
+			return nil, err
+		}
+		text = []byte(value)
+	case "decimal":
+		if kind != "decimal" {
+			return nil, fmt.Errorf("decimal/schema mismatch")
 		}
 		var value string
 		if err := json.Unmarshal(cell.Value, &value); err != nil {

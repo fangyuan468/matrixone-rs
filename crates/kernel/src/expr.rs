@@ -19,6 +19,9 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
         (Cell::Null, _) => Ok(Ordering::Less),
         (_, Cell::Null) => Ok(Ordering::Greater),
         (Cell::Int(a), Cell::Int(b)) => Ok(a.cmp(b)),
+        (Cell::Decimal(_), Cell::Decimal(_) | Cell::Int(_)) | (Cell::Int(_), Cell::Decimal(_)) => {
+            crate::decimal::compare(a, b)
+        }
         (Cell::Float(a), Cell::Float(b)) => a
             .partial_cmp(b)
             .ok_or_else(|| bad("non-finite float comparison")),
@@ -36,6 +39,29 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
             "comparison between different types is not implemented",
         )),
     }
+}
+
+fn comparison_value(
+    expr: &Expr,
+    other: &Expr,
+    schema: Option<&Schema>,
+    row: &[Cell],
+    context: EvalContext<'_>,
+) -> Result<Cell> {
+    if matches!(
+        crate::bind::validate_expr(other, schema)?,
+        Kind::Decimal(..)
+    ) {
+        if let Some(value) = crate::decimal::comparison_literal(expr)? {
+            return Ok(Cell::Decimal(value));
+        }
+        if let Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) =
+            expr
+        {
+            return Ok(Cell::Decimal(value.clone()));
+        }
+    }
+    eval(expr, schema, row, context)
 }
 
 fn floating_literal(expr: &Expr) -> bool {
@@ -135,7 +161,6 @@ pub(crate) fn eval(
             negated,
         } => {
             let left = crate::bind::row_values(expr);
-            let values = left.iter().map(&recurse).collect::<Result<Vec<_>>>()?;
             let mut unknown = false;
             for item in list {
                 let right = crate::bind::row_values(item);
@@ -144,11 +169,12 @@ pub(crate) fn eval(
                 }
                 let mut row_unknown = false;
                 let mut equal = true;
-                for ((left, value), right) in left.iter().zip(&values).zip(right) {
-                    let other = recurse(right)?;
-                    if *value == Cell::Null || other == Cell::Null {
+                for (left, right) in left.iter().zip(right) {
+                    let value = comparison_value(left, right, schema, row, context)?;
+                    let other = comparison_value(right, left, schema, row, context)?;
+                    if value == Cell::Null || other == Cell::Null {
                         row_unknown = true;
-                    } else if !compare_expr(left, right, value.clone(), other, schema)?.is_eq() {
+                    } else if !compare_expr(left, right, value, other, schema)?.is_eq() {
                         equal = false;
                     }
                 }
@@ -183,6 +209,16 @@ pub(crate) fn eval(
                     .map(Cell::Int)
                     .ok_or_else(|| bad("integer overflow")),
                 Cell::Float(v) => Ok(Cell::Float(-v)),
+                Cell::Decimal(v) => {
+                    let value = if let Some(positive) = v.strip_prefix('-') {
+                        positive.to_string()
+                    } else if v.bytes().all(|b| b == b'0' || b == b'.') {
+                        v
+                    } else {
+                        format!("-{v}")
+                    };
+                    Ok(Cell::Decimal(value))
+                }
                 _ => Err(bad("invalid negation")),
             }
         }
@@ -197,8 +233,25 @@ pub(crate) fn eval(
             .map(|v| Cell::Int(i64::from(!v)))
             .unwrap_or(Cell::Null)),
         Expr::BinaryOp { left, op, right } => {
-            let a = recurse(left)?;
-            let b = recurse(right)?;
+            let comparison = matches!(
+                op,
+                BinaryOperator::Eq
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::Lt
+                    | BinaryOperator::GtEq
+                    | BinaryOperator::LtEq
+            );
+            let a = if comparison {
+                comparison_value(left, right, schema, row, context)?
+            } else {
+                recurse(left)?
+            };
+            let b = if comparison {
+                comparison_value(right, left, schema, row, context)?
+            } else {
+                recurse(right)?
+            };
             if matches!(op, BinaryOperator::And | BinaryOperator::Or) {
                 let a = truth(a)?;
                 let b = truth(b)?;

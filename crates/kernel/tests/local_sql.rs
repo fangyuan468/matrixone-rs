@@ -159,7 +159,7 @@ fn rejected_features_nulls_and_exact_integer_parameters() {
     );
     for text in [
         "CREATE TABLE x(id BIGINT PRIMARY KEY) ENGINE=InnoDB",
-        "CREATE TABLE x(id BIGINT PRIMARY KEY,v DECIMAL(10,2))",
+        "CREATE TABLE x(id DECIMAL(10,2) PRIMARY KEY)",
         "SELECT DISTINCT id FROM t",
         "SELECT id FROM t GROUP BY id WITH ROLLUP",
         "SELECT * FROM t FOR UPDATE",
@@ -498,7 +498,7 @@ fn vector_cast_limits_errors_and_storage_reader_version() {
     for text in [
         "CREATE TABLE invalid(v VECF64(0))",
         "CREATE TABLE invalid(v VECF64(4097))",
-        "CREATE TABLE invalid(v VECF64(2), id DECIMAL(3,1))",
+        "CREATE TABLE invalid(v VECF64(2), id DECIMAL(3,4))",
         "SELECT CAST('[1]' AS VECF64(2))",
         "SELECT CAST('[]' AS VECF64(1))",
         "SELECT CAST('[1e309]' AS VECF64(1))",

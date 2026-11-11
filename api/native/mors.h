@@ -11,9 +11,10 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
-/* ABI 6.0: bounded JSON request and owned batch reply, not an Arrow stream.
+/* ABI 7.0: bounded JSON request and owned batch reply, not an Arrow stream.
  * CHAR projections use the char column kind and explicit length, including zero.
- * ABI 5 gateways do not know every current column kind and must not be mixed.
+ * DECIMAL projections use decimal string cells and column length/scale fields.
+ * ABI 6 gateways do not know decimal column/value kinds and must not be mixed.
  * auth_attempt is mandatory after trusted credential comparison; older
  * gateways must not be used because they could bypass login controls.
  * bootstrap_initialize and bootstrap_lookup are trusted in-process operations;

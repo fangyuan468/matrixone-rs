@@ -17,8 +17,10 @@ var (
 )
 
 type Stmt struct {
-	Query string
-	Args  []any
+	Query      string
+	Args       []any
+	paramTypes []byte
+	longData   []bool
 
 	Context any
 
@@ -30,11 +32,13 @@ func (s *Stmt) Rest(params int, columns int, context any) {
 	s.Params = params
 	s.Columns = columns
 	s.Context = context
+	s.paramTypes = nil
 	s.ResetParams()
 }
 
 func (s *Stmt) ResetParams() {
 	s.Args = make([]any, s.Params)
+	s.longData = make([]bool, s.Params)
 }
 
 func (c *Conn) writePrepare(s *Stmt) error {
@@ -138,9 +142,6 @@ func (c *Conn) handleStmtExecute(data []byte) (*mysql.Result, error) {
 	pos += 4
 
 	var nullBitmaps []byte
-	var paramTypes []byte
-	var paramValues []byte
-
 	paramNum := s.Params
 
 	if paramNum > 0 {
@@ -152,20 +153,21 @@ func (c *Conn) handleStmtExecute(data []byte) (*mysql.Result, error) {
 		pos += nullBitmapLen
 
 		// new param bound flag
-		if data[pos] == 1 {
-			pos++
+		newTypes := data[pos]
+		pos++
+		if newTypes == 1 {
 			if len(data) < (pos + (paramNum << 1)) {
 				return nil, mysql.ErrMalformPacket
 			}
-
-			paramTypes = data[pos : pos+(paramNum<<1)]
+			// The packet buffer is temporary; types belong to this statement
+			// and can be reused by subsequent execute packets.
+			s.paramTypes = append(s.paramTypes[:0], data[pos:pos+(paramNum<<1)]...)
 			pos += paramNum << 1
-
-			paramValues = data[pos:]
-
-			if err := c.bindStmtArgs(s, nullBitmaps, paramTypes, paramValues); err != nil {
-				return nil, errors.Trace(err)
-			}
+		} else if newTypes != 0 {
+			return nil, mysql.ErrMalformPacket
+		}
+		if err := c.bindStmtArgs(s, nullBitmaps, s.paramTypes, data[pos:]); err != nil {
+			return nil, errors.Trace(err)
 		}
 	}
 
@@ -183,14 +185,6 @@ func (c *Conn) handleStmtExecute(data []byte) (*mysql.Result, error) {
 func (c *Conn) bindStmtArgs(s *Stmt, nullBitmap, paramTypes, paramValues []byte) error {
 	args := s.Args
 
-	// Every param should have a type-and-flag of 2 bytes
-	// 0xfe80 == Type 0xfe and Flag 0x80
-	// The flag only has one bit and that indicates if it is unsigned or not.
-	// Types are 1 byte, but might grow into the 7 unused bits in the future.
-	if len(paramTypes)/2 != s.Params {
-		return mysql.ErrMalformPacket
-	}
-
 	pos := 0
 
 	var v []byte
@@ -199,11 +193,19 @@ func (c *Conn) bindStmtArgs(s *Stmt, nullBitmap, paramTypes, paramValues []byte)
 	var err error
 
 	for i := 0; i < s.Params; i++ {
+		// COM_STMT_SEND_LONG_DATA supplies the parameter outside this packet;
+		// its bytes take precedence over the null bitmap as in MO.
+		if s.longData[i] {
+			continue
+		}
 		if nullBitmap[i>>3]&(1<<(uint(i)%8)) > 0 {
 			args[i] = nil
 			continue
 		}
 
+		if len(paramTypes) < (i+1)*2 {
+			return mysql.ErrMalformPacket
+		}
 		tp := paramTypes[i<<1]
 		isUnsigned := (paramTypes[(i<<1)+1] & mysql.PARAM_UNSIGNED) > 0
 
@@ -330,8 +332,9 @@ func (c *Conn) handleStmtSendLongData(data []byte) error {
 		return nil
 	}
 
-	if s.Args[paramID] == nil {
-		s.Args[paramID] = data[6:]
+	if !s.longData[paramID] {
+		s.Args[paramID] = append([]byte{}, data[6:]...)
+		s.longData[paramID] = true
 	} else {
 		if b, ok := s.Args[paramID].([]byte); ok {
 			b = append(b, data[6:]...)

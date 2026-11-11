@@ -30,6 +30,7 @@ fn description_columns(names: &[&str]) -> Vec<Column> {
             .into(),
             dimension: None,
             length: None,
+            scale: None,
         })
         .collect()
 }
@@ -45,6 +46,7 @@ fn type_name(kind: &Kind, show_create: bool) -> String {
         (Kind::Uint16, true) => "smallint unsigned".into(),
         (Kind::Float, true) => "double".into(),
         (Kind::Float32, true) => "float".into(),
+        (Kind::Decimal(p, s), true) => format!("decimal({p},{s})"),
         (Kind::Text, true) => "text".into(),
         (Kind::Char(n), true) => format!("char({n})"),
         (Kind::Varchar(n), true) => format!("varchar({n})"),
@@ -61,6 +63,7 @@ fn type_name(kind: &Kind, show_create: bool) -> String {
         (Kind::Uint16, false) => "SMALLINT UNSIGNED(16)".into(),
         (Kind::Float, false) => "DOUBLE(0)".into(),
         (Kind::Float32, false) => "FLOAT(0)".into(),
+        (Kind::Decimal(p, s), false) => format!("DECIMAL({p},{s})"),
         (Kind::Text, false) => "TEXT(0)".into(),
         (Kind::Char(n), false) => format!("CHAR({n})"),
         (Kind::Varchar(n), false) => format!("VARCHAR({n})"),

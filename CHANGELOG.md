@@ -1,5 +1,14 @@
 # Changelog
 
+### 2026-11-12 — 精确 DECIMAL 列及预处理参数复用
+
+- Added：DECIMAL/NUMERIC 列的有限精确赋值、比较、分组和 MIN/MAX；保留声明精度及 scale 到普通与预处理结果，使用 `bigdecimal` 0.4.11 和显式 HalfUp，并限制输入与指数。源码参考、依赖取舍、行为对照和尚未实现的算术、CAST、主键及隐式转换见 [ADR 0082](docs/adr/0082-decimal-columns.md)。超过 38 位的数值字面量及科学记数法数值字面量与 DECIMAL 列比较明确拒绝。
+- Fixed：服务端预处理语句缓存自己的参数类型，每次按新的 NULL 位图和参数值解码；此前客户端复用类型时后续值被静默写成 NULL。长数据优先、执行失败后保留及 reset/预算行为有协议和网关测试；真实 Connector/J 同一语句连续写入五个不同 double 与隔离 MO 输出一致。
+- Changed：首次有效建表或加列使用 DECIMAL 时与目录、数据同事务升级至 v49；实际 v48 旧读取器拒读，建表与加列故障注入及进程强杀恢复测试通过。升级前需一致备份，格式不降级；真实断电、满盘和完整迁移回退未验证。新增精确值和精度/scale 原生响应将 ABI 升至 7.0，实际 6/7 双向交叉链接均拒绝；C 布局、释放协议和能力位不变。
+- 官方回归：65 份原文件分别独立执行，22 通过、43 失败，匹配/不一致/上游忽略/异常为 3534/2889/88/0，21 份先前通过项全部守住；同夹具成功日志行新增 288、丢失 0。额外 4 份预处理文件仍失败，成功日志新增 38、丢失 0；无未执行、超时、准备或清理错误。[逐文件证据](compatibility/results/2026-11-12-decimal-columns-macos-arm64.json)及[回归记录](docs/mo-regression.md#2026-11-12-decimal-列子集阶段回归)给出输入与输出摘要。这不是新二进制的全量结果。
+- 验证：`make check`、`make inventory` 通过；Rust 默认 248 项通过、33 项默认忽略，其中实际 v48 reader 拒读已单独运行，其余历史 reader/数值 oracle 未逐项补跑；Python 10 项、Go race、vet、真实客户端和进程恢复检查通过。冻结二进制与最终构建 SHA-256 均为 `fae6ab67921b1463469f4172c25d5af3a151fbf7e2f91e313c9956ef933f2aab`。隔离 MO 镜像与固定源码是否同版 Unverified；未修改实验 feature，未运行 `make experiments`。
+- 检查过程：首轮 `make check` 在代码清单阶段发现 DECIMAL 对表达式求值器的循环依赖；将赋值求值移回写入模块后消除。第二轮在两条仍假定 DECIMAL 列全部不支持的旧测试失败；改为验证 DECIMAL 主键拒绝和非法混合 DDL 不升级格式后，定向测试及最终检查通过。
+
 ### 2026-11-12 — CHAR 列子集
 
 - Added：CHAR(0..255)、默认长度 1、Unicode 字符数限制、长度外 ASCII 空格截断及长度内尾空格保留；复用现有事务、过滤、分组、MIN/MAX 和 text 单元值，普通和服务端预处理返回 CHAR 类型及声明精度。MO 源码、对照及边界见 [ADR 0081](docs/adr/0081-char-columns.md)；数字隐式转换、字符串主键、CAST/LIKE/函数和完整 collation/约束仍缺失，没有新依赖。

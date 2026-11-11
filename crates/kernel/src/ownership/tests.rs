@@ -31,6 +31,7 @@ fn fault_child() {
         Ok("narrow_table") => "CREATE TABLE mine.t(id TINYINT)",
         Ok("uint32_table") => "CREATE TABLE mine.t(id INT UNSIGNED)",
         Ok("char_table") => "CREATE TABLE mine.t(id CHAR(3))",
+        Ok("decimal_table") => "CREATE TABLE mine.t(id DECIMAL(65,30))",
         Ok("drop_table") => "DROP TABLE mine.t",
         Ok("drop_database") => "DROP DATABASE mine",
         Ok("view" | "invoker_view") => "CREATE VIEW mine.v AS SELECT id FROM mine.t",
@@ -49,6 +50,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         "narrow_table",
         "uint32_table",
         "char_table",
+        "decimal_table",
         "drop_database",
         "drop_table",
         "view",
@@ -114,6 +116,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     || object == "narrow_table"
                     || object == "uint32_table"
                     || object == "char_table"
+                    || object == "decimal_table"
                     || object == "drop_database"
                     || object == "drop_table"
                     || object == "view"
@@ -147,18 +150,20 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                 }
                 drop((sys, admin, user, engine));
 
-                let previous_version =
-                    if matches!(object, "narrow_table" | "uint32_table" | "char_table") {
-                        use redb::ReadableDatabase;
-                        let db = redb::Database::open(path.join("mors.redb")).unwrap();
-                        let tx = db.begin_read().unwrap();
-                        let format = tx.open_table(crate::storage::FORMAT).unwrap();
-                        let version = format.get("version").unwrap().unwrap().value();
-                        assert!(version < 46);
-                        version
-                    } else {
-                        0
-                    };
+                let previous_version = if matches!(
+                    object,
+                    "narrow_table" | "uint32_table" | "char_table" | "decimal_table"
+                ) {
+                    use redb::ReadableDatabase;
+                    let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                    let tx = db.begin_read().unwrap();
+                    let format = tx.open_table(crate::storage::FORMAT).unwrap();
+                    let version = format.get("version").unwrap().unwrap().value();
+                    assert!(version < 46);
+                    version
+                } else {
+                    0
+                };
 
                 let log_path = path.join("child.log");
                 let log = fs::File::create(&log_path).unwrap();
@@ -291,7 +296,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     user.execute("SELECT id FROM mine.v", &[], false)
                 } else if matches!(
                     object,
-                    "table" | "narrow_table" | "uint32_table" | "char_table"
+                    "table" | "narrow_table" | "uint32_table" | "char_table" | "decimal_table"
                 ) {
                     user.execute("SELECT id FROM mine.t", &[], false)
                 } else {
@@ -303,7 +308,10 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     "{object} {stage} {mode}: {result:?}"
                 );
                 drop((user, engine));
-                if matches!(object, "narrow_table" | "uint32_table" | "char_table") {
+                if matches!(
+                    object,
+                    "narrow_table" | "uint32_table" | "char_table" | "decimal_table"
+                ) {
                     use redb::ReadableDatabase;
                     let db = redb::Database::open(path.join("mors.redb")).unwrap();
                     let tx = db.begin_read().unwrap();
@@ -316,6 +324,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                                 "narrow_table" => 46,
                                 "uint32_table" => 47,
                                 "char_table" => 48,
+                                "decimal_table" => 49,
                                 _ => unreachable!(),
                             }
                         } else {

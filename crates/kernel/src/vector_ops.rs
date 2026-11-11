@@ -20,6 +20,7 @@ fn type_name(kind: &Kind, expr: &Expr) -> &'static str {
         }
         Kind::Float => "DOUBLE",
         Kind::Float32 => "FLOAT",
+        Kind::Decimal(..) => "DECIMAL",
         Kind::Vector(_) => "VECF32",
         Kind::Vector64(_) => "VECF64",
         Kind::Text | Kind::Char(_) | Kind::Varchar(_)

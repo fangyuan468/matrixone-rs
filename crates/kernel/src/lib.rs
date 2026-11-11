@@ -5,6 +5,7 @@ mod aggregate;
 mod bind;
 mod catalog_query;
 mod database_privileges;
+mod decimal;
 pub mod engine;
 mod expr;
 mod ownership;

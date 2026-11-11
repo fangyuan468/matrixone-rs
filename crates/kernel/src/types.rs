@@ -45,6 +45,7 @@ pub enum Cell {
     Null,
     Int(i64),
     Float(f64),
+    Decimal(String),
     Text(String),
     Vector(Vec<f32>),
     Vector64(Vec<f64>),
@@ -63,6 +64,7 @@ pub(crate) enum Kind {
     Uint16,
     Float,
     Float32,
+    Decimal(usize, usize),
     Text,
     Char(usize),
     Varchar(usize),
@@ -86,7 +88,7 @@ impl Kind {
     }
 
     pub(crate) fn is_number(&self) -> bool {
-        self.is_integer() || matches!(self, Self::Float | Self::Float32)
+        self.is_integer() || matches!(self, Self::Float | Self::Float32 | Self::Decimal(..))
     }
 
     pub(crate) fn is_bounded_integer(&self) -> bool {
@@ -122,6 +124,8 @@ pub struct Column {
     pub dimension: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub length: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<usize>,
 }
 impl Column {
     pub(crate) fn new(name: String, kind: &Kind) -> Self {
@@ -137,6 +141,7 @@ impl Column {
                 Kind::Uint16 => "uint16",
                 Kind::Float => "float",
                 Kind::Float32 => "float32",
+                Kind::Decimal(..) => "decimal",
                 Kind::Char(_) => "char",
                 Kind::Varchar(_) => "varchar",
                 Kind::Vector(_) | Kind::Vector64(_) => "vector",
@@ -148,7 +153,11 @@ impl Column {
                 _ => None,
             },
             length: match kind {
-                Kind::Char(length) => Some(*length),
+                Kind::Char(length) | Kind::Decimal(length, _) => Some(*length),
+                _ => None,
+            },
+            scale: match kind {
+                Kind::Decimal(_, scale) => Some(*scale),
                 _ => None,
             },
         }

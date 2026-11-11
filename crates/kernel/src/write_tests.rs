@@ -147,6 +147,7 @@ fn alter_fault_child() {
         Ok("narrow") => "ALTER TABLE t ADD COLUMN n TINYINT FIRST",
         Ok("uint32") => "ALTER TABLE t ADD COLUMN n INT UNSIGNED FIRST",
         Ok("char") => "ALTER TABLE t ADD COLUMN n CHAR(3) FIRST",
+        Ok("decimal") => "ALTER TABLE t ADD COLUMN n DECIMAL(65,30) FIRST",
         _ => "ALTER TABLE t ADD COLUMN n INT FIRST",
     };
     assert!(session.execute(statement, &[], false).is_err());
@@ -155,7 +156,7 @@ fn alter_fault_child() {
 #[test]
 fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
     let executable = std::env::current_exe().unwrap();
-    for kind in ["int", "narrow", "uint32", "char"] {
+    for kind in ["int", "narrow", "uint32", "char", "decimal"] {
         for transaction in [false, true] {
             let stages: &[&str] = if transaction {
                 &["alter_catalog_written", "alter_rows_written"]
@@ -271,17 +272,21 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "narrow" => "int8",
                                     "uint32" => "uint32",
                                     "char" => "char",
+                                    "decimal" => "decimal",
                                     _ => unreachable!(),
                                 }
                             );
                         }
-                        let (insert, expected) = if kind == "char" {
-                            (
+                        let (insert, expected) = match kind {
+                            "char" => (
                                 "INSERT INTO t(n,id) VALUES('ab ',7)",
                                 Cell::Text("ab ".into()),
-                            )
-                        } else {
-                            ("INSERT INTO t(n,id) VALUES(5,7)", Cell::Int(5))
+                            ),
+                            "decimal" => (
+                                "INSERT INTO t(n,id) VALUES(1.25,7)",
+                                Cell::Decimal("1.250000000000000000000000000000".into()),
+                            ),
+                            _ => ("INSERT INTO t(n,id) VALUES(5,7)", Cell::Int(5)),
                         };
                         session.execute(insert, &[], false).unwrap();
                         assert_eq!(
@@ -314,6 +319,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "narrow" => 46,
                                     "uint32" => 47,
                                     "char" => 48,
+                                    "decimal" => 49,
                                     _ => unreachable!(),
                                 }
                             } else {

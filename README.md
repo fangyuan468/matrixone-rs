@@ -47,7 +47,7 @@ Rust：SQL → 绑定/优化 → 执行 → 事务/MVCC → 存储/恢复
 ## 本地构建
 
 需要 Go 1.25.7、Rust 1.97.1、Python 3.11+、C 链接工具链与 Make；启用 cgo。
-正式路径依赖 redb、sqlparser、serde 与 Go MySQL 协议库；无需外部数据库进程。
+正式路径依赖 redb、sqlparser、serde、bigdecimal 与 Go MySQL 协议库；无需外部数据库进程。
 SQLite 和 USearch 仅可选组件实验，需要 C/C++ 编译工具链。
 
 ```sh
@@ -58,7 +58,7 @@ make check
 当前输出：
 
 ```json
-{"kernel_version":"0.0.1","abi_major":4,"abi_minor":1,"feature_bits":31,"stage":"local-alpha"}
+{"kernel_version":"0.0.1","abi_major":7,"abi_minor":0,"feature_bits":31,"stage":"local-alpha"}
 ```
 
 启动独立本地服务（不要使用 MO 数据目录或占用现有 6001 端口）：
@@ -84,9 +84,10 @@ FROM items WHERE tenant=1 ORDER BY distance LIMIT 2;
 向量文本支持已验证的十进制及有限十六进制浮点写法，并区分元素/维度错误；MO 接受的 NaN/Inf 仍不支持，预处理执行的部分错误码也有差异。
 支持 INT/BIGINT AUTO_INCREMENT、空值/零值/省略生成、起始值及 LAST_INSERT_ID()；按 MO 返回最后生成值。
 支持 VARCHAR(1..65535)，省略长度默认 65535；按 Unicode 标量计数、保留尾空格，超长严格拒绝。隐式数字转换、完整排序规则和字符串函数仍未对齐。
+DECIMAL/NUMERIC 已支持精确列值、有限比较和聚合；算术、CAST、完整隐式转换与约束仍未对齐，详见[决策记录](docs/adr/0082-decimal-columns.md)。
 已支持现有表类型的 DESC、无过滤 SHOW [FULL] COLUMNS 和 SHOW CREATE TABLE；指定样例的结果字段已和隔离的 MO 4.2.8 对照，标识符原始大小写及其他元数据仍有差异，SHOW CREATE 不用于备份自增水位。
 保持默认会话状态选项的 Connector/J 8.0.15 已验证连接、查询及 `setAutoCommit`/提交/回滚，探针另外设置 UTC 和 `useServerPrepStmts=true`；原始用例回放使用 `useLocalSessionState=true`。关闭自动提交后查询也会占用唯一写者，其他写事务返回 1205，完整并发与事务隔离尚未对齐。
-自有格式为 alpha：当前读取 v1–v39，服务首次启动登记启动身份时提升至至少 v17。旧 alpha 拒绝超出自身支持的新格式，版本不降级；当前 Go 与 Rust 内核需要 ABI 5.x。各历史格式的升级条件见[兼容矩阵](docs/compatibility.md)。
+自有格式为 alpha：当前读取 v1–v49，服务首次启动登记启动身份时提升至至少 v17。首次有效建表或加列使用 DECIMAL 会升至 v49；旧 alpha 拒绝超出自身支持的新格式，版本不降级，升级前需一致备份。当前 Go 与 Rust 内核需要 ABI 7.x。各历史格式的升级条件见[兼容矩阵](docs/compatibility.md)。
 自增目录包含 mors.redb 与独立 sequences.redb，必须一起保留；没有在线备份/复制工具，不支持单独恢复旧序号快照。不能复用 MO 文件，无 MO 数据迁移或通用升级工具。
 仅含 VARCHAR 而从未启用自增的目录不创建 sequences.redb。
 

@@ -90,6 +90,19 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
             DataType::UnsignedSmallInt(width) if valid_integer_width(*width) => Kind::Uint16,
             DataType::Double | DataType::DoublePrecision => Kind::Float,
             DataType::Float(None) => Kind::Float32,
+            DataType::Decimal(info) | DataType::Numeric(info) | DataType::Dec(info) => {
+                let (precision, scale) = match info {
+                    ExactNumberInfo::None => (38, 0),
+                    ExactNumberInfo::Precision(p) => (*p, 0),
+                    ExactNumberInfo::PrecisionAndScale(p, s) => (*p, *s),
+                };
+                if !(1..=65).contains(&precision) || scale > precision {
+                    return Err(bad(
+                        "DECIMAL precision must be 1..65 and scale must not exceed precision",
+                    ));
+                }
+                Kind::Decimal(precision as usize, scale as usize)
+            }
             DataType::Text => Kind::Text,
             DataType::Char(length) => {
                 let length = match length {
@@ -242,6 +255,9 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
         (Kind::Int, v @ Cell::Int(_))
         | (Kind::Float, v @ Cell::Float(_))
         | (Kind::Text, v @ Cell::Text(_)) => Ok(v),
+        (Kind::Decimal(precision, scale), value) => {
+            crate::decimal::coerce(value, *precision, *scale)
+        }
         (kind, Cell::Int(v)) if kind.is_bounded_integer() => {
             let (in_range, name) = match kind {
                 Kind::Int32 | Kind::Int24 => (i32::try_from(v).is_ok(), "int32"),

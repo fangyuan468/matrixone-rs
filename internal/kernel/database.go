@@ -34,6 +34,7 @@ type Column struct {
 	Kind      string  `json:"kind"`
 	Dimension uint32  `json:"dimension,omitempty"`
 	Length    *uint32 `json:"length,omitempty"`
+	Scale     *uint32 `json:"scale,omitempty"`
 }
 type Cell struct {
 	Type  string          `json:"type"`

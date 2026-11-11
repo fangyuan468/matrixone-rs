@@ -23,6 +23,21 @@ fn protect_system_table(view: &View<'_>, name: &str) -> Result<()> {
     protect_system_database(view, name.split('.').next().unwrap_or_default())
 }
 
+fn assignment(
+    expr: &Expr,
+    field: &Field,
+    schema: Option<&Schema>,
+    row: &[Cell],
+    context: EvalContext<'_>,
+) -> Result<Cell> {
+    if matches!(field.kind, Kind::Decimal(..))
+        && let Some(value) = crate::decimal::literal(expr)
+    {
+        return Ok(Cell::Decimal(value));
+    }
+    eval(expr, schema, row, context)
+}
+
 #[cfg(test)]
 #[path = "write_tests.rs"]
 mod tests;
@@ -161,6 +176,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::Decimal(..) => 49,
                     Kind::Char(_) => 48,
                     Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
                     Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
@@ -220,6 +236,7 @@ pub(crate) fn execute(
                 }
             };
             let required = match field.kind {
+                Kind::Decimal(..) => 49,
                 Kind::Char(_) => 48,
                 Kind::Uint32 | Kind::Int24 | Kind::Uint24 => 47,
                 Kind::Int8 | Kind::Uint8 | Kind::Int16 | Kind::Uint16 => 46,
@@ -492,7 +509,8 @@ pub(crate) fn execute(
                         let mut row = vec![Cell::Null; schema.fields.len()];
                         for (expr, index) in values.iter().zip(&indices) {
                             validate_expr(expr, None)?;
-                            row[*index] = eval(expr, None, &[], context)?;
+                            row[*index] =
+                                assignment(expr, &schema.fields[*index], None, &[], context)?;
                         }
                         let row = row
                             .into_iter()
@@ -572,7 +590,13 @@ pub(crate) fn execute(
                                     "primary-key/auto-increment updates or duplicate assignments are not implemented",
                                 ));
                             }
-                            validate_expr(&a.value, Some(&schema))?;
+                            let value_kind = validate_expr(&a.value, Some(&schema))?;
+                            if matches!(schema.fields[index].kind, Kind::Decimal(..))
+                                && matches!(value_kind, Kind::Float | Kind::Float32)
+                                && crate::decimal::literal(&a.value).is_none()
+                            {
+                                return Err(Error::unsupported("DECIMAL assignment from floating expression is not implemented"));
+                            }
                             Ok((index, &a.value))
                         })
                         .collect::<Result<Vec<_>>>()?;
@@ -591,7 +615,13 @@ pub(crate) fn execute(
                         // MySQL single-table assignments are evaluated left to right.
                         for (index, expr) in &assignments {
                             new[*index] = coerce(
-                                eval(expr, Some(&schema), &new, context)?,
+                                assignment(
+                                    expr,
+                                    &schema.fields[*index],
+                                    Some(&schema),
+                                    &new,
+                                    context,
+                                )?,
                                 &schema.fields[*index],
                             )?;
                         }

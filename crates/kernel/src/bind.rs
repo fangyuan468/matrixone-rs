@@ -57,6 +57,7 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
                         Kind::Uint16 => "SMALLINT UNSIGNED",
                         Kind::Float => "DOUBLE",
                         Kind::Float32 => "FLOAT",
+                        Kind::Decimal(..) => "DECIMAL",
                         Kind::Vector(_) => "VECF32",
                         Kind::Vector64(_) => "VECF64",
                         Kind::Text | Kind::Char(_) | Kind::Varchar(_) => "VARCHAR",
@@ -91,7 +92,29 @@ fn null_literal(expr: &Expr) -> bool {
 
 fn comparable(left: &Kind, right: &Kind) -> bool {
     let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
-    (left.is_number() && right.is_number()) || (text(left) && text(right))
+    (left.is_number() && right.is_number())
+        || (text(left) && text(right))
+        || (matches!(left, Kind::Decimal(..)) && text(right))
+        || (matches!(right, Kind::Decimal(..)) && text(left))
+}
+
+fn decimal_comparison(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()> {
+    if !matches!(column, Kind::Decimal(..)) || null_literal(peer) {
+        return Ok(());
+    }
+    if crate::decimal::comparison_literal(peer)?.is_some()
+        || matches!(
+            peer,
+            Expr::Value(Value::SingleQuotedString(_) | Value::DoubleQuotedString(_))
+        )
+        || peer_kind.is_integer()
+        || matches!(peer_kind, Kind::Decimal(..))
+    {
+        return Ok(());
+    }
+    Err(Error::unsupported(
+        "mixed DECIMAL comparison is not implemented",
+    ))
 }
 
 pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind> {
@@ -153,6 +176,8 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                 }
                 for ((left, kind), right) in left.iter().zip(&kinds).zip(right) {
                     let right_kind = validate_expr(right, schema)?;
+                    decimal_comparison(kind, right, &right_kind)?;
+                    decimal_comparison(&right_kind, left, kind)?;
                     if !null_literal(left) && !null_literal(right) && !comparable(kind, &right_kind)
                     {
                         return Err(Error::unsupported(
@@ -182,6 +207,9 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                 | BinaryOperator::Minus
                 | BinaryOperator::Multiply
                 | BinaryOperator::Divide => {
+                    if matches!(l, Kind::Decimal(..)) || matches!(r, Kind::Decimal(..)) {
+                        return Err(Error::unsupported("DECIMAL arithmetic is not implemented"));
+                    }
                     if let Some(kind) = crate::vector_ops::arithmetic_kind(op, &l, &r, left, right)?
                     {
                         return Ok(kind);
@@ -204,9 +232,12 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                 | BinaryOperator::Gt
                 | BinaryOperator::Lt
                 | BinaryOperator::GtEq
-                | BinaryOperator::LtEq
-                | BinaryOperator::And
-                | BinaryOperator::Or => Ok(Kind::Int),
+                | BinaryOperator::LtEq => {
+                    decimal_comparison(&l, right, &r)?;
+                    decimal_comparison(&r, left, &l)?;
+                    Ok(Kind::Int)
+                }
+                BinaryOperator::And | BinaryOperator::Or => Ok(Kind::Int),
                 _ => Err(Error::unsupported("expression operator is not implemented")),
             }
         }
