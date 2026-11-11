@@ -13,6 +13,8 @@ pub(crate) const SYSTEM_ROLE_TABLE: &str = "mo_catalog.mo_role";
 pub(crate) const SYSTEM_ACCOUNT_TABLE: &str = "mo_catalog.mo_account";
 pub(crate) const SYSTEM_DATABASE_TABLE: &str = "mo_catalog.mo_database";
 pub(crate) const SYSTEM_TABLES_TABLE: &str = "mo_catalog.mo_tables";
+pub(crate) const INFORMATION_DATABASE: &str = "information_schema";
+pub(crate) const INFORMATION_TABLES: &str = "information_schema.tables";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SystemTable {
@@ -21,6 +23,7 @@ pub(crate) enum SystemTable {
     Account,
     Database,
     Tables,
+    InformationTables,
 }
 
 // SQL identifiers cannot contain the marker. The system tenant keeps existing
@@ -43,7 +46,7 @@ impl View<'_> {
     /// Existing user-created databases retain precedence over the new virtual
     /// system namespace so an upgrade cannot hide preexisting data.
     pub(crate) fn virtual_system_database(&self, name: &str) -> Result<bool> {
-        if name != SYSTEM_DATABASE {
+        if !matches!(name, SYSTEM_DATABASE | INFORMATION_DATABASE) {
             return Ok(false);
         }
         let key = self.key(name);
@@ -65,17 +68,16 @@ impl View<'_> {
     }
 
     pub(crate) fn virtual_system_table(&self, name: &str) -> Result<Option<SystemTable>> {
-        let table = match name {
-            SYSTEM_USER_TABLE => SystemTable::User,
-            SYSTEM_ROLE_TABLE => SystemTable::Role,
-            SYSTEM_ACCOUNT_TABLE => SystemTable::Account,
-            SYSTEM_DATABASE_TABLE => SystemTable::Database,
-            SYSTEM_TABLES_TABLE => SystemTable::Tables,
+        let (database, table) = match name {
+            SYSTEM_USER_TABLE => (SYSTEM_DATABASE, SystemTable::User),
+            SYSTEM_ROLE_TABLE => (SYSTEM_DATABASE, SystemTable::Role),
+            SYSTEM_ACCOUNT_TABLE => (SYSTEM_DATABASE, SystemTable::Account),
+            SYSTEM_DATABASE_TABLE => (SYSTEM_DATABASE, SystemTable::Database),
+            SYSTEM_TABLES_TABLE => (SYSTEM_DATABASE, SystemTable::Tables),
+            INFORMATION_TABLES => (INFORMATION_DATABASE, SystemTable::InformationTables),
             _ => return Ok(None),
         };
-        Ok(self
-            .virtual_system_database(SYSTEM_DATABASE)?
-            .then_some(table))
+        Ok(self.virtual_system_database(database)?.then_some(table))
     }
 
     pub(crate) fn check_system_table_visibility(&self, name: &str) -> Result<()> {
@@ -177,12 +179,27 @@ impl View<'_> {
                     }));
                     fields
                 }
+                SystemTable::InformationTables => [
+                    "table_catalog",
+                    "table_schema",
+                    "table_name",
+                    "table_type",
+                    "engine",
+                ]
+                .into_iter()
+                .map(|name| Field {
+                    name: name.into(),
+                    kind: Kind::Varchar(5000),
+                    nullable: true,
+                    auto_increment: false,
+                })
+                .collect(),
             };
             return Ok(Schema {
                 fields,
                 primary: None,
                 sequence: None,
-                view: false,
+                view: table == SystemTable::InformationTables,
             });
         }
         fn get(
@@ -277,10 +294,12 @@ impl View<'_> {
             Self::Read(tx, tenant) => list(&tx.open_table(DATABASES).map_err(storage)?, *tenant),
             Self::Write(tx, tenant) => list(&tx.open_table(DATABASES).map_err(storage)?, *tenant),
         }?;
-        if !names.iter().any(|name| name == SYSTEM_DATABASE) {
-            names.push(SYSTEM_DATABASE.into());
-            names.sort();
+        for database in [SYSTEM_DATABASE, INFORMATION_DATABASE] {
+            if !names.iter().any(|name| name == database) {
+                names.push(database.into());
+            }
         }
+        names.sort();
         Ok(names)
     }
     pub(crate) fn database_exists(&self, name: &str) -> Result<()> {
@@ -296,6 +315,9 @@ impl View<'_> {
     }
     pub(crate) fn tables(&self, database: &str) -> Result<Vec<String>> {
         if self.virtual_system_database(database)? {
+            if database == INFORMATION_DATABASE {
+                return Ok(vec!["tables".into()]);
+            }
             let mut names = vec![
                 "mo_database".into(),
                 "mo_role".into(),

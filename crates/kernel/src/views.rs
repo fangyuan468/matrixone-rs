@@ -576,7 +576,15 @@ pub(crate) fn validate_catalog(
             }
         };
         let mut fields = HashSet::new();
+        // Persisted objects cannot be created inside the virtual namespace.
+        // Do not let the new virtual database make an orphaned definition
+        // appear valid, or let it shadow the system view during execution.
+        let virtual_information_schema = name.split('.').next()
+            == Some(crate::storage::INFORMATION_DATABASE)
+            && View::Write(tx, tenant)
+                .virtual_system_database(crate::storage::INFORMATION_DATABASE)?;
         if !scope_valid(name, false)
+            || virtual_information_schema
             || (definition.invoker && version < 35)
             || !schema.view
             || schema.primary.is_some()
@@ -636,7 +644,12 @@ pub(crate) fn validate_catalog(
         } else {
             true
         };
+        let virtual_information_schema = scope.split('.').next()
+            == Some(crate::storage::INFORMATION_DATABASE)
+            && View::Write(tx, tenant)
+                .virtual_system_database(crate::storage::INFORMATION_DATABASE)?;
         if !scope_valid(scope, true)
+            || virtual_information_schema
             || grant_key(tenant, scope, role) != key.value()
             || !valid_grant(scope, marker.value(), version)
             || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))

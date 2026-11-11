@@ -55,11 +55,12 @@ fn active_tenants(
     version: u64,
     table: Option<&impl ReadableTable<u64, u8>>,
     requested: u64,
+    current_only: bool,
     budget: &mut Budget,
     cancel: &AtomicBool,
 ) -> Result<BTreeSet<u64>> {
     let mut ids = BTreeSet::new();
-    if requested != 0 {
+    if requested != 0 || current_only {
         ids.insert(requested);
     } else {
         ids.insert(0);
@@ -123,6 +124,23 @@ fn database_rows(
             vec![Cell::Int(0), Cell::Text("mo_catalog".into())],
         )?;
     }
+    for &tenant in tenants {
+        check_cancel(cancel)?;
+        if databases
+            .get(tenant_key(tenant, crate::storage::INFORMATION_DATABASE).as_str())
+            .map_err(storage)?
+            .is_none()
+        {
+            budget.charge(crate::storage::INFORMATION_DATABASE.len())?;
+            budget.push(
+                &mut rows,
+                vec![
+                    account_id(tenant)?,
+                    Cell::Text(crate::storage::INFORMATION_DATABASE.into()),
+                ],
+            )?;
+        }
+    }
     Ok(rows)
 }
 
@@ -131,14 +149,18 @@ fn table_rows(
     databases: &impl ReadableTable<&'static str, u8>,
     tenants: &BTreeSet<u64>,
     requested: u64,
+    current_only: bool,
     budget: &mut Budget,
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Row)>> {
     let mut rows = Vec::new();
     let start = tenant_key(requested, "");
     let end = format!("\x01{requested:016x}0");
-    let range = if requested == 0 {
+    let range = if requested == 0 && !current_only {
         catalog.range::<&str>(..).map_err(storage)?
+    } else if requested == 0 {
+        // Tenant-prefixed keys start with 0x01; SQL identifiers are ASCII.
+        catalog.range::<&str>("\x02"..).map_err(storage)?
     } else {
         catalog
             .range(start.as_str()..end.as_str())
@@ -154,6 +176,14 @@ fn table_rows(
             .ok_or_else(|| storage("invalid relation catalog entry"))?;
         if !tenants.contains(&tenant) || database.is_empty() || table.is_empty() {
             return Err(storage("invalid relation catalog entry"));
+        }
+        if database == crate::storage::INFORMATION_DATABASE
+            && databases
+                .get(tenant_key(tenant, database).as_str())
+                .map_err(storage)?
+                .is_none()
+        {
+            return Err(storage("physical relation in virtual information schema"));
         }
         let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
         budget.push(
@@ -171,34 +201,49 @@ fn table_rows(
         if databases
             .get(tenant_key(tenant, "mo_catalog").as_str())
             .map_err(storage)?
-            .is_some()
+            .is_none()
         {
-            continue;
+            for name in if tenant == 0 {
+                &[
+                    "mo_account",
+                    "mo_database",
+                    "mo_role",
+                    "mo_tables",
+                    "mo_user",
+                ][..]
+            } else {
+                &["mo_role", "mo_user"][..]
+            } {
+                budget.charge(10 + name.len())?;
+                budget.push(
+                    &mut rows,
+                    vec![
+                        account_id(tenant)?,
+                        Cell::Text("mo_catalog".into()),
+                        Cell::Text((*name).into()),
+                        Cell::Text("r".into()),
+                    ],
+                )?;
+            }
         }
-        for name in if tenant == 0 {
-            &[
-                "mo_account",
-                "mo_database",
-                "mo_role",
-                "mo_tables",
-                "mo_user",
-            ][..]
-        } else {
-            &["mo_role", "mo_user"][..]
-        } {
-            budget.charge(10 + name.len())?;
+        if databases
+            .get(tenant_key(tenant, crate::storage::INFORMATION_DATABASE).as_str())
+            .map_err(storage)?
+            .is_none()
+        {
+            budget.charge(crate::storage::INFORMATION_TABLES.len())?;
             budget.push(
                 &mut rows,
                 vec![
                     account_id(tenant)?,
-                    Cell::Text("mo_catalog".into()),
-                    Cell::Text((*name).into()),
-                    Cell::Text("r".into()),
+                    Cell::Text(crate::storage::INFORMATION_DATABASE.into()),
+                    Cell::Text("tables".into()),
+                    Cell::Text("v".into()),
                 ],
             )?;
         }
     }
-    if requested != 0 {
+    if requested != 0 && !current_only {
         for name in ["mo_database", "mo_tables"] {
             budget.charge(10 + name.len())?;
             budget.push(
@@ -216,7 +261,7 @@ fn table_rows(
 }
 
 macro_rules! collect {
-    ($tx:expr, $tenant:expr, $cancel:expr, $relations:expr) => {{
+    ($tx:expr, $tenant:expr, $cancel:expr, $relations:expr, $current_only:expr) => {{
         let version = $tx
             .open_table(FORMAT)
             .map_err(storage)?
@@ -229,7 +274,14 @@ macro_rules! collect {
             None
         };
         let mut budget = Budget { bytes: 0, rows: 0 };
-        let tenants = active_tenants(version, namespaces.as_ref(), *$tenant, &mut budget, $cancel)?;
+        let tenants = active_tenants(
+            version,
+            namespaces.as_ref(),
+            *$tenant,
+            $current_only,
+            &mut budget,
+            $cancel,
+        )?;
         let databases = $tx.open_table(DATABASES).map_err(storage)?;
         if $relations {
             let catalog = $tx.open_table(CATALOG).map_err(storage)?;
@@ -238,6 +290,7 @@ macro_rules! collect {
                 &databases,
                 &tenants,
                 *$tenant,
+                $current_only,
                 &mut budget,
                 $cancel,
             )
@@ -249,14 +302,60 @@ macro_rules! collect {
 
 pub(super) fn databases(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
     match view {
-        View::Read(tx, tenant) => collect!(tx, tenant, cancel, false),
-        View::Write(tx, tenant) => collect!(tx, tenant, cancel, false),
+        View::Read(tx, tenant) => collect!(tx, tenant, cancel, false, false),
+        View::Write(tx, tenant) => collect!(tx, tenant, cancel, false, false),
     }
 }
 
 pub(super) fn tables(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
     match view {
-        View::Read(tx, tenant) => collect!(tx, tenant, cancel, true),
-        View::Write(tx, tenant) => collect!(tx, tenant, cancel, true),
+        View::Read(tx, tenant) => collect!(tx, tenant, cancel, true, false),
+        View::Write(tx, tenant) => collect!(tx, tenant, cancel, true, false),
     }
+}
+
+pub(super) fn information_tables(
+    view: &View<'_>,
+    cancel: &AtomicBool,
+) -> Result<Vec<(String, Row)>> {
+    let source = match view {
+        View::Read(tx, tenant) => collect!(tx, tenant, cancel, true, true),
+        View::Write(tx, tenant) => collect!(tx, tenant, cancel, true, true),
+    }?;
+    let mut rows = Vec::with_capacity(source.len());
+    for (_, row) in source {
+        check_cancel(cancel)?;
+        let [_, Cell::Text(database), Cell::Text(name), Cell::Text(kind)] = row.as_slice() else {
+            return Err(storage("invalid relation catalog projection"));
+        };
+        // MO's SQL LIKE pattern '__mo_index_%' treats each underscore as a
+        // single-character wildcard. Identifiers in this store are ASCII.
+        let bytes = name.as_bytes();
+        let index_name = bytes.len() >= 11 && &bytes[2..4] == b"mo" && &bytes[5..10] == b"index";
+        if index_name || name == "__mo_account_lock" || kind == "partition" {
+            continue;
+        }
+        let table_type = match kind.as_str() {
+            "v" if database == "mo_catalog" || database == "information_schema" => "SYSTEM VIEW",
+            "v" => "VIEW",
+            "e" => "EXTERNAL TABLE",
+            "r" => "BASE TABLE",
+            _ => "INTERNAL TABLE",
+        };
+        rows.push((
+            String::new(),
+            vec![
+                Cell::Text("def".into()),
+                Cell::Text(database.clone()),
+                Cell::Text(name.clone()),
+                Cell::Text(table_type.into()),
+                if kind == "r" {
+                    Cell::Text("Tae".into())
+                } else {
+                    Cell::Null
+                },
+            ],
+        ));
+    }
+    Ok(rows)
 }

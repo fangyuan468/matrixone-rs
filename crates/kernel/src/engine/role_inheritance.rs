@@ -537,6 +537,14 @@ pub(super) fn authorize(
     database: &str,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    // MO's system views are readable without exposing their underlying catalog.
+    // A historical physical information_schema is never covered by this rule.
+    if let Some((name, crate::table_privileges::SELECT)) =
+        crate::table_privileges::target(command, database)?
+        && view.virtual_system_table(&name)? == Some(crate::storage::SystemTable::InformationTables)
+    {
+        return Ok(());
+    }
     let authorize_role = |role, inherited: bool| -> Result<()> {
         if let Some((name, crate::table_privileges::SELECT)) =
             crate::table_privileges::target(command, database)?

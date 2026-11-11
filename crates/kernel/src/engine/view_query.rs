@@ -192,6 +192,9 @@ fn execute(
                 crate::storage::SystemTable::Account => system_catalog::accounts(view, cancel)?,
                 crate::storage::SystemTable::Database => relation_catalog::databases(view, cancel)?,
                 crate::storage::SystemTable::Tables => relation_catalog::tables(view, cancel)?,
+                crate::storage::SystemTable::InformationTables => {
+                    relation_catalog::information_tables(view, cancel)?
+                }
             })
         } else {
             if view.schema(name)?.view {

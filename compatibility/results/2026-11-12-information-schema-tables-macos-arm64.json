@@ -1,0 +1,1223 @@
+{
+  "schema_version": 1,
+  "scope": "Five selected unchanged official original cases and 19 existing guard files, each run separately",
+  "source_base_commit": "93e56dcb3be15f7d60183ce3a25a64aaae6dce7e",
+  "ledger_baseline_commit": "7e1fef5c276b872c3db73c7a207f678ac180dce2",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "metadata_compared": true,
+  "known_issue_blocks_ignored": true,
+  "case_result_integrity": "Each input matched the pinned ledger SHA-256 before execution",
+  "jobs": 1,
+  "port": 55243,
+  "before_binary_sha256": "fc3bc4884c9789bbe0b620c8ddc25b212b9f0ed2a4dfcb1d61d0519df36598c0",
+  "after_binary_sha256": "0bd620b05bba7b0d070c4b03e80753156217765e71935f9006ca5604b390f5e4",
+  "before_evidence_label": "cj-info-before-20261112",
+  "after_evidence_label": "cj-info-verified-20261112",
+  "file_status_counts": {
+    "passed": 16,
+    "passed_with_upstream_ignored": 3,
+    "failed": 4,
+    "upstream_ignored": 0,
+    "abnormal": 0,
+    "unexecuted": 0,
+    "infrastructure_error": 1
+  },
+  "statement_counts": {
+    "total": 832,
+    "success": 603,
+    "failed": 191,
+    "ignored": 38,
+    "abnormal": 0
+  },
+  "guard_files": 19,
+  "guard_regressions": [],
+  "guard_success_multiset_added": 0,
+  "guard_success_multiset_removed": 0,
+  "paired_files": 5,
+  "paired_success_multiset_added": 13,
+  "paired_success_multiset_removed": 0,
+  "files": [
+    {
+      "file": "database/system_table.sql",
+      "case_sha256": "5fdc961210e25b431795cf47d2b5f6c412412593848b11eedb0cc488205b0b2b",
+      "result_sha256": "d8005fbd885bbc4e01abe92dea4e6d48071e05aff5295185ca2827e0bf998094",
+      "ledger_status": "failed",
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-info-verified-20261112-000",
+        "status": "failed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 41,
+          "success": 11,
+          "failed": 29,
+          "ignored": 1,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "193f87eb62c5b846fd009d856a4e06dcc96b0b182c6f1acde69bccbaa051d860",
+          "error.txt": "c388811006a77e0c329f420981473706f39670783031792d000c1da6174ff699",
+          "success.txt": "20c48f3ae96dca5b138311fc7bc053840f2a6bd4fbe193554b4ecbe666898f5c",
+          "tester.log": "50ce0f02f23472cbf8265b3a02225450164c598990857ad8401f10873589f0b3",
+          "server.log": "88a2080c7165c4d8f80c0473bebd6d23e486f8017a2cbed1cb94fcd062a2ec47"
+        },
+        "first_mismatch": {
+          "row": 2,
+          "sql_sha256": "ff82747a4e3567249e9196d14fb59c03e1e182a1a5f9d52b87243603dfcc83b8",
+          "expected_sha256": "6aeaa133f23325ce6e5f2db4352606cd3d8c0aeb68f05ea4d678ba81bcfd35b0",
+          "actual_sha256": "f52afb3a47c359dba85f9d39a66d8dccaea24ecdcc203a1fc639218c8ec2e3cc"
+        }
+      },
+      "before": {
+        "evidence": "cj-info-before-20261112-000",
+        "status": "failed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 41,
+          "success": 9,
+          "failed": 31,
+          "ignored": 1,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "b7bba9d1b46932fb2588bc82fcf35e9408350e08e31184c43d633674b13f34c2",
+          "error.txt": "1213d0f9715d5e07fe89365746767002883aa3006ac6d9931cbaa17d9ad8cce2",
+          "success.txt": "617e114685bf8fea6cadb773ab21d5a8bb0f083eed364c3a1a4662a659c2e820",
+          "tester.log": "73914934dc54be15afc4dde70c737072d10b56a5e27f3e4d7295a4e2e81a1e44",
+          "server.log": "03fbc9b9d81e11d9f0d03851ee17c7076deab512b2ce0d28e59f65ffedcc19cc"
+        },
+        "first_mismatch": {
+          "row": 1,
+          "sql_sha256": "1492fcf8418a3ec355967f3e17e0a6555f85c4235dfad5f00db68abd36c2db40",
+          "expected_sha256": "20311614e8083cf1cf29935423b10ba5148ad7081eb921b86bbbdd8f183e7a9d",
+          "actual_sha256": "471e44896508f7e99cdff28bc0d1dec178889bd9100a8dedfeb4ec3f17e6de70"
+        }
+      },
+      "success_multiset_difference": {
+        "added": [
+          {
+            "count": 1,
+            "sql": "SELECT table_catalog,table_schema,table_name,table_type from `information_schema`.`tables` where table_name = 'mo_tables';",
+            "sha256": "1492fcf8418a3ec355967f3e17e0a6555f85c4235dfad5f00db68abd36c2db40"
+          },
+          {
+            "count": 1,
+            "sql": "use information_schema;",
+            "sha256": "da5c0c4763b1546ab3b727156642d0d3233d0679506818926f3ee3d05c816fa4"
+          }
+        ],
+        "removed": []
+      }
+    },
+    {
+      "file": "ddl/drop_table_multiple_bvt.sql",
+      "case_sha256": "dae482a735a8bea201925e692b19be895f999fb85100b7ac2050491b799a311a",
+      "result_sha256": "fa478fbd087835df6f63deb18456007a91bd22247e783b9bd868ce653e05c751",
+      "ledger_status": "failed",
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-info-verified-20261112-001",
+        "status": "failed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 47,
+          "success": 24,
+          "failed": 23,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "8d0f173766b67e4e66a0b2a920889807f2209c1ce13a86ef85d7bd0f02c13993",
+          "error.txt": "6d859ed7a536d96615a833c7b86897d16d3f0023de8ef108852037bf19be096f",
+          "success.txt": "b15c417f8c2dc14b1cf4dc2d0cd292bab125822395d39ddacb9e6f1f3fe29862",
+          "tester.log": "66792981647e306f191428b619909826c0cc0a837ae57a5fa0f9207ed773d030",
+          "server.log": "88a2080c7165c4d8f80c0473bebd6d23e486f8017a2cbed1cb94fcd062a2ec47"
+        },
+        "first_mismatch": {
+          "row": 12,
+          "sql_sha256": "c788ade08295bab56bf49ab57eb347a1f81cd8e666f6f0ac59733ce97e2cec91",
+          "expected_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "actual_sha256": "8f7a5346a222c1d5f4470d9678bb16e17ae70ed369e363a93c8bd992b64f926d"
+        }
+      },
+      "before": {
+        "evidence": "cj-info-before-20261112-001",
+        "status": "failed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 47,
+          "success": 22,
+          "failed": 25,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "1b0f980b6a7f5c7c4a29fe68445af214fa419d4cd4322db0f77b25d2bd01b590",
+          "error.txt": "c533ba11d321286d2cef96827b3a810767cf2ac566c2dee6057d1a0be2de2e5e",
+          "success.txt": "6529bd3f72dda8c87c4f76211d6f782886402c41e5dc733a9d788e39ca7d6f4f",
+          "tester.log": "3bb4d7f34e3b7db7fb9c7b7556636e81084685d1dca49b40fc3691fa26b2a5cd",
+          "server.log": "03fbc9b9d81e11d9f0d03851ee17c7076deab512b2ce0d28e59f65ffedcc19cc"
+        },
+        "first_mismatch": {
+          "row": 9,
+          "sql_sha256": "6b5f8711ec9b8ac7c4fa2138956840401dd3ae448e14fdb612db0e60030c9865",
+          "expected_sha256": "d6e1c8bce895c2ca087d17ed3756cf8daade6fac8ed6c895bb1cf0520c23b9b3",
+          "actual_sha256": "471e44896508f7e99cdff28bc0d1dec178889bd9100a8dedfeb4ec3f17e6de70"
+        }
+      },
+      "success_multiset_difference": {
+        "added": [
+          {
+            "count": 2,
+            "sql": "select table_name from information_schema.tables where table_schema='bvt_drop_multi' order by table_name;",
+            "sha256": "6b5f8711ec9b8ac7c4fa2138956840401dd3ae448e14fdb612db0e60030c9865"
+          }
+        ],
+        "removed": []
+      }
+    },
+    {
+      "file": "ddl/drop_table_multiple.sql",
+      "case_sha256": "d4e1c982b3c32c3de75ace6d8dbf63f7410d56bc9a00b3ae572cfa4bc710485e",
+      "result_sha256": "d02fd519428633b89f22abf1cfc4b9a61585cb68a3023f9ca0e9ceb0d7d4e61e",
+      "ledger_status": "failed",
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-info-verified-20261112-002",
+        "status": "failed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 130,
+          "success": 76,
+          "failed": 54,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "d8671627b538682a14536685a6c22578cc2460adeba817923f2695277b8be916",
+          "error.txt": "7f129fe56eb63e7dcdaf70dd1d1dc9aedabb73e715c8e91e0893ae00ea588852",
+          "success.txt": "bbdd67661c90a8fec58b89d725175d9f229dc97af215998ef4af139865cbc308",
+          "tester.log": "a58183183846c4f4b425cf032a237bf0a609959005ffb2650b8a88cb40594a64",
+          "server.log": "25fe24bfef1b61b18f99796baf15130700b2d362ad9efe2fb930018442df26dc"
+        },
+        "first_mismatch": {
+          "row": 5,
+          "sql_sha256": "c480c578746c52296166e1a17916f55d067ddedc2fccaaf9079b6d6a57fd7f3e",
+          "expected_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "actual_sha256": "8f7a5346a222c1d5f4470d9678bb16e17ae70ed369e363a93c8bd992b64f926d"
+        }
+      },
+      "before": {
+        "evidence": "cj-info-before-20261112-002",
+        "status": "failed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 130,
+          "success": 76,
+          "failed": 54,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "1a35226ed31511421b67c59d7580cf45c18c78d374cdc3f480310dcf498fcd5a",
+          "error.txt": "e54c5564923256c7a6144575c88c5fb50587c97d320e21b2297ac38f68e4bd02",
+          "success.txt": "bbdd67661c90a8fec58b89d725175d9f229dc97af215998ef4af139865cbc308",
+          "tester.log": "7bd36489448e2ca54a18e99a1537ee6a6e78928ab77ef1f17ab43e5cec2bcde6",
+          "server.log": "2438525fe262a3b3ac07aabaa69e81ee76276071594eb2ba236d5ba241025cb0"
+        },
+        "first_mismatch": {
+          "row": 5,
+          "sql_sha256": "c480c578746c52296166e1a17916f55d067ddedc2fccaaf9079b6d6a57fd7f3e",
+          "expected_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "actual_sha256": "8f7a5346a222c1d5f4470d9678bb16e17ae70ed369e363a93c8bd992b64f926d"
+        }
+      },
+      "success_multiset_difference": {
+        "added": [],
+        "removed": []
+      }
+    },
+    {
+      "file": "metadata/information_schema.sql",
+      "case_sha256": "c0f19f156d611ab3b26ea170db268396bd0e0f046939d79ca670b49048b6933a",
+      "result_sha256": "8b3a8032cb5e10008f4fddf95fe2502d872a69ebdddbf96ffc30eb1ecb0c6fc1",
+      "ledger_status": "failed",
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-info-verified-20261112-003",
+        "status": "infrastructure_error",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 2,
+          "success": 0,
+          "failed": 2,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "infrastructure_errors": [
+          "2026-11-12 03:36:46 ERROR Executor:710 - Failed to execute sql drop database IF EXISTS `information_schema`;, cause: internal error: do not have privilege to execute the statement"
+        ],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "9f26784e6fbee610ea39c5edd661c08e029f545263e89e7eddff5b665744fe5e",
+          "error.txt": "19e221f44a896ef11b987474a03b312c1daea75fb2beef00e11cff4f9ab5c783",
+          "success.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tester.log": "5d865de9d94ce71ee25ea22b64215b2cb9120f2fe463416d5186df0ef97dba20",
+          "server.log": "009fd1238c2d396d6c64b5fbb6f3c2a4e30dcc9cdab22b7ebd44230885e8e134"
+        },
+        "first_mismatch": {
+          "row": 20,
+          "sql_sha256": "0f241eed59d0644246cfba6a6fa078c3e38241a72553d3099dd369089b9f380c",
+          "expected_sha256": "cc8225d765a7de4404bd1b6d5c5ec5ca07daaaf0bb4946ac19718e3d7cc0e259",
+          "actual_sha256": "ecc5d2c2ec811555e80b95cf35ccbb5182d17d0f747e1f76786840f685f01811"
+        }
+      },
+      "before": {
+        "evidence": "cj-info-before-20261112-003",
+        "status": "failed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 2,
+          "success": 0,
+          "failed": 2,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "ba91b3ea0f13e73c1ea2a7e51991740534990d0d99cd4d40e588b1453af84f44",
+          "error.txt": "1e467c0d9e8ceda6cbc95b3bed47da417c2105a3d92df9cb3ca5b0193efe0bfa",
+          "success.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tester.log": "263f6b20d57d75bb5829ea37519e7a24113e450646eb1c2053f6d494af9b82f8",
+          "server.log": "03760b15eb6cc9e0a20db35dde95da8a9270d759f8fcc95d7f28ed66f9b0811b"
+        },
+        "first_mismatch": {
+          "row": 20,
+          "sql_sha256": "0f241eed59d0644246cfba6a6fa078c3e38241a72553d3099dd369089b9f380c",
+          "expected_sha256": "cc8225d765a7de4404bd1b6d5c5ec5ca07daaaf0bb4946ac19718e3d7cc0e259",
+          "actual_sha256": "ecc5d2c2ec811555e80b95cf35ccbb5182d17d0f747e1f76786840f685f01811"
+        }
+      },
+      "success_multiset_difference": {
+        "added": [],
+        "removed": []
+      }
+    },
+    {
+      "file": "zz_accesscontrol/inner_object.sql",
+      "case_sha256": "9b4f6b3e557b4f3c754fb467a62b829b8ac2065a3f14660c03a2a2ff4e96760f",
+      "result_sha256": "a917ba41b6982fced815165cba1923dc858543ab57cfeef776af67d75c38d5a0",
+      "ledger_status": "failed",
+      "guard": false,
+      "guard_preserved": null,
+      "after": {
+        "evidence": "cj-info-verified-20261112-004",
+        "status": "failed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 180,
+          "success": 81,
+          "failed": 83,
+          "ignored": 16,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "a7442bc99e73367aaafbe335b22a108754332d6c95852ed7c991a1d60bb3af32",
+          "error.txt": "af1109637c891da9664c74f6e2a68173f8f111f7f8d35cc8faccb7f0b58675d4",
+          "success.txt": "5deedb952de36c4e1dbcdf5f5381c4bde0c46812f2553cb4df1ca3e307004fcf",
+          "tester.log": "fd343dfb2b7d723baba0ed88f1ca3b0f461e432e1cbe22bd23f4fc1c19269011",
+          "server.log": "0ece1426d5bac1273b277a3b5e10467f93ec77311f58f60bfb06f1490b45bfdb"
+        },
+        "first_mismatch": {
+          "row": 8,
+          "sql_sha256": "24c64c1fcc621d2dd9edd9836de5811796a9152e5b318b5f8da71aef097be13c",
+          "expected_sha256": "d06549881fa5a7ad87a79aa4e8bb8c2ea235b2e5e452f4ab1345900f4b7268fb",
+          "actual_sha256": "1d562a68d2bbe1c57f702cc5197b1815524bf2ce63470585d974ad712cd2a65b"
+        }
+      },
+      "before": {
+        "evidence": "cj-info-before-20261112-004",
+        "status": "failed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 180,
+          "success": 72,
+          "failed": 92,
+          "ignored": 16,
+          "abnormal": 0
+        },
+        "tester_exit_code": 1,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "448672ddcc962cc1499ffb1cfbbb1bad1981096e3e3c06998f5d7e5a7fe01d00",
+          "error.txt": "d3eb98e32ccceb7f05fcd6505a3a2ea642609e88b5ac39b741d1dbc84e4b26f0",
+          "success.txt": "7f1c908b49454b4d58298ece2866a7b18667972cd0a3baef3ea2c4a702c4c85e",
+          "tester.log": "7d5678018ab6c5b329db2bed293fc15d2641f2b1818d91d453eed48e7149a95c",
+          "server.log": "663f9f27cfe97ca13b21925261e377da5b26fc521e26a22800bf5b63e4f3db3a"
+        },
+        "first_mismatch": {
+          "row": 8,
+          "sql_sha256": "24c64c1fcc621d2dd9edd9836de5811796a9152e5b318b5f8da71aef097be13c",
+          "expected_sha256": "d06549881fa5a7ad87a79aa4e8bb8c2ea235b2e5e452f4ab1345900f4b7268fb",
+          "actual_sha256": "1d562a68d2bbe1c57f702cc5197b1815524bf2ce63470585d974ad712cd2a65b"
+        }
+      },
+      "success_multiset_difference": {
+        "added": [
+          {
+            "count": 1,
+            "sql": "drop database information_schema;",
+            "sha256": "aa34d2362cc6e344e0bdb589077207cc937081c9c4f1c14fb92104731fae4ec0"
+          },
+          {
+            "count": 1,
+            "sql": "select relname from mo_tables where relname=\"tables\";",
+            "sha256": "89d6d94d76ca103b6ad95d853f57b78922750153babf5eb54b2afac64cdcc834"
+          },
+          {
+            "count": 1,
+            "sql": "select table_schema,table_name  from information_schema.tables where table_name='sys_t1';",
+            "sha256": "3644abb19ba80de149532b7869cf531aa67efae2d61e02361e1e21813d1d80cc"
+          },
+          {
+            "count": 2,
+            "sql": "select table_schema,table_name from information_schema.tables where table_name='ac_t1';",
+            "sha256": "60f8873e86e3bbb9bedfa41d4a2e9640b10ebef03662af80be7c74c02d48d50c"
+          },
+          {
+            "count": 2,
+            "sql": "select table_schema,table_name from information_schema.tables where table_name='acuser_t1';",
+            "sha256": "5c157c83d6b2207468e25bde3046041a87090470da209ab6544b1dc4a97d419f"
+          },
+          {
+            "count": 2,
+            "sql": "select table_schema,table_name from information_schema.tables where table_name='user_t1';",
+            "sha256": "19d32ebfa9f31aac4183f43bf4d50474918c59545548ee73281f9550c5450dba"
+          }
+        ],
+        "removed": []
+      }
+    },
+    {
+      "file": "dataXtest/dataXtest01.sql",
+      "case_sha256": "de191234ed540341c21038f1d6b64c6a757146c2c98a45b4e826e31ca7f885db",
+      "result_sha256": "bbc81b4a6c636469fac609116db351dcfc3711e0710e0d0b37fe912350eef5a0",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-005",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 7,
+          "success": 7,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "f7896cd0607075e3dc35bc17d8a90a98071d61763b7892dd782a93847b87b106",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "8bc9c97295f7580ec6120ae9ea5a45536b0f993fc11cd681bb671939e36b7cc9",
+          "tester.log": "6fe08488fb0f1c83094cc349f7eaa300e370dd0699b22d6228ed4a8d9da6f2d9",
+          "server.log": "7b7cd1e3688a37dbfaa4fb74c2063d2a5bd2db7f4f0066da559db0380433b1cc"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "dataXtest/dataXtest01.sql",
+        "before_evidence": "cj-settings-verified-20261112-020",
+        "after_evidence": "cj-info-verified-20261112-005",
+        "before_success_sha256": "8bc9c97295f7580ec6120ae9ea5a45536b0f993fc11cd681bb671939e36b7cc9",
+        "after_success_sha256": "8bc9c97295f7580ec6120ae9ea5a45536b0f993fc11cd681bb671939e36b7cc9",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "function/func_starlark.sql",
+      "case_sha256": "946284fa91e948ece040c5f95e41d7612ef87fd3288d8bfb407a5b658cd1c074",
+      "result_sha256": "7db75784044daadfc75b125cec51458b1af1eed1a9c6061fbd856c7d69925e3d",
+      "ledger_status": "passed_with_upstream_ignored",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-006",
+        "status": "passed_with_upstream_ignored",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 7,
+          "success": 1,
+          "failed": 0,
+          "ignored": 6,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "56af48f93382e6fe921d79205197523038126dd193382991cced6162eb560ea6",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "a65e13ba00aa6f62952daba80cf36ddb4148d2c1688c9ac1150dff83eb757fac",
+          "tester.log": "fdf600383bec7f60c300b39b9008bc370ef6aeb4fd02458248345f898b78330b",
+          "server.log": "c7642b683c3810c05884a4f4559584e4c8b3670aed97a59221c3c60273ec8c1e"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "function/func_starlark.sql",
+        "before_evidence": "cj-settings-verified-20261112-021",
+        "after_evidence": "cj-info-verified-20261112-006",
+        "before_success_sha256": "a65e13ba00aa6f62952daba80cf36ddb4148d2c1688c9ac1150dff83eb757fac",
+        "after_success_sha256": "a65e13ba00aa6f62952daba80cf36ddb4148d2c1688c9ac1150dff83eb757fac",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "prepare/prepare_autoincrement.sql",
+      "case_sha256": "02ef408de297d0a72c9b7196846dfc199f2e20e36b95e46869b689cfb5511dbe",
+      "result_sha256": "49927028ae3ab4299f21346a527fb201107c515860b057a397be5fd40b2ed203",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-007",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 22,
+          "success": 22,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "cd5048c5211ef7f7affb4e77c862750754c11960a363c8819d38c8806673e635",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "e52abd97eb32abfc01543609c3d432e344b00ff60e461626592568debee5639f",
+          "tester.log": "422ca0abd334e239b9a2966147db393996bb6b69a60451f638a7fcd2efc602e7",
+          "server.log": "c7642b683c3810c05884a4f4559584e4c8b3670aed97a59221c3c60273ec8c1e"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "prepare/prepare_autoincrement.sql",
+        "before_evidence": "cj-settings-verified-20261112-022",
+        "after_evidence": "cj-info-verified-20261112-007",
+        "before_success_sha256": "e52abd97eb32abfc01543609c3d432e344b00ff60e461626592568debee5639f",
+        "after_success_sha256": "e52abd97eb32abfc01543609c3d432e344b00ff60e461626592568debee5639f",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "set/set_keep_user_target.sql",
+      "case_sha256": "80f1ec76e8161d16c8f77f76f195b795e3e0a3ef829ec802a5ba04ee0e56974a",
+      "result_sha256": "868bf5d8a7765cb2a3a2f274b4ebb6f83850848eb64c39bf4422b8c390a7482f",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-008",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 15,
+          "success": 15,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "691f7c67e0c27174cfbc2f2bf426a2977789801cc5f88d03809aaece24b181a3",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "d1cbf1786d90f8ce53aec6e94ac794a93c09a882f3b5b54abf2595d945a8f02e",
+          "tester.log": "d4fda97f1046c6fc2324b27a59ee1430e9c46010a22b8d4428fbdf91e2038dbe",
+          "server.log": "20c8a0872396f714ff869b07d2dccae99ede5b21d166be039c61d5a39369c34c"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "set/set_keep_user_target.sql",
+        "before_evidence": "cj-settings-verified-20261112-023",
+        "after_evidence": "cj-info-verified-20261112-008",
+        "before_success_sha256": "d1cbf1786d90f8ce53aec6e94ac794a93c09a882f3b5b54abf2595d945a8f02e",
+        "after_success_sha256": "d1cbf1786d90f8ce53aec6e94ac794a93c09a882f3b5b54abf2595d945a8f02e",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "statement_query_type/prepare.sql",
+      "case_sha256": "5fbd51d9ab7b4bd8fe9a6010856a7298a3dfa3a776fc1ea45c407c394ad9d4bb",
+      "result_sha256": "23621b1c74a0bb3230e94f89eb23f60a20f605b6aeefbe443b825221a2738235",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-009",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 16,
+          "success": 16,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "4cddf758246cff6285598c140c2e3a688cfea865aba3c25511bd8dc5aace21c0",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "7cf4284279162aa7f6f3f00c4016097604920ab0c10ec66d9e2fe0232208be22",
+          "tester.log": "31d03f5a7959e4f0b0ae9f18b475fdd4d3b2b6fead8f002a50acfb99764bb5af",
+          "server.log": "817f12f512bf04585e41ec6432e83f32538427c25a97d5abdce0dd108fee0629"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "statement_query_type/prepare.sql",
+        "before_evidence": "cj-settings-verified-20261112-024",
+        "after_evidence": "cj-info-verified-20261112-009",
+        "before_success_sha256": "7cf4284279162aa7f6f3f00c4016097604920ab0c10ec66d9e2fe0232208be22",
+        "after_success_sha256": "7cf4284279162aa7f6f3f00c4016097604920ab0c10ec66d9e2fe0232208be22",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "table/drop_table.test",
+      "case_sha256": "ad63087ddf1df152632ee10e3e1135e5ed66a0838c999a9ae8d72a0e5e6ae313",
+      "result_sha256": "aa023f188b817442c7b2f52c44928752d9b699d6a019c206e48eabd62d967f56",
+      "ledger_status": "passed_with_upstream_ignored",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-010",
+        "status": "passed_with_upstream_ignored",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 12,
+          "success": 4,
+          "failed": 0,
+          "ignored": 8,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "a7371fbbf05cb283c8fd70df17888ec1e67d25cf1e6a48e7f8f94d53e9c1ebdb",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "8eab83633ca7899eaa5e6646a033250b68b6be8171fd899e5f6cd392274461a6",
+          "tester.log": "a642bbba62bdcb2239480d64066199c89f34d26d3e61917798c33a6a25acc3dc",
+          "server.log": "f8fea419922f94b130ff6bf1496c1947ad19e9c779880427a7cfe6cf7f0cae4a"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "table/drop_table.test",
+        "before_evidence": "cj-settings-verified-20261112-025",
+        "after_evidence": "cj-info-verified-20261112-010",
+        "before_success_sha256": "8eab83633ca7899eaa5e6646a033250b68b6be8171fd899e5f6cd392274461a6",
+        "after_success_sha256": "8eab83633ca7899eaa5e6646a033250b68b6be8171fd899e5f6cd392274461a6",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "tenant/privilege/create_account_case_insensitive.sql",
+      "case_sha256": "61d41006962f6501564c4377ee41a3dcc8c85fca9b918b94d0dd55a5a1883094",
+      "result_sha256": "2cbd3f330ce43fd9158e0af77105303dfa5cc675db5a5472f3aff1bae7b1d2a7",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-011",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 9,
+          "success": 9,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "12b82e9fb2f511f11de541c78648d34326b72ef1861fd2034d280665c7fe4ce3",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "2e022699b724fd104d47a48156a933db15fa2f01ef013c02f9388796a41e7f7e",
+          "tester.log": "80acf049b92beccf33f6aeffb933f767362d129386d2e48055c1b0601620d246",
+          "server.log": "f8fea419922f94b130ff6bf1496c1947ad19e9c779880427a7cfe6cf7f0cae4a"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "tenant/privilege/create_account_case_insensitive.sql",
+        "before_evidence": "cj-settings-verified-20261112-026",
+        "after_evidence": "cj-info-verified-20261112-011",
+        "before_success_sha256": "2e022699b724fd104d47a48156a933db15fa2f01ef013c02f9388796a41e7f7e",
+        "after_success_sha256": "2e022699b724fd104d47a48156a933db15fa2f01ef013c02f9388796a41e7f7e",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "tenant/privilege/create_account_case_sensitive.sql",
+      "case_sha256": "b36c99994c97ca8c97d0e2c48ab2b0a6e07cdfe931b831935e2ee99015e5bb37",
+      "result_sha256": "c7ce383f40878194261b4d6a1c3de8a2223b0f484e93cf59bd1c9f18cf3766c9",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-012",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 9,
+          "success": 9,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "19292e0b5f892a175f87368eb86f0cf40530177e3edb3d03042d08f0f00fd81d",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "cceacb43e2425ff75a4b0fb8c619a168a9806d683c4668c151f68b600b7661c2",
+          "tester.log": "6fb5345c42300cce26d5ef5243958c993b8460ec468d403aebe46c7794a57a69",
+          "server.log": "3ddb7a8c6a1d7508c23ac34653ff8e85204ae0f18968d7b632d25c194c07b066"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "tenant/privilege/create_account_case_sensitive.sql",
+        "before_evidence": "cj-settings-verified-20261112-027",
+        "after_evidence": "cj-info-verified-20261112-012",
+        "before_success_sha256": "cceacb43e2425ff75a4b0fb8c619a168a9806d683c4668c151f68b600b7661c2",
+        "after_success_sha256": "cceacb43e2425ff75a4b0fb8c619a168a9806d683c4668c151f68b600b7661c2",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "tenant/privilege/create_user_case_insensitive.sql",
+      "case_sha256": "c32a05e4f5638133509e82db23079605ae82f2f049f8c299db1b7613e33b3869",
+      "result_sha256": "371cbc5fc19da7c1039198046afbf46fdb658de4572b8d8b5bf608a169cf0cfc",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-013",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 17,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "640cf1bf785bfe560b88b743ff4c2d231871824c5800f0246f198a35e89612b4",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "f209591ad58c1b86cc4590b831d5551d6d40c09be41d8b2f09e1b6512f94f1c4",
+          "tester.log": "28a5358542b09987033a9321b7909c6c1479060beb3745f0a17d4f1e4ff0577b",
+          "server.log": "486c362636d23b1bf678923e161217401e752b7d12e5c3c9dc6c1d77b3f841ea"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "tenant/privilege/create_user_case_insensitive.sql",
+        "before_evidence": "cj-settings-verified-20261112-028",
+        "after_evidence": "cj-info-verified-20261112-013",
+        "before_success_sha256": "f209591ad58c1b86cc4590b831d5551d6d40c09be41d8b2f09e1b6512f94f1c4",
+        "after_success_sha256": "f209591ad58c1b86cc4590b831d5551d6d40c09be41d8b2f09e1b6512f94f1c4",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "tenant/privilege/create_user_case_sensitive.sql",
+      "case_sha256": "8a8f5db987436a329b5f2094c64253f62113a4665193c30f1ddf4eccaf307469",
+      "result_sha256": "71a5b01df6229e9f2cccfdad17ca76261190607799db3e9689ab6148f7c509d6",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-014",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 17,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "14c8d06b5025d55ddbd7705620acc1eb0bf387d5932e0b1aadd458480ccdffbf",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "78e2c810d74082dfb4e96acf830dcd7ef865899a2cb81e8066880efc7f186d09",
+          "tester.log": "fe5fa8f76d88060c221e0a35183a0fe6e999f959838ec3d79b06175a158ffc55",
+          "server.log": "5cff8d35e04127835766aa7963b9697b2e18b1f4439a3211ed3f8fbbbe67e0e3"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "tenant/privilege/create_user_case_sensitive.sql",
+        "before_evidence": "cj-settings-verified-20261112-029",
+        "after_evidence": "cj-info-verified-20261112-014",
+        "before_success_sha256": "78e2c810d74082dfb4e96acf830dcd7ef865899a2cb81e8066880efc7f186d09",
+        "after_success_sha256": "78e2c810d74082dfb4e96acf830dcd7ef865899a2cb81e8066880efc7f186d09",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "tenant/privilege/owner.sql",
+      "case_sha256": "5074a158e011edffa5f262c5398cc2e01c55cedf711c9a611e91d8d231c91b31",
+      "result_sha256": "62340abe278a8a4382a9e3871647118ea3f1c73bd45c0c4965435d849869c50e",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-015",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 37,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "b13b9910e681f12d0e2d4a5ab02b537eebd15575e9396a3ddc5d3cf10252423c",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "1d0e48e090c25b731715e777512afe3bd8d84173861eb3118e4bdfa8bb3b76d7",
+          "tester.log": "e9940653cd31e5ef4513a30c8994c858c5da7280f7710e037ca0a9becd33b7d2",
+          "server.log": "ba5d6c3a0f2ed69068b362139050da8c0b52235bec56778971262a7315361dfa"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "tenant/privilege/owner.sql",
+        "before_evidence": "cj-settings-verified-20261112-030",
+        "after_evidence": "cj-info-verified-20261112-015",
+        "before_success_sha256": "1d0e48e090c25b731715e777512afe3bd8d84173861eb3118e4bdfa8bb3b76d7",
+        "after_success_sha256": "1d0e48e090c25b731715e777512afe3bd8d84173861eb3118e4bdfa8bb3b76d7",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "tenant/privilege/owner1.sql",
+      "case_sha256": "f7056f49ad1c80884e2f636ed9489ca0c48c4d68f2b1c2094853948e4e1a9e75",
+      "result_sha256": "4d5883d9773cf65ac7d5285f7adab32f38ad1a066b01a5b7345687d5c2dd4655",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-016",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 21,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "f19d8c232f9b5ce72bf0129c394967fd0d5f0d20028eb420987579abd069482d",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "1c049364b74e425e193bfece5115618065dc111d24b0644e4f34c00e8c8c3ec3",
+          "tester.log": "59d3293bee095bdf08a9959d5aaffc5bbc92122c2ce90d5a4272cbd9f4cea658",
+          "server.log": "ba5d6c3a0f2ed69068b362139050da8c0b52235bec56778971262a7315361dfa"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "tenant/privilege/owner1.sql",
+        "before_evidence": "cj-settings-verified-20261112-031",
+        "after_evidence": "cj-info-verified-20261112-016",
+        "before_success_sha256": "1c049364b74e425e193bfece5115618065dc111d24b0644e4f34c00e8c8c3ec3",
+        "after_success_sha256": "1c049364b74e425e193bfece5115618065dc111d24b0644e4f34c00e8c8c3ec3",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "tenant/privilege/role5_inherit.sql",
+      "case_sha256": "3d0375dc3b97707cdc62a4910bff90ffe6b6ca0124778195ee0c7b8eb3f47604",
+      "result_sha256": "8be896dd106fa9ba482958a5ed00e0968fb28a77af75254a640d890e4f5ec879",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-017",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 118,
+          "success": 118,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "c0a4a5cedcd2ba4809157b0c1d8cfddcf00a2eb51856e867be2f7bba5b94faa7",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "04af2831be569b112d76faa801fe7ff8cd375657813e832ea55b45091adbc615",
+          "tester.log": "ca4c4fbbf06abf584223be56ec0ae436ff3880768fdab7878bcd543343d0f6b5",
+          "server.log": "69058bb275bbdde846cbf0e0944abf44f8e28b92606a115581bf109740ecb364"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "tenant/privilege/role5_inherit.sql",
+        "before_evidence": "cj-settings-verified-20261112-032",
+        "after_evidence": "cj-info-verified-20261112-017",
+        "before_success_sha256": "04af2831be569b112d76faa801fe7ff8cd375657813e832ea55b45091adbc615",
+        "after_success_sha256": "04af2831be569b112d76faa801fe7ff8cd375657813e832ea55b45091adbc615",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "tenant/privilege/role6_createuser.sql",
+      "case_sha256": "04310ab198287917b6711e58d6d244b9efe0722f1cbfcc2fc9d9faa82567b4d3",
+      "result_sha256": "10b39cbedfad6befdc39c11b3f93bd320916de897d5f69b235566f00e926d944",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-018",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "0b6f550ff69d6661c54410eb94fd32ecc8b2fcdffd9b0cb08c9d7e8d7b2b74e2",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "d965ec47db41ad75e0e577b665a6364566de83d5595a83a9f4dc2e59dbc6573f",
+          "tester.log": "7972d6a8d2c66467eef2d94a41c34b3b3a91acc245003bc34335f26a31691eec",
+          "server.log": "2b6e81f95ffad73292a1dd4f13d9d48ae2a7fceb14d4ccf4348beb4685f9d50a"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "tenant/privilege/role6_createuser.sql",
+        "before_evidence": "cj-settings-verified-20261112-033",
+        "after_evidence": "cj-info-verified-20261112-018",
+        "before_success_sha256": "d965ec47db41ad75e0e577b665a6364566de83d5595a83a9f4dc2e59dbc6573f",
+        "after_success_sha256": "d965ec47db41ad75e0e577b665a6364566de83d5595a83a9f4dc2e59dbc6573f",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "tenant/privilege/role_inherited_table_view_wgo.sql",
+      "case_sha256": "55758c748d37c0675a5a9eb28c568a0a2ef575227213ab6026078821b6f46054",
+      "result_sha256": "a3dbc303708fb566f373f11eb574398529788c750819cab8d1007923f8f0b836",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-019",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 26,
+          "success": 26,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "ec94242cf4aecf73dafe52c1d59805a8ad12dee57efb22b849b1d982af567a9d",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "2cc33aac84330d0bd1e4c25c9e5f83e27073bff63b2ca93f8900ec257de14d6e",
+          "tester.log": "1dd8745bc68ef913e31d88ce5d8036a1dace71f7525eb7eb2eacdc5de47e8fa6",
+          "server.log": "d707473883c6ed7b0d8b4cc825e4c5f93a80e6fe761244ec6c5c20c515cfe864"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "tenant/privilege/role_inherited_table_view_wgo.sql",
+        "before_evidence": "cj-settings-verified-20261112-034",
+        "after_evidence": "cj-info-verified-20261112-019",
+        "before_success_sha256": "2cc33aac84330d0bd1e4c25c9e5f83e27073bff63b2ca93f8900ec257de14d6e",
+        "after_success_sha256": "2cc33aac84330d0bd1e4c25c9e5f83e27073bff63b2ca93f8900ec257de14d6e",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "tenant/role.test",
+      "case_sha256": "e9135a1e45b5a287610e6e5991cb9557328ab37dbed1c476c89ed8bbbb1b0066",
+      "result_sha256": "2e37b24219df3d10f14c2d08576fe31c79a0658aca8ef01141994b488ec7266d",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-020",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 11,
+          "success": 11,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "0f1841429c11e7c25acdeb879d393464a52c49cb6f8f82ac4cf73e55a3ae0558",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "4871548e8364984dbd5d47ba43d9d4a87cd2aa3ad69c2ee592d6c8021a8abd10",
+          "tester.log": "10e88195a7d41a717e93f66a35438a9556c3666de09e4e381ddf9d03d8963574",
+          "server.log": "c022c275b55a58a43bc90e82df7b9610608c82541e951c7d6e92ec79fb9bbb9e"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "tenant/role.test",
+        "before_evidence": "cj-settings-verified-20261112-035",
+        "after_evidence": "cj-info-verified-20261112-020",
+        "before_success_sha256": "4871548e8364984dbd5d47ba43d9d4a87cd2aa3ad69c2ee592d6c8021a8abd10",
+        "after_success_sha256": "4871548e8364984dbd5d47ba43d9d4a87cd2aa3ad69c2ee592d6c8021a8abd10",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "tenxcloud_xx/tenxcloudtest.sql",
+      "case_sha256": "d12650c79d8b332faaabe08038ddb73b6c775d84ab0cafda201b5b4e4339591f",
+      "result_sha256": "4d06ebf86e6882ee285c55447c78c056f1855e70856b86c9b6de45f75017b370",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-021",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 6,
+          "success": 6,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "0b34f18b99211b39807aa4a99391e5a98c97a60f8a7bf881cf4f6e0cbf97c8bf",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "5277079e6d20a7fdf397ebe7b0be4a406e0c41da85bb59fd7939cb2ca11d2505",
+          "tester.log": "85935ed8845fc35c19196fef7d3d1db54d140540db5de97d7b84f132045703b2",
+          "server.log": "ed549d49e6c5680dc75ca507d599669314f5212f3a6c7c514bb5c4e3515a8cc5"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "tenxcloud_xx/tenxcloudtest.sql",
+        "before_evidence": "cj-settings-verified-20261112-036",
+        "after_evidence": "cj-info-verified-20261112-021",
+        "before_success_sha256": "5277079e6d20a7fdf397ebe7b0be4a406e0c41da85bb59fd7939cb2ca11d2505",
+        "after_success_sha256": "5277079e6d20a7fdf397ebe7b0be4a406e0c41da85bb59fd7939cb2ca11d2505",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "window/cube.sql",
+      "case_sha256": "1883590acfaad64144cfa1e23bb15c371567d7b370d2f7dc2d72e0035538498a",
+      "result_sha256": "d06692865de954a873368abcac96ceede50fa952d886b529610f9ad98b772696",
+      "ledger_status": "passed_with_upstream_ignored",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-022",
+        "status": "passed_with_upstream_ignored",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 11,
+          "success": 4,
+          "failed": 0,
+          "ignored": 7,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "1d245832d56b145f281f34c3b6906c9f8116948426edada7acfe7cd520cfd001",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "3b8b8d2ebfddede25bc19460acfa3c01aacf74ec6a5a54a992b0876f924ee685",
+          "tester.log": "10cee45c2836704051bf8dae014f17b50809211812355ac0d34245199c17491d",
+          "server.log": "dac7574b2f617b6f06bcacfd49f8d5f869721e566cf8bdcfe3dc9b397ec1544e"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "window/cube.sql",
+        "before_evidence": "cj-settings-verified-20261112-037",
+        "after_evidence": "cj-info-verified-20261112-022",
+        "before_success_sha256": "3b8b8d2ebfddede25bc19460acfa3c01aacf74ec6a5a54a992b0876f924ee685",
+        "after_success_sha256": "3b8b8d2ebfddede25bc19460acfa3c01aacf74ec6a5a54a992b0876f924ee685",
+        "added": 0,
+        "removed": 0
+      }
+    },
+    {
+      "file": "zz_accesscontrol/password_management/password_management_system_variable.sql",
+      "case_sha256": "4db488199c4f2659d8fd0d2a0f42c37ae186c8d8f3612f068cc67925aea630a8",
+      "result_sha256": "53f65ad074dca6834db481a1bf83ccce9e5c5902df593c00f1b8ebc25ab8b5e7",
+      "ledger_status": "passed",
+      "guard": true,
+      "guard_preserved": true,
+      "after": {
+        "evidence": "cj-info-verified-20261112-023",
+        "status": "passed",
+        "counts": {
+          "file": "SUMMARY",
+          "total": 48,
+          "success": 48,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "tester_exit_code": 0,
+        "timed_out": false,
+        "infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "artifact_sha256": {
+          "report.txt": "b38db5563fc4a41fa988c623512af7ccefd36b9eb13a9833be88f47d11deb6b2",
+          "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "success.txt": "0b197fe9a106599edbcc226b8c05879114947dcb027f33ce09d16a0d1f43a255",
+          "tester.log": "f215a93370274b404955410e43f5f279a3d429b342d3381e7862ffb72b69b1d3",
+          "server.log": "dac7574b2f617b6f06bcacfd49f8d5f869721e566cf8bdcfe3dc9b397ec1544e"
+        },
+        "first_mismatch": null
+      },
+      "guard_success_multiset_comparison": {
+        "scope": "zz_accesscontrol/password_management/password_management_system_variable.sql",
+        "before_evidence": "cj-settings-verified-20261112-038",
+        "after_evidence": "cj-info-verified-20261112-023",
+        "before_success_sha256": "0b197fe9a106599edbcc226b8c05879114947dcb027f33ce09d16a0d1f43a255",
+        "after_success_sha256": "0b197fe9a106599edbcc226b8c05879114947dcb027f33ce09d16a0d1f43a255",
+        "added": 0,
+        "removed": 0
+      }
+    }
+  ]
+}

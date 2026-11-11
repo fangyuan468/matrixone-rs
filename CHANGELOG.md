@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-12 — 关系信息视图子集（协作分支）
+
+- Added：在 `cj/full-case-attribution` 为当前租户提供 `information_schema.tables` 的五列只读投影，复用真实关系目录和事务快照；支持表/视图生命周期、普通角色读取及历史同名物理库的权限边界。[ADR 0084](docs/adr/0084-information-schema-tables-slice.md)记录固定 MO 源码、隔离实验与取舍。此实现尚未主线集成；未实现的系统对象、其余字段、完整元数据和跨版本降级仍是限制，没有新增磁盘格式、依赖或 ABI。
+- 原始回归：24 份未修改的官方原文件逐份串行运行，16 份完整通过、3 份已比较范围匹配但含上游忽略、4 份不一致、1 份清理基础设施错误；整文件上游忽略、异常和文件级未执行均为 0。19 份既有守护的成功语句多重集没有增减，忽略数未增加。5 份相关文件前后配对新增 13 次成功记录、减少 0 次；它们仍未完整通过。[机器证据](compatibility/results/2026-11-12-information-schema-tables-macos-arm64.json)记录每份输入和报告哈希。`metadata/information_schema.sql` 的测试器以文件名作为临时库名并尝试删除系统库，清理被拒绝；该文件两条语句也均不一致。局部回归命令按非通过状态返回 1。
+- 验证：定向 Rust 测试 14 项通过、2 项旧读取器测试因缺少指定旧二进制而忽略；内核 Clippy、Rust fmt、`make build` 和 `make inventory` 通过。回归二进制 SHA-256 为 `0bd620b05bba7b0d070c4b03e80753156217765e71935f9006ca5604b390f5e4`。遵守并行资源限制，未运行完整 `make check` 或全量 1009 份，也未接触现有 MO 容器及数据。
+
 ### 2026-11-12 — 会话系统设置子集（协作分支）
 
 - Added：八项会话系统设置的有限赋值及 SELECT 读取，按连接隔离且回滚不改变设置，复用现有参数绑定并检查 SQL AST 往返；另加独立回归分类脚本和 Connector/J 探针。[ADR 0081](docs/adr/0081-session-setting-values.md)记录固定 MO 源码、隔离实验和实现边界；[开发及集成说明](docs/mo-session-settings.md)列出设置和值域。本功能在 `cj/full-case-attribution` 开发，尚未主线集成。全局设置、预处理设置、复杂赋值、全文和向量索引、外键及 hint 语义仍未实现；未加引号 `TRUE` 的处理依据固定 MO 源码，未单独进行固定版本 MO 运行时差分。

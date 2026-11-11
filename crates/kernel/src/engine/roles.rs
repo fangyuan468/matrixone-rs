@@ -1335,7 +1335,15 @@ impl Engine {
         }
         initialize(&tx, tenant)?;
         if !privilege.is_account() && scope != "*" && scope != "*.*" {
-            match View::Write(&tx, tenant).database_exists(scope) {
+            let view = View::Write(&tx, tenant);
+            if scope == crate::storage::INFORMATION_DATABASE
+                && view.virtual_system_database(scope)?
+            {
+                return Err(Error::unsupported(
+                    "virtual information schema grants are not implemented",
+                ));
+            }
+            match view.database_exists(scope) {
                 Ok(()) => (),
                 Err(error) if error.code == 1049 => return Err(denied()),
                 Err(error) => return Err(error),
@@ -1571,6 +1579,13 @@ impl Engine {
         let (tx, _permit) = self.write()?;
         let view = View::Write(&tx, tenant);
         view.check_tenant()?;
+        if scope.split('.').next() == Some(crate::storage::INFORMATION_DATABASE)
+            && view.virtual_system_database(crate::storage::INFORMATION_DATABASE)?
+        {
+            return Err(Error::unsupported(
+                "virtual information schema grants are not implemented",
+            ));
+        }
         let table_view_alias = object == OwnershipObject::Table
             && scope != "*"
             && !scope.ends_with(".*")
@@ -1814,6 +1829,11 @@ impl Engine {
             let (database, table) = scope.split_once('.').ok_or_else(denied)?;
             let view = View::Write(&tx, tenant);
             system_scope = view.virtual_system_database(database)?;
+            if database == crate::storage::INFORMATION_DATABASE && system_scope {
+                return Err(Error::unsupported(
+                    "virtual information schema grants are not implemented",
+                ));
+            }
             if system_scope
                 && tenant != 0
                 && matches!(
