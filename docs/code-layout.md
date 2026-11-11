@@ -116,6 +116,7 @@ experiments/mysql-auth-probe/     不进入生产构建的摘要认证握手实�
 
 `target/`、`bin/` 和临时数据库为生成物。测试只使用合成数据，不连接现有 MO。
 `make check` 与 `make experiments` 顺序运行，Go 链接同一 Rust 静态库产物。
+主模块 Go 检查覆盖 `cmd/...` 与 `internal/...`，不遍历 `target/` 中的临时探针；如主模块新增其他 Go 源码目录，须同步扩展 Makefile 中的检查范围。独立实验模块由 `make experiments` 检查。
 构建把 Rust archive/头文件摘要加入 cgo flags，使 Go 缓存失效；避免仅修改 Rust 后仍链接或测试旧内核，不清空用户全局缓存。
 
 ## 高内聚、低耦合的组合

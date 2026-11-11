@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-12 — 隔离 Go 检查与实验产物
+
+- Fixed：`make check` 的 Go race 测试和 vet 限定到主模块维护的 `cmd/`、`internal/` 包；实验模块仍由 `make experiments` 单独检查。此前 `go list ./...` 实际还发现 `target/` 下三份临时 ABI/密码探针包，导致常规检查意外遍历构建产物；现有四个维护包均保留检查。该修改隔离检查范围，不宣称数据库性能改善。
+- 验证：对比 `go list ./...` 与 `go list ./cmd/... ./internal/...`，确认四个主模块维护包均保留、三个生成目录不再列入；修改后 `make check` 全部通过。以后主模块如增加其他 Go 源码目录，需同步扩展 Makefile 检查范围。
+
 ### 2026-11-12 — DATE 列与客户端编码子集
 
 - Added：DATE 列、NULL、单列主键、有限赋值和比较、分组及 MIN/MAX，普通和服务端预处理返回 DATE 元数据与文本/二进制行；服务端预处理接收有限 DATE 二进制参数，并在结果类型进入或离开 DATE 时要求重新准备。使用 `chrono` 0.4.45 的公历校验，MO 适配与依赖取舍见 [ADR 0084](docs/adr/0084-date-columns.md)。完整日期函数、运算、默认值、主键更新、DATETIME/TIMESTAMP 和转换仍缺失。

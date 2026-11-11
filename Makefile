@@ -3,6 +3,9 @@
 # cgo does not track external static archive/header changes in its Go build cache.
 # Include their digest in cgo's compilation flags, without clearing the user's cache.
 NATIVE_ID = $$(python3 -c 'import hashlib,pathlib; h=hashlib.file_digest(open("target/release/libmors_bridge.a","rb"),"sha256"); h.update(pathlib.Path("api/native/mors.h").read_bytes()); print(h.hexdigest())')
+# The main Go module's maintained packages are under cmd/ and internal/.
+# Do not include disposable Go sources left under the Rust target directory.
+GO_PACKAGES = ./cmd/... ./internal/...
 
 build:
 	cargo build --release --locked -p mors-bridge
@@ -16,8 +19,8 @@ check:
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo test --workspace --locked
 	$(MAKE) build
-	CGO_ENABLED=1 CGO_CFLAGS="$${CGO_CFLAGS:--O2 -g} -DMORS_NATIVE_BUILD_ID=$(NATIVE_ID)" go test -race -count=1 ./...
-	CGO_ENABLED=1 go vet ./...
+	CGO_ENABLED=1 CGO_CFLAGS="$${CGO_CFLAGS:--O2 -g} -DMORS_NATIVE_BUILD_ID=$(NATIVE_ID)" go test -race -count=1 $(GO_PACKAGES)
+	CGO_ENABLED=1 go vet $(GO_PACKAGES)
 	./bin/mors version
 
 inventory:
