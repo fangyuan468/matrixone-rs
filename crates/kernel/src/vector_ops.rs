@@ -23,6 +23,7 @@ pub(crate) fn type_name(kind: &Kind, expr: &Expr) -> &'static str {
         Kind::Decimal(..) => "DECIMAL",
         Kind::Date => "DATE",
         Kind::DateTime(_) => "DATETIME",
+        Kind::Timestamp(_) => "TIMESTAMP",
         Kind::Vector(_) => "VECF32",
         Kind::Vector64(_) => "VECF64",
         Kind::Text | Kind::Char(_) | Kind::Varchar(_)

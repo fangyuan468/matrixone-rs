@@ -42,7 +42,7 @@
 真实 MySQL 驱动/CLI → Rust SQL → redb 事务 → 精确向量查询已接通；
 提交前后 SQL/native 进程强杀、损坏头与未知格式拒绝已覆盖。
 仅部分目录与重复键行为已做 MO 差分；仍缺广泛 MO 差分、mid-fsync/短写/满盘注入、native sanitizer、全局计费与完整兼容，不能将 P1 整体标记完成。
-当前版本/能力为 ABI 9.0、stage=local-alpha、feature_bits=31（本地 SQL、精确 f32/f64 向量、signed 自增及 VARCHAR 子集）；DATETIME、DATE、DECIMAL、CHAR、FLOAT 和账号均只有子集，未增加能力位。网关已接入[账号创建与初始管理员登录子集](adr/0020-account-login-slice.md)、[有限删除路径](adr/0021-account-deletion.md)、[初始管理员显式角色](adr/0022-explicit-account-admin-role.md)、[参数化账号创建](adr/0023-account-prepared-creation.md)、[普通用户默认角色和建库权限子集](adr/0025-default-role-login.md)、[对象所有权子集](adr/0026-object-ownership.md)、[系统默认角色与有限删除](adr/0027-system-roles-lifecycle.md)、[public 和直接角色成员子集](adr/0029-public-and-role-membership.md)、[批量用户 DDL](adr/0030-batch-user-ddl.md)、[用户改密子集](adr/0031-alter-user-password.md)、[批量用户角色授撤](adr/0032-batch-role-membership.md)、[角色继承子集](adr/0033-role-inheritance.md)及[普通用户主角色切换](adr/0034-set-role.md)、[库级建表授权](adr/0035-database-create-table-grants.md)和[副角色子集](adr/0036-secondary-roles.md)；系统启动用户显式 public 登录、完整用户选项、管理员及事务角色切换、完整副角色与继承、除库表 OWNERSHIP 外的 public 授权以及账号生命周期仍是连接与替换的前置缺口。P0 零能力位只描述历史里程碑。
+当前版本/能力为 ABI 10.0、stage=local-alpha、feature_bits=31（本地 SQL、精确 f32/f64 向量、signed 自增及 VARCHAR 子集）；TIMESTAMP、DATETIME、DATE、DECIMAL、CHAR、FLOAT 和账号均只有子集，未增加能力位。网关已接入[账号创建与初始管理员登录子集](adr/0020-account-login-slice.md)、[有限删除路径](adr/0021-account-deletion.md)、[初始管理员显式角色](adr/0022-explicit-account-admin-role.md)、[参数化账号创建](adr/0023-account-prepared-creation.md)、[普通用户默认角色和建库权限子集](adr/0025-default-role-login.md)、[对象所有权子集](adr/0026-object-ownership.md)、[系统默认角色与有限删除](adr/0027-system-roles-lifecycle.md)、[public 和直接角色成员子集](adr/0029-public-and-role-membership.md)、[批量用户 DDL](adr/0030-batch-user-ddl.md)、[用户改密子集](adr/0031-alter-user-password.md)、[批量用户角色授撤](adr/0032-batch-role-membership.md)、[角色继承子集](adr/0033-role-inheritance.md)及[普通用户主角色切换](adr/0034-set-role.md)、[库级建表授权](adr/0035-database-create-table-grants.md)和[副角色子集](adr/0036-secondary-roles.md)；系统启动用户显式 public 登录、完整用户选项、管理员及事务角色切换、完整副角色与继承、除库表 OWNERSHIP 外的 public 授权以及账号生命周期仍是连接与替换的前置缺口。P0 零能力位只描述历史里程碑。
 
 交付一条完整路径：MySQL 客户端 → 受限认证会话 → Rust SQL → 绑定/执行 → 事务/组件存储 → 批次结果。
 范围明确为初始子集：建库建表、基本类型、主键、INSERT/SELECT/UPDATE/DELETE、过滤投影、autocommit 与显式事务。
@@ -62,7 +62,7 @@
 
 ## P2 — OLTP、系统语义与隔离
 
-DATE 列和单列主键已有[有限基础](adr/0084-date-columns.md)；整数比较及删除在官方 result 与隔离 MO 镜像之间有影响数据的差异，DATETIME 列和精度有[有限基础](adr/0085-datetime-columns.md)，完整日期运算、函数、转换和 TIMESTAMP 仍待对齐。
+DATE 列和单列主键已有[有限基础](adr/0084-date-columns.md)；整数比较及删除在官方 result 与隔离 MO 镜像之间有影响数据的差异，DATETIME 列和精度有[有限基础](adr/0085-datetime-columns.md)，TIMESTAMP 和会话时区有[有限基础](adr/0087-timestamp-session-time-zone.md)。完整日期运算、函数、转换及夏令时语义仍待对齐。
 
 列字面量默认值已有[有限基础](adr/0086-literal-column-defaults.md)，包括插入、加列回填和目录展示；默认表达式、完整隐式转换和其他 ALTER 仍待对齐。持久化非空默认值会提升存储格式，不能据此认为迁移或回退已完成。
 

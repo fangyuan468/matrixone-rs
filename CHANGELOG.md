@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-12 — TIMESTAMP 列与会话时区子集
+
+- Added：TIMESTAMP 0–6 位精度、会话固定偏移及有限 IANA 时区、UTC 持久化、字面量默认值、单列主键、有限比较和聚合、文本及预处理结果。复用 chrono、sqlparser、redb，新增固定版本 `chrono-tz`；取舍和差分见 [ADR 0087](docs/adr/0087-timestamp-session-time-zone.md)。完整时区设置、夏令时歧义、CAST、日期时间函数和运算仍有缺口。
+- Changed：有效持久化 TIMESTAMP 表、加列或相关视图时事务性提升最低存储格式至 v54；真实 v53 程序拒读。JSON 值及列类型使 ABI 升至 10.0，实际 9/10 双向混链拒绝。升级前需一致备份，格式不降级；满盘、真实断电和完整迁移回退未验证。
+- 官方回归：72 领域 1009 份原文件有报告，18 通过、756 失败、7 上游忽略、227 异常、1 未执行；234 份含异常文件隔离复跑后混合口径为 30/967/7/4/1，语句匹配/不一致/忽略/异常为 36434/56660/1179/2029。此前 30 份通过项保持；2 份有清理写事务冲突，另有显式 root 会话未取得连接的异常语句。混合报告不是跨领域端到端运行；详见[原始回归](docs/mo-regression.md#2026-11-12-timestamp-与会话时区阶段回归)。
+- 验证：最终 `make check` 和 `make inventory` 通过，含真实客户端及建表、加列故障注入/进程强杀恢复；真实 v53 读取器拒读单独通过。首次 `make check` 发现类型模块与时区模块依赖环，拆出语句上下文后复验通过。隔离 MO 4.2.8/Connector-J 54 步中 50 步一致、4 步差异，镜像与固定源码是否同版 Unverified；最终二进制 SHA-256 为 `55b7f855ad0bc4b89fdb18cd0c10de3e9bd0e20b45679b98eb0fa859cba1d9f3`。未部署替换。
+
 ### 2026-11-12 — 列字面量默认值子集
 
 - Added：有限标量字面量默认值、省略列及 `INSERT/UPDATE ... DEFAULT`、加列时对已有行回填，并在 SHOW COLUMNS/SHOW CREATE 中展示；视图字段不继承写入默认值。动态表达式、向量默认值、完整类型转换和其他 ALTER 仍未实现，带参数的 CREATE TABLE 明确拒绝。复用 sqlparser、已有类型转换与 redb 事务；设计和参考依据见 [ADR 0086](docs/adr/0086-literal-column-defaults.md)。

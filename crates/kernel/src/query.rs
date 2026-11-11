@@ -1,4 +1,5 @@
 use crate::bind::validate_expr;
+use crate::context::EvalContext;
 use crate::expr::{compare, eval, truth};
 use crate::schema::table_name;
 use crate::sql::relation;

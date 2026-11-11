@@ -60,6 +60,7 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
                         Kind::Decimal(..) => "DECIMAL",
                         Kind::Date => "DATE",
                         Kind::DateTime(_) => "DATETIME",
+                        Kind::Timestamp(_) => "TIMESTAMP",
                         Kind::Vector(_) => "VECF32",
                         Kind::Vector64(_) => "VECF64",
                         Kind::Text | Kind::Char(_) | Kind::Varchar(_) => "VARCHAR",
@@ -104,6 +105,9 @@ fn comparable(left: &Kind, right: &Kind) -> bool {
         || (matches!(left, Kind::DateTime(_))
             && (matches!(right, Kind::DateTime(_)) || text(right)))
         || (matches!(right, Kind::DateTime(_)) && text(left))
+        || (matches!(left, Kind::Timestamp(_))
+            && (matches!(right, Kind::Timestamp(_)) || text(right)))
+        || (matches!(right, Kind::Timestamp(_)) && text(left))
 }
 
 fn decimal_comparison(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()> {
@@ -132,6 +136,7 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
         true,
         true,
         false,
+        "UTC",
         crate::password_policy::Policy::default(),
     ) {
         return Ok(match value? {
@@ -246,6 +251,11 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                     }
                     if matches!(l, Kind::DateTime(_)) || matches!(r, Kind::DateTime(_)) {
                         return Err(Error::unsupported("DATETIME arithmetic is not implemented"));
+                    }
+                    if matches!(l, Kind::Timestamp(_)) || matches!(r, Kind::Timestamp(_)) {
+                        return Err(Error::unsupported(
+                            "TIMESTAMP arithmetic is not implemented",
+                        ));
                     }
                     if matches!(l, Kind::Decimal(..)) || matches!(r, Kind::Decimal(..)) {
                         return Err(Error::unsupported("DECIMAL arithmetic is not implemented"));

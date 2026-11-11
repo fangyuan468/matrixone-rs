@@ -140,6 +140,11 @@ fn alter_fault_child() {
     };
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
+    if std::env::var("MORS_TEST_ALTER_KIND").as_deref() == Ok("timestamp") {
+        session
+            .execute("SET time_zone='+08:00'", &[], false)
+            .unwrap();
+    }
     if std::env::var_os("MORS_TEST_ALTER_TRANSACTION").is_some() {
         session.execute("SET autocommit=0", &[], false).unwrap();
     }
@@ -150,6 +155,9 @@ fn alter_fault_child() {
         Ok("decimal") => "ALTER TABLE t ADD COLUMN n DECIMAL(65,30) FIRST",
         Ok("date") => "ALTER TABLE t ADD COLUMN n DATE FIRST",
         Ok("datetime") => "ALTER TABLE t ADD COLUMN n DATETIME(3) FIRST",
+        Ok("timestamp") => {
+            "ALTER TABLE t ADD COLUMN n TIMESTAMP(3) DEFAULT '2024-01-01 12:00:00' FIRST"
+        }
         Ok("default") => "ALTER TABLE t ADD COLUMN n INT NOT NULL DEFAULT 9 FIRST",
         Ok("hyphen") => "ALTER TABLE t ADD COLUMN `n-x` INT FIRST",
         _ => "ALTER TABLE t ADD COLUMN n INT FIRST",
@@ -161,7 +169,16 @@ fn alter_fault_child() {
 fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
     let executable = std::env::current_exe().unwrap();
     for kind in [
-        "int", "narrow", "uint32", "char", "decimal", "hyphen", "date", "datetime", "default",
+        "int",
+        "narrow",
+        "uint32",
+        "char",
+        "decimal",
+        "hyphen",
+        "date",
+        "datetime",
+        "timestamp",
+        "default",
     ] {
         for transaction in [false, true] {
             let stages: &[&str] = if transaction {
@@ -254,6 +271,8 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                     let committed = stage == "alter_after_commit";
                     let added = if kind == "default" {
                         Cell::Int(9)
+                    } else if kind == "timestamp" {
+                        Cell::Timestamp("2024-01-01 04:00:00.000000".into())
                     } else {
                         Cell::Null
                     };
@@ -286,6 +305,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "decimal" => "decimal",
                                     "date" => "date",
                                     "datetime" => "datetime",
+                                    "timestamp" => "timestamp",
                                     "hyphen" => "int32",
                                     "default" => "int32",
                                     _ => unreachable!(),
@@ -308,6 +328,10 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                             "datetime" => (
                                 "INSERT INTO t(n,id) VALUES('2024-02-29 12:34:56.1235',7)",
                                 Cell::DateTime("2024-02-29 12:34:56.124000".into()),
+                            ),
+                            "timestamp" => (
+                                "INSERT INTO t(id) VALUES(7)",
+                                Cell::Timestamp("2024-01-01 04:00:00.000000".into()),
                             ),
                             "hyphen" => ("INSERT INTO t(`n-x`,id) VALUES(5,7)", Cell::Int(5)),
                             "default" => ("INSERT INTO t(id) VALUES(7)", Cell::Int(9)),
@@ -363,6 +387,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "decimal" => 49,
                                     "date" => 51,
                                     "datetime" => 52,
+                                    "timestamp" => 54,
                                     "hyphen" => 50,
                                     "default" => 53,
                                     _ => unreachable!(),

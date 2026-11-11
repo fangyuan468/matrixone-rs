@@ -350,9 +350,11 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 				// Connector/J retains prepare-time signedness and may decode calendar
 				// rows using the prepare-time type even if the table was replaced.
 				actual := result.Resultset.Fields[i]
-				calendar := func(typ byte) bool { return typ == mysql.MYSQL_TYPE_DATE || typ == mysql.MYSQL_TYPE_DATETIME }
+				calendar := func(typ byte) bool {
+					return typ == mysql.MYSQL_TYPE_DATE || typ == mysql.MYSQL_TYPE_DATETIME || typ == mysql.MYSQL_TYPE_TIMESTAMP
+				}
 				calendarChanged := (field.Type != actual.Type && (calendar(field.Type) || calendar(actual.Type))) ||
-					(field.Type == mysql.MYSQL_TYPE_DATETIME && actual.Type == mysql.MYSQL_TYPE_DATETIME && field.Decimal != actual.Decimal)
+					(field.Type == actual.Type && (field.Type == mysql.MYSQL_TYPE_DATETIME || field.Type == mysql.MYSQL_TYPE_TIMESTAMP) && field.Decimal != actual.Decimal)
 				if calendarChanged || (field.Flag^actual.Flag)&mysql.UNSIGNED_FLAG != 0 {
 					return nil, mysql.NewDefaultError(mysql.ER_NEED_REPREPARE)
 				}

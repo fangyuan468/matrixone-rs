@@ -74,11 +74,14 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Type = mysql.MYSQL_TYPE_DATE
 			field.ColumnLength = 64
 			field.Flag = 0
-		case "datetime":
+		case "datetime", "timestamp":
 			if col.Scale == nil || *col.Scale > 6 {
 				return nil, fmt.Errorf("invalid native DATETIME scale")
 			}
 			field.Type = mysql.MYSQL_TYPE_DATETIME
+			if col.Kind == "timestamp" {
+				field.Type = mysql.MYSQL_TYPE_TIMESTAMP
+			}
 			field.ColumnLength = 64
 			field.Decimal = uint8(*col.Scale)
 			field.Flag = 0
@@ -257,8 +260,8 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 			return nil, err
 		}
 		text = []byte(value)
-	case "date_time":
-		if kind != "datetime" || column.Scale == nil || *column.Scale > 6 {
+	case "date_time", "timestamp":
+		if (cell.Type == "date_time" && kind != "datetime") || (cell.Type == "timestamp" && kind != "timestamp") || column.Scale == nil || *column.Scale > 6 {
 			return nil, fmt.Errorf("datetime/schema mismatch")
 		}
 		var value string

@@ -199,6 +199,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                                 .engine
                                 .privilege_cache_global(session.tenant),
                             view_security_invoker: session.view_security_invoker,
+                            time_zone: &session.time_zone,
                             password_policy: session
                                 .with_view(|view| super::password_policy::read(&view))?,
                         },
@@ -281,7 +282,8 @@ fn variable_bytes(values: &BTreeMap<String, Cell>) -> usize {
                     Cell::Text(value)
                     | Cell::Decimal(value)
                     | Cell::Date(value)
-                    | Cell::DateTime(value) => value.len(),
+                    | Cell::DateTime(value)
+                    | Cell::Timestamp(value) => value.len(),
                     Cell::Vector(value) => value.len() * 4,
                     Cell::Vector64(value) => value.len() * 8,
                 }

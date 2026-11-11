@@ -65,11 +65,47 @@ pub(super) fn execute(
     }
     let view_security = word(tokens.get(index), "view_security_type")
         || word(tokens.get(index), "@@view_security_type");
+    let time_zone = word(tokens.get(index), "time_zone") || word(tokens.get(index), "@@time_zone");
     if !view_security
+        && !time_zone
         && !word(tokens.get(index), "enable_privilege_cache")
         && !word(tokens.get(index), "@@enable_privilege_cache")
     {
         return Ok(None);
+    }
+    if time_zone {
+        if prepare
+            || !params.is_empty()
+            || tokens.get(index + 1) != Some(&Token::Eq)
+            || tokens.len() != index + 3
+        {
+            return Err(Error::unsupported(
+                "time_zone assignment options are not implemented",
+            ));
+        }
+        if global {
+            return Err(Error::unsupported(
+                "SET GLOBAL time_zone is not implemented",
+            ));
+        }
+        let value = match &tokens[index + 2] {
+            Token::SingleQuotedString(v) | Token::DoubleQuotedString(v) => v.as_str(),
+            Token::Word(w)
+                if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("DEFAULT") =>
+            {
+                "UTC"
+            }
+            _ => {
+                return Err(Error::unsupported(
+                    "time_zone assignment requires a literal",
+                ));
+            }
+        };
+        session.time_zone = crate::time_zone::TimeZone::parse(value)?;
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
     }
     if prepare
         || !params.is_empty()

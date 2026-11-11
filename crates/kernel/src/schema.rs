@@ -107,6 +107,9 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             }
             DataType::Date => Kind::Date,
             DataType::Datetime(scale) => Kind::DateTime(crate::datetime::precision(*scale)?),
+            DataType::Timestamp(scale, TimezoneInfo::None) => {
+                Kind::Timestamp(crate::datetime::precision(*scale)?)
+            }
             DataType::Text => Kind::Text,
             DataType::Char(length) => {
                 let length = match length {
@@ -247,9 +250,10 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
         && !fields[primary].kind.is_integer()
         && fields[primary].kind != Kind::Date
         && !matches!(fields[primary].kind, Kind::DateTime(_))
+        && !matches!(fields[primary].kind, Kind::Timestamp(_))
     {
         return Err(Error::unsupported(
-            "primary key must be an integer, DATE or DATETIME",
+            "primary key must be an integer, DATE, DATETIME or TIMESTAMP",
         ));
     }
     if create.auto_increment_offset.is_some() && !fields.iter().any(|f| f.auto_increment) {
@@ -375,7 +379,13 @@ fn literal_default(
         (_, value) => value,
     };
     Ok(Some(ColumnDefault {
-        value: coerce(value, field)?,
+        // DDL is classified before the session is available. Keep the
+        // validated local calendar value until the write binds its timezone.
+        value: if let Kind::Timestamp(scale) = field.kind {
+            crate::datetime::assignment(value, scale)?
+        } else {
+            coerce(value, field)?
+        },
         sql,
         display,
     }))

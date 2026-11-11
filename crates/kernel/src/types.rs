@@ -48,6 +48,7 @@ pub enum Cell {
     Decimal(String),
     Date(String),
     DateTime(String),
+    Timestamp(String),
     Text(String),
     Vector(Vec<f32>),
     Vector64(Vec<f64>),
@@ -69,6 +70,7 @@ pub(crate) enum Kind {
     Decimal(usize, usize),
     Date,
     DateTime(usize),
+    Timestamp(usize),
     Text,
     Char(usize),
     Varchar(usize),
@@ -157,6 +159,7 @@ impl Column {
                 Kind::Decimal(..) => "decimal",
                 Kind::Date => "date",
                 Kind::DateTime(_) => "datetime",
+                Kind::Timestamp(_) => "timestamp",
                 Kind::Char(_) => "char",
                 Kind::Varchar(_) => "varchar",
                 Kind::Vector(_) | Kind::Vector64(_) => "vector",
@@ -172,7 +175,9 @@ impl Column {
                 _ => None,
             },
             scale: match kind {
-                Kind::Decimal(_, scale) | Kind::DateTime(scale) => Some(*scale),
+                Kind::Decimal(_, scale) | Kind::DateTime(scale) | Kind::Timestamp(scale) => {
+                    Some(*scale)
+                }
                 _ => None,
             },
         }
@@ -187,19 +192,6 @@ pub struct Reply {
     pub in_transaction: bool,
     pub autocommit: bool,
     pub parameters: usize,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct EvalContext<'a> {
-    pub database: &'a str,
-    pub current_role: &'a str,
-    pub tenant: u64,
-    pub last_insert_id: u64,
-    pub autocommit: bool,
-    pub privilege_cache_enabled: bool,
-    pub privilege_cache_global: bool,
-    pub view_security_invoker: bool,
-    pub password_policy: crate::password_policy::Policy,
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {

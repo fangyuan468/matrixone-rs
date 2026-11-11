@@ -1,5 +1,6 @@
 //! Bounded grouping on the caller's rows; scalar projection/order stays in query.
 use crate::bind::validate_expr;
+use crate::context::EvalContext;
 use crate::expr::{compare, eval, truth};
 use crate::types::*;
 use sqlparser::ast::*;
@@ -345,6 +346,7 @@ enum Key {
     Decimal(String),
     Date(String),
     DateTime(String),
+    Timestamp(String),
     Text(String),
 }
 fn key(value: &Cell) -> Result<Key> {
@@ -355,13 +357,18 @@ fn key(value: &Cell) -> Result<Key> {
         Cell::Decimal(v) => Key::Decimal(v.clone()),
         Cell::Date(v) => Key::Date(v.clone()),
         Cell::DateTime(v) => Key::DateTime(v.clone()),
+        Cell::Timestamp(v) => Key::Timestamp(v.clone()),
         Cell::Text(v) => Key::Text(v.clone()),
         _ => return Err(Error::unsupported("aggregate key must be a finite scalar")),
     })
 }
 fn payload(value: &Cell) -> usize {
     match value {
-        Cell::Text(v) | Cell::Decimal(v) | Cell::Date(v) | Cell::DateTime(v) => v.len(),
+        Cell::Text(v)
+        | Cell::Decimal(v)
+        | Cell::Date(v)
+        | Cell::DateTime(v)
+        | Cell::Timestamp(v) => v.len(),
         _ => 0,
     }
 }

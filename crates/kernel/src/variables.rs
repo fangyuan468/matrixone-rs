@@ -53,6 +53,7 @@ pub(crate) fn read(
     privilege_cache_enabled: bool,
     privilege_cache_global: bool,
     view_security_invoker: bool,
+    time_zone: &str,
     password_policy: crate::password_policy::Policy,
 ) -> Option<Result<Cell>> {
     let (name, global, session) = variable(expr)?;
@@ -106,7 +107,8 @@ pub(crate) fn read(
         "init_connect" => Cell::Text(String::new()),
         // Supported transactional types reject invalid values rather than truncating them.
         "sql_mode" => Cell::Text("STRICT_TRANS_TABLES".into()),
-        "time_zone" | "system_time_zone" => Cell::Text("UTC".into()),
+        "time_zone" => Cell::Text(if global { "UTC" } else { time_zone }.into()),
+        "system_time_zone" => Cell::Text("UTC".into()),
         "transaction_isolation" | "tx_isolation" => Cell::Text("SERIALIZABLE".into()),
         "license" => Cell::Text("Apache-2.0".into()),
         "version" => Cell::Text("8.0.30-mo-rust-local-alpha".into()),

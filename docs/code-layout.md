@@ -56,8 +56,11 @@ crates/kernel/src/
   catalog_query.rs              从事务目录视图生成 DESC/SHOW 元数据和建表文本
   sql.rs                        单一 parser、参数绑定、支持范围校验
   bind.rs                       名称/表达式类型与函数形状校验
+  context.rs                    语句求值使用的会话状态
   schema.rs                     表定义、名称规则、约束、写入类型校验
   expr.rs                       标量求值、NULL/比较、保守主键定位选择
+  time_zone.rs                  会话时区解析、UTC 与本地日历转换
+  timestamp.rs                  TIMESTAMP 赋值、比较、展示与主键编码
   query.rs                      过滤、投影、排序、LIMIT
   aggregate.rs                  组键/聚合绑定、COUNT/MIN/MAX、分组与 DISTINCT 状态预算
   write.rs                      DDL/DML 校验、写集合与原子应用

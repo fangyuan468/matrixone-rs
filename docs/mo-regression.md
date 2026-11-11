@@ -1,5 +1,20 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-12 TIMESTAMP 与会话时区阶段回归
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`，未修改原 case/result，启用元数据比较；冻结二进制 SHA-256 `55b7f855ad0bc4b89fdb18cd0c10de3e9bd0e20b45679b98eb0fa859cba1d9f3`。72 个顶层领域分别使用独立服务和 JVM，1009 份原文件均有报告、无领域超时。234 份含异常文件随后分别用同一二进制、独立服务/JVM 复跑，均有报告、无超时。复跑命令因一份清理错误返回 1；领域测试也因实际不一致返回 1。混合口径仅用隔离报告替换对应领域文件，不是一次跨领域端到端运行。
+
+| 口径 | 文件通过 | 失败 | 上游忽略 | 异常 | 未执行 | 语句匹配 / 不一致 / 上游忽略 / 异常 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 领域执行 | 18 | 756 | 7 | 227 | 1 | 24219 / 41463 / 1179 / 29441 |
+| 混合隔离报告 | 30 | 967 | 7 | 4 | 1 | 36434 / 56660 / 1179 / 2029 |
+
+文件状态先记录失败再记录异常；混合口径中 23 份仍含异常语句，9 份没有匹配或不一致的有效比较，其中 7 份上游忽略、`function/udf.sql` 仅有注释而未执行，`git4data/clone/clone_dup.sql` 全为异常：其显式 root 会话与本次 fixture 身份不符，测试器没有取得连接，12 条语句未执行。`system_variable/system_variables_same_acc.sql` 的领域清理及 `optimistic/ww_conflict.sql` 的隔离清理遇到写事务冲突；这两份基础设施错误与文件状态重叠，不记为通过。`function/func_args_length.result` 无对应原 case。1009 对输入的执行前后摘要、逐文件报告和基础设施错误见[机器证据](../compatibility/results/2026-11-12-timestamp-full-suite-macos-arm64.json)。
+
+上阶段混合口径 30 份通过文件均按原上下文保持通过，其中 7 份 TPC-H 依赖 benchmark 领域前置状态；没有新增整文件通过。同领域 `dtype/timestamp.test` 匹配/不一致/忽略/异常从 **18/108/0/0** 变为 **88/38/0/0**，`function/func_datetime_timezone.test` 从 **4/34/0/0** 变为 **31/7/0/0**，两份均仍失败，语句数不等于独立功能数。
+
+混合报告中建表/加列的实际错误包括表约束 693 条/158 份、ALTER 操作 576 条/74 份、列选项 200 条/82 份、BIGINT UNSIGNED 类型 129 条/73 份和 JSON 类型 124 条/52 份；文件和根因可重叠，表约束和 ALTER 又各含多种语义，不能将次数当作修复后的通过数。此前默认值阶段的约束 AST 分类见[证据](../compatibility/results/2026-11-12-defaults-table-constraint-clusters-macos-arm64.json)，不能直接当成新二进制的精确分类。隔离 MO/JDBC 的 54 步有限差分及夏令时限制见 [ADR 0087](adr/0087-timestamp-session-time-zone.md)；镜像与固定源码是否同版 Unverified。
+
 ## 2026-11-12 字面量默认值阶段回归
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`，未修改原 case/result，开启元数据比较。冻结二进制 SHA-256 `95af6b27a07618d70c908902bfe0bf2476ea05e5bb92fe513b1051db86261035`；72 个顶层领域各用独立服务和 JVM，1009 份原文件均有报告，无领域超时。领域口径为 **18 通过、756 失败、7 上游忽略、227 异常、1 未执行**；语句匹配/不一致/忽略/异常为 **23357/42325/1179/29441**。测试命令因真实不一致返回 1，不是全量通过。`function/udf.sql` 只有注释，未执行；`function/func_args_length.result` 没有对应 case。`system_variable/system_variables_same_acc.sql` 清理时遇到写事务冲突，基础设施错误与文件状态重叠。

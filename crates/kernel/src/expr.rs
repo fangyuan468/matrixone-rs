@@ -1,4 +1,5 @@
 use crate::bind::args;
+use crate::context::EvalContext;
 use crate::schema::{field_index, vector_kind};
 use crate::types::*;
 use sqlparser::ast::*;
@@ -34,6 +35,7 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
         (Cell::Text(a), Cell::Text(b)) => Ok(a.cmp(b)),
         (Cell::Date(a), Cell::Date(b)) => Ok(a.cmp(b)),
         (Cell::DateTime(a), Cell::DateTime(b)) => Ok(a.cmp(b)),
+        (Cell::Timestamp(a), Cell::Timestamp(b)) => Ok(a.cmp(b)),
         (Cell::Vector(_) | Cell::Vector64(_), _) | (_, Cell::Vector(_) | Cell::Vector64(_)) => {
             crate::vector_ops::compare(a, b)
         }
@@ -55,6 +57,13 @@ fn comparison_value(
     }
     if let Kind::DateTime(scale) = crate::bind::validate_expr(other, schema)? {
         return crate::datetime::comparison(eval(expr, schema, row, context)?, scale);
+    }
+    if let Kind::Timestamp(scale) = crate::bind::validate_expr(other, schema)? {
+        return crate::timestamp::comparison(
+            eval(expr, schema, row, context)?,
+            scale,
+            context.time_zone,
+        );
     }
     if matches!(
         crate::bind::validate_expr(other, schema)?,
@@ -127,6 +136,7 @@ pub(crate) fn eval(
         context.privilege_cache_enabled,
         context.privilege_cache_global,
         context.view_security_invoker,
+        context.time_zone.name(),
         context.password_policy,
     ) {
         return value;

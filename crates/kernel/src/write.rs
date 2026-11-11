@@ -1,4 +1,5 @@
 use crate::bind::validate_expr;
+use crate::context::EvalContext;
 use crate::expr::{eval, truth};
 use crate::schema::{coerce, field_index, has_variable_vector, schema, table_name};
 use crate::sql::{Command, relation};
@@ -36,6 +37,26 @@ fn default_assignment(field: &Field) -> Result<Cell> {
             ),
         )),
     }
+}
+
+fn coerce_in_session(value: Cell, field: &Field, context: EvalContext<'_>) -> Result<Cell> {
+    if let Kind::Timestamp(scale) = field.kind
+        && value != Cell::Null
+    {
+        crate::timestamp::assignment(value, scale, context.time_zone)
+    } else {
+        coerce(value, field)
+    }
+}
+
+fn bind_timestamp_default(field: &mut Field, context: EvalContext<'_>) -> Result<()> {
+    if let Kind::Timestamp(scale) = field.kind
+        && let Some(default) = &mut field.default
+    {
+        default.value =
+            crate::timestamp::assignment(default.value.clone(), scale, context.time_zone)?;
+    }
+    Ok(())
 }
 
 fn assignment(
@@ -202,6 +223,9 @@ pub(crate) fn execute(
                 return Err(Error::new(1050, "42S01", "table already exists"));
             }
             let mut schema = schema(&create, true)?;
+            for field in &mut schema.fields {
+                bind_timestamp_default(field, context)?;
+            }
             if schema.fields.iter().any(|f| f.auto_increment) {
                 sequences.create(
                     tx,
@@ -214,6 +238,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::Timestamp(_) => 54,
                     Kind::DateTime(_) => 52,
                     Kind::Date => 51,
                     Kind::Decimal(..) => 49,
@@ -261,7 +286,7 @@ pub(crate) fn execute(
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
-        Command::AlterAddColumn(object, field, position) => {
+        Command::AlterAddColumn(object, mut field, position) => {
             let name = table_name(&object, database)?;
             let hyphen = field.name.contains('-');
             protect_system_table(&view, &name)?;
@@ -279,6 +304,7 @@ pub(crate) fn execute(
             if schema.fields.len() >= 64 {
                 return Err(Error::unsupported("table requires 1..64 columns"));
             }
+            bind_timestamp_default(&mut field, context)?;
             let index = match position {
                 None => schema.fields.len(),
                 Some(MySQLColumnPosition::First) => 0,
@@ -287,6 +313,7 @@ pub(crate) fn execute(
                 }
             };
             let required = match field.kind {
+                Kind::Timestamp(_) => 54,
                 Kind::DateTime(_) => 52,
                 Kind::Date => 51,
                 Kind::Decimal(..) => 49,
@@ -415,6 +442,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|field| match field.kind {
+                    Kind::Timestamp(_) => 54,
                     Kind::DateTime(_) => 52,
                     Kind::Date => 51,
                     _ => 1,
@@ -614,7 +642,7 @@ pub(crate) fn execute(
                                 if f.auto_increment && matches!(v, Cell::Null) {
                                     Ok(v)
                                 } else {
-                                    coerce(v, f)
+                                    coerce_in_session(v, f, context)
                                 }
                             })
                             .collect::<Result<Row>>()?;
@@ -636,6 +664,7 @@ pub(crate) fn execute(
                                 Cell::Int(id) => *id,
                                 Cell::Date(value) => crate::date::primary(value)?,
                                 Cell::DateTime(value) => crate::datetime::primary(value)?,
+                                Cell::Timestamp(value) => crate::timestamp::primary(value)?,
                                 _ => return Err(bad("invalid primary key")),
                             }
                         } else {
@@ -715,7 +744,7 @@ pub(crate) fn execute(
                         let mut new = row.clone();
                         // MySQL single-table assignments are evaluated left to right.
                         for (index, expr) in &assignments {
-                            new[*index] = coerce(
+                            new[*index] = coerce_in_session(
                                 assignment(
                                     expr,
                                     &schema.fields[*index],
@@ -724,6 +753,7 @@ pub(crate) fn execute(
                                     context,
                                 )?,
                                 &schema.fields[*index],
+                                context,
                             )?;
                         }
                         if new != row {

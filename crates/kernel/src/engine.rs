@@ -1,7 +1,8 @@
+use crate::context::EvalContext;
 use crate::sequences::Sequences;
 use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, TENANTS, View, tenant_key};
 pub use crate::types::{Cell, Column, Error, MAX_REQUEST, MAX_RESULT, Reply, Result};
-use crate::types::{EvalContext, Kind, check_cancel, storage};
+use crate::types::{Kind, check_cancel, storage};
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableHandle, WriteTransaction};
 use std::{
     cell::RefCell,
@@ -58,6 +59,7 @@ pub struct Session {
     principal: Option<UserSessionIdentity>,
     secondary_roles: bool,
     view_security_invoker: bool,
+    time_zone: crate::time_zone::TimeZone,
     privilege_cache_enabled: bool,
     privilege_cache: RefCell<Option<privilege_cache::CachedSelect>>,
     #[cfg(test)]
@@ -92,7 +94,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=53) {
+            if !matches!(version, 1..=54) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -146,6 +148,7 @@ impl Engine {
             principal: None,
             secondary_roles: false,
             view_security_invoker: false,
+            time_zone: crate::time_zone::TimeZone::utc(),
             privilege_cache_enabled: self.privilege_cache_global(tenant),
             privilege_cache: RefCell::new(None),
             #[cfg(test)]
@@ -336,10 +339,19 @@ impl Session {
                 "engine stopped; reopen and reconcile after storage failure",
             ));
         }
-        let mut result = self.execute_inner(sql, params, prepare);
-        if let Ok(reply) = &mut result {
-            reply.autocommit = self.autocommit;
-        }
+        let result = self
+            .execute_inner(sql, params, prepare)
+            .and_then(|mut reply| {
+                for row in &mut reply.rows {
+                    for cell in row {
+                        if let Cell::Timestamp(value) = cell {
+                            *value = crate::timestamp::display(value, &self.time_zone)?;
+                        }
+                    }
+                }
+                reply.autocommit = self.autocommit;
+                Ok(reply)
+            });
         if result.as_ref().is_err_and(|e| e.fatal) {
             self.engine.stopped.store(true, Ordering::Release);
             self.transaction.take();
@@ -417,6 +429,7 @@ impl Session {
             privilege_cache_enabled: self.privilege_cache_enabled,
             privilege_cache_global: self.engine.privilege_cache_global(self.tenant),
             view_security_invoker: self.view_security_invoker,
+            time_zone: &self.time_zone,
             password_policy,
         };
         let drops_current = !prepare

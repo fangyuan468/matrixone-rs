@@ -176,6 +176,11 @@ impl VisitorMut for Bind<'_> {
                 Cell::Decimal(v) => Expr::Value(Value::SingleQuotedString(v)),
                 Cell::Date(v) => Expr::Value(Value::SingleQuotedString(v)),
                 Cell::DateTime(v) => Expr::Value(Value::SingleQuotedString(v)),
+                Cell::Timestamp(_) => {
+                    return ControlFlow::Break(Error::unsupported(
+                        "typed TIMESTAMP parameters are not implemented",
+                    ));
+                }
                 Cell::Vector(v) if v.iter().all(|x| x.is_finite()) => {
                     vector_parameter(serde_json::to_string(&v).unwrap(), "vecf32", v.len())
                 }

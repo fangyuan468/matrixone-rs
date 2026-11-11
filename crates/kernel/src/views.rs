@@ -1,4 +1,5 @@
 //! Persisted view definitions and view-only SELECT grants.
+use crate::context::EvalContext;
 use crate::schema::{ident, table_name};
 use crate::sql::relation;
 use crate::storage::{CATALOG, FORMAT, View, tenant_key};

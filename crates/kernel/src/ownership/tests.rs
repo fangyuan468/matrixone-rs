@@ -26,6 +26,9 @@ fn fault_child() {
     if std::env::var("MORS_TEST_OWNERSHIP_OBJECT").as_deref() == Ok("invoker_view") {
         sql(&mut user, "SET view_security_type = 'INVOKER'");
     }
+    if std::env::var("MORS_TEST_OWNERSHIP_OBJECT").as_deref() == Ok("timestamp_table") {
+        sql(&mut user, "SET time_zone='+08:00'");
+    }
     let statement = match std::env::var("MORS_TEST_OWNERSHIP_OBJECT").as_deref() {
         Ok("table") => "CREATE TABLE mine.t(id INT)",
         Ok("narrow_table") => "CREATE TABLE mine.t(id TINYINT)",
@@ -34,6 +37,9 @@ fn fault_child() {
         Ok("decimal_table") => "CREATE TABLE mine.t(id DECIMAL(65,30))",
         Ok("date_table") => "CREATE TABLE mine.t(id DATE)",
         Ok("datetime_table") => "CREATE TABLE mine.t(id DATETIME(3))",
+        Ok("timestamp_table") => {
+            "CREATE TABLE mine.t(id TIMESTAMP(3) DEFAULT '2024-01-01 12:00:00')"
+        }
         Ok("default_table") => "CREATE TABLE mine.t(id INT NOT NULL DEFAULT 9)",
         Ok("date_view") => {
             "CREATE VIEW mine.v AS SELECT CAST('2024-02-29' AS DATE) AS id FROM mine.t"
@@ -68,6 +74,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         "date_table",
         "date_view",
         "datetime_table",
+        "timestamp_table",
         "default_table",
         "datetime_view",
         "hyphen_database",
@@ -152,6 +159,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     || object == "date_table"
                     || object == "date_view"
                     || object == "datetime_table"
+                    || object == "timestamp_table"
                     || object == "default_table"
                     || object == "datetime_view"
                     || matches!(
@@ -209,6 +217,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "date_table"
                         | "date_view"
                         | "datetime_table"
+                        | "timestamp_table"
                         | "default_table"
                         | "datetime_view"
                         | "hyphen_database"
@@ -392,6 +401,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "decimal_table"
                         | "date_table"
                         | "datetime_table"
+                        | "timestamp_table"
                         | "default_table"
                 ) {
                     user.execute("SELECT id FROM mine.t", &[], false)
@@ -412,6 +422,17 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         vec![vec![crate::types::Cell::Int(9)]]
                     );
                 }
+                if object == "timestamp_table" && stage == "after_commit" {
+                    sql(&mut user, "INSERT INTO mine.t VALUES(DEFAULT)");
+                    assert_eq!(
+                        user.execute("SELECT id FROM mine.t", &[], false)
+                            .unwrap()
+                            .rows,
+                        vec![vec![crate::types::Cell::Timestamp(
+                            "2024-01-01 04:00:00.000000".into()
+                        )]]
+                    );
+                }
                 drop((user, engine));
                 if matches!(
                     object,
@@ -422,6 +443,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "date_table"
                         | "date_view"
                         | "datetime_table"
+                        | "timestamp_table"
                         | "default_table"
                         | "datetime_view"
                         | "hyphen_database"
@@ -445,6 +467,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                                 "decimal_table" => 49,
                                 "date_table" | "date_view" => 51,
                                 "datetime_table" | "datetime_view" => 52,
+                                "timestamp_table" => 54,
                                 "default_table" => 53,
                                 "hyphen_database" | "hyphen_table" | "hyphen_column"
                                 | "hyphen_view" | "hyphen_view_alias" => 50,
