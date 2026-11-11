@@ -19,18 +19,18 @@
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 266 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
-| [crates/kernel/src/database_privileges.rs](../crates/kernel/src/database_privileges.rs) | 457 |
+| [crates/kernel/src/database_privileges.rs](../crates/kernel/src/database_privileges.rs) | 471 |
 | [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 816 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 211 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 750 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 206 |
 | [crates/kernel/src/engine/privilege_cache.rs](../crates/kernel/src/engine/privilege_cache.rs) | 281 |
 | [crates/kernel/src/engine/role_grant_options.rs](../crates/kernel/src/engine/role_grant_options.rs) | 170 |
-| [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 545 |
-| [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 1423 |
+| [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 561 |
+| [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 1489 |
 | [crates/kernel/src/engine/role_rename.rs](../crates/kernel/src/engine/role_rename.rs) | 247 |
-| [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 618 |
-| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 2208 |
+| [crates/kernel/src/engine/role_sql.rs](../crates/kernel/src/engine/role_sql.rs) | 652 |
+| [crates/kernel/src/engine/roles.rs](../crates/kernel/src/engine/roles.rs) | 2221 |
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 276 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 99 |
 | [crates/kernel/src/engine/session_vars.rs](../crates/kernel/src/engine/session_vars.rs) | 128 |
@@ -62,6 +62,7 @@
 | [crates/kernel/tests/catalog_queries.rs](../crates/kernel/tests/catalog_queries.rs) | 186 |
 | [crates/kernel/tests/common/mod.rs](../crates/kernel/tests/common/mod.rs) | 44 |
 | [crates/kernel/tests/create_table_grant_option.rs](../crates/kernel/tests/create_table_grant_option.rs) | 200 |
+| [crates/kernel/tests/database_all.rs](../crates/kernel/tests/database_all.rs) | 232 |
 | [crates/kernel/tests/database_grants.rs](../crates/kernel/tests/database_grants.rs) | 286 |
 | [crates/kernel/tests/display_grants.rs](../crates/kernel/tests/display_grants.rs) | 213 |
 | [crates/kernel/tests/drop_privileges.rs](../crates/kernel/tests/drop_privileges.rs) | 242 |
@@ -148,6 +149,7 @@
 | [scripts/BatchUserProbe.java](../scripts/BatchUserProbe.java) | 34 |
 | [scripts/BootstrapPasswordProbe.java](../scripts/BootstrapPasswordProbe.java) | 46 |
 | [scripts/CheckConnect.java](../scripts/CheckConnect.java) | 9 |
+| [scripts/DatabaseAllProbe.java](../scripts/DatabaseAllProbe.java) | 92 |
 | [scripts/DatabaseGrantProbe.java](../scripts/DatabaseGrantProbe.java) | 78 |
 | [scripts/DisplayGrantProbe.java](../scripts/DisplayGrantProbe.java) | 93 |
 | [scripts/DropGrantOptionProbe.java](../scripts/DropGrantOptionProbe.java) | 88 |
@@ -184,7 +186,7 @@
 | [scripts/prepare_mo_tester.py](../scripts/prepare_mo_tester.py) | 35 |
 | [scripts/role_probe.py](../scripts/role_probe.py) | 93 |
 | [scripts/scalar_float_probe.py](../scripts/scalar_float_probe.py) | 155 |
-| [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 78 |
+| [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 79 |
 | [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 62 |
 | [scripts/vector_hex_oracle.go](../scripts/vector_hex_oracle.go) | 91 |
 | [scripts/vector_hex_probe.py](../scripts/vector_hex_probe.py) | 94 |
@@ -194,6 +196,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 187 个代码文件，35262 行。
+合计 189 个代码文件，35730 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

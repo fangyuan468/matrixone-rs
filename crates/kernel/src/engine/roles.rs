@@ -826,6 +826,8 @@ impl Engine {
                         | crate::database_privileges::Privilege::Connect
                         | crate::database_privileges::Privilege::ShowDatabases
                         | crate::database_privileges::Privilege::AccountAll
+                        | crate::database_privileges::Privilege::DatabaseAll
+                        | crate::database_privileges::Privilege::ShowTables
                 )
             {
                 return Err(denied());
@@ -864,14 +866,25 @@ impl Engine {
         } else {
             crate::database_privileges::initialize_display(&tx)?;
         }
-        if privilege == crate::database_privileges::Privilege::AccountAll {
+        if matches!(
+            privilege,
+            crate::database_privileges::Privilege::AccountAll
+                | crate::database_privileges::Privilege::DatabaseAll
+        ) {
             prepare_privilege_cache_format(&tx)?;
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let version = format
                 .get("version")
                 .map_err(storage)?
                 .map_or(1, |v| v.value());
-            format.insert("version", version.max(26)).map_err(storage)?;
+            let minimum = if privilege == crate::database_privileges::Privilege::DatabaseAll {
+                27
+            } else {
+                26
+            };
+            format
+                .insert("version", version.max(minimum))
+                .map_err(storage)?;
         } else if privilege.is_drop() {
             grant_options::initialize(&tx)?;
             let mut format = tx.open_table(FORMAT).map_err(storage)?;

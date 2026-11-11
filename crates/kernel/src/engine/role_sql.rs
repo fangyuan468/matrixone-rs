@@ -70,6 +70,9 @@ pub(super) fn execute(
         && (((keyword(tokens.get(1), "create") || keyword(tokens.get(1), "drop"))
             && keyword(tokens.get(2), "table")
             && keyword(tokens.get(4), "database"))
+            || (keyword(tokens.get(1), "show")
+                && keyword(tokens.get(2), "tables")
+                && keyword(tokens.get(4), "database"))
             || (keyword(tokens.get(1), "drop")
                 && keyword(tokens.get(2), "database")
                 && keyword(tokens.get(4), "account")));
@@ -260,19 +263,45 @@ pub(super) fn execute(
             actor,
         )?;
     } else if (grant || revoke) && keyword(tokens.get(1), "all") {
-        if !keyword(tokens.get(2), "on")
-            || !keyword(tokens.get(3), "account")
-            || tokens.get(4) != Some(&Token::Mul)
-            || !keyword(tokens.get(5), if grant { "to" } else { "from" })
-        {
+        if !keyword(tokens.get(2), "on") {
             return Err(Error::unsupported("ALL privilege scope is not implemented"));
         }
-        let roles = names(tokens.get(6..).unwrap_or_default())?;
+        let (privilege, scope, separator) =
+            if keyword(tokens.get(3), "account") && tokens.get(4) == Some(&Token::Mul) {
+                (
+                    crate::database_privileges::Privilege::AccountAll,
+                    "*".to_owned(),
+                    5,
+                )
+            } else if keyword(tokens.get(3), "database") {
+                let (scope, separator) = if tokens.get(4) == Some(&Token::Mul) {
+                    if tokens.get(5) == Some(&Token::Period) && tokens.get(6) == Some(&Token::Mul) {
+                        ("*.*".to_owned(), 7)
+                    } else {
+                        ("*".to_owned(), 5)
+                    }
+                } else {
+                    (crate::schema::ident(&name(tokens.get(4))?)?, 5)
+                };
+                (
+                    crate::database_privileges::Privilege::DatabaseAll,
+                    scope,
+                    separator,
+                )
+            } else {
+                return Err(Error::unsupported("ALL privilege scope is not implemented"));
+            };
+        if !keyword(tokens.get(separator), if grant { "to" } else { "from" }) {
+            return Err(Error::unsupported(
+                "ALL privilege syntax is not implemented",
+            ));
+        }
+        let roles = names(tokens.get(separator + 1..).unwrap_or_default())?;
         session.engine.set_scoped_privilege(
             session.tenant,
-            "*",
+            &scope,
             &roles,
-            crate::database_privileges::Privilege::AccountAll,
+            privilege,
             grant,
             if_exists,
             with_option,
@@ -503,6 +532,11 @@ pub(super) fn execute(
         } else {
             crate::database_privileges::Privilege::ShowTables
         };
+        if with_option && privilege == crate::database_privileges::Privilege::ShowTables {
+            return Err(Error::unsupported(
+                "show tables grant option is not implemented",
+            ));
+        }
         session.engine.set_scoped_privilege(
             session.tenant,
             &scope,

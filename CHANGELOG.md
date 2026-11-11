@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 数据库级 ALL 授权子集
+
+#### Added / Changed
+
+- 支持普通角色按具体库、`*` 和 `*.*` 授予、撤销及条件撤销 `ALL ON DATABASE`，并支持继承、副角色与范围内有限转授。覆盖已实现的建表、删表和查看表；不授予连接、删库或其他角色持有的表数据权限。参考与作用域取舍见 [ADR 0049](docs/adr/0049-database-all.md)。
+- 首次对有效目标授撤将 redb 目录提升至 v27；真实 v26 程序拒绝打开，旧格式的新权限位及孤立选项拒读。无新增依赖或 ABI；升级前需一致备份，不支持在线降级。
+
+#### Validation / Limitations
+
+- 九个未改 MO 原始权限文件仍全部失败；`role.test` 从 115/63/0/0 变为 121/57/0/0，`role3.sql` 从 65/135/0/0 变为 68/132/0/0，其余汇总不变。预备/清理的 `mo_ctl` 错误、异常、忽略及文件级未执行分别记录，详见[回归记录](docs/mo-regression.md#数据库级-all-阶段复测)。
+- 库级 ALL 62 步和账号级 ALL 69 步隔离 MO/JDBC 对照均无差异、无未执行；仅比较状态及错误码/SQLSTATE，镜像与固定源码是否同版 Unverified。跨租户、重启、删库并同名重建、损坏目录、批量授撤故障注入和强杀、真实旧程序拒读通过；真实断电、满盘未测。表级 ALL、视图、其他权限转授及完整库权限仍未完成。
+- `make check`、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone` 和 `make inventory` 通过；补充的删库重建断言在独立目标测试中通过。除单独执行的 v26 reader 外，默认忽略的历史读取器和 Go 浮点 oracle 未重跑。
+
 ### 2026-11-11 — 账号级 ALL 授权子集
 
 #### Added / Changed

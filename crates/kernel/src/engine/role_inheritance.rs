@@ -301,6 +301,14 @@ pub(super) fn can_grant_scoped_privilege(
                         "",
                         role,
                         crate::database_privileges::Privilege::AccountAll,
+                    )?)
+                || (!privilege.is_account()
+                    && crate::database_privileges::can_grant(
+                        &view,
+                        identity.tenant,
+                        scope,
+                        role,
+                        crate::database_privileges::Privilege::DatabaseAll,
                     )?),
         )
     };
@@ -444,6 +452,14 @@ pub(super) fn authorize(
                         "",
                         role,
                         Privilege::AccountAll,
+                    )?)
+                || (!privilege.is_account()
+                    && crate::database_privileges::allows(
+                        view,
+                        identity.tenant,
+                        &scope,
+                        role,
+                        Privilege::DatabaseAll,
                     )?))
         {
             return Ok(());
