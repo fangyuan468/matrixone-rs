@@ -114,7 +114,7 @@ fn default_role_login_and_revocation_preserve_tenant_boundaries() {
     // Do not reinterpret an unknown grant or a missing default role as success.
     assert!(
         admin
-            .execute("GRANT ALL ON TABLE *.* TO r1", &[], false)
+            .execute("GRANT INDEX ON TABLE *.* TO r1", &[], false)
             .is_err()
     );
     assert!(

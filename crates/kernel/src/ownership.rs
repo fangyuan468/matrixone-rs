@@ -65,6 +65,14 @@ fn owns(view: &View<'_>, tenant: u64, object: &str, role: u64) -> Result<()> {
     if found { Ok(()) } else { Err(denied()) }
 }
 
+pub(crate) fn owns_table(view: &View<'_>, tenant: u64, table: &str, role: u64) -> Result<bool> {
+    match owns(view, tenant, table, role) {
+        Ok(()) => Ok(true),
+        Err(error) if error.code == 20101 && !error.fatal => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Called again in the exact snapshot or write transaction used by the command.
 pub(crate) fn authorize(
     view: &View<'_>,

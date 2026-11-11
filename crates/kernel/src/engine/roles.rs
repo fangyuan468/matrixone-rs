@@ -193,6 +193,34 @@ fn check_scoped_privilege_grant(
     Err(denied())
 }
 
+fn check_table_grant(
+    tx: &WriteTransaction,
+    tenant: u64,
+    actor: Actor<'_>,
+    scope: &str,
+) -> Result<()> {
+    let Some((identity, secondary, cancel)) = actor else {
+        return Ok(());
+    };
+    let view = View::Write(tx, tenant);
+    view.check_tenant()?;
+    if identity.tenant != tenant {
+        return Err(denied());
+    }
+    check(&view, identity, false, secondary, cancel)?;
+    if inheritance::can_grant_table(&view, identity, scope, cancel)? {
+        return Ok(());
+    }
+    if secondary {
+        for role in direct_roles(&view, identity, cancel)? {
+            if inheritance::can_grant_table(&view, &role, scope, cancel)? {
+                return Ok(());
+            }
+        }
+    }
+    Err(denied())
+}
+
 fn check_role_grants(
     tx: &WriteTransaction,
     tenant: u64,
@@ -1045,6 +1073,8 @@ impl Engine {
         bits: u8,
         granted: bool,
         if_exists: bool,
+        with_option: bool,
+        actor: Actor<'_>,
         cancel: &AtomicBool,
     ) -> Result<()> {
         if names.len() > 4096 {
@@ -1064,6 +1094,12 @@ impl Engine {
             return Err(Error::unsupported("role name is not supported"));
         }
         let (tx, _permit) = self.write()?;
+        if actor.is_some() {
+            if !granted {
+                return Err(denied());
+            }
+            check_table_grant(&tx, tenant, actor, scope)?;
+        }
         initialize(&tx, tenant)?;
         if scope != "*" {
             let (database, table) = scope.split_once('.').ok_or_else(denied)?;
@@ -1110,9 +1146,31 @@ impl Engine {
             .map_or(1, |v| v.value());
         format.insert("version", version.max(18)).map_err(storage)?;
         drop(format);
+        if bits == crate::table_privileges::ALL {
+            prepare_privilege_cache_format(&tx)?;
+            crate::table_privileges::initialize_all(&tx)?;
+            let mut format = tx.open_table(FORMAT).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            format.insert("version", version.max(28)).map_err(storage)?;
+        }
         for id in ids {
             check_cancel(cancel)?;
-            crate::table_privileges::set(&tx, tenant, scope, local, id, bits, granted)?;
+            if bits == crate::table_privileges::ALL {
+                crate::table_privileges::set_all(
+                    &tx,
+                    tenant,
+                    scope,
+                    local,
+                    id,
+                    granted,
+                    with_option,
+                )?;
+            } else {
+                crate::table_privileges::set(&tx, tenant, scope, local, id, bits, granted)?;
+            }
             #[cfg(test)]
             lifecycle_checkpoint("table_grant_record")?;
         }
@@ -2010,7 +2068,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         crate::database_privileges::validate(tx, &role_ids, version)?;
     }
     if version >= 18 {
-        crate::table_privileges::validate(tx, &role_ids)?;
+        crate::table_privileges::validate(tx, &role_ids, version)?;
     }
     if version >= 19 {
         crate::account_privileges::validate(tx, &role_ids, version)?;

@@ -92,9 +92,22 @@ pub(super) fn execute(
                 .any(|word| keyword(tokens.get(1), word))
                 && keyword(tokens.get(3), "on")
                 && keyword(tokens.get(4), "account")));
+    let table_grant = grant
+        && ["all", "select", "insert", "update", "delete"]
+            .iter()
+            .any(|word| keyword(tokens.get(1), word))
+        && tokens
+            .iter()
+            .position(|token| keyword(Some(token), "on"))
+            .is_some_and(|index| keyword(tokens.get(index + 1), "table"));
     if session.principal.is_some()
         && ((revoke && !role_revoke)
-            || (grant && !scoped_grant && !role_grant && !manage_grant && !account_grant))
+            || (grant
+                && !scoped_grant
+                && !role_grant
+                && !manage_grant
+                && !account_grant
+                && !table_grant))
     {
         return Err(Error::new(
             20101,
@@ -116,7 +129,7 @@ pub(super) fn execute(
     if if_exists {
         tokens.drain(1..3);
     }
-    let with_option = (scoped_grant || role_grant || manage_grant || account_grant)
+    let with_option = (scoped_grant || role_grant || manage_grant || account_grant || table_grant)
         && tokens.len() >= 3
         && keyword(tokens.get(tokens.len() - 3), "with")
         && keyword(tokens.get(tokens.len() - 2), "grant")
@@ -262,7 +275,8 @@ pub(super) fn execute(
             if_not_exists,
             actor,
         )?;
-    } else if (grant || revoke) && keyword(tokens.get(1), "all") {
+    } else if (grant || revoke) && keyword(tokens.get(1), "all") && !keyword(tokens.get(3), "table")
+    {
         if !keyword(tokens.get(2), "on") {
             return Err(Error::unsupported("ALL privilege scope is not implemented"));
         }
@@ -420,7 +434,7 @@ pub(super) fn execute(
             &session.cancel,
         )?;
     } else if (grant || revoke)
-        && ["select", "insert", "update", "delete"]
+        && ["all", "select", "insert", "update", "delete"]
             .iter()
             .any(|privilege| keyword(tokens.get(1), privilege))
     {
@@ -436,12 +450,23 @@ pub(super) fn execute(
         let mut bits = 0;
         for privilege in names(&tokens[1..on])? {
             bits |= match privilege.as_str() {
+                "all" => crate::table_privileges::ALL,
                 "select" => crate::table_privileges::SELECT,
                 "insert" => crate::table_privileges::INSERT,
                 "update" => crate::table_privileges::UPDATE,
                 "delete" => crate::table_privileges::DELETE,
                 _ => return Err(Error::unsupported("table privilege is not implemented")),
             };
+        }
+        if bits & crate::table_privileges::ALL != 0 && bits != crate::table_privileges::ALL {
+            return Err(Error::unsupported(
+                "combined ALL table privilege is not implemented",
+            ));
+        }
+        if with_option && bits != crate::table_privileges::ALL {
+            return Err(Error::unsupported(
+                "individual table grant options are not implemented",
+            ));
         }
         let first = tokens.get(on + 2);
         let (scope, local, separator) = if first == Some(&Token::Mul) {
@@ -478,6 +503,8 @@ pub(super) fn execute(
             bits,
             grant,
             if_exists,
+            with_option,
+            actor,
             &session.cancel,
         )?;
     } else if (grant || revoke)

@@ -1,5 +1,25 @@
 # MO 原始用例回归与缺口
 
+## 表级 ALL 阶段复测
+
+2026-11-11，固定 MO `f964de9b…` 和官方测试器 `309a0ca6…`，原始 case/result 未改；运行二进制 SHA-256 `671736191f0a7027aca5ee9d97b5881bdbb2f618490a8be480bdbb608939c2c2`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 131/47/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 73/127/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 98/29/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 32/5/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | fixture | 20/1/0/0 | 6 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 83/35/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 22/1/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 40/30/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 5/12/0/0 | 0 | 失败 |
+
+九条命令均返回 1；无超时、文件级未执行、未报告或解析诊断，预备/清理错误均为未实现的 `mo_ctl`。测试器开启上游 ignore 模式，已核对九个原始文件无 `@bvt:issue` 标记且实际忽略均为 0。对照上一阶段完整 SQL 成功多重集，`role.test` 新增 10 次表级 ALL 授撤，`role3.sql` 新增 5 次条件撤权，`owner.sql` 新增表所有者授予和受权查询各一次，均无丢失；其余六个文件无增减。这不证明未覆盖行为没有回退，连接异常为零也不代表完整租户兼容。
+
+86 步表级 ALL 隔离 MO/JDBC 对照由 45 处差异降至 0；单项表权限 64 步复测无差异，均无未执行；前者只比较状态及错误码/SQLSTATE，后者比较首行及错误码/SQLSTATE，均不比较完整结果集，镜像与固定源码是否同版 Unverified。首次 `make check` 因 Clippy 运算优先级提示失败，加括号后重跑通过；`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone`、`make inventory` 通过。单项表权限的转授选项、TRUNCATE、关联查询权限、其他权限和完整 MO 能力仍缺失；完整测试集及其他领域未重跑。[机器记录](../experiments/results/2026-11-11-table-all-macos-arm64.json)保存前后摘要及实验，本机日志在 `target/mo-regression/table-all-{final,ship}-*`。
+
 ## 数据库级 ALL 阶段复测
 
 2026-11-11，固定 MO `f964de9b…` 和官方测试器 `309a0ca6…`，原始 case/result 未改；运行二进制 SHA-256 `ccf772c2f1300bec6ecd6c35a363d7906126dd7673578410099a8f9388ec3dc0`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：

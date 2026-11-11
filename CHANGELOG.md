@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 表级 ALL 授权子集
+
+#### Added / Changed
+
+- 支持向普通角色按具体表、当前库和全局通配符授撤 `ALL ON TABLE`；表所有者或持该范围转授选项的角色可在范围内转授 ALL 及已支持的单项表数据权限，支持继承和启用的副角色。ALL 与单项权限分开撤销，删除对象清理相关记录；[ADR 0050](docs/adr/0050-table-all.md)记录参考、权限边界和取舍。
+- 首次对有效目标授撤将 redb 目录提升至 v28；真实 v27 程序拒绝打开，缺表、非法标记和旧格式意外出现新表均拒读。无新增依赖或 ABI；升级前需一致备份，不支持在线降级。
+
+#### Validation / Limitations
+
+- 九个未改官方原始权限文件仍全部失败；`role.test` 从 121/57/0/0 变为 131/47/0/0，`role3.sql` 从 68/132/0/0 变为 73/127/0/0，`owner.sql` 从 30/7/0/0 变为 32/5/0/0，其余汇总不变。预备/清理的 `mo_ctl` 错误、异常、忽略及文件级未执行分别记录，见[回归记录](docs/mo-regression.md#表级-all-阶段复测)。
+- 表级 ALL 86 步隔离 MO/JDBC 对照从 45 处差异降至 0，单项表权限 64 步复测无差异，均无未执行；前者只比较状态及错误码/SQLSTATE，后者比较首行及错误码/SQLSTATE，镜像与固定源码是否同版 Unverified。跨租户、重启、删表重建、损坏目录、批量授撤故障注入和强杀、真实旧程序拒读通过；实际断电、满盘未测。单项表权限的转授选项、TRUNCATE、关联查询权限和完整权限仍缺失。
+- 首次 `make check` 因 Clippy 要求明确表达式优先级而失败，已补括号；`make check` 重跑、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone` 和 `make inventory` 通过。门禁后补充了 v27 数据库 ALL 升级至 v28 仍保留授权的目标测试并通过；除单独执行的 v27 reader 外，默认忽略的历史读取器和 Go 浮点 oracle 未重跑。
+
 ### 2026-11-11 — 数据库级 ALL 授权子集
 
 #### Added / Changed

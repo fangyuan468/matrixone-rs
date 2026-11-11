@@ -333,6 +333,30 @@ pub(super) fn can_grant_scoped_privilege(
     Ok(false)
 }
 
+pub(super) fn can_grant_table(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    scope: &str,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    let roles = std::iter::once(identity.role_id).chain(
+        inherited(view, identity, cancel)?
+            .into_iter()
+            .map(|(role, _)| role),
+    );
+    for role in roles {
+        check_cancel(cancel)?;
+        if crate::table_privileges::allows_all(view, identity.tenant, scope, role, true)?
+            || (!scope.ends_with(".*")
+                && scope != "*"
+                && crate::ownership::owns_table(view, identity.tenant, scope, role)?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn may_create(
     view: &View<'_>,
     identity: &UserSessionIdentity,
