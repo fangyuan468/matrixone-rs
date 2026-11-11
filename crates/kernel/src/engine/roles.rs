@@ -1858,6 +1858,18 @@ impl Engine {
                 .map_or(1, |v| v.value());
             format.insert("version", version.max(28)).map_err(storage)?;
         }
+        if bits & crate::table_privileges::TRUNCATE != 0 {
+            prepare_view_objects_format(&tx)?;
+            super::login_control::initialize(&tx)?;
+            super::password_history::initialize(&tx)?;
+            crate::table_privileges::initialize_extended(&tx)?;
+            let mut format = tx.open_table(FORMAT).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            format.insert("version", version.max(42)).map_err(storage)?;
+        }
         for id in ids {
             check_cancel(cancel)?;
             if bits == crate::table_privileges::ALL {

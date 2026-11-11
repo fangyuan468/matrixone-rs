@@ -5,6 +5,8 @@ use mors_kernel::engine::Engine;
 use redb::{Database, TableDefinition};
 
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grants_v1");
+const EXTENDED_GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_extended_grants_v1");
+const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 const BOOTSTRAP: TableDefinition<&str, &[u8]> = TableDefinition::new("system_bootstrap_v1");
 
 #[test]
@@ -131,7 +133,7 @@ fn grants_are_isolated_by_tenant_and_account_deletion() {
             sql(&mut admin, statement);
         }
         if account == "a" {
-            sql(&mut admin, "GRANT SELECT ON TABLE *.* TO r");
+            sql(&mut admin, "GRANT SELECT,TRUNCATE ON TABLE *.* TO r");
         }
     }
     let session = |account| {
@@ -145,7 +147,9 @@ fn grants_are_isolated_by_tenant_and_account_deletion() {
     let mut a = session("a");
     let mut b = session("b");
     sql(&mut a, "SELECT * FROM d.t");
+    sql(&mut a, "TRUNCATE TABLE d.t");
     assert!(b.execute("SELECT * FROM d.t", &[], false).is_err());
+    assert!(b.execute("TRUNCATE TABLE d.t", &[], false).is_err());
     let tenant_b = engine
         .internal_account_admin("b", "admin")
         .unwrap()
@@ -169,6 +173,113 @@ fn grants_are_isolated_by_tenant_and_account_deletion() {
         &mut engine.session_for_user(identity).unwrap(),
         "SELECT * FROM d.t",
     );
+}
+
+#[test]
+fn truncate_grant_is_revoked_and_cleaned_with_its_objects_across_restart() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE ROLE r,base",
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+        "GRANT base TO r",
+        "CREATE DATABASE d",
+        "CREATE TABLE d.t(a INT)",
+        "CREATE TABLE d.other(a INT)",
+        "GRANT SELECT,TRUNCATE ON TABLE d.t TO base",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "u", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    sql(&mut user, "TRUNCATE d.t");
+    assert!(user.execute("TRUNCATE d.other", &[], false).is_err());
+    drop((admin, user));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    let identity = engine
+        .internal_account_user("sys", "u", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    let mut admin = engine.session();
+    sql(&mut user, "TRUNCATE d.t");
+    sql(&mut admin, "REVOKE TRUNCATE ON TABLE d.t FROM base");
+    assert!(user.execute("TRUNCATE d.t", &[], false).is_err());
+    sql(&mut user, "SELECT * FROM d.t");
+    sql(&mut admin, "GRANT TRUNCATE ON TABLE d.t TO base");
+    sql(&mut admin, "DROP TABLE d.t");
+    sql(&mut admin, "CREATE TABLE d.t(a INT)");
+    assert!(user.execute("TRUNCATE d.t", &[], false).is_err());
+    sql(&mut admin, "GRANT TRUNCATE ON TABLE d.* TO base");
+    sql(&mut user, "TRUNCATE d.t");
+    sql(&mut admin, "DROP DATABASE d");
+    sql(&mut admin, "CREATE DATABASE d");
+    sql(&mut admin, "CREATE TABLE d.t(a INT)");
+    assert!(user.execute("TRUNCATE d.t", &[], false).is_err());
+    sql(&mut admin, "GRANT TRUNCATE ON TABLE *.* TO base");
+    sql(&mut user, "TRUNCATE d.t");
+    sql(&mut admin, "DROP ROLE base");
+    sql(&mut admin, "CREATE ROLE base");
+    sql(&mut admin, "GRANT base TO r");
+    assert!(user.execute("TRUNCATE d.t", &[], false).is_err());
+    drop((admin, user));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+}
+
+#[test]
+fn corrupt_extended_privileges_fail_closed() {
+    for corruption in ["missing", "invalid-marker", "old-version", "orphan-role"] {
+        let mut fixture = Fixture::new();
+        let mut admin = fixture.session();
+        for statement in [
+            "CREATE ROLE r",
+            "CREATE DATABASE d",
+            "CREATE TABLE d.t(a INT)",
+            "GRANT TRUNCATE ON TABLE d.t TO r",
+        ] {
+            sql(&mut admin, statement);
+        }
+        drop(admin);
+        fixture.engine.take();
+        let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        match corruption {
+            "missing" => {
+                tx.delete_table(EXTENDED_GRANTS).unwrap();
+            }
+            "old-version" => {
+                tx.open_table(FORMAT)
+                    .unwrap()
+                    .insert("version", 41)
+                    .unwrap();
+            }
+            "invalid-marker" => {
+                tx.open_table(EXTENDED_GRANTS)
+                    .unwrap()
+                    .insert("d.t/0000000000000001", 2)
+                    .unwrap();
+            }
+            "orphan-role" => {
+                tx.open_table(EXTENDED_GRANTS)
+                    .unwrap()
+                    .insert("d.t/000000000000fabc", 1)
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        tx.commit().unwrap();
+        drop(db);
+        assert!(Engine::open(&fixture.path).is_err(), "{corruption}");
+    }
 }
 
 #[test]

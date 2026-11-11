@@ -1,5 +1,28 @@
 # MO 原始用例回归与缺口
 
+## 单项截表授权阶段复测
+
+2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，元数据比较开启。各文件前后使用相同的 root 或 fixture 合成夹具。数字为匹配/不一致/忽略/异常：
+
+| 原始文件 | 基线 | 本阶段 | 状态 |
+| --- | --- | --- | --- |
+| `tenant/privilege/role3.sql` | 107/93/0/0 | 112/88/0/0 | 失败 |
+| `tenant/privilege/role.test` | 158/20/0/0 | 158/20/0/0 | 失败 |
+| `zz_accesscontrol/grant_privs_role.sql` | 154/72/0/0 | 156/70/0/0 | 失败 |
+| `zz_accesscontrol/grant_privs_truncate.sql` | 29/7/0/0 | 29/7/0/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+| `tenant/privilege/create_user_default_role.sql` | 111/16/0/0 | 111/16/0/0 | 失败 |
+
+本阶段 28 份文件共 7 份通过、21 份失败；匹配 1824、不一致 859、上游忽略 24、异常 0。忽略项分别为 `inner_object.sql` 16、`operate_catalog.sql` 2 和 `alter_table_AddDrop_column.sql` 6；文件未执行或漏报、预备/清理错误、超时和结果解析异常均为 0。所有失败文件的测试器及包装命令均返回 1。按成功 SQL 多重集对比，`role3.sql` 新增 5 条、`grant_privs_role.sql` 新增 2 条，其余 26 份未变，均无丢失；多重集不是唯一 case 身份。与上一阶段的 26 份汇总相比，本次增加两份截表/授权原始文件，不能直接将两个汇总总数相减。
+
+`role3.sql` 首个剩余差异转为第 78 行 `REFERENCE` 授撤，`role.test` 首个剩余差异仍是 INDEX 授权。`grant_privs_role.sql` 首差为单项表权限转授选项；`grant_privs_truncate.sql` 首差为未实现的 `mo_catalog.mo_role_privs`，另有其他 DDL/目录缺口。这些失败及其依赖不应逐条当作独立 SQL 根因。全部 28 份前后摘要、首个差异、隔离差分与升级证据见[机器记录](../experiments/results/2026-11-11-truncate-privilege-macos-arm64.json)；日志位于 `target/mo-regression/truncate-priv-ship-*`。
+
+补充的隔离 MO/JDBC 31 步对照差异从 18 减到 1，剩余单项转授；只比较执行状态、首值、错误码和 SQLSTATE，不比较完整结果、字段元数据或错误文案。镜像与固定源码是否同版 Unverified。真实 v41→v42 升级和旧程序拒读、授权提交前后故障注入与进程强杀通过；完整 MO 套件、真实断电、满盘、迁移回退及同负载资源对比未执行。实现范围、参考及失败后修正见 [ADR 0073](adr/0073-truncate-privilege.md)。
+
 ## 带引号角色阶段复测
 
 2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，原始 case/result 未修改、元数据比较开启；同一文件前后使用相同 root 或 fixture 合成夹具。数字为匹配/不一致/忽略/异常：

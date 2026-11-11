@@ -192,7 +192,7 @@ pub(super) fn execute(
                 && keyword(tokens.get(3), "on")
                 && keyword(tokens.get(4), "account")));
     let table_grant = grant
-        && ["all", "select", "insert", "update", "delete"]
+        && ["all", "select", "insert", "update", "delete", "truncate"]
             .iter()
             .any(|word| keyword(tokens.get(1), word))
         && tokens
@@ -682,7 +682,7 @@ pub(super) fn execute(
             &session.cancel,
         )?;
     } else if (grant || revoke)
-        && ["all", "select", "insert", "update", "delete"]
+        && ["all", "select", "insert", "update", "delete", "truncate"]
             .iter()
             .any(|privilege| keyword(tokens.get(1), privilege))
     {
@@ -691,19 +691,35 @@ pub(super) fn execute(
             .position(|token| keyword(Some(token), "on"))
             .ok_or_else(|| Error::unsupported("table privilege statement is not implemented"))?;
         let view_object = keyword(tokens.get(on + 1), "view");
+        let privileges = names(&tokens[1..on])?;
         if !keyword(tokens.get(on + 1), "table") && !view_object {
+            if let Some(privilege) = privileges.iter().find(|privilege| {
+                matches!(
+                    privilege.as_str(),
+                    "select" | "insert" | "update" | "delete" | "truncate"
+                )
+            }) {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    format!(
+                        "internal error: the privilege \"{privilege}\" can only be granted to the object type \"table\" or \"view\""
+                    ),
+                ));
+            }
             return Err(Error::unsupported(
                 "table privilege object is not implemented",
             ));
         }
         let mut bits = 0;
-        for privilege in names(&tokens[1..on])? {
+        for privilege in privileges {
             bits |= match privilege.as_str() {
                 "all" => crate::table_privileges::ALL,
                 "select" => crate::table_privileges::SELECT,
                 "insert" => crate::table_privileges::INSERT,
                 "update" => crate::table_privileges::UPDATE,
                 "delete" => crate::table_privileges::DELETE,
+                "truncate" => crate::table_privileges::TRUNCATE,
                 _ => return Err(Error::unsupported("table privilege is not implemented")),
             };
         }

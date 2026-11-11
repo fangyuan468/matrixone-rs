@@ -7,11 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_data_grants_v1");
 const ALL_GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_all_grants_v1");
+const EXTENDED_GRANTS: TableDefinition<&str, u8> = TableDefinition::new("table_extended_grants_v1");
 pub(crate) const SELECT: u8 = 1;
 pub(crate) const INSERT: u8 = 2;
 pub(crate) const UPDATE: u8 = 4;
 pub(crate) const DELETE: u8 = 8;
 pub(crate) const ALL: u8 = 16;
+pub(crate) const TRUNCATE: u8 = 32;
 
 pub(crate) fn target(
     command: &crate::sql::Command,
@@ -21,6 +23,7 @@ pub(crate) fn target(
     use sqlparser::ast::{FromTable, SetExpr, Statement};
     let (name, bit) = match command {
         Command::Insert(insert, _) => (&insert.table_name, INSERT),
+        Command::Truncate(name) => (name, TRUNCATE),
         Command::Update(Statement::Update { table, .. }, _) => (relation(table)?, UPDATE),
         Command::Delete(delete, _) => {
             let FromTable::WithFromKeyword(tables) = &delete.from else {
@@ -58,6 +61,10 @@ fn valid_all_marker(scope: &str, value: u8) -> bool {
     value & 1 != 0 && value & !7 == 0 && (scope != "*" || value & 2 == 0)
 }
 
+fn valid_extended_marker(scope: &str, value: u8) -> bool {
+    value & !0x11 == 0 && valid_marker(scope, value)
+}
+
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(GRANTS).map_err(storage)?;
     Ok(())
@@ -73,6 +80,23 @@ pub(crate) fn initialize_all(tx: &WriteTransaction) -> Result<()> {
         return Err(storage("unexpected table ALL metadata in old format"));
     }
     tx.open_table(ALL_GRANTS).map_err(storage)?;
+    Ok(())
+}
+
+pub(crate) fn validate_extended_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+    let present = tx
+        .list_tables()
+        .map_err(storage)?
+        .any(|table| table.name() == EXTENDED_GRANTS.name());
+    if present != (version >= 42) {
+        return Err(storage("invalid extended table privilege metadata version"));
+    }
+    Ok(())
+}
+
+pub(crate) fn initialize_extended(tx: &WriteTransaction) -> Result<()> {
+    validate_extended_version(tx, version(tx)?)?;
+    tx.open_table(EXTENDED_GRANTS).map_err(storage)?;
     Ok(())
 }
 
@@ -119,13 +143,39 @@ pub(crate) fn set(
     bits: u8,
     grant: bool,
 ) -> Result<()> {
-    let mut grants = tx.open_table(GRANTS).map_err(storage)?;
+    let data_bits = bits & 15;
+    if data_bits != 0 {
+        set_bits(tx, GRANTS, tenant, scope, local, role, data_bits, grant)?;
+    }
+    if bits & TRUNCATE != 0 {
+        set_bits(tx, EXTENDED_GRANTS, tenant, scope, local, role, 1, grant)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_bits(
+    tx: &WriteTransaction,
+    table: TableDefinition<&str, u8>,
+    tenant: u64,
+    scope: &str,
+    local: bool,
+    role: u64,
+    bits: u8,
+    grant: bool,
+) -> Result<()> {
+    let mut grants = tx.open_table(table).map_err(storage)?;
     let key = key(tenant, scope, role);
     let old = grants
         .get(key.as_str())
         .map_err(storage)?
         .map_or(0, |v| v.value());
-    if old != 0 && !valid_marker(scope, old) {
+    let valid = if table.name() == EXTENDED_GRANTS.name() {
+        valid_extended_marker(scope, old)
+    } else {
+        valid_marker(scope, old)
+    };
+    if old != 0 && !valid {
         return Err(storage("invalid table privilege marker"));
     }
     let mut present = old & 15;
@@ -153,13 +203,14 @@ pub(crate) fn set(
 pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u8) -> Result<bool> {
     fn find(
         format: &impl ReadableTable<&'static str, u64>,
+        minimum_version: u64,
         open: impl FnOnce() -> Result<bool>,
     ) -> Result<bool> {
         if format
             .get("version")
             .map_err(storage)?
             .map_or(1, |v| v.value())
-            < 18
+            < minimum_version
         {
             Ok(false)
         } else {
@@ -172,6 +223,7 @@ pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u
         name: &str,
         role: u64,
         bit: u8,
+        extended: bool,
     ) -> Result<bool> {
         let (database, _) = name
             .split_once('.')
@@ -182,7 +234,11 @@ pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u
                 .map_err(storage)?
             {
                 let value = value.value();
-                if !valid_marker(&scope, value) {
+                if !(if extended {
+                    valid_extended_marker(&scope, value)
+                } else {
+                    valid_marker(&scope, value)
+                }) {
                     return Err(storage("invalid table privilege marker"));
                 }
                 if value & bit != 0 {
@@ -192,25 +248,39 @@ pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u
         }
         Ok(false)
     }
+    let extended = bit == TRUNCATE;
+    let table = if extended { EXTENDED_GRANTS } else { GRANTS };
+    let stored_bit = if extended { 1 } else { bit };
+    let minimum_version = if extended { 42 } else { 18 };
     let allowed = match view {
-        View::Read(tx, _) => find(&tx.open_table(FORMAT).map_err(storage)?, || {
-            check(
-                &tx.open_table(GRANTS).map_err(storage)?,
-                tenant,
-                name,
-                role,
-                bit,
-            )
-        }),
-        View::Write(tx, _) => find(&tx.open_table(FORMAT).map_err(storage)?, || {
-            check(
-                &tx.open_table(GRANTS).map_err(storage)?,
-                tenant,
-                name,
-                role,
-                bit,
-            )
-        }),
+        View::Read(tx, _) => find(
+            &tx.open_table(FORMAT).map_err(storage)?,
+            minimum_version,
+            || {
+                check(
+                    &tx.open_table(table).map_err(storage)?,
+                    tenant,
+                    name,
+                    role,
+                    stored_bit,
+                    extended,
+                )
+            },
+        ),
+        View::Write(tx, _) => find(
+            &tx.open_table(FORMAT).map_err(storage)?,
+            minimum_version,
+            || {
+                check(
+                    &tx.open_table(table).map_err(storage)?,
+                    tenant,
+                    name,
+                    role,
+                    stored_bit,
+                    extended,
+                )
+            },
+        ),
     }?;
     Ok(allowed || allows_all(view, tenant, name, role, false)?)
 }
@@ -311,7 +381,9 @@ fn remove(
     if version(tx)? < 18 {
         return Ok(());
     }
-    let tables = if version(tx)? >= 28 {
+    let tables = if version(tx)? >= 42 {
+        &[GRANTS, ALL_GRANTS, EXTENDED_GRANTS][..]
+    } else if version(tx)? >= 28 {
         &[GRANTS, ALL_GRANTS][..]
     } else {
         &[GRANTS][..]
@@ -405,7 +477,9 @@ pub(crate) fn validate(
     }
     let databases = tx.open_table(DATABASES).map_err(storage)?;
     let catalog = tx.open_table(CATALOG).map_err(storage)?;
-    let tables = if version >= 28 {
+    let tables = if version >= 42 {
+        &[GRANTS, ALL_GRANTS, EXTENDED_GRANTS][..]
+    } else if version >= 28 {
         &[GRANTS, ALL_GRANTS][..]
     } else {
         &[GRANTS][..]
@@ -477,6 +551,8 @@ pub(crate) fn validate(
             if !valid_scope
                 || !(if table.name() == ALL_GRANTS.name() {
                     valid_all_marker(scope, value.value())
+                } else if table.name() == EXTENDED_GRANTS.name() {
+                    valid_extended_marker(scope, value.value())
                 } else {
                     valid_marker(scope, value.value())
                 })

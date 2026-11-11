@@ -77,7 +77,7 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 
 账号级用户增删改、角色增删改的普通角色授权及撤销已有有限实现，见 [ADR 0041](adr/0041-account-management-grants.md)、[ADR 0046](adr/0046-alter-role.md)；角色修改目前只有改名。库级 CREATE TABLE 和普通角色转授见 [ADR 0042](adr/0042-create-table-grant-option.md)、[ADR 0043](adr/0043-role-grant-option.md)；账号级 DROP DATABASE 与库级 DROP TABLE 授撤和有限转授见 [ADR 0044](adr/0044-drop-privileges.md)。权限缓存变量和单表 SELECT 缓存切片见 [ADR 0045](adr/0045-privilege-cache.md)；角色成员管理权限及其转授见 [ADR 0047](adr/0047-manage-grants.md)，账号、数据库和表级 `ALL` 的有限授撤及转授见 [ADR 0048](adr/0048-account-all.md)、[ADR 0049](adr/0049-database-all.md)、[ADR 0050](adr/0050-table-all.md)。单项表权限转授选项、其他权限及内置角色转授、默认角色转授和完整缓存仍待按原始用例完成。
 
-普通表事务截表及自增重置已有[有限切片](adr/0051-truncate-table.md)，单独截表授权、完整 DDL 与相关原始 case 仍未完成。
+普通表事务截表及自增重置已有[有限切片](adr/0051-truncate-table.md)，单项截表权限授撤见 [ADR 0073](adr/0073-truncate-privilege.md)；单项转授、完整 DDL 与相关原始 case 仍未完成。
 
 账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐；四个原始权限文件连同预备/清理完整通过，但 [mo_ctl 单机屏障子集](adr/0060-single-node-synccommit.md)的返回值仍与 MO 时间戳不同。`mo_catalog.mo_user`、`mo_role` 和系统租户 `mo_account` 有[有限只读投影](adr/0068-account-role-catalog.md)；完整系统目录、字段元数据及冲突旧库迁移仍缺失，`mo_user.user_host` 也有真实只读投影；其余状态见[最新回归](mo-regression.md#密码历史与-host-阶段复测)。
 

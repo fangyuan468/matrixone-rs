@@ -234,6 +234,8 @@ fn fault_child() {
         Ok("display_revoke") => "REVOKE CONNECT ON ACCOUNT * FROM r,s",
         Ok("table_grant") => "GRANT SELECT,INSERT ON TABLE d.t TO r,s",
         Ok("table_revoke") => "REVOKE SELECT,INSERT ON TABLE d.t FROM r,s",
+        Ok("truncate_grant") => "GRANT SELECT,TRUNCATE ON TABLE d.t TO r,s",
+        Ok("truncate_revoke") => "REVOKE SELECT,TRUNCATE ON TABLE d.t FROM r,s",
         Ok("catalog_grant") => "GRANT SELECT ON TABLE mo_catalog.mo_role TO r,s",
         Ok("catalog_revoke") => "REVOKE SELECT ON TABLE mo_catalog.mo_role FROM r,s",
         Ok("relation_catalog_grant") => "GRANT SELECT ON TABLE mo_catalog.mo_tables TO r,s",
@@ -1262,7 +1264,12 @@ fn create_database_grants_survive_failures_and_crashes_atomically() {
 
 #[test]
 fn table_grants_survive_failures_and_crashes_atomically() {
-    for object in ["table_grant", "table_revoke"] {
+    for object in [
+        "table_grant",
+        "table_revoke",
+        "truncate_grant",
+        "truncate_revoke",
+    ] {
         for stage in [
             "table_grant_record",
             "table_grant_before_commit",
@@ -1286,14 +1293,19 @@ fn table_grants_survive_failures_and_crashes_atomically() {
                 ] {
                     sql(&mut admin, statement);
                 }
-                if object == "table_revoke" {
-                    sql(&mut admin, "GRANT SELECT,INSERT ON TABLE d.t TO r,s");
+                if object.ends_with("revoke") {
+                    let grant = if object.starts_with("truncate_") {
+                        "GRANT SELECT,TRUNCATE ON TABLE d.t TO r,s"
+                    } else {
+                        "GRANT SELECT,INSERT ON TABLE d.t TO r,s"
+                    };
+                    sql(&mut admin, grant);
                 }
                 drop((admin, engine));
                 run_injected(&path, object, stage, mode);
                 let engine = Engine::open(&path).unwrap();
                 let committed = stage.ends_with("after_commit");
-                let expected = if object == "table_grant" {
+                let expected = if object.ends_with("grant") {
                     committed
                 } else {
                     !committed
@@ -1304,7 +1316,12 @@ fn table_grants_survive_failures_and_crashes_atomically() {
                         .unwrap()
                         .unwrap();
                     let mut session = engine.session_for_user(identity.session).unwrap();
-                    for statement in ["SELECT * FROM d.t", "INSERT INTO d.t VALUES (1)"] {
+                    let statements = if object.starts_with("truncate_") {
+                        ["SELECT * FROM d.t", "TRUNCATE TABLE d.t"]
+                    } else {
+                        ["SELECT * FROM d.t", "INSERT INTO d.t VALUES (1)"]
+                    };
+                    for statement in statements {
                         assert_eq!(
                             session.execute(statement, &[], false).is_ok(),
                             expected,
