@@ -305,8 +305,16 @@ pub(super) fn may_create(
         roles: &impl ReadableTable<&'static str, &'static [u8]>,
         tenant: u64,
         candidates: &[(u64, String)],
+        cancel: &AtomicBool,
     ) -> Result<bool> {
-        for (id, name) in candidates {
+        for (index, (id, name)) in candidates.iter().enumerate() {
+            if index == 0 {
+                let (role, _) = super::rename::role_by_id(roles, tenant, *id, name, Some(cancel))?;
+                if role.create_database {
+                    return Ok(true);
+                }
+                continue;
+            }
             let key = tenant_key(tenant, name);
             let value = roles
                 .get(key.as_str())
@@ -327,11 +335,13 @@ pub(super) fn may_create(
             &tx.open_table(ROLES).map_err(storage)?,
             identity.tenant,
             &candidates,
+            cancel,
         )?,
         View::Write(tx, _) => permitted(
             &tx.open_table(ROLES).map_err(storage)?,
             identity.tenant,
             &candidates,
+            cancel,
         )?,
     };
     if yes { Ok(()) } else { Err(denied()) }

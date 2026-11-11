@@ -1,5 +1,25 @@
 # MO 原始用例回归与缺口
 
+## 角色改名与授权阶段复测
+
+2026-11-11，固定 MO `f964de9b…` 与官方测试器 `309a0ca6…`，原始 case/result 未改；执行二进制 SHA-256 `83903b449ae4725548d73180b4103579984bd7944c7566e3ba550b899545aa25`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 113/65/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 62/138/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 98/29/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 30/7/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | fixture | 20/1/0/0 | 6 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 83/35/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 22/1/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 40/30/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 5/12/0/0 | 0 | 失败 |
+
+九条命令均返回 1，无超时、文件级未执行、未报告或解析诊断；预备/清理错误均为未实现的 `mo_ctl`。与上一阶段按完整 SQL 成功多重集比较，前两个文件分别新增两次、无丢失，分别为 `ALTER ROLE` 权限的授撤与条件撤权；其余七个文件无增减。这不是其他行为均无回退的证明。`role.test` 首个剩余差异为 `GRANT ALL ON ACCOUNT`，`role3.sql` 为 `REVOKE IF EXISTS MANAGE GRANTS`，均未实现。
+
+隔离 MO/JDBC 扩展对照 47 步，无未执行；旧角色名重连均被拒绝，但参考返回 20101、当前程序返回 1449，其余 46 步的首行或错误码/状态一致。镜像与固定源码是否同版 Unverified，补充对照不替代原始 case。其他范围和完整测试集未跑。[机器记录](../experiments/results/2026-11-11-alter-role-macos-arm64.json)保存摘要与实验，本机日志在 `target/mo-regression/alter-role-*`。
+
 ## 权限缓存阶段复测
 
 2026-11-11，固定 MO `f964de9b…` 与官方测试器 `309a0ca6…`，原始 case/result 未改；执行二进制 SHA-256 `a7595d87f4e2a68785e7daa3a4582a0040a625dc7987dac3e5d83020c48fa49b`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：

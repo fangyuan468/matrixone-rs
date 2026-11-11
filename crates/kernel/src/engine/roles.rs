@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 mod grant_options;
 #[path = "role_inheritance.rs"]
 mod inheritance;
+#[path = "role_rename.rs"]
+mod rename;
 
 const ROLES: TableDefinition<&str, &[u8]> = TableDefinition::new("roles_v1");
 const USERS: TableDefinition<&str, &[u8]> = TableDefinition::new("users_v1");
@@ -860,17 +862,28 @@ impl Engine {
         if ids.is_empty() {
             return Ok(());
         }
-        inheritance::initialize(&tx)?;
-        crate::database_privileges::initialize_display(&tx)?;
-        super::bootstrap::prepare_v18(&tx)?;
-        crate::table_privileges::initialize(&tx)?;
-        crate::account_privileges::initialize(&tx)?;
+        if privilege == crate::account_privileges::Privilege::AlterRole {
+            prepare_privilege_cache_format(&tx)?;
+        } else {
+            inheritance::initialize(&tx)?;
+            crate::database_privileges::initialize_display(&tx)?;
+            super::bootstrap::prepare_v18(&tx)?;
+            crate::table_privileges::initialize(&tx)?;
+            crate::account_privileges::initialize(&tx)?;
+        }
         let mut format = tx.open_table(FORMAT).map_err(storage)?;
         let version = format
             .get("version")
             .map_err(storage)?
             .map_or(1, |v| v.value());
-        format.insert("version", version.max(19)).map_err(storage)?;
+        let minimum = if privilege == crate::account_privileges::Privilege::AlterRole {
+            24
+        } else {
+            19
+        };
+        format
+            .insert("version", version.max(minimum))
+            .map_err(storage)?;
         drop(format);
         for id in ids {
             check_cancel(cancel)?;
@@ -1324,7 +1337,7 @@ impl Engine {
             role: selected_role.to_owned(),
             role_id,
         };
-        check_read(&tx, &identity, false, requested_role.is_none())?;
+        check_read(&tx, &identity, false, requested_role.is_none(), None)?;
         Ok(Some(InternalUserIdentity {
             session: identity,
             verifier: record.verifier,
@@ -1343,7 +1356,7 @@ impl Engine {
         // The trusted authentication path has already checked an explicitly
         // requested role. A revoked default may still establish a connection,
         // but every statement checks membership again.
-        check_read(&tx, &identity, false, true)?;
+        check_read(&tx, &identity, false, true, None)?;
         let mut session = self.new_session(identity.tenant);
         session.principal = Some(identity);
         Ok(session)
@@ -1357,6 +1370,7 @@ fn check_tables(
     require_create_database: bool,
     membership: Option<bool>,
     allow_revoked_default: bool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<()> {
     let user_key = tenant_key(identity.tenant, &identity.user);
     let user: User = decode(
@@ -1376,15 +1390,14 @@ fn check_tables(
             Err(denied())
         };
     }
-    let role_key = tenant_key(identity.tenant, &identity.role);
-    let role: Role = decode(
-        roles
-            .get(role_key.as_str())
-            .map_err(storage)?
-            .ok_or_else(denied)?
-            .value(),
+    let (role, current_name) = rename::role_by_id(
+        roles,
+        identity.tenant,
+        identity.role_id,
+        &identity.role,
+        cancel,
     )?;
-    let default_role = user.role == identity.role && user.role_id == identity.role_id;
+    let default_role = user.role == current_name && user.role_id == identity.role_id;
     if role.id != identity.role_id
         || (!membership.unwrap_or(default_role) && !(allow_revoked_default && default_role))
         || (require_create_database && !role.create_database)
@@ -1399,6 +1412,7 @@ fn check_read(
     identity: &UserSessionIdentity,
     required: bool,
     allow_revoked_default: bool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<()> {
     let format = tx.open_table(FORMAT).map_err(storage)?;
     if identity.role == "public"
@@ -1426,6 +1440,7 @@ fn check_read(
         required,
         membership,
         allow_revoked_default,
+        cancel,
     )
 }
 
@@ -1550,7 +1565,7 @@ pub(super) fn check(
     cancel: &AtomicBool,
 ) -> Result<()> {
     match view {
-        View::Read(tx, _) => check_read(tx, identity, false, false),
+        View::Read(tx, _) => check_read(tx, identity, false, false, Some(cancel)),
         View::Write(tx, _) => {
             let format = tx.open_table(FORMAT).map_err(storage)?;
             if identity.role == "public"
@@ -1578,6 +1593,7 @@ pub(super) fn check(
                 false,
                 membership,
                 false,
+                Some(cancel),
             )
         }
     }?;
@@ -1855,7 +1871,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         crate::table_privileges::validate(tx, &role_ids)?;
     }
     if version >= 19 {
-        crate::account_privileges::validate(tx, &role_ids)?;
+        crate::account_privileges::validate(tx, &role_ids, version)?;
     }
     if version >= 21 {
         grant_options::validate(tx)?;

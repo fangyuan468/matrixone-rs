@@ -4,15 +4,21 @@ use crate::types::{Result, storage};
 use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("account_management_grants_v1");
-const VALID_BITS: u8 = 31;
+const V19_BITS: u8 = 31;
+const V24_BITS: u8 = 63;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Privilege {
     CreateUser = 1,
     DropUser = 2,
     AlterUser = 4,
     CreateRole = 8,
     DropRole = 16,
+    AlterRole = 32,
+}
+
+fn valid_bits(version: u64) -> u8 {
+    if version >= 24 { V24_BITS } else { V19_BITS }
 }
 
 fn key(tenant: u64, role: u64) -> String {
@@ -40,13 +46,14 @@ pub(crate) fn set(
     privilege: Privilege,
     grant: bool,
 ) -> Result<()> {
+    let valid = valid_bits(version(tx)?);
     let mut grants = tx.open_table(GRANTS).map_err(storage)?;
     let key = key(tenant, role);
     let old = grants
         .get(key.as_str())
         .map_err(storage)?
         .map_or(0, |v| v.value());
-    if old & !VALID_BITS != 0 {
+    if old & !valid != 0 || (privilege as u8) & !valid != 0 {
         return Err(storage("invalid account management privilege"));
     }
     let next = if grant {
@@ -70,37 +77,47 @@ pub(crate) fn allows(
 ) -> Result<bool> {
     fn lookup(
         format: &impl ReadableTable<&'static str, u64>,
-        grants: impl FnOnce() -> Result<bool>,
+        grants: impl FnOnce(u64) -> Result<bool>,
     ) -> Result<bool> {
-        if format
+        let version = format
             .get("version")
             .map_err(storage)?
-            .map_or(1, |v| v.value())
-            < 19
-        {
+            .map_or(1, |v| v.value());
+        if version < 19 {
             Ok(false)
         } else {
-            grants()
+            grants(version)
         }
     }
     fn find(
         table: &impl ReadableTable<&'static str, u8>,
         key: &str,
         privilege: Privilege,
+        version: u64,
     ) -> Result<bool> {
         let bits = table.get(key).map_err(storage)?.map_or(0, |v| v.value());
-        if bits & !VALID_BITS != 0 {
+        if bits & !valid_bits(version) != 0 {
             return Err(storage("invalid account management privilege"));
         }
         Ok(bits & privilege as u8 != 0)
     }
     let key = key(tenant, role);
     match view {
-        View::Read(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
-            find(&tx.open_table(GRANTS).map_err(storage)?, &key, privilege)
+        View::Read(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, |version| {
+            find(
+                &tx.open_table(GRANTS).map_err(storage)?,
+                &key,
+                privilege,
+                version,
+            )
         }),
-        View::Write(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
-            find(&tx.open_table(GRANTS).map_err(storage)?, &key, privilege)
+        View::Write(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, |version| {
+            find(
+                &tx.open_table(GRANTS).map_err(storage)?,
+                &key,
+                privilege,
+                version,
+            )
         }),
     }
 }
@@ -127,7 +144,12 @@ pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn validate(tx: &WriteTransaction, roles: &impl ReadableTable<u64, u64>) -> Result<()> {
+pub(crate) fn validate(
+    tx: &WriteTransaction,
+    roles: &impl ReadableTable<u64, u64>,
+    version: u64,
+) -> Result<()> {
+    let valid = valid_bits(version);
     if !tx
         .list_tables()
         .map_err(storage)?
@@ -160,7 +182,7 @@ pub(crate) fn validate(tx: &WriteTransaction, roles: &impl ReadableTable<u64, u6
         if role == 0
             || format!("{role:016x}") != role_hex
             || bits == 0
-            || bits & !VALID_BITS != 0
+            || bits & !valid != 0
             || roles.get(role).map_err(storage)?.map(|v| v.value()) != Some(tenant)
         {
             return Err(storage("invalid account management privilege metadata"));

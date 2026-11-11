@@ -51,9 +51,17 @@ pub(super) fn execute(
     let drop_role = keyword(tokens.first(), "drop") && keyword(tokens.get(1), "role");
     let drop_user = keyword(tokens.first(), "drop") && keyword(tokens.get(1), "user");
     let alter_user = keyword(tokens.first(), "alter") && keyword(tokens.get(1), "user");
+    let alter_role = keyword(tokens.first(), "alter") && keyword(tokens.get(1), "role");
     let grant = keyword(tokens.first(), "grant");
     let revoke = keyword(tokens.first(), "revoke");
-    if !create_role && !create_user && !drop_role && !drop_user && !alter_user && !grant && !revoke
+    if !create_role
+        && !create_user
+        && !drop_role
+        && !drop_user
+        && !alter_user
+        && !alter_role
+        && !grant
+        && !revoke
     {
         return Ok(None);
     }
@@ -121,7 +129,26 @@ pub(super) fn execute(
             ));
         }
     }
-    if alter_user {
+    if alter_role {
+        let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
+        let index = if if_exists { 4 } else { 2 };
+        if tokens.len() != index + 4
+            || !keyword(tokens.get(index + 1), "rename")
+            || !keyword(tokens.get(index + 2), "to")
+        {
+            return Err(Error::unsupported("ALTER ROLE option is not implemented"));
+        }
+        let old = name(tokens.get(index))?;
+        let new = name(tokens.get(index + 3))?;
+        session.engine.rename_role(
+            session.tenant,
+            &old,
+            &new,
+            if_exists,
+            actor,
+            &session.cancel,
+        )?;
+    } else if alter_user {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
         let user = match tokens.get(index) {
@@ -267,6 +294,7 @@ pub(super) fn execute(
             ("alter", "user") => Some(Privilege::AlterUser),
             ("create", "role") => Some(Privilege::CreateRole),
             ("drop", "role") => Some(Privilege::DropRole),
+            ("alter", "role") => Some(Privilege::AlterRole),
             (_, "account") if !grant => None,
             (_, "account") => {
                 return Err(Error::new(
@@ -275,11 +303,7 @@ pub(super) fn execute(
                     format!("internal error: the privilege {verb} account can not be granted"),
                 ));
             }
-            _ => {
-                return Err(Error::unsupported(
-                    "ALTER ROLE privilege is not implemented",
-                ));
-            }
+            _ => unreachable!(),
         };
         session.engine.set_account_management(
             session.tenant,

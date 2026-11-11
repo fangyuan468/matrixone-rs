@@ -63,7 +63,7 @@
 补齐类型/函数、DDL、系统目录、预处理、变量、索引、约束、角色/权限和多租户。库级建表授权、普通用户副角色和 CONNECT/SHOW 授权已实现有限子集，见 [ADR 0035](adr/0035-database-create-table-grants.md)、[ADR 0036](adr/0036-secondary-roles.md) 和 [ADR 0037](adr/0037-connect-and-show-grants.md)；系统启动用户改密见 [ADR 0038](adr/0038-system-bootstrap-credentials.md)，表数据授权和有限条件撤权见 [ADR 0039](adr/0039-table-data-grants.md)、[ADR 0040](adr/0040-revoke-if-exists.md)；完整副角色、管理及其他通用授权、转授及启动用户显式 public 登录仍待完成。
 根据 MO 差分确定隔离、锁、DDL 提交、savepoint、错误后的事务状态和权限撤销语义。
 
-账号级用户增删改、角色增删的普通角色授权及撤销已有有限实现，见 [ADR 0041](adr/0041-account-management-grants.md)；库级 CREATE TABLE 和普通角色转授见 [ADR 0042](adr/0042-create-table-grant-option.md)、[ADR 0043](adr/0043-role-grant-option.md)；账号级 DROP DATABASE 与库级 DROP TABLE 授撤和有限转授见 [ADR 0044](adr/0044-drop-privileges.md)。权限缓存变量和单表 SELECT 缓存切片见 [ADR 0045](adr/0045-privilege-cache.md)；其他权限及内置角色转授、其他通用权限、默认角色转授和完整缓存仍待按原始用例完成。
+账号级用户增删改、角色增删改的普通角色授权及撤销已有有限实现，见 [ADR 0041](adr/0041-account-management-grants.md)、[ADR 0046](adr/0046-alter-role.md)；角色修改目前只有改名。库级 CREATE TABLE 和普通角色转授见 [ADR 0042](adr/0042-create-table-grant-option.md)、[ADR 0043](adr/0043-role-grant-option.md)；账号级 DROP DATABASE 与库级 DROP TABLE 授撤和有限转授见 [ADR 0044](adr/0044-drop-privileges.md)。权限缓存变量和单表 SELECT 缓存切片见 [ADR 0045](adr/0045-privilege-cache.md)；其他权限及内置角色转授、其他通用权限、默认角色转授和完整缓存仍待按原始用例完成。
 
 门禁：细粒度 MO 回归清单、并发事务历史、跨租户负向测试、视图/过程依赖授权、目录变更导致重绑定、恢复后数据与权限一致。
 所有客户端实际使用的变量和协议能力必须识别，不支持时明确拒绝。

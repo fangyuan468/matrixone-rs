@@ -192,6 +192,9 @@ fn fault_child() {
         Ok("account_management_revoke") => {
             "REVOKE IF EXISTS CREATE USER ON ACCOUNT * FROM r,missing,s"
         }
+        Ok("alter_role_grant") => "GRANT ALTER ROLE ON ACCOUNT * TO r,s",
+        Ok("alter_role_revoke") => "REVOKE IF EXISTS ALTER ROLE ON ACCOUNT * FROM r,missing,s",
+        Ok("rename_role") => "ALTER ROLE r RENAME TO renamed",
         Ok("database_role_drop") => "DROP ROLE r,s",
         Ok("display_grant") => "GRANT CONNECT ON ACCOUNT * TO r,s",
         Ok("display_revoke") => "REVOKE CONNECT ON ACCOUNT * FROM r,s",
@@ -203,6 +206,120 @@ fn fault_child() {
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn alter_role_privilege_survives_failures_and_crashes_atomically() {
+    for object in ["alter_role_grant", "alter_role_revoke"] {
+        for stage in [
+            "account_management_grant_record",
+            "account_management_grant_before_commit",
+            "account_management_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-alter-role-grant-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s,target_u,target_v",
+                    "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+                    "CREATE USER v IDENTIFIED BY 'synthetic' DEFAULT ROLE s",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object == "alter_role_revoke" {
+                    sql(&mut admin, "GRANT ALTER ROLE ON ACCOUNT * TO r,s");
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage == "account_management_grant_after_commit";
+                let expected = if object == "alter_role_grant" {
+                    committed
+                } else {
+                    !committed
+                };
+                for (user, target) in [("u", "target_u"), ("v", "target_v")] {
+                    let identity = engine
+                        .internal_account_user("sys", user, None)
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut actor = engine.session_for_user(identity).unwrap();
+                    let statement = format!("ALTER ROLE {target} RENAME TO new_{target}");
+                    assert_eq!(
+                        actor.execute(&statement, &[], false).is_ok(),
+                        expected,
+                        "{object} {stage} {mode} {user}"
+                    );
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn role_rename_survives_failures_and_crashes_atomically() {
+    for stage in [
+        "rename_users",
+        "rename_edges",
+        "rename_before_commit",
+        "rename_after_commit",
+    ] {
+        for mode in ["fail", "crash"] {
+            let path = std::env::temp_dir().join(format!(
+                "mors-role-rename-{}-{stage}-{mode}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
+            let mut admin = engine.session();
+            for statement in [
+                "CREATE ROLE r,s",
+                "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+                "CREATE USER v IDENTIFIED BY 'synthetic' DEFAULT ROLE s",
+                "GRANT r TO s",
+                "GRANT CREATE DATABASE ON ACCOUNT * TO r",
+            ] {
+                sql(&mut admin, statement);
+            }
+            drop((admin, engine));
+            run_injected(&path, "rename_role", stage, mode);
+            let engine = Engine::open(&path).unwrap();
+            let expected = if stage == "rename_after_commit" {
+                "renamed"
+            } else {
+                "r"
+            };
+            let u = engine
+                .internal_account_user("sys", "u", None)
+                .unwrap()
+                .unwrap()
+                .session;
+            assert_eq!(u.role, expected, "{stage} {mode}");
+            let v = engine
+                .internal_account_user("sys", "v", None)
+                .unwrap()
+                .unwrap()
+                .session;
+            sql(
+                &mut engine.session_for_user(u).unwrap(),
+                "CREATE DATABASE user_db",
+            );
+            sql(
+                &mut engine.session_for_user(v).unwrap(),
+                "CREATE DATABASE inherited_db",
+            );
+            drop(engine);
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
 }
 
 #[test]
