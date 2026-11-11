@@ -196,6 +196,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::DateTime(_) => 52,
                     Kind::Date => 51,
                     Kind::Decimal(..) => 49,
                     Kind::Char(_) => 48,
@@ -261,6 +262,7 @@ pub(crate) fn execute(
                 }
             };
             let required = match field.kind {
+                Kind::DateTime(_) => 52,
                 Kind::Date => 51,
                 Kind::Decimal(..) => 49,
                 Kind::Char(_) => 48,
@@ -377,14 +379,26 @@ pub(crate) fn execute(
             if name.contains('-') || schema.fields.iter().any(|field| field.name.contains('-')) {
                 require_hyphen_format(tx, initialize_format)?;
             }
-            if schema.fields.iter().any(|field| field.kind == Kind::Date) {
+            let temporal_version = schema
+                .fields
+                .iter()
+                .map(|field| match field.kind {
+                    Kind::DateTime(_) => 52,
+                    Kind::Date => 51,
+                    _ => 1,
+                })
+                .max()
+                .unwrap_or(1);
+            if temporal_version > 1 {
                 initialize_format(tx, FormatFeature::PersistedType)?;
                 let mut format = tx.open_table(FORMAT).map_err(storage)?;
                 let version = format
                     .get("version")
                     .map_err(storage)?
                     .map_or(1, |v| v.value());
-                format.insert("version", version.max(51)).map_err(storage)?;
+                format
+                    .insert("version", version.max(temporal_version))
+                    .map_err(storage)?;
             }
             tx.open_table(CATALOG)
                 .map_err(storage)?
@@ -581,6 +595,7 @@ pub(crate) fn execute(
                             match &row[primary] {
                                 Cell::Int(id) => *id,
                                 Cell::Date(value) => crate::date::primary(value)?,
+                                Cell::DateTime(value) => crate::datetime::primary(value)?,
                                 _ => return Err(bad("invalid primary key")),
                             }
                         } else {

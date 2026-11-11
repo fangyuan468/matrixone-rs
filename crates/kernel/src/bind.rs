@@ -59,6 +59,7 @@ fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<
                         Kind::Float32 => "FLOAT",
                         Kind::Decimal(..) => "DECIMAL",
                         Kind::Date => "DATE",
+                        Kind::DateTime(_) => "DATETIME",
                         Kind::Vector(_) => "VECF32",
                         Kind::Vector64(_) => "VECF64",
                         Kind::Text | Kind::Char(_) | Kind::Varchar(_) => "VARCHAR",
@@ -100,6 +101,9 @@ fn comparable(left: &Kind, right: &Kind) -> bool {
         || (matches!(left, Kind::Date)
             && (matches!(right, Kind::Date) || text(right) || right.is_integer()))
         || (matches!(right, Kind::Date) && (text(left) || left.is_integer()))
+        || (matches!(left, Kind::DateTime(_))
+            && (matches!(right, Kind::DateTime(_)) || text(right)))
+        || (matches!(right, Kind::DateTime(_)) && text(left))
 }
 
 fn decimal_comparison(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()> {
@@ -170,6 +174,18 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                     ));
                 }
                 Ok(Kind::Date)
+            } else if let DataType::Datetime(scale) = data_type {
+                if input.is_integer() && !null_literal(expr) {
+                    return Err(Error::new(
+                        20203,
+                        "HY000",
+                        format!(
+                            "invalid argument operator cast, bad value [{} DATETIME]",
+                            crate::vector_ops::type_name(&input, expr)
+                        ),
+                    ));
+                }
+                Ok(Kind::DateTime(crate::datetime::precision(*scale)?))
             } else {
                 vector_kind(data_type)
             }
@@ -227,6 +243,9 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                 | BinaryOperator::Divide => {
                     if matches!(l, Kind::Date) || matches!(r, Kind::Date) {
                         return Err(Error::unsupported("DATE arithmetic is not implemented"));
+                    }
+                    if matches!(l, Kind::DateTime(_)) || matches!(r, Kind::DateTime(_)) {
+                        return Err(Error::unsupported("DATETIME arithmetic is not implemented"));
                     }
                     if matches!(l, Kind::Decimal(..)) || matches!(r, Kind::Decimal(..)) {
                         return Err(Error::unsupported("DECIMAL arithmetic is not implemented"));

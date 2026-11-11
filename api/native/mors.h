@@ -11,7 +11,9 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
-/* ABI 8.0: bounded JSON request and owned batch reply, not an Arrow stream.
+/* ABI 9.0: bounded JSON request and owned batch reply, not an Arrow stream.
+ * DATETIME projections use datetime column and date_time string cell kinds.
+ * ABI 8 gateways do not know DATETIME column/value kinds and must not be mixed.
  * DATE projections use date column and date string cell kinds.
  * ABI 7 gateways do not know DATE column/value kinds and must not be mixed.
  * CHAR projections use the char column kind and explicit length, including zero.

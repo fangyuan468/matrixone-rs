@@ -47,6 +47,7 @@ pub enum Cell {
     Float(f64),
     Decimal(String),
     Date(String),
+    DateTime(String),
     Text(String),
     Vector(Vec<f32>),
     Vector64(Vec<f64>),
@@ -67,6 +68,7 @@ pub(crate) enum Kind {
     Float32,
     Decimal(usize, usize),
     Date,
+    DateTime(usize),
     Text,
     Char(usize),
     Varchar(usize),
@@ -145,6 +147,7 @@ impl Column {
                 Kind::Float32 => "float32",
                 Kind::Decimal(..) => "decimal",
                 Kind::Date => "date",
+                Kind::DateTime(_) => "datetime",
                 Kind::Char(_) => "char",
                 Kind::Varchar(_) => "varchar",
                 Kind::Vector(_) | Kind::Vector64(_) => "vector",
@@ -160,7 +163,7 @@ impl Column {
                 _ => None,
             },
             scale: match kind {
-                Kind::Decimal(_, scale) => Some(*scale),
+                Kind::Decimal(_, scale) | Kind::DateTime(scale) => Some(*scale),
                 _ => None,
             },
         }

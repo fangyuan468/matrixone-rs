@@ -33,8 +33,12 @@ fn fault_child() {
         Ok("char_table") => "CREATE TABLE mine.t(id CHAR(3))",
         Ok("decimal_table") => "CREATE TABLE mine.t(id DECIMAL(65,30))",
         Ok("date_table") => "CREATE TABLE mine.t(id DATE)",
+        Ok("datetime_table") => "CREATE TABLE mine.t(id DATETIME(3))",
         Ok("date_view") => {
             "CREATE VIEW mine.v AS SELECT CAST('2024-02-29' AS DATE) AS id FROM mine.t"
+        }
+        Ok("datetime_view") => {
+            "CREATE VIEW mine.v AS SELECT CAST('2024-02-29' AS DATETIME(3)) AS id FROM mine.t"
         }
         Ok("hyphen_database") => "CREATE DATABASE `owned-x`",
         Ok("hyphen_table") => "CREATE TABLE mine.`t-x`(id INT)",
@@ -62,6 +66,8 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         "decimal_table",
         "date_table",
         "date_view",
+        "datetime_table",
+        "datetime_view",
         "hyphen_database",
         "hyphen_table",
         "hyphen_column",
@@ -81,7 +87,12 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
             &["view_grants_removed", "before_commit", "after_commit"]
         } else if matches!(
             object,
-            "view" | "invoker_view" | "hyphen_view" | "hyphen_view_alias" | "date_view"
+            "view"
+                | "invoker_view"
+                | "hyphen_view"
+                | "hyphen_view_alias"
+                | "date_view"
+                | "datetime_view"
         ) {
             &[
                 "view_catalog_written",
@@ -138,6 +149,8 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     || object == "decimal_table"
                     || object == "date_table"
                     || object == "date_view"
+                    || object == "datetime_table"
+                    || object == "datetime_view"
                     || matches!(
                         object,
                         "hyphen_table" | "hyphen_column" | "hyphen_view" | "hyphen_view_alias"
@@ -158,6 +171,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "hyphen_view"
                         | "hyphen_view_alias"
                         | "date_view"
+                        | "datetime_view"
                 ) {
                     sql(&mut user, "CREATE TABLE mine.t (id INT)");
                     sql(&mut user, "INSERT INTO mine.t VALUES (42)");
@@ -191,6 +205,8 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "decimal_table"
                         | "date_table"
                         | "date_view"
+                        | "datetime_table"
+                        | "datetime_view"
                         | "hyphen_database"
                         | "hyphen_table"
                         | "hyphen_column"
@@ -338,7 +354,12 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                 }
                 let result = if matches!(
                     object,
-                    "view" | "invoker_view" | "hyphen_view" | "hyphen_view_alias" | "date_view"
+                    "view"
+                        | "invoker_view"
+                        | "hyphen_view"
+                        | "hyphen_view_alias"
+                        | "date_view"
+                        | "datetime_view"
                 ) {
                     let query = match object {
                         "hyphen_view" => "SELECT id FROM mine.`v-x`",
@@ -366,6 +387,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "char_table"
                         | "decimal_table"
                         | "date_table"
+                        | "datetime_table"
                 ) {
                     user.execute("SELECT id FROM mine.t", &[], false)
                 } else {
@@ -385,6 +407,8 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "decimal_table"
                         | "date_table"
                         | "date_view"
+                        | "datetime_table"
+                        | "datetime_view"
                         | "hyphen_database"
                         | "hyphen_table"
                         | "hyphen_column"
@@ -405,6 +429,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                                 "char_table" => 48,
                                 "decimal_table" => 49,
                                 "date_table" | "date_view" => 51,
+                                "datetime_table" | "datetime_view" => 52,
                                 "hyphen_database" | "hyphen_table" | "hyphen_column"
                                 | "hyphen_view" | "hyphen_view_alias" => 50,
                                 _ => unreachable!(),

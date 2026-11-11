@@ -175,6 +175,7 @@ impl VisitorMut for Bind<'_> {
                 Cell::Text(v) => Expr::Value(Value::SingleQuotedString(v)),
                 Cell::Decimal(v) => Expr::Value(Value::SingleQuotedString(v)),
                 Cell::Date(v) => Expr::Value(Value::SingleQuotedString(v)),
+                Cell::DateTime(v) => Expr::Value(Value::SingleQuotedString(v)),
                 Cell::Vector(v) if v.iter().all(|x| x.is_finite()) => {
                     vector_parameter(serde_json::to_string(&v).unwrap(), "vecf32", v.len())
                 }

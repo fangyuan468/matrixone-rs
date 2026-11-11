@@ -306,10 +306,10 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 	if !ok {
 		return nil, fmt.Errorf("invalid prepared statement context")
 	}
-	// DATE parameters carry a binary calendar tuple rather than UTF-8 text.
+	// Calendar parameters carry a binary tuple rather than UTF-8 text.
 	for i, arg := range args {
 		if value, ok := arg.(mysql.TypedBytes); ok {
-			if value.Type == mysql.MYSQL_TYPE_DATE || value.Type == mysql.MYSQL_TYPE_NEWDATE {
+			if value.Type == mysql.MYSQL_TYPE_DATE || value.Type == mysql.MYSQL_TYPE_NEWDATE || value.Type == mysql.MYSQL_TYPE_DATETIME || value.Type == mysql.MYSQL_TYPE_TIMESTAMP {
 				switch len(value.Bytes) {
 				case 0:
 					args[i] = "0000-00-00"
@@ -347,11 +347,13 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 				return nil, mysql.NewDefaultError(mysql.ER_NEED_REPREPARE)
 			}
 			for i, field := range fields {
-				// Connector/J retains prepare-time signedness and may decode DATE
+				// Connector/J retains prepare-time signedness and may decode calendar
 				// rows using the prepare-time type even if the table was replaced.
 				actual := result.Resultset.Fields[i]
-				dateTypeChanged := field.Type != actual.Type && (field.Type == mysql.MYSQL_TYPE_DATE || actual.Type == mysql.MYSQL_TYPE_DATE)
-				if dateTypeChanged || (field.Flag^actual.Flag)&mysql.UNSIGNED_FLAG != 0 {
+				calendar := func(typ byte) bool { return typ == mysql.MYSQL_TYPE_DATE || typ == mysql.MYSQL_TYPE_DATETIME }
+				calendarChanged := (field.Type != actual.Type && (calendar(field.Type) || calendar(actual.Type))) ||
+					(field.Type == mysql.MYSQL_TYPE_DATETIME && actual.Type == mysql.MYSQL_TYPE_DATETIME && field.Decimal != actual.Decimal)
+				if calendarChanged || (field.Flag^actual.Flag)&mysql.UNSIGNED_FLAG != 0 {
 					return nil, mysql.NewDefaultError(mysql.ER_NEED_REPREPARE)
 				}
 			}

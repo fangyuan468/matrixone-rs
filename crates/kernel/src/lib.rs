@@ -6,6 +6,7 @@ mod bind;
 mod catalog_query;
 mod database_privileges;
 mod date;
+mod datetime;
 mod decimal;
 pub mod engine;
 mod expr;

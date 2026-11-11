@@ -2,7 +2,7 @@
 use crate::types::{Cell, Error, Result};
 use chrono::{Datelike, NaiveDate, NaiveTime};
 
-fn parse(value: &str) -> Option<String> {
+pub(crate) fn parse(value: &str) -> Option<String> {
     let text = value.trim();
     if text.len() > 64 || !text.is_ascii() {
         return None;
@@ -102,7 +102,9 @@ pub(crate) fn comparison(value: Cell) -> Result<Cell> {
 pub(crate) fn cast(value: Cell) -> Result<Cell> {
     match value {
         Cell::Null => Ok(Cell::Null),
-        Cell::Text(value) | Cell::Date(value) => Ok(parse(&value).map_or(Cell::Null, Cell::Date)),
+        Cell::Text(value) | Cell::Date(value) | Cell::DateTime(value) => {
+            Ok(parse(&value).map_or(Cell::Null, Cell::Date))
+        }
         Cell::Int(_) => Err(Error::new(
             20203,
             "HY000",

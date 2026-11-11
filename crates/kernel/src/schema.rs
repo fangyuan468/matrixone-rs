@@ -106,6 +106,7 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
                 Kind::Decimal(precision as usize, scale as usize)
             }
             DataType::Date => Kind::Date,
+            DataType::Datetime(scale) => Kind::DateTime(crate::datetime::precision(*scale)?),
             DataType::Text => Kind::Text,
             DataType::Char(length) => {
                 let length = match length {
@@ -222,8 +223,11 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
     if let Some(primary) = primary
         && !fields[primary].kind.is_integer()
         && fields[primary].kind != Kind::Date
+        && !matches!(fields[primary].kind, Kind::DateTime(_))
     {
-        return Err(Error::unsupported("primary key must be an integer or DATE"));
+        return Err(Error::unsupported(
+            "primary key must be an integer, DATE or DATETIME",
+        ));
     }
     if create.auto_increment_offset.is_some() && !fields.iter().any(|f| f.auto_increment) {
         return Err(Error::unsupported(
@@ -263,6 +267,7 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
             crate::decimal::coerce(value, *precision, *scale)
         }
         (Kind::Date, value) => crate::date::assignment(value),
+        (Kind::DateTime(scale), value) => crate::datetime::assignment(value, *scale),
         (kind, Cell::Int(v)) if kind.is_bounded_integer() => {
             let (in_range, name) = match kind {
                 Kind::Int32 | Kind::Int24 => (i32::try_from(v).is_ok(), "int32"),

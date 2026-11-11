@@ -343,6 +343,7 @@ enum Key {
     Float(u64),
     Decimal(String),
     Date(String),
+    DateTime(String),
     Text(String),
 }
 fn key(value: &Cell) -> Result<Key> {
@@ -352,13 +353,14 @@ fn key(value: &Cell) -> Result<Key> {
         Cell::Float(v) if v.is_finite() => Key::Float(if *v == 0.0 { 0 } else { v.to_bits() }),
         Cell::Decimal(v) => Key::Decimal(v.clone()),
         Cell::Date(v) => Key::Date(v.clone()),
+        Cell::DateTime(v) => Key::DateTime(v.clone()),
         Cell::Text(v) => Key::Text(v.clone()),
         _ => return Err(Error::unsupported("aggregate key must be a finite scalar")),
     })
 }
 fn payload(value: &Cell) -> usize {
     match value {
-        Cell::Text(v) | Cell::Decimal(v) | Cell::Date(v) => v.len(),
+        Cell::Text(v) | Cell::Decimal(v) | Cell::Date(v) | Cell::DateTime(v) => v.len(),
         _ => 0,
     }
 }

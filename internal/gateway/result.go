@@ -74,6 +74,14 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Type = mysql.MYSQL_TYPE_DATE
 			field.ColumnLength = 64
 			field.Flag = 0
+		case "datetime":
+			if col.Scale == nil || *col.Scale > 6 {
+				return nil, fmt.Errorf("invalid native DATETIME scale")
+			}
+			field.Type = mysql.MYSQL_TYPE_DATETIME
+			field.ColumnLength = 64
+			field.Decimal = uint8(*col.Scale)
+			field.Flag = 0
 		case "vector_normalized", "vector":
 			if col.Dimension == 0 || col.Dimension > 65535 {
 				return nil, fmt.Errorf("invalid native vector dimension")
@@ -142,7 +150,7 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 				}
 				continue
 			}
-			data, err := encodeCell(value, reply.Columns[i].Kind, binaryRows)
+			data, err := encodeCell(value, reply.Columns[i], binaryRows)
 			if err != nil {
 				return nil, err
 			}
@@ -158,7 +166,8 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 	return out, nil
 }
 
-func encodeCell(cell kernel.Cell, kind string, binaryRow bool) ([]byte, error) {
+func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte, error) {
+	kind := column.Kind
 	var text []byte
 	switch cell.Type {
 	case "int":
@@ -248,6 +257,37 @@ func encodeCell(cell kernel.Cell, kind string, binaryRow bool) ([]byte, error) {
 			return nil, err
 		}
 		text = []byte(value)
+	case "date_time":
+		if kind != "datetime" || column.Scale == nil || *column.Scale > 6 {
+			return nil, fmt.Errorf("datetime/schema mismatch")
+		}
+		var value string
+		if err := json.Unmarshal(cell.Value, &value); err != nil {
+			return nil, err
+		}
+		const layout = "2006-01-02 15:04:05.000000"
+		datetime, err := time.Parse(layout, value)
+		if err != nil || datetime.Year() < 1 || datetime.Format(layout) != value {
+			return nil, fmt.Errorf("invalid native datetime result")
+		}
+		end := 19
+		if *column.Scale > 0 {
+			end += 1 + int(*column.Scale)
+		}
+		for _, digit := range value[end:] {
+			if digit != '0' && digit != '.' {
+				return nil, fmt.Errorf("native datetime exceeds declared scale")
+			}
+		}
+		if binaryRow {
+			row := []byte{7, byte(datetime.Year()), byte(datetime.Year() >> 8), byte(datetime.Month()), byte(datetime.Day()), byte(datetime.Hour()), byte(datetime.Minute()), byte(datetime.Second())}
+			if datetime.Nanosecond() != 0 {
+				row[0] = 11
+				row = binary.LittleEndian.AppendUint32(row, uint32(datetime.Nanosecond()/1000))
+			}
+			return row, nil
+		}
+		text = []byte(value[:end])
 	case "decimal":
 		if kind != "decimal" {
 			return nil, fmt.Errorf("decimal/schema mismatch")

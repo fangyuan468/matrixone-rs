@@ -33,6 +33,7 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
             .ok_or_else(|| bad("non-finite float comparison")),
         (Cell::Text(a), Cell::Text(b)) => Ok(a.cmp(b)),
         (Cell::Date(a), Cell::Date(b)) => Ok(a.cmp(b)),
+        (Cell::DateTime(a), Cell::DateTime(b)) => Ok(a.cmp(b)),
         (Cell::Vector(_) | Cell::Vector64(_), _) | (_, Cell::Vector(_) | Cell::Vector64(_)) => {
             crate::vector_ops::compare(a, b)
         }
@@ -51,6 +52,9 @@ fn comparison_value(
 ) -> Result<Cell> {
     if matches!(crate::bind::validate_expr(other, schema)?, Kind::Date) {
         return crate::date::comparison(eval(expr, schema, row, context)?);
+    }
+    if let Kind::DateTime(scale) = crate::bind::validate_expr(other, schema)? {
+        return crate::datetime::comparison(eval(expr, schema, row, context)?, scale);
     }
     if matches!(
         crate::bind::validate_expr(other, schema)?,
@@ -159,6 +163,8 @@ pub(crate) fn eval(
         } => {
             if *data_type == DataType::Date {
                 crate::date::cast(recurse(expr)?)
+            } else if let DataType::Datetime(scale) = data_type {
+                crate::datetime::cast(recurse(expr)?, crate::datetime::precision(*scale)?)
             } else {
                 crate::vector::cast(recurse(expr)?, &vector_kind(data_type)?)
             }

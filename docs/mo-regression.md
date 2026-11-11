@@ -1,5 +1,13 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-12 DATETIME 列子集阶段回归
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`，原 case/result 不改并开启元数据比较。冻结 DATETIME 二进制 SHA-256 `716da219362a98c4b8e8ca93b51e574f32be3a73b4f44235bbdacd19ed37805c`，23 份历史通过项及 4 份 DATE/DATETIME/聚合目标文件分别运行于独立临时服务和 JVM，另按原顺序运行完整 benchmark 的 39 份文件。合计 **66 份：30 通过、36 失败、0 整文件上游忽略、0 异常、0 文件级未执行、0 基础设施错误**；语句匹配/不一致/上游忽略/异常为 **1676/693/28/0**，无超时、未报告、预备或清理错误及结果解析诊断。历史 30 份通过项全部保持，其中 7 份 TPC-H 需 benchmark 领域前置状态。另 943 份没有在这个新二进制上执行，不能套用此前 DATE 二进制的全量统计。
+
+同夹具下 `dtype/datetime.test` 从 **17/131/0/0** 到 **74/74/0/0**，`dtype/datetime_precision_comprehensive.sql` 从 **15/75/0/0** 到 **74/16/0/0**，均仍失败；成功日志行多重集分别新增 57 和 59、丢失 0，日志行不是唯一 case 身份。时间函数、运算、约束、默认值、部分元数据和连接等仍有缺口；不能从语句数推断修复了多少原文件。
+
+隔离 MO 4.2.8/Connector-J UTC 比较包含精度、跨日舍入、跨精度列比较、字符串比较、分组、主键和 `setTimestamp/getTimestamp`；所测输出仅精度超限的错误文本不同，错误码和 SQLSTATE 相同。参考镜像是否与固定源码同版 **Unverified**；该结果不代表所有 DATETIME 输入或时区行为兼容。真实 v51 读取器拒绝表、加列和视图的 v52 数据；真实 ABI 8/9 双向混链拒绝。1009 对原始输入摘要与上轮全量清单相同，逐文件状态及对照输出见[机器证据](../compatibility/results/2026-11-12-datetime-columns-macos-arm64.json)，本机日志位于 `target/mo-regression/cj-datetime-stage-20261112-*` 和 `target/mo-regression/cj-datetime-*-20261112`。
+
 ## 2026-11-12 DATE 二进制全量及隔离复跑
 
 固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和 DATE 二进制 SHA-256 `ca17221cf533540e80acf94c9e8af065d85f67a86d12331e07f7f973806a71b5`；不修改原 case/result，启用元数据比较。72 个顶层领域分别使用独立临时服务和官方 JVM，1009 份文件均有报告、没有领域超时；随后对领域结果中含异常的 234 份文件分别使用同一冻结二进制及独立服务/JVM 复跑，均有报告、没有超时。混合口径仅用这些隔离报告替换对应领域文件，**不是**一次跨领域端到端运行。
