@@ -1,0 +1,2462 @@
+{
+  "date": "2026-11-11",
+  "note": "Unchanged MO cases/results are primary. Setup/cleanup mo_ctl errors are separate; probes compare statuses and errors only, and image/source version equivalence is unverified. The baseline probe is a 77-step subset of the final 91-step probe; reference results for shared labels were checked identical.",
+  "official": [
+    {
+      "scope": "tenant/privilege/role.test",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role.test",
+        "case_files": 1,
+        "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.9063009172677994,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 178,
+          "success": 134,
+          "failed": 44,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role.test",
+            "total": 178,
+            "success": 134,
+            "failed": 44,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role.test",
+        "case_files": 1,
+        "case_result_sha256": "1b4832e3b0302d1bed387e66ced320c9cd1294cbe4a0b1cbb1bd3c1dd5280e43",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.7250826666131616,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 178,
+          "success": 134,
+          "failed": 44,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role.test",
+            "total": 178,
+            "success": 134,
+            "failed": 44,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      }
+    },
+    {
+      "scope": "tenant/privilege/role3.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role3.sql",
+        "case_files": 1,
+        "case_result_sha256": "256cf27ff2957c7716f97bc1bfffb5ad3f5cfd01797884ceb23bcc515cad926c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.7224404998123646,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 200,
+          "success": 95,
+          "failed": 105,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role3.sql",
+            "total": 200,
+            "success": 95,
+            "failed": 105,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role3.sql",
+        "case_files": 1,
+        "case_result_sha256": "256cf27ff2957c7716f97bc1bfffb5ad3f5cfd01797884ceb23bcc515cad926c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.6779131246730685,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 200,
+          "success": 95,
+          "failed": 105,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role3.sql",
+            "total": 200,
+            "success": 95,
+            "failed": 105,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_user_default_role.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_default_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.493088584393263,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 127,
+          "success": 109,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_default_role.sql",
+            "total": 127,
+            "success": 109,
+            "failed": 18,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:38 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_default_role.sql",
+        "case_files": 1,
+        "case_result_sha256": "1e0184919da04798c260bb26cc2181ffd5285bd5eab218aabacdfeccb5b0ac86",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.5108911655843258,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 127,
+          "success": 109,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_default_role.sql",
+            "total": 127,
+            "success": 109,
+            "failed": 18,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:42:21 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:21 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:21 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:21 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:21 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:21 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:21 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:22 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      }
+    },
+    {
+      "scope": "tenant/privilege/owner.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.3195025408640504,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 37,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 37,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner.sql",
+        "case_files": 1,
+        "case_result_sha256": "c234eeb43ec5731b059b3879799e6a4e8bbb990c35d98b6de12f64d39eb07cad",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.6070056669414043,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 37,
+          "success": 37,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner.sql",
+            "total": 37,
+            "success": 37,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      }
+    },
+    {
+      "scope": "tenant/privilege/owner1.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.3424439998343587,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 21,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 21,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/owner1.sql",
+        "case_files": 1,
+        "case_result_sha256": "641d15da36b499867e144c85ab8742012081bf08f9756069bd4d2cd7521e7cea",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.5632247496396303,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 21,
+          "success": 21,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/owner1.sql",
+            "total": 21,
+            "success": 21,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      }
+    },
+    {
+      "scope": "tenant/privilege/role5_inherit.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role5_inherit.sql",
+        "case_files": 1,
+        "case_result_sha256": "d311b56b64340d6f2e936357f9e05791dad8f162008ab032bca728137f8014fe",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.9537496669217944,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 118,
+          "success": 118,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role5_inherit.sql",
+            "total": 118,
+            "success": 118,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role5_inherit.sql",
+        "case_files": 1,
+        "case_result_sha256": "d311b56b64340d6f2e936357f9e05791dad8f162008ab032bca728137f8014fe",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.823872041888535,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 118,
+          "success": 118,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role5_inherit.sql",
+            "total": 118,
+            "success": 118,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:42:24 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:25 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      }
+    },
+    {
+      "scope": "tenant/privilege/role6_createuser.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role6_createuser.sql",
+        "case_files": 1,
+        "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 1.2934838337823749,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role6_createuser.sql",
+            "total": 23,
+            "success": 23,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/role6_createuser.sql",
+        "case_files": 1,
+        "case_result_sha256": "3c6984675730d09ed0def1af4ee0e83bf07a4d10a9b896a9ae676994cde13d9a",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.44345999974757433,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 23,
+          "success": 23,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/role6_createuser.sql",
+            "total": 23,
+            "success": 23,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "blocked",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      }
+    },
+    {
+      "scope": "tenant/privilege/alter_user_password.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/alter_user_password.sql",
+        "case_files": 1,
+        "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 2.150510000064969,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 70,
+          "success": 57,
+          "failed": 13,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/alter_user_password.sql",
+            "total": 70,
+            "success": 57,
+            "failed": 13,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:16:36 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:16:37 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/alter_user_password.sql",
+        "case_files": 1,
+        "case_result_sha256": "35cd7dc681d73d0a1108480789899d854afbaa29296e58ccb578110699d3253e",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.7677790420129895,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 70,
+          "success": 57,
+          "failed": 13,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/alter_user_password.sql",
+            "total": 70,
+            "success": 57,
+            "failed": 13,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:26 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:27 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      }
+    },
+    {
+      "scope": "tenant/privilege/create_user_case_sensitive.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_case_sensitive.sql",
+        "case_files": 1,
+        "case_result_sha256": "07877670607a66b9aa9fbc28d97a426b44f4ad7778695c0d6cd270f710ff212c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.50593070872128,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 5,
+          "failed": 12,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_case_sensitive.sql",
+            "total": 17,
+            "success": 5,
+            "failed": 12,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "tenant/privilege/create_user_case_sensitive.sql",
+        "case_files": 1,
+        "case_result_sha256": "07877670607a66b9aa9fbc28d97a426b44f4ad7778695c0d6cd270f710ff212c",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+        "java": "see java-version.txt",
+        "fixture_user": "fixture",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 0,
+        "seconds": 0.39564174972474575,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 17,
+          "success": 17,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/tenant/privilege/create_user_case_sensitive.sql",
+            "total": 17,
+            "success": 17,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "passed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": []
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_retry.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_retry.sql",
+        "case_files": 1,
+        "case_result_sha256": "77e2420fa676bfb78b1549dbd5c742bb3214b6b4b4d508a934dbc30286543a95",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.49544225074350834,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 36,
+          "success": 29,
+          "failed": 7,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_retry.sql",
+            "total": 36,
+            "success": 29,
+            "failed": 7,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_retry.sql",
+        "case_files": 1,
+        "case_result_sha256": "77e2420fa676bfb78b1549dbd5c742bb3214b6b4b4d508a934dbc30286543a95",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.49880950059741735,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 36,
+          "success": 29,
+          "failed": 7,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_retry.sql",
+            "total": 36,
+            "success": 29,
+            "failed": 7,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:42:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/password_management/password_management_alter_user.sql",
+      "before": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_management_alter_user.sql",
+        "case_files": 1,
+        "case_result_sha256": "090b9ce9bcf3f22995255ee4fae56ef880a981d613808e4732f41c15f2a354f2",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.5445048334077001,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 31,
+          "success": 8,
+          "failed": 23,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_management_alter_user.sql",
+            "total": 31,
+            "success": 8,
+            "failed": 23,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:17:39 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      },
+      "after": {
+        "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+        "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+        "scope": "zz_accesscontrol/password_management/password_management_alter_user.sql",
+        "case_files": 1,
+        "case_result_sha256": "090b9ce9bcf3f22995255ee4fae56ef880a981d613808e4732f41c15f2a354f2",
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "binary_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+        "java": "see java-version.txt",
+        "fixture_user": "root",
+        "driver_timezone": "UTC",
+        "socket_timeout_ms": 6000,
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.5096119586378336,
+        "summary": {
+          "file": "SUMMARY",
+          "total": 31,
+          "success": 8,
+          "failed": 23,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "files": [
+          {
+            "file": "cases/zz_accesscontrol/password_management/password_management_alter_user.sql",
+            "total": 31,
+            "success": 8,
+            "failed": 23,
+            "ignored": 0,
+            "abnormal": 0
+          }
+        ],
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "status": "failed",
+        "result_parser_diagnostics": [],
+        "infrastructure_errors": [
+          "2026-11-11 14:42:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented",
+          "2026-11-11 14:42:28 ERROR Executor:710 - Failed to execute sql select mo_ctl('cn','synccommit',''), cause: function is not implemented"
+        ]
+      }
+    }
+  ],
+  "probe_baseline": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "4e20d2f535f70e6fffd6ecd1438780ed81bfdfeb3b53d06ff5f74eb15f4dd1ec",
+    "reference": {
+      "create-account": "OK",
+      "role": "OK",
+      "mixed-create": "OK",
+      "mixed-login-lower": "OK",
+      "mixed-login-original": "ERROR 20101 HY000",
+      "mixed-login-upper": "ERROR 20101 HY000",
+      "mixed-duplicate": "ERROR 20101 HY000 internal error: the user mix$tag exists",
+      "mixed-grant": "OK",
+      "mixed-role-lower": "OK",
+      "mixed-lock": "OK",
+      "mixed-locked-lower": "ERROR 20101 HY000",
+      "mixed-locked-original": "ERROR 20101 HY000",
+      "mixed-unlock": "OK",
+      "mixed-unlocked": "OK",
+      "mixed-drop": "OK",
+      "mixed-after-drop": "ERROR 20101 HY000",
+      "single-quoted-create": "OK",
+      "single-quoted-lower": "ERROR 20101 HY000",
+      "single-quoted-original": "OK",
+      "single-quoted-lock": "OK",
+      "single-quoted-locked": "ERROR 20101 HY000",
+      "single-quoted-unlock": "OK",
+      "single-quoted-drop": "OK",
+      "bare-dollar-create": "OK",
+      "bare-dollar-login": "OK",
+      "bare-dollar-drop": "OK",
+      "create-leading-digit": "OK",
+      "create-dollar": "OK",
+      "create-dash": "OK",
+      "create-dot": "OK",
+      "create-plus": "OK",
+      "create-slash": "OK",
+      "create-at": "OK",
+      "create-unicode": "OK",
+      "create-unicode-case": "OK",
+      "create-emoji": "OK",
+      "create-inside-space": "ERROR 20101 HY000 internal error: invalid input",
+      "create-trim-space": "OK",
+      "create-colon": "ERROR 20101 HY000 internal error: the name \"colon:name\" is invalid",
+      "create-hash": "ERROR 20101 HY000 internal error: the name \"hash#name\" is invalid",
+      "create-backtick": "ERROR 20101 HY000 internal error: invalid input",
+      "create-apostrophe": "ERROR 20101 HY000 internal error: invalid input",
+      "create-doublequote": "ERROR 20101 HY000 internal error: invalid input",
+      "create-empty": "ERROR 1064 42000 SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 13 near \" `` identified by 'synthetic-user'\";",
+      "login-leading-digit": "OK",
+      "login-dollar": "ERROR 20101 HY000",
+      "login-dash": "OK",
+      "login-dot": "OK",
+      "login-plus": "OK",
+      "login-slash": "OK",
+      "login-at": "OK",
+      "login-unicode": "OK",
+      "login-unicode-case": "ERROR 20101 HY000",
+      "login-emoji": "OK",
+      "login-inside-space": "ERROR 20101 HY000",
+      "login-trim-space": "ERROR 20101 HY000",
+      "login-colon": "ERROR 20101 HY000",
+      "login-hash": "ERROR 20101 HY000",
+      "login-backtick": "ERROR 20101 HY000",
+      "login-apostrophe": "ERROR 20101 HY000",
+      "login-doublequote": "ERROR 20101 HY000",
+      "login-empty": "ERROR 20101 HY000",
+      "login-dollar-lower": "OK",
+      "login-trim-normalized": "OK",
+      "login-unicode-lower": "OK",
+      "length-128": "OK",
+      "length-129": "OK",
+      "length-300": "OK",
+      "length-301": "ERROR 20101 HY000 internal error: get the id of user wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww failed",
+      "bootstrap-case-create": "OK",
+      "bootstrap-case-login": "OK",
+      "bootstrap-case-drop": "OK",
+      "system-dollar-create": "OK",
+      "system-dollar-login-lower": "OK",
+      "system-dollar-login-original": "ERROR 20101 HY000",
+      "system-dollar-drop": "OK",
+      "drop-account": "OK"
+    },
+    "mors": {
+      "create-account": "OK",
+      "role": "OK",
+      "mixed-create": "ERROR 1235 0A000 user or role name is not supported",
+      "mixed-login-lower": "ERROR 1449 HY000",
+      "mixed-login-original": "ERROR 1449 HY000",
+      "mixed-login-upper": "ERROR 1449 HY000",
+      "mixed-duplicate": "ERROR 1235 0A000 user or role name is not supported",
+      "mixed-grant": "ERROR 1235 0A000 role or user name is not supported",
+      "mixed-role-lower": "ERROR 1449 HY000",
+      "mixed-lock": "ERROR 20101 HY000 internal error: Operation ALTER USER failed for 'mix$tag'@'%', user does't exist",
+      "mixed-locked-lower": "ERROR 1449 HY000",
+      "mixed-locked-original": "ERROR 1449 HY000",
+      "mixed-unlock": "ERROR 20101 HY000 internal error: Operation ALTER USER failed for 'mix$tag'@'%', user does't exist",
+      "mixed-unlocked": "ERROR 1449 HY000",
+      "mixed-drop": "ERROR 1235 0A000 user or role name is not supported",
+      "mixed-after-drop": "ERROR 1449 HY000",
+      "single-quoted-create": "ERROR 1064 42000 expected user or role name",
+      "single-quoted-lower": "ERROR 1449 HY000",
+      "single-quoted-original": "ERROR 1449 HY000",
+      "single-quoted-lock": "ERROR 20101 HY000 internal error: Operation ALTER USER failed for 'Quoted$Name'@'%', user does't exist",
+      "single-quoted-locked": "ERROR 1449 HY000",
+      "single-quoted-unlock": "ERROR 20101 HY000 internal error: Operation ALTER USER failed for 'Quoted$Name'@'%', user does't exist",
+      "single-quoted-drop": "ERROR 1064 42000 expected user or role name",
+      "bare-dollar-create": "ERROR 1235 0A000 user or role name is not supported",
+      "bare-dollar-login": "ERROR 1449 HY000",
+      "bare-dollar-drop": "ERROR 1235 0A000 user or role name is not supported",
+      "create-leading-digit": "OK",
+      "create-dollar": "ERROR 1235 0A000 user or role name is not supported",
+      "create-dash": "ERROR 1235 0A000 user or role name is not supported",
+      "create-dot": "ERROR 1235 0A000 user or role name is not supported",
+      "create-plus": "ERROR 1235 0A000 user or role name is not supported",
+      "create-slash": "ERROR 1235 0A000 user or role name is not supported",
+      "create-at": "ERROR 1235 0A000 user or role name is not supported",
+      "create-unicode": "ERROR 1235 0A000 user or role name is not supported",
+      "create-unicode-case": "ERROR 1235 0A000 user or role name is not supported",
+      "create-emoji": "ERROR 1235 0A000 user or role name is not supported",
+      "create-inside-space": "ERROR 1235 0A000 user or role name is not supported",
+      "create-trim-space": "ERROR 1235 0A000 user or role name is not supported",
+      "create-colon": "ERROR 1235 0A000 user or role name is not supported",
+      "create-hash": "ERROR 1235 0A000 user or role name is not supported",
+      "create-backtick": "ERROR 1235 0A000 user or role name is not supported",
+      "create-apostrophe": "ERROR 1235 0A000 user or role name is not supported",
+      "create-doublequote": "ERROR 1235 0A000 user or role name is not supported",
+      "create-empty": "ERROR 1235 0A000 user or role name is not supported",
+      "login-leading-digit": "OK",
+      "login-dollar": "ERROR 1449 HY000",
+      "login-dash": "ERROR 1449 HY000",
+      "login-dot": "ERROR 1449 HY000",
+      "login-plus": "ERROR 1449 HY000",
+      "login-slash": "ERROR 1449 HY000",
+      "login-at": "ERROR 1449 HY000",
+      "login-unicode": "ERROR 1449 HY000",
+      "login-unicode-case": "ERROR 1449 HY000",
+      "login-emoji": "ERROR 1449 HY000",
+      "login-inside-space": "ERROR 1449 HY000",
+      "login-trim-space": "ERROR 1449 HY000",
+      "login-colon": "ERROR 1449 HY000",
+      "login-hash": "ERROR 1449 HY000",
+      "login-backtick": "ERROR 1449 HY000",
+      "login-apostrophe": "ERROR 1449 HY000",
+      "login-doublequote": "ERROR 1449 HY000",
+      "login-empty": "ERROR 1449 HY000",
+      "login-dollar-lower": "ERROR 1449 HY000",
+      "login-trim-normalized": "ERROR 1449 HY000",
+      "login-unicode-lower": "ERROR 1449 HY000",
+      "length-128": "OK",
+      "length-129": "ERROR 1235 0A000 user or role name is not supported",
+      "length-300": "ERROR 1235 0A000 user or role name is not supported",
+      "length-301": "ERROR 1235 0A000 user or role name is not supported",
+      "bootstrap-case-create": "ERROR 1064 42000 expected user or role name",
+      "bootstrap-case-login": "ERROR 1449 HY000",
+      "bootstrap-case-drop": "ERROR 1064 42000 expected user or role name",
+      "system-dollar-create": "ERROR 1235 0A000 user or role name is not supported",
+      "system-dollar-login-lower": "ERROR 1449 HY000",
+      "system-dollar-login-original": "ERROR 1449 HY000",
+      "system-dollar-drop": "ERROR 1235 0A000 user or role name is not supported",
+      "drop-account": "OK"
+    },
+    "differences": {
+      "bare-dollar-create": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "bare-dollar-drop": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "bare-dollar-login": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "bootstrap-case-create": {
+        "reference": "OK",
+        "mors": "ERROR 1064 42000 expected user or role name"
+      },
+      "bootstrap-case-drop": {
+        "reference": "OK",
+        "mors": "ERROR 1064 42000 expected user or role name"
+      },
+      "bootstrap-case-login": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "create-apostrophe": {
+        "reference": "ERROR 20101 HY000 internal error: invalid input",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-at": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-backtick": {
+        "reference": "ERROR 20101 HY000 internal error: invalid input",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-colon": {
+        "reference": "ERROR 20101 HY000 internal error: the name \"colon:name\" is invalid",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-dash": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-dollar": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-dot": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-doublequote": {
+        "reference": "ERROR 20101 HY000 internal error: invalid input",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-emoji": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-empty": {
+        "reference": "ERROR 1064 42000 SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 13 near \" `` identified by 'synthetic-user'\";",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-hash": {
+        "reference": "ERROR 20101 HY000 internal error: the name \"hash#name\" is invalid",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-inside-space": {
+        "reference": "ERROR 20101 HY000 internal error: invalid input",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-plus": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-slash": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-trim-space": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-unicode": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "create-unicode-case": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "length-129": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "length-300": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "length-301": {
+        "reference": "ERROR 20101 HY000 internal error: get the id of user wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww failed",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "login-apostrophe": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-at": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-backtick": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-colon": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-dash": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-dollar": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-dollar-lower": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-dot": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-doublequote": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-emoji": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-empty": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-hash": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-inside-space": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-plus": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-slash": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-trim-normalized": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-trim-space": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode-case": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode-lower": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-after-drop": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-create": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "mixed-drop": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "mixed-duplicate": {
+        "reference": "ERROR 20101 HY000 internal error: the user mix$tag exists",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "mixed-grant": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 role or user name is not supported"
+      },
+      "mixed-lock": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: Operation ALTER USER failed for 'mix$tag'@'%', user does't exist"
+      },
+      "mixed-locked-lower": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-locked-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-login-lower": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-login-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-login-upper": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-role-lower": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-unlock": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: Operation ALTER USER failed for 'mix$tag'@'%', user does't exist"
+      },
+      "mixed-unlocked": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "single-quoted-create": {
+        "reference": "OK",
+        "mors": "ERROR 1064 42000 expected user or role name"
+      },
+      "single-quoted-drop": {
+        "reference": "OK",
+        "mors": "ERROR 1064 42000 expected user or role name"
+      },
+      "single-quoted-lock": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: Operation ALTER USER failed for 'Quoted$Name'@'%', user does't exist"
+      },
+      "single-quoted-locked": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "single-quoted-lower": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "single-quoted-original": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "single-quoted-unlock": {
+        "reference": "OK",
+        "mors": "ERROR 20101 HY000 internal error: Operation ALTER USER failed for 'Quoted$Name'@'%', user does't exist"
+      },
+      "system-dollar-create": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "system-dollar-drop": {
+        "reference": "OK",
+        "mors": "ERROR 1235 0A000 user or role name is not supported"
+      },
+      "system-dollar-login-lower": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "system-dollar-login-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      }
+    }
+  },
+  "probe_unicode_before": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "1255ccc430d5a0ae95156279c9214ebf228efb1dd067fb8ebc5deb4fa705bd0c",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "d8b3063b6efde8604bf72ed10df522e5f3f12f2275f40ba4a8ed09604ba25f96",
+    "reference": {
+      "create-account": "OK",
+      "role": "OK",
+      "mixed-create": "OK",
+      "mixed-login-lower": "OK",
+      "mixed-login-original": "ERROR 20101 HY000",
+      "mixed-login-upper": "ERROR 20101 HY000",
+      "mixed-duplicate": "ERROR 20101 HY000 internal error: the user mix$tag exists",
+      "mixed-grant": "OK",
+      "mixed-role-lower": "OK",
+      "mixed-lock": "OK",
+      "mixed-locked-lower": "ERROR 20101 HY000",
+      "mixed-locked-original": "ERROR 20101 HY000",
+      "mixed-unlock": "OK",
+      "mixed-unlocked": "OK",
+      "mixed-drop": "OK",
+      "mixed-after-drop": "ERROR 20101 HY000",
+      "single-quoted-create": "OK",
+      "single-quoted-lower": "ERROR 20101 HY000",
+      "single-quoted-original": "OK",
+      "single-quoted-lock": "OK",
+      "single-quoted-locked": "ERROR 20101 HY000",
+      "single-quoted-unlock": "OK",
+      "single-quoted-drop": "OK",
+      "bare-dollar-create": "OK",
+      "bare-dollar-login": "OK",
+      "bare-dollar-drop": "OK",
+      "create-leading-digit": "OK",
+      "create-dollar": "OK",
+      "create-dash": "OK",
+      "create-dot": "OK",
+      "create-plus": "OK",
+      "create-slash": "OK",
+      "create-at": "OK",
+      "create-unicode": "OK",
+      "create-unicode-case": "OK",
+      "create-emoji": "OK",
+      "create-unicode-expansion": "OK",
+      "create-unicode-sigma": "OK",
+      "create-inside-space": "ERROR 20101 HY000 internal error: invalid input",
+      "create-trim-space": "OK",
+      "create-colon": "ERROR 20101 HY000 internal error: the name \"colon:name\" is invalid",
+      "create-hash": "ERROR 20101 HY000 internal error: the name \"hash#name\" is invalid",
+      "create-backtick": "ERROR 20101 HY000 internal error: invalid input",
+      "create-apostrophe": "ERROR 20101 HY000 internal error: invalid input",
+      "create-doublequote": "ERROR 20101 HY000 internal error: invalid input",
+      "create-empty": "ERROR 1064 42000 SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 13 near \" `` identified by 'synthetic-user'\";",
+      "login-leading-digit": "OK",
+      "login-dollar": "ERROR 20101 HY000",
+      "login-dash": "OK",
+      "login-dot": "OK",
+      "login-plus": "OK",
+      "login-slash": "OK",
+      "login-at": "OK",
+      "login-unicode": "OK",
+      "login-unicode-case": "ERROR 20101 HY000",
+      "login-emoji": "OK",
+      "login-unicode-expansion": "ERROR 20101 HY000",
+      "login-unicode-sigma": "ERROR 20101 HY000",
+      "login-inside-space": "ERROR 20101 HY000",
+      "login-trim-space": "ERROR 20101 HY000",
+      "login-colon": "ERROR 20101 HY000",
+      "login-hash": "ERROR 20101 HY000",
+      "login-backtick": "ERROR 20101 HY000",
+      "login-apostrophe": "ERROR 20101 HY000",
+      "login-doublequote": "ERROR 20101 HY000",
+      "login-empty": "ERROR 20101 HY000",
+      "login-dollar-lower": "OK",
+      "login-trim-normalized": "OK",
+      "login-unicode-lower": "OK",
+      "login-expansion-simple": "OK",
+      "login-expansion-full": "ERROR 20101 HY000",
+      "login-sigma-simple": "OK",
+      "login-sigma-final": "ERROR 20101 HY000",
+      "length-128": "OK",
+      "length-129": "OK",
+      "length-300": "OK",
+      "length-301": "ERROR 20101 HY000 internal error: get the id of user wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww failed",
+      "bootstrap-case-create": "OK",
+      "bootstrap-case-login": "OK",
+      "bootstrap-case-drop": "OK",
+      "system-dollar-create": "OK",
+      "system-dollar-login-lower": "OK",
+      "system-dollar-login-original": "ERROR 20101 HY000",
+      "system-dollar-drop": "OK",
+      "drop-account": "OK"
+    },
+    "mors": {
+      "create-account": "OK",
+      "role": "OK",
+      "mixed-create": "OK",
+      "mixed-login-lower": "OK",
+      "mixed-login-original": "ERROR 1449 HY000",
+      "mixed-login-upper": "ERROR 1449 HY000",
+      "mixed-duplicate": "ERROR 20101 HY000 internal error: the user mix$tag exists",
+      "mixed-grant": "OK",
+      "mixed-role-lower": "OK",
+      "mixed-lock": "OK",
+      "mixed-locked-lower": "ERROR 20101 HY000",
+      "mixed-locked-original": "ERROR 1449 HY000",
+      "mixed-unlock": "OK",
+      "mixed-unlocked": "OK",
+      "mixed-drop": "OK",
+      "mixed-after-drop": "ERROR 1449 HY000",
+      "single-quoted-create": "OK",
+      "single-quoted-lower": "ERROR 1449 HY000",
+      "single-quoted-original": "OK",
+      "single-quoted-lock": "OK",
+      "single-quoted-locked": "ERROR 20101 HY000",
+      "single-quoted-unlock": "OK",
+      "single-quoted-drop": "OK",
+      "bare-dollar-create": "OK",
+      "bare-dollar-login": "OK",
+      "bare-dollar-drop": "OK",
+      "create-leading-digit": "OK",
+      "create-dollar": "OK",
+      "create-dash": "OK",
+      "create-dot": "OK",
+      "create-plus": "OK",
+      "create-slash": "OK",
+      "create-at": "OK",
+      "create-unicode": "OK",
+      "create-unicode-case": "OK",
+      "create-emoji": "OK",
+      "create-unicode-expansion": "OK",
+      "create-unicode-sigma": "OK",
+      "create-inside-space": "ERROR 20101 HY000 internal error: invalid input",
+      "create-trim-space": "OK",
+      "create-colon": "ERROR 20101 HY000 internal error: the name \"colon:name\" is invalid",
+      "create-hash": "ERROR 20101 HY000 internal error: the name \"hash#name\" is invalid",
+      "create-backtick": "ERROR 20101 HY000 internal error: invalid input",
+      "create-apostrophe": "ERROR 20101 HY000 internal error: invalid input",
+      "create-doublequote": "ERROR 20101 HY000 internal error: invalid input",
+      "create-empty": "ERROR 20101 HY000 internal error: the name \"\" is invalid",
+      "login-leading-digit": "OK",
+      "login-dollar": "ERROR 1449 HY000",
+      "login-dash": "OK",
+      "login-dot": "OK",
+      "login-plus": "OK",
+      "login-slash": "OK",
+      "login-at": "OK",
+      "login-unicode": "OK",
+      "login-unicode-case": "ERROR 1449 HY000",
+      "login-emoji": "OK",
+      "login-unicode-expansion": "ERROR 1449 HY000",
+      "login-unicode-sigma": "ERROR 1449 HY000",
+      "login-inside-space": "ERROR 1449 HY000",
+      "login-trim-space": "ERROR 1449 HY000",
+      "login-colon": "ERROR 1449 HY000",
+      "login-hash": "ERROR 1449 HY000",
+      "login-backtick": "ERROR 1449 HY000",
+      "login-apostrophe": "ERROR 1449 HY000",
+      "login-doublequote": "ERROR 1449 HY000",
+      "login-empty": "ERROR 1449 HY000",
+      "login-dollar-lower": "OK",
+      "login-trim-normalized": "OK",
+      "login-unicode-lower": "OK",
+      "login-expansion-simple": "ERROR 1449 HY000",
+      "login-expansion-full": "OK",
+      "login-sigma-simple": "ERROR 1449 HY000",
+      "login-sigma-final": "OK",
+      "length-128": "OK",
+      "length-129": "OK",
+      "length-300": "OK",
+      "length-301": "ERROR 20101 HY000 internal error: get the id of user wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww failed",
+      "bootstrap-case-create": "OK",
+      "bootstrap-case-login": "OK",
+      "bootstrap-case-drop": "OK",
+      "system-dollar-create": "OK",
+      "system-dollar-login-lower": "OK",
+      "system-dollar-login-original": "ERROR 1449 HY000",
+      "system-dollar-drop": "OK",
+      "drop-account": "OK"
+    },
+    "differences": {
+      "create-empty": {
+        "reference": "ERROR 1064 42000 SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 13 near \" `` identified by 'synthetic-user'\";",
+        "mors": "ERROR 20101 HY000 internal error: the name \"\" is invalid"
+      },
+      "login-apostrophe": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-backtick": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-colon": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-dollar": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-doublequote": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-empty": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-expansion-full": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "login-expansion-simple": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-hash": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-inside-space": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-sigma-final": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "OK"
+      },
+      "login-sigma-simple": {
+        "reference": "OK",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-trim-space": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode-case": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode-expansion": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode-sigma": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-after-drop": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-locked-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-login-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-login-upper": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "single-quoted-lower": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "system-dollar-login-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      }
+    }
+  },
+  "probe_after": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "2f7e8b52bc9c024145a09e5bdeff489b9fb520b8c7019e99ac489b6a56ef4d63",
+    "reference": {
+      "create-account": "OK",
+      "role": "OK",
+      "mixed-create": "OK",
+      "mixed-login-lower": "OK",
+      "mixed-login-original": "ERROR 20101 HY000",
+      "mixed-login-upper": "ERROR 20101 HY000",
+      "mixed-duplicate": "ERROR 20101 HY000 internal error: the user mix$tag exists",
+      "mixed-grant": "OK",
+      "mixed-role-lower": "OK",
+      "mixed-lock": "OK",
+      "mixed-locked-lower": "ERROR 20101 HY000",
+      "mixed-locked-original": "ERROR 20101 HY000",
+      "mixed-unlock": "OK",
+      "mixed-unlocked": "OK",
+      "mixed-drop": "OK",
+      "mixed-after-drop": "ERROR 20101 HY000",
+      "single-quoted-create": "OK",
+      "single-quoted-lower": "ERROR 20101 HY000",
+      "single-quoted-original": "OK",
+      "single-quoted-lock": "OK",
+      "single-quoted-locked": "ERROR 20101 HY000",
+      "single-quoted-unlock": "OK",
+      "single-quoted-drop": "OK",
+      "bare-dollar-create": "OK",
+      "bare-dollar-login": "OK",
+      "bare-dollar-drop": "OK",
+      "create-leading-digit": "OK",
+      "create-dollar": "OK",
+      "create-dash": "OK",
+      "create-dot": "OK",
+      "create-plus": "OK",
+      "create-slash": "OK",
+      "create-at": "OK",
+      "create-unicode": "OK",
+      "create-unicode-case": "OK",
+      "create-emoji": "OK",
+      "create-unicode-expansion": "OK",
+      "create-unicode-sigma": "OK",
+      "create-inside-space": "ERROR 20101 HY000 internal error: invalid input",
+      "create-trim-space": "OK",
+      "create-colon": "ERROR 20101 HY000 internal error: the name \"colon:name\" is invalid",
+      "create-hash": "ERROR 20101 HY000 internal error: the name \"hash#name\" is invalid",
+      "create-backtick": "ERROR 20101 HY000 internal error: invalid input",
+      "create-apostrophe": "ERROR 20101 HY000 internal error: invalid input",
+      "create-doublequote": "ERROR 20101 HY000 internal error: invalid input",
+      "create-empty": "ERROR 1064 42000 SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 13 near \" `` identified by 'synthetic-user'\";",
+      "login-leading-digit": "OK",
+      "login-dollar": "ERROR 20101 HY000",
+      "login-dash": "OK",
+      "login-dot": "OK",
+      "login-plus": "OK",
+      "login-slash": "OK",
+      "login-at": "OK",
+      "login-unicode": "OK",
+      "login-unicode-case": "ERROR 20101 HY000",
+      "login-emoji": "OK",
+      "login-unicode-expansion": "ERROR 20101 HY000",
+      "login-unicode-sigma": "ERROR 20101 HY000",
+      "login-inside-space": "ERROR 20101 HY000",
+      "login-trim-space": "ERROR 20101 HY000",
+      "login-colon": "ERROR 20101 HY000",
+      "login-hash": "ERROR 20101 HY000",
+      "login-backtick": "ERROR 20101 HY000",
+      "login-apostrophe": "ERROR 20101 HY000",
+      "login-doublequote": "ERROR 20101 HY000",
+      "login-empty": "ERROR 20101 HY000",
+      "login-dollar-lower": "OK",
+      "login-trim-normalized": "OK",
+      "login-unicode-lower": "OK",
+      "login-expansion-simple": "OK",
+      "login-expansion-full": "ERROR 20101 HY000",
+      "login-sigma-simple": "OK",
+      "login-sigma-final": "ERROR 20101 HY000",
+      "length-128": "OK",
+      "length-129": "OK",
+      "length-300": "OK",
+      "length-301": "ERROR 20101 HY000 internal error: get the id of user wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww failed",
+      "length-cjk-300": "OK",
+      "length-cjk-301": "ERROR 1062 23000 Duplicate entry '界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界' for key 'user_name'",
+      "length-cjk-301-distinct": "ERROR 20101 HY000 internal error: get the id of user 国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国 failed",
+      "length-emoji-300": "OK",
+      "length-emoji-301": "ERROR 1062 23000 Duplicate entry '😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀' for key 'user_name'",
+      "length-emoji-301-distinct": "ERROR 20101 HY000 internal error: get the id of user 🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀 failed",
+      "bootstrap-case-create": "OK",
+      "bootstrap-case-login": "OK",
+      "bootstrap-case-drop": "OK",
+      "system-dollar-create": "OK",
+      "system-dollar-login-lower": "OK",
+      "system-dollar-login-original": "ERROR 20101 HY000",
+      "system-dollar-drop": "OK",
+      "drop-account": "OK"
+    },
+    "mors": {
+      "create-account": "OK",
+      "role": "OK",
+      "mixed-create": "OK",
+      "mixed-login-lower": "OK",
+      "mixed-login-original": "ERROR 1449 HY000",
+      "mixed-login-upper": "ERROR 1449 HY000",
+      "mixed-duplicate": "ERROR 20101 HY000 internal error: the user mix$tag exists",
+      "mixed-grant": "OK",
+      "mixed-role-lower": "OK",
+      "mixed-lock": "OK",
+      "mixed-locked-lower": "ERROR 20101 HY000",
+      "mixed-locked-original": "ERROR 1449 HY000",
+      "mixed-unlock": "OK",
+      "mixed-unlocked": "OK",
+      "mixed-drop": "OK",
+      "mixed-after-drop": "ERROR 1449 HY000",
+      "single-quoted-create": "OK",
+      "single-quoted-lower": "ERROR 1449 HY000",
+      "single-quoted-original": "OK",
+      "single-quoted-lock": "OK",
+      "single-quoted-locked": "ERROR 20101 HY000",
+      "single-quoted-unlock": "OK",
+      "single-quoted-drop": "OK",
+      "bare-dollar-create": "OK",
+      "bare-dollar-login": "OK",
+      "bare-dollar-drop": "OK",
+      "create-leading-digit": "OK",
+      "create-dollar": "OK",
+      "create-dash": "OK",
+      "create-dot": "OK",
+      "create-plus": "OK",
+      "create-slash": "OK",
+      "create-at": "OK",
+      "create-unicode": "OK",
+      "create-unicode-case": "OK",
+      "create-emoji": "OK",
+      "create-unicode-expansion": "OK",
+      "create-unicode-sigma": "OK",
+      "create-inside-space": "ERROR 20101 HY000 internal error: invalid input",
+      "create-trim-space": "OK",
+      "create-colon": "ERROR 20101 HY000 internal error: the name \"colon:name\" is invalid",
+      "create-hash": "ERROR 20101 HY000 internal error: the name \"hash#name\" is invalid",
+      "create-backtick": "ERROR 20101 HY000 internal error: invalid input",
+      "create-apostrophe": "ERROR 20101 HY000 internal error: invalid input",
+      "create-doublequote": "ERROR 20101 HY000 internal error: invalid input",
+      "create-empty": "ERROR 20101 HY000 internal error: the name \"\" is invalid",
+      "login-leading-digit": "OK",
+      "login-dollar": "ERROR 1449 HY000",
+      "login-dash": "OK",
+      "login-dot": "OK",
+      "login-plus": "OK",
+      "login-slash": "OK",
+      "login-at": "OK",
+      "login-unicode": "OK",
+      "login-unicode-case": "ERROR 1449 HY000",
+      "login-emoji": "OK",
+      "login-unicode-expansion": "ERROR 1449 HY000",
+      "login-unicode-sigma": "ERROR 1449 HY000",
+      "login-inside-space": "ERROR 1449 HY000",
+      "login-trim-space": "ERROR 1449 HY000",
+      "login-colon": "ERROR 1449 HY000",
+      "login-hash": "ERROR 1449 HY000",
+      "login-backtick": "ERROR 1449 HY000",
+      "login-apostrophe": "ERROR 1449 HY000",
+      "login-doublequote": "ERROR 1449 HY000",
+      "login-empty": "ERROR 1449 HY000",
+      "login-dollar-lower": "OK",
+      "login-trim-normalized": "OK",
+      "login-unicode-lower": "OK",
+      "login-expansion-simple": "OK",
+      "login-expansion-full": "ERROR 1449 HY000",
+      "login-sigma-simple": "OK",
+      "login-sigma-final": "ERROR 1449 HY000",
+      "length-128": "OK",
+      "length-129": "OK",
+      "length-300": "OK",
+      "length-301": "ERROR 20101 HY000 internal error: get the id of user wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww failed",
+      "length-cjk-300": "OK",
+      "length-cjk-301": "ERROR 20101 HY000 internal error: get the id of user 界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界 failed",
+      "length-cjk-301-distinct": "ERROR 20101 HY000 internal error: get the id of user 国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国国 failed",
+      "length-emoji-300": "OK",
+      "length-emoji-301": "ERROR 20101 HY000 internal error: get the id of user 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 failed",
+      "length-emoji-301-distinct": "ERROR 20101 HY000 internal error: get the id of user 🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀 failed",
+      "bootstrap-case-create": "OK",
+      "bootstrap-case-login": "OK",
+      "bootstrap-case-drop": "OK",
+      "system-dollar-create": "OK",
+      "system-dollar-login-lower": "OK",
+      "system-dollar-login-original": "ERROR 1449 HY000",
+      "system-dollar-drop": "OK",
+      "drop-account": "OK"
+    },
+    "differences": {
+      "create-empty": {
+        "reference": "ERROR 1064 42000 SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 13 near \" `` identified by 'synthetic-user'\";",
+        "mors": "ERROR 20101 HY000 internal error: the name \"\" is invalid"
+      },
+      "length-cjk-301": {
+        "reference": "ERROR 1062 23000 Duplicate entry '界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界' for key 'user_name'",
+        "mors": "ERROR 20101 HY000 internal error: get the id of user 界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界 failed"
+      },
+      "length-emoji-301": {
+        "reference": "ERROR 1062 23000 Duplicate entry '😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀' for key 'user_name'",
+        "mors": "ERROR 20101 HY000 internal error: get the id of user 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 failed"
+      },
+      "login-apostrophe": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-backtick": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-colon": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-dollar": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-doublequote": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-empty": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-expansion-full": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-hash": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-inside-space": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-sigma-final": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-trim-space": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode-case": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode-expansion": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode-sigma": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-after-drop": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-locked-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-login-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-login-upper": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "single-quoted-lower": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "system-dollar-login-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      }
+    }
+  },
+  "unicode_mapping_lab": {
+    "scalar_values": 1112064,
+    "go_version": "go version go1.25.7 darwin/arm64",
+    "go_unicode": "15.0.0",
+    "rust_version": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "library_version": "=0.5.0",
+    "library_unicode": "(15, 0, 0)",
+    "go_changes": 1433,
+    "library_changes": 1433,
+    "go_sha256": "0733a6c45a59d5d2b16f2b5dd3c8b544abe9541ee3bd3902e6982d4474d29675",
+    "library_sha256": "0733a6c45a59d5d2b16f2b5dd3c8b544abe9541ee3bd3902e6982d4474d29675",
+    "differences": {}
+  },
+  "probe_unicode_after": {
+    "note": "Image/source version equivalence is unverified; NOT_EXECUTED is distinct from failure.",
+    "reference_image": "matrixorigin/matrixone:4.2.8",
+    "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+    "mors_sha256": "5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d",
+    "jdbc_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "probe_sha256": "d8b3063b6efde8604bf72ed10df522e5f3f12f2275f40ba4a8ed09604ba25f96",
+    "reference": {
+      "create-account": "OK",
+      "role": "OK",
+      "mixed-create": "OK",
+      "mixed-login-lower": "OK",
+      "mixed-login-original": "ERROR 20101 HY000",
+      "mixed-login-upper": "ERROR 20101 HY000",
+      "mixed-duplicate": "ERROR 20101 HY000 internal error: the user mix$tag exists",
+      "mixed-grant": "OK",
+      "mixed-role-lower": "OK",
+      "mixed-lock": "OK",
+      "mixed-locked-lower": "ERROR 20101 HY000",
+      "mixed-locked-original": "ERROR 20101 HY000",
+      "mixed-unlock": "OK",
+      "mixed-unlocked": "OK",
+      "mixed-drop": "OK",
+      "mixed-after-drop": "ERROR 20101 HY000",
+      "single-quoted-create": "OK",
+      "single-quoted-lower": "ERROR 20101 HY000",
+      "single-quoted-original": "OK",
+      "single-quoted-lock": "OK",
+      "single-quoted-locked": "ERROR 20101 HY000",
+      "single-quoted-unlock": "OK",
+      "single-quoted-drop": "OK",
+      "bare-dollar-create": "OK",
+      "bare-dollar-login": "OK",
+      "bare-dollar-drop": "OK",
+      "create-leading-digit": "OK",
+      "create-dollar": "OK",
+      "create-dash": "OK",
+      "create-dot": "OK",
+      "create-plus": "OK",
+      "create-slash": "OK",
+      "create-at": "OK",
+      "create-unicode": "OK",
+      "create-unicode-case": "OK",
+      "create-emoji": "OK",
+      "create-unicode-expansion": "OK",
+      "create-unicode-sigma": "OK",
+      "create-inside-space": "ERROR 20101 HY000 internal error: invalid input",
+      "create-trim-space": "OK",
+      "create-colon": "ERROR 20101 HY000 internal error: the name \"colon:name\" is invalid",
+      "create-hash": "ERROR 20101 HY000 internal error: the name \"hash#name\" is invalid",
+      "create-backtick": "ERROR 20101 HY000 internal error: invalid input",
+      "create-apostrophe": "ERROR 20101 HY000 internal error: invalid input",
+      "create-doublequote": "ERROR 20101 HY000 internal error: invalid input",
+      "create-empty": "ERROR 1064 42000 SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 13 near \" `` identified by 'synthetic-user'\";",
+      "login-leading-digit": "OK",
+      "login-dollar": "ERROR 20101 HY000",
+      "login-dash": "OK",
+      "login-dot": "OK",
+      "login-plus": "OK",
+      "login-slash": "OK",
+      "login-at": "OK",
+      "login-unicode": "OK",
+      "login-unicode-case": "ERROR 20101 HY000",
+      "login-emoji": "OK",
+      "login-unicode-expansion": "ERROR 20101 HY000",
+      "login-unicode-sigma": "ERROR 20101 HY000",
+      "login-inside-space": "ERROR 20101 HY000",
+      "login-trim-space": "ERROR 20101 HY000",
+      "login-colon": "ERROR 20101 HY000",
+      "login-hash": "ERROR 20101 HY000",
+      "login-backtick": "ERROR 20101 HY000",
+      "login-apostrophe": "ERROR 20101 HY000",
+      "login-doublequote": "ERROR 20101 HY000",
+      "login-empty": "ERROR 20101 HY000",
+      "login-dollar-lower": "OK",
+      "login-trim-normalized": "OK",
+      "login-unicode-lower": "OK",
+      "login-expansion-simple": "OK",
+      "login-expansion-full": "ERROR 20101 HY000",
+      "login-sigma-simple": "OK",
+      "login-sigma-final": "ERROR 20101 HY000",
+      "length-128": "OK",
+      "length-129": "OK",
+      "length-300": "OK",
+      "length-301": "ERROR 20101 HY000 internal error: get the id of user wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww failed",
+      "bootstrap-case-create": "OK",
+      "bootstrap-case-login": "OK",
+      "bootstrap-case-drop": "OK",
+      "system-dollar-create": "OK",
+      "system-dollar-login-lower": "OK",
+      "system-dollar-login-original": "ERROR 20101 HY000",
+      "system-dollar-drop": "OK",
+      "drop-account": "OK"
+    },
+    "mors": {
+      "create-account": "OK",
+      "role": "OK",
+      "mixed-create": "OK",
+      "mixed-login-lower": "OK",
+      "mixed-login-original": "ERROR 1449 HY000",
+      "mixed-login-upper": "ERROR 1449 HY000",
+      "mixed-duplicate": "ERROR 20101 HY000 internal error: the user mix$tag exists",
+      "mixed-grant": "OK",
+      "mixed-role-lower": "OK",
+      "mixed-lock": "OK",
+      "mixed-locked-lower": "ERROR 20101 HY000",
+      "mixed-locked-original": "ERROR 1449 HY000",
+      "mixed-unlock": "OK",
+      "mixed-unlocked": "OK",
+      "mixed-drop": "OK",
+      "mixed-after-drop": "ERROR 1449 HY000",
+      "single-quoted-create": "OK",
+      "single-quoted-lower": "ERROR 1449 HY000",
+      "single-quoted-original": "OK",
+      "single-quoted-lock": "OK",
+      "single-quoted-locked": "ERROR 20101 HY000",
+      "single-quoted-unlock": "OK",
+      "single-quoted-drop": "OK",
+      "bare-dollar-create": "OK",
+      "bare-dollar-login": "OK",
+      "bare-dollar-drop": "OK",
+      "create-leading-digit": "OK",
+      "create-dollar": "OK",
+      "create-dash": "OK",
+      "create-dot": "OK",
+      "create-plus": "OK",
+      "create-slash": "OK",
+      "create-at": "OK",
+      "create-unicode": "OK",
+      "create-unicode-case": "OK",
+      "create-emoji": "OK",
+      "create-unicode-expansion": "OK",
+      "create-unicode-sigma": "OK",
+      "create-inside-space": "ERROR 20101 HY000 internal error: invalid input",
+      "create-trim-space": "OK",
+      "create-colon": "ERROR 20101 HY000 internal error: the name \"colon:name\" is invalid",
+      "create-hash": "ERROR 20101 HY000 internal error: the name \"hash#name\" is invalid",
+      "create-backtick": "ERROR 20101 HY000 internal error: invalid input",
+      "create-apostrophe": "ERROR 20101 HY000 internal error: invalid input",
+      "create-doublequote": "ERROR 20101 HY000 internal error: invalid input",
+      "create-empty": "ERROR 20101 HY000 internal error: the name \"\" is invalid",
+      "login-leading-digit": "OK",
+      "login-dollar": "ERROR 1449 HY000",
+      "login-dash": "OK",
+      "login-dot": "OK",
+      "login-plus": "OK",
+      "login-slash": "OK",
+      "login-at": "OK",
+      "login-unicode": "OK",
+      "login-unicode-case": "ERROR 1449 HY000",
+      "login-emoji": "OK",
+      "login-unicode-expansion": "ERROR 1449 HY000",
+      "login-unicode-sigma": "ERROR 1449 HY000",
+      "login-inside-space": "ERROR 1449 HY000",
+      "login-trim-space": "ERROR 1449 HY000",
+      "login-colon": "ERROR 1449 HY000",
+      "login-hash": "ERROR 1449 HY000",
+      "login-backtick": "ERROR 1449 HY000",
+      "login-apostrophe": "ERROR 1449 HY000",
+      "login-doublequote": "ERROR 1449 HY000",
+      "login-empty": "ERROR 1449 HY000",
+      "login-dollar-lower": "OK",
+      "login-trim-normalized": "OK",
+      "login-unicode-lower": "OK",
+      "login-expansion-simple": "OK",
+      "login-expansion-full": "ERROR 1449 HY000",
+      "login-sigma-simple": "OK",
+      "login-sigma-final": "ERROR 1449 HY000",
+      "length-128": "OK",
+      "length-129": "OK",
+      "length-300": "OK",
+      "length-301": "ERROR 20101 HY000 internal error: get the id of user wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww failed",
+      "bootstrap-case-create": "OK",
+      "bootstrap-case-login": "OK",
+      "bootstrap-case-drop": "OK",
+      "system-dollar-create": "OK",
+      "system-dollar-login-lower": "OK",
+      "system-dollar-login-original": "ERROR 1449 HY000",
+      "system-dollar-drop": "OK",
+      "drop-account": "OK"
+    },
+    "differences": {
+      "create-empty": {
+        "reference": "ERROR 1064 42000 SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 13 near \" `` identified by 'synthetic-user'\";",
+        "mors": "ERROR 20101 HY000 internal error: the name \"\" is invalid"
+      },
+      "login-apostrophe": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-backtick": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-colon": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-dollar": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-doublequote": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-empty": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-expansion-full": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-hash": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-inside-space": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-sigma-final": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-trim-space": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode-case": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode-expansion": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "login-unicode-sigma": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-after-drop": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-locked-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-login-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "mixed-login-upper": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "single-quoted-lower": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      },
+      "system-dollar-login-original": {
+        "reference": "ERROR 20101 HY000",
+        "mors": "ERROR 1449 HY000"
+      }
+    }
+  }
+}

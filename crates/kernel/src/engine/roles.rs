@@ -350,6 +350,26 @@ fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
+fn valid_user_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= 300
+        && name.trim() == name
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ':' | '#' | ' ' | '\t' | '`' | '"' | '\''))
+}
+
+fn invalid_user_name(name: &str) -> Error {
+    let message = if name.is_empty() || name.contains([':', '#']) {
+        format!("internal error: the name \"{name}\" is invalid")
+    } else if name.chars().count() > 300 {
+        format!("internal error: get the id of user {name} failed")
+    } else {
+        "internal error: invalid input".to_owned()
+    };
+    Error::new(20101, "HY000", message)
+}
+
 fn reserved_role(name: &str) -> bool {
     matches!(name, "public" | "accountadmin" | "moadmin")
 }
@@ -435,17 +455,16 @@ fn prepare_account_options_format(tx: &WriteTransaction) -> Result<()> {
 }
 
 pub(super) fn system_name_conflict(tx: &WriteTransaction, name: &str) -> Result<bool> {
-    let name = name.to_ascii_lowercase();
     Ok(tx
         .open_table(ROLES)
         .map_err(storage)?
-        .get(name.as_str())
+        .get(name)
         .map_err(storage)?
         .is_some()
         || tx
             .open_table(USERS)
             .map_err(storage)?
-            .get(name.as_str())
+            .get(name)
             .map_err(storage)?
             .is_some())
 }
@@ -846,11 +865,13 @@ impl Engine {
         if_not_exists: bool,
         actor: Actor<'_>,
     ) -> Result<()> {
-        if users.is_empty()
-            || users.iter().any(|(name, _)| !valid_name(name))
-            || !valid_name(role_name)
-        {
+        if users.is_empty() || !valid_name(role_name) {
             return Err(Error::unsupported("user or role name is not supported"));
+        }
+        for (name, _) in users {
+            if !valid_user_name(name) {
+                return Err(invalid_user_name(name));
+            }
         }
         let (tx, _permit) = self.write()?;
         check_management(
@@ -928,6 +949,16 @@ impl Engine {
             }
             if role_id == PUBLIC_ROLE_ID && !changed {
                 upgrade_memberships(&tx)?;
+            }
+            if !valid_name(name) {
+                prepare_account_options_format(&tx)?;
+                super::user_locks::initialize(&tx)?;
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |v| v.value());
+                format.insert("version", version.max(32)).map_err(storage)?;
             }
             let user = User {
                 id: next_id(&tx)?,
@@ -1739,7 +1770,7 @@ impl Engine {
         {
             return Err(Error::resource("role grants exceed transaction budget"));
         }
-        if user_names.iter().any(|name| !valid_name(name))
+        if user_names.iter().any(|name| !valid_user_name(name))
             || names
                 .iter()
                 .any(|name| !valid_name(name) || reserved_role(name))
@@ -1909,8 +1940,11 @@ impl Engine {
         let table = if is_role { ROLES } else { USERS };
         let mut changed = false;
         for name in names {
-            if !valid_name(name) {
+            if is_role && !valid_name(name) {
                 return Err(Error::unsupported("user or role name is not supported"));
+            }
+            if !is_role && !valid_user_name(name) {
+                return Err(invalid_user_name(name));
             }
             if !is_role && tenant == 0 && super::bootstrap::matches_if_present(&tx, name)? {
                 return Err(Error::new(
@@ -2018,7 +2052,7 @@ impl Engine {
         if self.stopped.load(Ordering::Acquire) {
             return Err(storage("engine stopped; reopen after storage failure"));
         }
-        if !valid_name(user) || requested_role.is_some_and(|name| !valid_name(name)) {
+        if !valid_user_name(user) || requested_role.is_some_and(|name| !valid_name(name)) {
             return Ok(None);
         }
         let tx = self.db.begin_read().map_err(storage)?;
@@ -2089,7 +2123,7 @@ impl Engine {
         if self.stopped.load(Ordering::Acquire) {
             return Err(storage("engine stopped; reopen after storage failure"));
         }
-        if !valid_name(&identity.user) || !valid_name(&identity.role) {
+        if !valid_user_name(&identity.user) || !valid_name(&identity.role) {
             return Err(denied());
         }
         let tx = self.db.begin_read().map_err(storage)?;
@@ -2224,7 +2258,7 @@ pub(super) fn direct_roles(
         for entry in roles.range(start.as_str()..end.as_str()).map_err(storage)? {
             check_cancel(cancel)?;
             let (key, value) = entry.map_err(storage)?;
-            let (tenant, name) = parse_key(key.value(), version)?;
+            let (tenant, name) = parse_key(key.value(), version, false)?;
             if tenant != identity.tenant {
                 continue;
             }
@@ -2531,7 +2565,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     }
     for entry in roles.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
-        let (tenant, name) = parse_key(key.value(), version)?;
+        let (tenant, name) = parse_key(key.value(), version, false)?;
         let role: Role = decode(value.value())?;
         if reserved_role(name)
             || role.id == 0
@@ -2560,7 +2594,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     }
     for entry in users.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
-        let (tenant, _) = parse_key(key.value(), version)?;
+        let (tenant, _) = parse_key(key.value(), version, true)?;
         let user: User = decode(value.value())?;
         let role_key = tenant_key(tenant, &user.role);
         let role = roles.get(role_key.as_str()).map_err(storage)?;
@@ -2653,20 +2687,30 @@ fn parse_membership_key(key: &str) -> Result<(u64, u64, u64)> {
     Ok((tenant, user, role))
 }
 
-fn parse_key(key: &str, version: u64) -> Result<(u64, &str)> {
+fn parse_key(key: &str, version: u64, user: bool) -> Result<(u64, &str)> {
+    let valid = |name: &str| {
+        if user && version >= 32 {
+            valid_user_name(name)
+        } else {
+            valid_name(name)
+        }
+    };
     let Some(rest) = key.strip_prefix('\x01') else {
-        return if version >= 12 && valid_name(key) {
+        return if version >= 12 && valid(key) {
             Ok((0, key))
         } else {
             Err(storage("invalid role catalog key"))
         };
     };
-    if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+    if rest.len() < 18
+        || !rest.as_bytes()[..16].iter().all(u8::is_ascii_hexdigit)
+        || rest.as_bytes()[16] != b'/'
+    {
         return Err(storage("invalid role catalog key"));
     }
     let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
     let name = &rest[17..];
-    if tenant == 0 || !valid_name(name) || format!("{tenant:016x}") != rest[..16] {
+    if tenant == 0 || !valid(name) || format!("{tenant:016x}") != rest[..16] {
         return Err(storage("invalid role catalog key"));
     }
     Ok((tenant, name))

@@ -64,6 +64,8 @@
 
 用户永久锁定已覆盖普通用户、租户管理员和系统启动用户的认证及事务状态；临时锁、密码策略、系统用户目录和完整认证仍是缺口。首次写入永久锁定升级到 v31，参考、旧版拒读及原始回归见 [ADR 0057](adr/0057-user-lock.md)。
 
+用户名大小写及特殊字符已有[有限实现](adr/0058-user-identifiers.md)，原始大小写用例完整通过；首次写入扩展用户名升级到 v32。未知用户错误码、未覆盖标识符、会话缺省库和完整账号能力仍是缺口。
+
 补齐类型/函数、DDL、系统目录、预处理、变量、索引、约束、角色/权限和多租户。库级建表授权、普通用户副角色和 CONNECT/SHOW 授权已实现有限子集，见 [ADR 0035](adr/0035-database-create-table-grants.md)、[ADR 0036](adr/0036-secondary-roles.md) 和 [ADR 0037](adr/0037-connect-and-show-grants.md)；系统启动用户改密见 [ADR 0038](adr/0038-system-bootstrap-credentials.md)，表数据授权和有限条件撤权见 [ADR 0039](adr/0039-table-data-grants.md)、[ADR 0040](adr/0040-revoke-if-exists.md)；完整副角色、管理及其他通用授权、转授及启动用户显式 public 登录仍待完成。
 根据 MO 差分确定隔离、锁、DDL 提交、savepoint、错误后的事务状态和权限撤销语义。
 
@@ -71,7 +73,7 @@
 
 普通表事务截表及自增重置已有[有限切片](adr/0051-truncate-table.md)，单独截表授权、完整 DDL 与相关原始 case 仍未完成。
 
-账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐；[用户 DDL 拒绝边界](adr/0055-user-ddl-boundaries.md)对齐后，四个原始权限文件 SQL 全匹配但仍被 `mo_ctl` 预备/清理阻塞，其余五个仍失败，见[回归](mo-regression.md#用户-ddl-拒绝边界阶段复测)。用户锁定/解锁及 `mo_catalog.mo_user` 等仍缺失。
+账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐；四个原始权限文件 SQL 全匹配但仍被 `mo_ctl` 预备/清理阻塞，其余状态见[最新回归](mo-regression.md#用户名标识符阶段复测)。`mo_catalog.mo_user` 等仍缺失。
 
 门禁：细粒度 MO 回归清单、并发事务历史、跨租户负向测试、视图/过程依赖授权、目录变更导致重绑定、恢复后数据与权限一致。
 所有客户端实际使用的变量和协议能力必须识别，不支持时明确拒绝。

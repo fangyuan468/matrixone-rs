@@ -30,7 +30,7 @@ pub(super) fn matches(tx: &WriteTransaction, name: &str) -> Result<bool> {
         .map_err(storage)?
         .ok_or_else(|| storage("missing bootstrap name"))?;
     let stored = std::str::from_utf8(raw.value()).map_err(storage)?;
-    Ok(stored.eq_ignore_ascii_case(name))
+    Ok(stored == name)
 }
 
 pub(super) fn matches_if_present(tx: &WriteTransaction, name: &str) -> Result<bool> {

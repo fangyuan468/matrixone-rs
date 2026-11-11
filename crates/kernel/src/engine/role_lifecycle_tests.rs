@@ -163,6 +163,9 @@ fn fault_child() {
         Ok("create_users") => {
             "CREATE USER u IDENTIFIED BY 'synthetic', v IDENTIFIED BY 'synthetic'"
         }
+        Ok("create_extended_users") => {
+            "CREATE USER u IDENTIFIED BY 'synthetic', `Ü$X` IDENTIFIED BY 'synthetic'"
+        }
         Ok("users") => "DROP USER u,v",
         Ok("create_public_user") => "CREATE USER u IDENTIFIED BY 'synthetic'",
         Ok("grant") => "GRANT r,s TO u",
@@ -238,6 +241,54 @@ fn fault_child() {
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn extended_user_upgrade_is_atomic_across_failures_and_crashes() {
+    for stage in [
+        "user_create_record",
+        "user_before_commit",
+        "user_after_commit",
+    ] {
+        for mode in ["fail", "crash"] {
+            let path = std::env::temp_dir().join(format!(
+                "mors-user-extended-{}-{stage}-{mode}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            let engine = Engine::open(&path).unwrap();
+            let mut sys = engine.session();
+            sql(&mut sys, "CREATE USER existing IDENTIFIED BY 'synthetic'");
+            sql(&mut sys, "ALTER USER existing LOCK");
+            drop((sys, engine));
+            run_injected(&path, "create_extended_users", stage, mode);
+            let engine = Engine::open(&path).unwrap();
+            let committed = stage.ends_with("after_commit");
+            for user in ["u", "ü$x"] {
+                assert_eq!(
+                    engine
+                        .internal_account_user("sys", user, None)
+                        .unwrap()
+                        .is_some(),
+                    committed,
+                    "{stage} {mode} {user}"
+                );
+            }
+            assert!(
+                engine
+                    .internal_account_user("sys", "existing", None)
+                    .is_err()
+            );
+            let tx = engine.db.begin_read().unwrap();
+            let format = tx.open_table(FORMAT).unwrap();
+            assert_eq!(
+                format.get("version").unwrap().unwrap().value(),
+                if committed { 32 } else { 31 }
+            );
+            drop((format, tx, engine));
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
 }
 
 #[test]

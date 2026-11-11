@@ -217,12 +217,7 @@ pub(super) fn execute(
                 .reject_multiple_user_alter(session.tenant, actor)
                 .map(|()| None);
         }
-        let user = match tokens.get(index) {
-            Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value)) => {
-                value.trim().to_owned()
-            }
-            token => name(token)?,
-        };
+        let user = user_name(tokens.get(index))?;
         if tokens.len() == index + 2
             && (keyword(tokens.get(index + 1), "lock") || keyword(tokens.get(index + 1), "unlock"))
         {
@@ -289,7 +284,11 @@ pub(super) fn execute(
     } else if drop_role || drop_user {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
-        let names = names(&tokens[index..])?;
+        let names = if drop_role {
+            names(&tokens[index..])?
+        } else {
+            user_names(&tokens[index..])?
+        };
         session
             .engine
             .drop_user_or_role(session.tenant, &names, drop_role, if_exists, actor)?;
@@ -314,7 +313,7 @@ pub(super) fn execute(
             {
                 return Err(Error::unsupported("user statement is not implemented"));
             }
-            let user = name(tokens.get(index))?;
+            let user = user_name(tokens.get(index))?;
             let password = match tokens.get(index + 3) {
                 Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value))
                     if !value.is_empty() =>
@@ -772,7 +771,7 @@ pub(super) fn execute(
             .ok_or_else(|| Error::unsupported("role grant statement is not implemented"))?;
         let roles = names(&tokens[1..separator])
             .map_err(|_| Error::unsupported("role or privilege statement is not implemented"))?;
-        let users = names(&tokens[separator + 1..])?;
+        let users = user_names(&tokens[separator + 1..])?;
         session.engine.set_user_roles(
             session.tenant,
             &users,
@@ -937,14 +936,51 @@ fn name(token: Option<&Token>) -> Result<String> {
     }
 }
 
+fn user_name(token: Option<&Token>) -> Result<String> {
+    match token {
+        Some(Token::Word(word)) if matches!(word.quote_style, None | Some('`')) => {
+            // MO's Go parser uses Unicode 15 simple mappings. Pin the data so
+            // a Rust toolchain update cannot silently change stored identities.
+            Ok(word
+                .value
+                .trim()
+                .chars()
+                .map(|c| {
+                    let lower = unicode_case_mapping::to_lowercase(c)[0];
+                    if lower == 0 {
+                        c
+                    } else {
+                        char::from_u32(lower).unwrap_or(c)
+                    }
+                })
+                .collect())
+        }
+        Some(Token::SingleQuotedString(value) | Token::DoubleQuotedString(value)) => {
+            Ok(value.trim().to_owned())
+        }
+        _ => Err(bad("expected user name")),
+    }
+}
+
 fn names(tokens: &[Token]) -> Result<Vec<String>> {
+    parse_names(tokens, name)
+}
+
+fn user_names(tokens: &[Token]) -> Result<Vec<String>> {
+    parse_names(tokens, user_name)
+}
+
+fn parse_names(
+    tokens: &[Token],
+    parse: fn(Option<&Token>) -> Result<String>,
+) -> Result<Vec<String>> {
     if tokens.is_empty() || tokens.len().is_multiple_of(2) {
         return Err(bad("expected user or role names"));
     }
     let mut names = Vec::with_capacity(tokens.len().div_ceil(2));
     for (index, token) in tokens.iter().enumerate() {
         if index.is_multiple_of(2) {
-            names.push(name(Some(token))?);
+            names.push(parse(Some(token))?);
         } else if *token != Token::Comma {
             return Err(bad("expected comma between user or role names"));
         }

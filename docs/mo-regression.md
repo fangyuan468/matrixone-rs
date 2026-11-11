@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 用户名标识符阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d`。数字为匹配/不一致/忽略/异常；预备和清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 134/44/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 95/105/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 109/18/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 37/0/0/0 | 11 | 预备/清理阻塞 |
+| `tenant/privilege/owner1.sql` | fixture | 21/0/0/0 | 6 | 预备/清理阻塞 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 118/0/0/0 | 2 | 预备/清理阻塞 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 23/0/0/0 | 3 | 预备/清理阻塞 |
+| `tenant/privilege/alter_user_password.sql` | root | 57/13/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 17/0/0/0 | 0 | 通过 |
+| `zz_accesscontrol/password_management/password_retry.sql` | root | 29/7/0/0 | 8 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | root | 8/23/0/0 | 2 | 失败 |
+
+大小写文件测试器及包装命令返回 0，其余十条包装命令返回 1。四份标为阻塞的文件 SQL 全匹配且测试器返回 0，但 `mo_ctl` 预备/清理失败；其他六份测试器返回 1。没有超时、文件级未执行、未报告或结果解析诊断，忽略和异常均为 0；这不能推断整个连接/租户功能或未运行用例已通过。
+
+隔离 MO 4.2.8/JDBC 实验，对照相同的 77 个标签及相同参考结果，差异由 71 降至 17；最终实验追加 Unicode 和长度测试后共 91 步，23 处差异为 20 处未知用户登录错误码、1 处空反引号解析、2 处 301 字符用户名与既存 300 字符前缀冲突错误，均无未执行。实验比较状态及错误信息，并非完整结果集；镜像与固定源码是否同版 Unverified。[机器记录](../experiments/results/2026-11-11-user-identifiers-macos-arm64.json)包含完整原始摘要、实验和 Unicode 映射对照；本机日志在 `target/mo-regression/user-names-ship-*`。完整 MO 测试集和其他领域未重跑。
+
 ## 用户锁定阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `04a22c4dcd9807b889d85d5e0c385abbc276b3fd66464cd17418e8d46f5bc140`。数字为匹配/不一致/忽略/异常；预备和清理错误单列：

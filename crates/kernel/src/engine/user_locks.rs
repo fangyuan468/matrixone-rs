@@ -5,6 +5,11 @@ use redb::{ReadTransaction, TableDefinition};
 const LOCKS: TableDefinition<&str, u8> = TableDefinition::new("user_locks_v1");
 const BOOTSTRAP: &str = "b";
 
+pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
+    tx.open_table(LOCKS).map_err(storage)?;
+    Ok(())
+}
+
 fn user_key(tenant: u64, name: &str) -> String {
     format!("u{tenant:016x}/{name}")
 }
