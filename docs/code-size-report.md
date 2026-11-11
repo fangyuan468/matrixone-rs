@@ -260,7 +260,7 @@
 | [scripts/decimal_probe.py](../scripts/decimal_probe.py) | 52 |
 | [scripts/in_list_probe.py](../scripts/in_list_probe.py) | 73 |
 | [scripts/integer_32_probe.py](../scripts/integer_32_probe.py) | 59 |
-| [scripts/mo_regression.py](../scripts/mo_regression.py) | 297 |
+| [scripts/mo_regression.py](../scripts/mo_regression.py) | 329 |
 | [scripts/mo_regression_isolate.py](../scripts/mo_regression_isolate.py) | 121 |
 | [scripts/mo_regression_report.py](../scripts/mo_regression_report.py) | 194 |
 | [scripts/mo_regression_suite.py](../scripts/mo_regression_suite.py) | 137 |
@@ -270,7 +270,7 @@
 | [scripts/role_probe.py](../scripts/role_probe.py) | 93 |
 | [scripts/scalar_float_probe.py](../scripts/scalar_float_probe.py) | 155 |
 | [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 85 |
-| [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 240 |
+| [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 259 |
 | [scripts/timestamp_probe.py](../scripts/timestamp_probe.py) | 61 |
 | [scripts/user_name_case_lab.py](../scripts/user_name_case_lab.py) | 69 |
 | [scripts/vector_hex_oracle.go](../scripts/vector_hex_oracle.go) | 91 |
@@ -281,6 +281,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 274 个代码文件，55893 行。
+合计 274 个代码文件，55944 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

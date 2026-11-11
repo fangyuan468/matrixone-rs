@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-12 — 原始回归的系统会话临时夹具
+
+- Changed：单文件回放可显式使用原 case 所列的唯一 `root` 或 `dump` 测试会话夹具；多口令、目录及不受支持的口令格式明确拒绝，默认夹具不变。临时服务仍仅有一个系统启动用户，报告不记录口令，不代表完整 MO 多系统用户实现。
+- 官方回归：11 份原文件的异常语句由 1081 变为 0，11 份仍失败；此前 30 份通过项均按原上下文保持。切换了夹具的补充回放单独记录，不覆盖原全量统计。1009 对原 case/result 前后哈希一致，详情与逐文件证据见[回归记录](docs/mo-regression.md#2026-11-12-系统会话夹具补充回放)。
+- 验证：`make check` 和 `make inventory` 通过，含 16 项 Python 测试、Go race/vet、真实客户端及恢复测试；274 个代码文件的物理行数见[清单](docs/code-size-report.md)。未更改产品认证或存储，未部署替换。
+
 ### 2026-11-12 — TIMESTAMP 列与会话时区子集
 
 - Added：TIMESTAMP 0–6 位精度、会话固定偏移及有限 IANA 时区、UTC 持久化、字面量默认值、单列主键、有限比较和聚合、文本及预处理结果。复用 chrono、sqlparser、redb，新增固定版本 `chrono-tz`；取舍和差分见 [ADR 0087](docs/adr/0087-timestamp-session-time-zone.md)。完整时区设置、夏令时歧义、CAST、日期时间函数和运算仍有缺口。

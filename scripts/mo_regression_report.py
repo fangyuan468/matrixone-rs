@@ -78,7 +78,7 @@ def summarize(files):
 
 def slim(record, root):
     keys = ("scope", "case_result_sha256", "binary_sha256", "tester_classes_and_jars_sha256",
-            "tester_diff_sha256", "fixture_user", "timed_out", "tester_exit_code", "seconds",
+            "tester_diff_sha256", "fixture_user", "fixture_password_source", "timed_out", "tester_exit_code", "seconds",
             "status", "error", "summary", "metadata_compared", "known_issue_blocks_ignored",
             "unreported_files", "unexecuted_files",
             "upstream_skipped_files", "file_infrastructure_errors", "global_infrastructure_errors",

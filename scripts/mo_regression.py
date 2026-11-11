@@ -128,6 +128,32 @@ def wait_for_server(process, log_path, timeout=15):
     raise RuntimeError("mors startup failed: " + log_path.read_text().strip())
 
 
+def session_fixture_password(selection, fixture_user):
+    """Use one explicit built-in session credential only for a single-file rerun."""
+    if not selection.is_file() or fixture_user not in {"root", "dump"}:
+        raise ValueError("session fixture requires one case file and root or dump")
+    users = {fixture_user, f"sys:{fixture_user}", f"sys:{fixture_user}:moadmin"}
+    passwords = set()
+    for line in selection.read_text().splitlines():
+        line = line.strip()
+        if not line.startswith("-- @session:"):
+            continue
+        content = line[len("-- @session:"):].removesuffix("{")
+        fields = {}
+        for part in content.split("&"):
+            if part.startswith(("user=", "password=")):
+                key, value = part.split("=", 1)
+                fields[key] = value
+        if fields.get("user") in users and fields.get("password"):
+            passwords.add(fields["password"])
+    if len(passwords) != 1:
+        raise ValueError("case must contain exactly one explicit password for the chosen system user")
+    password = passwords.pop()
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+", password):
+        raise ValueError("session fixture password contains unsupported characters")
+    return password
+
+
 def run(args):
     source, tester = args.mo_source.resolve(), args.tester_source.resolve()
     binary = getattr(args, "binary", ROOT / "bin/mors").resolve()
@@ -152,6 +178,9 @@ def run(args):
     files = [p for p in selected if p.suffix in {".sql", ".test"}]
     if not files:
         raise ValueError("scope has no SQL/test cases")
+    password_from_session = getattr(args, "fixture_password_from_session", False)
+    fixture_password = (session_fixture_password(selection, args.fixture_user) if password_from_session
+                        else "synthetic-regression-only")
     # The upstream runner can execute host shell tags. This suite has none; reject future additions.
     for path in files:
         if re.search(r"^\s*--\s*@system\b", path.read_text(), re.M):
@@ -169,6 +198,7 @@ def run(args):
                 "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
                 "tester_builtin_databases": builtin_databases,
                 "java": "see java-version.txt", "fixture_user": args.fixture_user,
+                "fixture_password_source": "case-session" if password_from_session else "synthetic",
                 "driver_timezone": "UTC", "socket_timeout_ms": 6000}
     compiled = hashlib.sha256()
     for artifact in sorted((tester / "target/classes").rglob("*.class")) + sorted((tester / "lib").glob("*.jar")):
@@ -190,7 +220,7 @@ def run(args):
         server_log = (output / "server.log").open("w")
         server = subprocess.Popen([str(binary), "serve", "--data", str(workspace / "data"),
                                    "--listen", "127.0.0.1:0", "--user", args.fixture_user],
-                                  env=dict(os.environ, MORS_PASSWORD="synthetic-regression-only"),
+                                  env=dict(os.environ, MORS_PASSWORD=fixture_password),
                                   stdout=subprocess.DEVNULL, stderr=server_log, text=True,
                                   start_new_session=True)
         try:
@@ -214,9 +244,9 @@ def run(args):
     socketTimeout: 6000
 user:
   name: "{args.fixture_user}"
-  password: "synthetic-regression-only"
+  password: {json.dumps(fixture_password)}
   sysuser: "{args.fixture_user}"
-  syspass: "synthetic-regression-only"
+  syspass: {json.dumps(fixture_password)}
 debug:
   serverIP: "127.0.0.1"
   port: 0
@@ -290,8 +320,10 @@ if __name__ == "__main__":
     parser.add_argument("--tester-source", type=Path, default=ROOT / "target/mo-tester")
     parser.add_argument("--binary", type=Path, default=ROOT / "bin/mors")
     parser.add_argument("--scope", default=".")
-    parser.add_argument("--fixture-user", choices=["fixture", "root"], default="fixture",
-                        help="use root for cases that address the built-in system user")
+    parser.add_argument("--fixture-user", choices=["fixture", "root", "dump"], default="fixture",
+                        help="bootstrap identity in the disposable server")
+    parser.add_argument("--fixture-password-from-session", action="store_true",
+                        help="for one case file, use its explicit root/dump session fixture password")
     parser.add_argument("--label", required=True, type=lambda value: value if re.fullmatch(r"[a-zA-Z0-9_-]+", value) else parser.error("invalid label"))
     parser.add_argument("--timeout", type=int, default=180)
     raise SystemExit(run(parser.parse_args()))

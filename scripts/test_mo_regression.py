@@ -6,7 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from mo_regression import assess, first_mismatches, infrastructure_errors, parse_report, tester_events, wait_for_server
+from mo_regression import (assess, first_mismatches, infrastructure_errors, parse_report,
+                           session_fixture_password, tester_events, wait_for_server)
 from mo_regression_suite import file_outcomes, inventory
 from mo_regression_report import ddl_clusters, merge, scope_digest, summarize
 from mo_regression_isolate import selected_files, validate_records
@@ -14,6 +15,24 @@ import mo_regression_isolate
 
 
 class ReportTests(unittest.TestCase):
+    def test_session_fixture_is_explicit_single_identity_and_unambiguous(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            case = root / "case.sql"
+            case.write_text("-- @session:id=1&user=sys:root&password=synthetic-1\n"
+                            "-- @session:id=2&user=root&password=synthetic-1{\n"
+                            "-- @session:id=3&user=tenant:root&password=unrelated\n")
+            self.assertEqual(session_fixture_password(case, "root"), "synthetic-1")
+            for selection, user in [(root, "root"), (case, "fixture"), (case, "dump")]:
+                with self.subTest(selection=selection, user=user), self.assertRaises(ValueError):
+                    session_fixture_password(selection, user)
+            case.write_text(case.read_text() + "-- @session:user=root&password=synthetic-2\n")
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                session_fixture_password(case, "root")
+            case.write_text("-- @session:user=sys:dump&password=bad value\n")
+            with self.assertRaisesRegex(ValueError, "unsupported characters"):
+                session_fixture_password(case, "dump")
+
     def test_failed_bind_is_not_readiness(self):
         with TemporaryDirectory() as directory:
             log = Path(directory) / "server.log"
