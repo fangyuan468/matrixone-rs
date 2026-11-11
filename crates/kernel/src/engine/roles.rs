@@ -270,6 +270,7 @@ fn check_table_grant(
     actor: Actor<'_>,
     scope: &str,
     bits: u8,
+    view_object: bool,
 ) -> Result<()> {
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(());
@@ -280,6 +281,13 @@ fn check_table_grant(
         return Err(denied());
     }
     check(&view, identity, false, secondary, cancel)?;
+    let can_grant = |identity: &UserSessionIdentity, bit| {
+        if view_object {
+            inheritance::can_grant_view(&view, identity, scope, cancel)
+        } else {
+            inheritance::can_grant_table(&view, identity, scope, bit, cancel)
+        }
+    };
     for bit in [
         crate::table_privileges::SELECT,
         crate::table_privileges::INSERT,
@@ -291,17 +299,17 @@ fn check_table_grant(
         if bits & bit == 0 {
             continue;
         }
-        let mut permitted = inheritance::can_grant_table(&view, identity, scope, bit, cancel)?;
+        let mut permitted = can_grant(identity, bit)?;
         if secondary && !permitted {
             if identity.role_id != PUBLIC_ROLE_ID {
                 let public = select(&view, identity, "public", cancel)?;
-                permitted = inheritance::can_grant_table(&view, &public, scope, bit, cancel)?;
+                permitted = can_grant(&public, bit)?;
             }
             for role in direct_roles(&view, identity, cancel)? {
                 if permitted {
                     break;
                 }
-                permitted = inheritance::can_grant_table(&view, &role, scope, bit, cancel)?;
+                permitted = can_grant(&role, bit)?;
             }
         }
         if !permitted {
@@ -1786,19 +1794,14 @@ impl Engine {
                 }
             }
         }
-        if is_view {
-            if bits != crate::table_privileges::SELECT || with_option {
-                return Err(Error::unsupported("view privilege is not implemented"));
-            }
-            // Delegation on view objects requires its own grant-option model.
-            if actor.is_some() {
-                return Err(denied());
-            }
-        } else if actor.is_some() {
+        if is_view && bits != crate::table_privileges::SELECT {
+            return Err(Error::unsupported("view privilege is not implemented"));
+        }
+        if actor.is_some() {
             if !granted {
                 return Err(denied());
             }
-            check_table_grant(&tx, tenant, actor, scope, bits)?;
+            check_table_grant(&tx, tenant, actor, scope, bits, is_view)?;
         }
         let ids = {
             let roles = tx.open_table(ROLES).map_err(storage)?;
@@ -1842,12 +1845,30 @@ impl Engine {
         }
         if is_view {
             prepare_view_objects_format(&tx)?;
+            if with_option {
+                super::login_control::initialize(&tx)?;
+                super::password_history::initialize(&tx)?;
+                crate::table_privileges::initialize_extended(&tx)?;
+                crate::table_privileges::initialize_options(&tx)?;
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |v| v.value());
+                format.insert("version", version.max(44)).map_err(storage)?;
+            }
             for id in ids {
                 check_cancel(cancel)?;
-                crate::views::set_grant(&tx, tenant, scope, local, id, granted)?;
+                crate::views::set_grant(&tx, tenant, scope, local, id, granted, with_option)?;
+                #[cfg(test)]
+                lifecycle_checkpoint("view_grant_record")?;
             }
             check_cancel(cancel)?;
+            #[cfg(test)]
+            lifecycle_checkpoint("view_grant_before_commit")?;
             commit(tx)?;
+            #[cfg(test)]
+            lifecycle_checkpoint("view_grant_after_commit")?;
             return Ok(());
         }
         inheritance::initialize(&tx)?;

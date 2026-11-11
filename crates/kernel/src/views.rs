@@ -328,6 +328,11 @@ fn grant_key(tenant: u64, scope: &str, role: u64) -> String {
     format!("{}/{role:016x}", tenant_key(tenant, scope))
 }
 
+fn valid_grant(scope: &str, value: u8, version: u64) -> bool {
+    let mask = if version >= 44 { 7 } else { 3 };
+    value & 1 != 0 && value & !mask == 0 && (scope != "*" || value & 2 == 0)
+}
+
 pub(crate) fn set_grant(
     tx: &WriteTransaction,
     tenant: u64,
@@ -335,19 +340,29 @@ pub(crate) fn set_grant(
     local: bool,
     role: u64,
     grant: bool,
+    with_option: bool,
 ) -> Result<()> {
+    let version = version(&View::Write(tx, tenant))?;
+    if with_option && version < 44 {
+        return Err(storage("view grant option format is not initialized"));
+    }
     let mut grants = tx.open_table(GRANTS).map_err(storage)?;
     let key = grant_key(tenant, scope, role);
     let old = grants
         .get(key.as_str())
         .map_err(storage)?
         .map_or(0, |v| v.value());
-    if old != 0 && (old & 1 == 0 || old & !3 != 0) {
+    if old != 0 && !valid_grant(scope, old, version) {
         return Err(storage("invalid view grant marker"));
     }
-    if grant && old == 0 {
+    if grant {
+        let origin = if old != 0 {
+            old & 2
+        } else {
+            u8::from(local) * 2
+        };
         grants
-            .insert(key.as_str(), 1 | (u8::from(local) * 2))
+            .insert(key.as_str(), 1 | origin | (u8::from(with_option) * 4))
             .map_err(storage)?;
     }
     if !grant && old != 0 && (old & 2 != 0) == local {
@@ -357,34 +372,74 @@ pub(crate) fn set_grant(
 }
 
 pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64) -> Result<bool> {
-    if version(view)? < 34 {
+    grant_allows(view, tenant, name, role, false)
+}
+
+pub(crate) fn allows_option(view: &View<'_>, tenant: u64, scope: &str, role: u64) -> Result<bool> {
+    grant_allows(view, tenant, scope, role, true)
+}
+
+fn grant_allows(
+    view: &View<'_>,
+    tenant: u64,
+    scope: &str,
+    role: u64,
+    require_option: bool,
+) -> Result<bool> {
+    let version = version(view)?;
+    if version < if require_option { 44 } else { 34 } {
         return Ok(false);
     }
     fn find(
         table: &impl ReadableTable<&'static str, u8>,
         tenant: u64,
-        name: &str,
+        scope: &str,
         role: u64,
+        require_option: bool,
+        version: u64,
     ) -> Result<bool> {
-        let (database, _) = name
-            .split_once('.')
-            .ok_or_else(|| storage("invalid view name"))?;
-        for scope in [name.to_owned(), format!("{database}.*"), "*".to_owned()] {
-            match table
-                .get(grant_key(tenant, &scope, role).as_str())
+        let mut scopes = vec![scope.to_owned()];
+        if let Some((database, object)) = scope.split_once('.')
+            && object != "*"
+        {
+            scopes.push(format!("{database}.*"));
+        }
+        if scope != "*" {
+            scopes.push("*".to_owned());
+        }
+        for candidate in scopes {
+            if let Some(value) = table
+                .get(grant_key(tenant, &candidate, role).as_str())
                 .map_err(storage)?
-                .map(|v| v.value())
             {
-                None => (),
-                Some(value) if value & 1 != 0 && value & !3 == 0 => return Ok(true),
-                Some(_) => return Err(storage("invalid view grant marker")),
+                let value = value.value();
+                if !valid_grant(&candidate, value, version) {
+                    return Err(storage("invalid view grant marker"));
+                }
+                if !require_option || value & 4 != 0 {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
     }
     match view {
-        View::Read(tx, _) => find(&tx.open_table(GRANTS).map_err(storage)?, tenant, name, role),
-        View::Write(tx, _) => find(&tx.open_table(GRANTS).map_err(storage)?, tenant, name, role),
+        View::Read(tx, _) => find(
+            &tx.open_table(GRANTS).map_err(storage)?,
+            tenant,
+            scope,
+            role,
+            require_option,
+            version,
+        ),
+        View::Write(tx, _) => find(
+            &tx.open_table(GRANTS).map_err(storage)?,
+            tenant,
+            scope,
+            role,
+            require_option,
+            version,
+        ),
     }
 }
 
@@ -576,9 +631,7 @@ pub(crate) fn validate_catalog(
         };
         if !scope_valid(scope, true)
             || grant_key(tenant, scope, role) != key.value()
-            || marker.value() & 1 == 0
-            || marker.value() & !3 != 0
-            || (scope == "*" && marker.value() & 2 != 0)
+            || !valid_grant(scope, marker.value(), version)
             || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
             || (scope != "*"
                 && View::Write(tx, tenant)

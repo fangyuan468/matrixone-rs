@@ -364,6 +364,26 @@ pub(super) fn can_grant_table(
     Ok(false)
 }
 
+pub(super) fn can_grant_view(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    scope: &str,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    let roles = std::iter::once(identity.role_id).chain(
+        inherited(view, identity, cancel)?
+            .into_iter()
+            .map(|(role, _)| role),
+    );
+    for role in roles {
+        check_cancel(cancel)?;
+        if crate::views::allows_option(view, identity.tenant, scope, role)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn can_grant_ownership(
     view: &View<'_>,
     identity: &UserSessionIdentity,

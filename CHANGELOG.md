@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-11-11 — 视图 SELECT 转授子集
+
+- 普通角色可对具体视图、库通配或全局范围的 SELECT 凭 `WITH GRANT OPTION` 在相同或更窄范围转授，支持继承和副角色；表通配授权不混入视图，撤权及重复授权的选项变化按隔离 MO 实测生效。视图创建者身份不能替代显式转授权；显式视图 OWNERSHIP/ALL、非管理员撤权及完整视图仍缺失，见 [ADR 0075](docs/adr/0075-view-select-grant-option.md)。
+- 选项与视图授权在同一事务中持久化并校验；首次有效写入升级 redb v44。真实 v43 数据升级、原有授权保留、重启和旧 reader 拒读，以及提交边界故障注入和进程强杀通过。升级前需一致备份，暂不支持在线降级；真实断电、满盘和完整迁移回退未测，无新增依赖或 ABI。
+- 未改 `role_inherited_table_view_wgo.sql` 从 24/2/0/0 到 26/0/0/0，测试器返回 0。29 文件共 8 通过、21 失败、24 条上游忽略、0 异常、0 文件级未执行；五份既有通过的权限及用户名文件继续通过，详见[原始回归](docs/mo-regression.md#视图-select-转授阶段复测)和[机器证据](experiments/results/2026-11-11-view-select-grant-option-macos-arm64.json)。
+- 34 步隔离 MO/JDBC 对照差异从 13 降至 0；21 步所有权实验仍有 4 处差异。只比较状态、首值、错误码及 SQLSTATE；镜像与固定源码是否同版 Unverified。初次编译需补闭包参数生命周期，首次 `make check` 因 Clippy 的条件嵌套失败，均已修正并重跑。
+- 最终 `make check` 与 `make inventory` 通过；默认忽略的其他历史读取器和 Go 浮点 oracle 未逐项重跑。首次候选版本与最终构建哈希不同，已以最终产物重新执行升级、官方回归和隔离对照。
+
 ### 2026-11-11 — 单项表权限转授子集
 
 - 普通角色可在具体表、当前库/指定库及全局范围，基于单项 SELECT/INSERT/UPDATE/DELETE/TRUNCATE 的 `WITH GRANT OPTION` 转授；支持角色继承、副角色和混合权限，作用域不足或缺少任何一项时拒绝。重新无选项授权会去掉选项，上游撤权不级联已转授权限。视图自身转授、非管理员撤权及完整权限仍缺失，见 [ADR 0074](docs/adr/0074-individual-table-grant-option.md)。

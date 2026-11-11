@@ -2,6 +2,8 @@
 
 状态：普通角色的 SELECT/INSERT/UPDATE/DELETE/TRUNCATE 有限转授已实施；视图、其他权限及完整授权仍未完成。
 
+后续视图 SELECT 的有限转授已由 [ADR 0075](0075-view-select-grant-option.md)实施；本记录其余内容保留当时的实验结果。
+
 固定 MO 的[转授权限映射](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/authenticate.go#L8136-L8148)对每种表权限分别判断转授选项、表 ALL 或所有权。[PostgreSQL GRANT](https://www.postgresql.org/docs/18/sql-grant.html)将转授选项附属于每项权限；[MySQL GRANT](https://dev.mysql.com/doc/refman/8.4/en/grant.html)则在作用域上共享选项，不能直接照搬。复用现有 redb、角色继承与表授权事务，不引入额外权限引擎。
 
 隔离 MO 4.2.8/JDBC 40 步实验确认权限、转授选项和目标作用域必须同时覆盖；普通继承角色可传递转授，混合权限缺少其中一项时整句失败，上游撤权不级联撤销已转授的权限。额外 26 步覆盖跨继承角色组合、直接副角色开关、重新授予去掉选项，以及等价作用域写法的撤权差异。最终两组分别从 17 处差异降至 0、26 步无差异，均无未执行。只比较执行状态、首值、错误码与 SQLSTATE；未比较完整结果集、字段元数据和错误文本。镜像与固定源码是否同版 Unverified，不能替代原始 case。

@@ -64,7 +64,7 @@
 
 ALTER TABLE 的数据库级授撤及单个可空列加列已有[有限子集](adr/0070-alter-table-add-column.md)，旧行与嵌套通配视图同事务更新；复合主键、其他加列选项、删除/修改列和在线大表变更仍是缺口，原始 DDL 及角色用例仍失败。
 
-CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges.md)已有持久化、继承和有限转授；[视图对象子集](adr/0064-definer-view-slice.md)支持定义者角色的动态查询及 SELECT 授撤，[调用者视图](adr/0065-invoker-views.md)检查同一角色的完整权限链。完整 SQL、视图转授及依赖变更后的完整重绑定仍缺失，三份视图原 case 仍失败。
+CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges.md)已有持久化、继承和有限转授；[视图对象子集](adr/0064-definer-view-slice.md)支持定义者角色的动态查询及 SELECT 授撤，[调用者视图](adr/0065-invoker-views.md)检查同一角色的完整权限链。[视图 SELECT 转授子集](adr/0075-view-select-grant-option.md)支持角色继承、副角色、作用域和上游撤权；显式视图 OWNERSHIP、ALL、完整 SQL 和依赖变更后的完整重绑定仍缺失，三份视图原 case 仍失败。
 
 库表 OWNERSHIP 已支持向普通角色及 public 按具体对象和通配范围授撤、继承与有限转授；账户和函数对象拒绝、视图尚不支持。权限和角色状态以 v30 redb 原子持久化，升级后旧程序拒读；[ADR 0056](adr/0056-ownership-grants.md)和[原始回归](mo-regression.md#ownership-授撤阶段复测)列出边界及仍失败的用例。
 
@@ -75,7 +75,7 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 补齐类型/函数、DDL、系统目录、预处理、变量、索引、约束、角色/权限和多租户。库级建表授权、普通用户副角色和 CONNECT/SHOW 授权已实现有限子集，见 [ADR 0035](adr/0035-database-create-table-grants.md)、[ADR 0036](adr/0036-secondary-roles.md) 和 [ADR 0037](adr/0037-connect-and-show-grants.md)；系统启动用户改密见 [ADR 0038](adr/0038-system-bootstrap-credentials.md)，表数据授权和有限条件撤权见 [ADR 0039](adr/0039-table-data-grants.md)、[ADR 0040](adr/0040-revoke-if-exists.md)；完整副角色、管理及其他通用授权、转授及启动用户显式 public 登录仍待完成。
 根据 MO 差分确定隔离、锁、DDL 提交、savepoint、错误后的事务状态和权限撤销语义。
 
-账号级用户增删改、角色增删改的普通角色授权及撤销已有有限实现，见 [ADR 0041](adr/0041-account-management-grants.md)、[ADR 0046](adr/0046-alter-role.md)；角色修改目前只有改名。库级 CREATE TABLE 和普通角色转授见 [ADR 0042](adr/0042-create-table-grant-option.md)、[ADR 0043](adr/0043-role-grant-option.md)；账号级 DROP DATABASE 与库级 DROP TABLE 授撤和有限转授见 [ADR 0044](adr/0044-drop-privileges.md)。权限缓存变量和单表 SELECT 缓存切片见 [ADR 0045](adr/0045-privilege-cache.md)；角色成员管理权限及其转授见 [ADR 0047](adr/0047-manage-grants.md)，账号、数据库和表级 `ALL` 的有限授撤及转授见 [ADR 0048](adr/0048-account-all.md)、[ADR 0049](adr/0049-database-all.md)、[ADR 0050](adr/0050-table-all.md)。单项表数据权限的转授已有[有限子集](adr/0074-individual-table-grant-option.md)；视图、其他权限及内置角色转授、默认角色转授和完整缓存仍待按原始用例完成。
+账号级用户增删改、角色增删改的普通角色授权及撤销已有有限实现，见 [ADR 0041](adr/0041-account-management-grants.md)、[ADR 0046](adr/0046-alter-role.md)；角色修改目前只有改名。库级 CREATE TABLE 和普通角色转授见 [ADR 0042](adr/0042-create-table-grant-option.md)、[ADR 0043](adr/0043-role-grant-option.md)；账号级 DROP DATABASE 与库级 DROP TABLE 授撤和有限转授见 [ADR 0044](adr/0044-drop-privileges.md)。权限缓存变量和单表 SELECT 缓存切片见 [ADR 0045](adr/0045-privilege-cache.md)；角色成员管理权限及其转授见 [ADR 0047](adr/0047-manage-grants.md)，账号、数据库和表级 `ALL` 的有限授撤及转授见 [ADR 0048](adr/0048-account-all.md)、[ADR 0049](adr/0049-database-all.md)、[ADR 0050](adr/0050-table-all.md)。单项表数据权限与视图 SELECT 的转授已有有限子集，见 [ADR 0074](adr/0074-individual-table-grant-option.md) 和 [ADR 0075](adr/0075-view-select-grant-option.md)；视图其他权限及内置角色转授、默认角色转授和完整缓存仍待按原始用例完成。
 
 普通表事务截表及自增重置已有[有限切片](adr/0051-truncate-table.md)，单项截表权限授撤见 [ADR 0073](adr/0073-truncate-privilege.md)；完整 DDL 与相关原始 case 仍未完成。
 

@@ -238,6 +238,8 @@ fn fault_child() {
         Ok("truncate_revoke") => "REVOKE SELECT,TRUNCATE ON TABLE d.t FROM r,s",
         Ok("option_grant") => "GRANT SELECT,TRUNCATE ON TABLE d.t TO r,s WITH GRANT OPTION",
         Ok("option_revoke") => "REVOKE SELECT,TRUNCATE ON TABLE d.t FROM r,s",
+        Ok("view_select_option_grant") => "GRANT SELECT ON VIEW d.v TO r,s WITH GRANT OPTION",
+        Ok("view_select_option_revoke") => "REVOKE SELECT ON VIEW d.v FROM r,s",
         Ok("catalog_grant") => "GRANT SELECT ON TABLE mo_catalog.mo_role TO r,s",
         Ok("catalog_revoke") => "REVOKE SELECT ON TABLE mo_catalog.mo_role FROM r,s",
         Ok("relation_catalog_grant") => "GRANT SELECT ON TABLE mo_catalog.mo_tables TO r,s",
@@ -1342,6 +1344,69 @@ fn table_grants_survive_failures_and_crashes_atomically() {
                                 .is_ok(),
                             expected,
                             "{object} {stage} {mode} {role} delegation"
+                        );
+                    }
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn view_grant_options_survive_failures_and_crashes_atomically() {
+    for object in ["view_select_option_grant", "view_select_option_revoke"] {
+        for stage in [
+            "view_grant_record",
+            "view_grant_before_commit",
+            "view_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-view-option-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s,target",
+                    "CREATE USER u IDENTIFIED BY 'synthetic', v IDENTIFIED BY 'synthetic'",
+                    "GRANT r TO u",
+                    "GRANT s TO v",
+                    "CREATE DATABASE d",
+                    "CREATE TABLE d.t (a INT)",
+                    "CREATE VIEW d.v AS SELECT a FROM d.t",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object.ends_with("revoke") {
+                    sql(
+                        &mut admin,
+                        "GRANT SELECT ON VIEW d.v TO r,s WITH GRANT OPTION",
+                    );
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object.ends_with("grant") {
+                    committed
+                } else {
+                    !committed
+                };
+                for (user, role) in [("u", "r"), ("v", "s")] {
+                    let identity = engine
+                        .internal_account_user("sys", user, Some(role))
+                        .unwrap()
+                        .unwrap();
+                    let mut session = engine.session_for_user(identity.session).unwrap();
+                    for statement in ["SELECT a FROM d.v", "GRANT SELECT ON VIEW d.v TO target"] {
+                        assert_eq!(
+                            session.execute(statement, &[], false).is_ok(),
+                            expected,
+                            "{object} {stage} {mode} {role} {statement}"
                         );
                     }
                 }

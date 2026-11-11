@@ -2,6 +2,8 @@
 
 日期：2026-11-11。状态：已实施有限子集，完整视图及安全模式未完成。
 
+后续调用者视图和视图 SELECT 有限转授分别见 [ADR 0065](0065-invoker-views.md) 和 [ADR 0075](0075-view-select-grant-option.md)；本记录其余内容保留当时状态。
+
 固定 MO [`build_ddl.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/build_ddl.go#L47-L180) 保存视图查询、创建时数据库和安全身份；[`authenticate.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/authenticate.go#L5263-L5355) 对嵌套视图逐层选择定义者或调用者权限。原始 `view/view.test`、`zz_accesscontrol/grant_view.sql` 和 `grant_view_nested_security.sql` 覆盖查询、底层对象、角色、元数据与安全模式。继续参考 [MySQL CREATE VIEW](https://dev.mysql.com/doc/refman/8.0/en/create-view.html) 和 [PostgreSQL CREATE VIEW](https://www.postgresql.org/docs/current/sql-createview.html) 对视图和底层对象分别授权的做法；MO 的具体创建时校验不能机械套用任一竞品。
 
 隔离 MO 4.2.8/JDBC 实验表明，没有底表 SELECT 的角色可以创建视图，但有视图 SELECT 的读取者要受定义角色当前底表权限约束：撤权立即拒绝，恢复后再次可读；底表更改即时可见。定义角色删除后读取拒绝，同名重建不会恢复旧授权；删除创建用户本身不删除其角色的视图。视图创建者没有独立 DROP VIEW 授权时不能删除。单独实验还确认精确 `ON TABLE db.view` 可授权该视图，而表和视图的通配范围互不混同。镜像和固定源码是否同版 Unverified；这些实验不比较完整元数据，不是官方原始 case 的替代。

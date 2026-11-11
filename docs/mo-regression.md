@@ -1,5 +1,33 @@
 # MO 原始用例回归与缺口
 
+## 视图 SELECT 转授阶段复测
+
+2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，开启元数据比较，同一文件前后使用相同 root 或 fixture 合成夹具。数字为匹配/不一致/忽略/异常：
+
+| 原始文件 | 上阶段 | 本阶段 | 状态 |
+| --- | --- | --- | --- |
+| `tenant/privilege/role_inherited_table_view_wgo.sql` | 24/2/0/0 | 26/0/0/0 | 通过 |
+| `tenant/privilege/role.test` | 158/20/0/0 | 158/20/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 112/88/0/0 | 112/88/0/0 | 失败 |
+| `zz_accesscontrol/grant_view.sql` | 48/8/0/0 | 48/8/0/0 | 失败 |
+| `zz_accesscontrol/grant_view_nested_security.sql` | 65/2/0/0 | 65/2/0/0 | 失败 |
+| `view/view.test` | 62/39/0/0 | 62/39/0/0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 111/16/0/0 | 111/16/0/0 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | 65/5/0/0 | 65/5/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_retry.sql` | 35/1/0/0 | 35/1/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | 18/13/0/0 | 18/13/0/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+
+29 份文件共 8 份通过、21 份失败；匹配 1855、不一致 854、上游忽略 24、异常 0。忽略项为 `inner_object.sql` 16、`operate_catalog.sql` 2 和 `alter_table_AddDrop_column.sql` 6；文件未执行或漏报、预备/清理错误、超时和结果解析异常均为 0；失败文件的测试器及包装命令返回 1。按成功 SQL 多重集对比，仅视图继承转授文件新增 2 条，其余无变化或丢失；多重集不是唯一 case 身份。
+
+`role.test` 首差是尚未实现的 INDEX 权限，`role3.sql` 首差是 REFERENCE 权限，关联的真实索引和约束也尚未完成。`grant_view.sql` 首差为未实现的 `current_role()`，`view.test` 首差为多表查询，嵌套视图文件首差为字段元数据；系统目录清单与其他密码选项仍有差异，不能把依赖导致的后续失败逐条视为独立缺陷。全部 29 份前后摘要、首差、隔离对照与升级证据见[机器记录](../experiments/results/2026-11-11-view-select-grant-option-macos-arm64.json)，日志位于 `target/mo-regression/view-option-final-*`。
+
+补充隔离 MO/JDBC 的 34 步对照由 13 处差异降至 0；另外 21 步显式视图 OWNERSHIP 对照仍有 4 处差异，均无未执行。仅比较状态、首值、错误码和 SQLSTATE，不比较完整结果、字段元数据与错误文案，镜像与固定源码是否同版 Unverified。真实 v43→v44 升级、重启及旧程序拒读通过；视图授权批量提交前后故障注入及进程强杀通过。真实断电、满盘、完整 MO 套件、迁移回退与同负载资源对比未执行。[ADR 0075](adr/0075-view-select-grant-option.md)记录参考、实现边界及剩余所有权差异。
+
 ## 单项表权限转授阶段复测
 
 2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，开启元数据比较，同一文件前后使用相同 root 或 fixture 合成夹具。数字为匹配/不一致/忽略/异常：
