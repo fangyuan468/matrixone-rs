@@ -1,12 +1,23 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-12 32 位整数二进制全量及隔离复跑
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和二进制 SHA-256 `03dbcf1edcc8a9fdd32468c1a13f3b89f12c616d7798b3a2696cd70eab43a98e`；原 case/result 未改，启用元数据比较。72 个顶层领域各用新临时服务与 JVM，1009 个文件均有报告，无领域超时。报告不意味着所有语句都有效比较。之后对领域报告中含异常的 234 份文件分别使用新临时服务和 JVM 重跑，均有报告、无超时；以下混合口径用这些独立报告替换相应领域结果，并非一次跨领域端到端运行。
+
+| 口径 | 文件通过 | 失败 | 上游忽略 | 异常 | 未执行 | 语句匹配 / 不一致 / 上游忽略 / 异常 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 领域执行 | 9 | 765 | 7 | 227 | 1 | 17141 / 48541 / 1179 / 29441 |
+| 混合隔离报告 | 21 | 976 | 7 | 4 | 1 | 28260 / 64834 / 1179 / 2029 |
+
+文件状态优先记录失败，其次异常；因此混合口径另有 23 份含异常语句、9 份无有效比较，11 份含准备或清理错误，这些数与文件状态重叠，不应相加。唯一未执行文件 `function/udf.sql` 仅有注释；孤立 result `function/func_args_length.result` 无对应 case。上一混合口径 19 份通过项均保持通过，新增 `zz_accesscontrol/grant_view_nested_security.sql` 和 `zz_accesscontrol/grant_view_non_sys.sql`。逐文件状态、输入摘要、领域和隔离报告的哈希及具体基础设施错误见[机器证据](../compatibility/results/2026-11-12-integer-32-full-suite-macos-arm64.json)，本机原始日志在 `target/mo-regression/cj-full-int32-20261112-*`、`cj-int32-isolated-20261112-*`。这些结果只覆盖该冻结二进制。
+
 ## 2026-11-12 32 位整数阶段回归
 
 固定 MO 源码及官方测试器同下节；原 case/result 不改、开启元数据比较。冻结二进制 SHA-256 `03dbcf1edcc8a9fdd32468c1a13f3b89f12c616d7798b3a2696cd70eab43a98e`，将此前 48 份窄整数/守护文件及 5 份新增目标文件分别运行于独立临时服务及官方 JVM：**20 通过、33 失败**，匹配/不一致/上游忽略/异常语句为 **2930/1917/72/0**；无未报告、文件未执行、超时、准备或清理错误、结果解析诊断。此前 19 份通过文件全部保持通过；`zz_accesscontrol/grant_view_nested_security.sql` 从 65/2/0/0 到 67/0/0/0，通过。53 份文件的成功 SQL 多重集新增 155 次、丢失 0 次；多重集不是唯一 case 身份。
 
 同夹具前后，`dtype/int.test` 从 63/156/3/0 到 113/106/3/0，`dtype/bigint.test` 从 49/156/0/0 到 61/144/0/0，`auto_increment/auto_increment_columns.sql` 从 210/76/0/0 到 218/68/0/0，`ddl/desc_table_with_foreign_key.sql` 从 13/7/0/0 到 14/6/0/0，`analyze/explain_phyplan.sql` 从 6/26/0/0 到 12/20/0/0，仍全部失败。`dml/select/select.test` 为 158/125/0/0；COUNT/MIN/MAX 分别为 33/155/0/0、15/49/7/0、29/197/2/0，仍失败。以上依次为匹配、不一致、上游忽略和异常。
 
-26 步隔离 MO 4.2.8/Connector-J 对照的结果、字段及所测错误一致；参考镜像与固定源码是否同版 Unverified。[机器证据](../compatibility/results/2026-11-12-integer-32-macos-arm64.json)记录逐文件输入摘要、前后统计、成功 SQL 多重集及对照输出，原始日志位于 `target/mo-regression/cj-int32-before-20261112-*`、`cj-int32-final-20261112-*`。完整全量仍须以新二进制另行复跑，不能把下文旧二进制全量结果当成当前版本结果。
+26 步隔离 MO 4.2.8/Connector-J 对照的结果、字段及所测错误一致；参考镜像与固定源码是否同版 Unverified。[机器证据](../compatibility/results/2026-11-12-integer-32-macos-arm64.json)记录逐文件输入摘要、前后统计、成功 SQL 多重集及对照输出，原始日志位于 `target/mo-regression/cj-int32-before-20261112-*`、`cj-int32-final-20261112-*`。该阶段随后进行了上文所述的全量复跑。
 
 ## 2026-11-12 窄整数阶段回归
 
