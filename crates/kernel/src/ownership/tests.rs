@@ -32,6 +32,11 @@ fn fault_child() {
         Ok("uint32_table") => "CREATE TABLE mine.t(id INT UNSIGNED)",
         Ok("char_table") => "CREATE TABLE mine.t(id CHAR(3))",
         Ok("decimal_table") => "CREATE TABLE mine.t(id DECIMAL(65,30))",
+        Ok("hyphen_database") => "CREATE DATABASE `owned-x`",
+        Ok("hyphen_table") => "CREATE TABLE mine.`t-x`(id INT)",
+        Ok("hyphen_column") => "CREATE TABLE mine.t(`i-d` INT)",
+        Ok("hyphen_view") => "CREATE VIEW mine.`v-x` AS SELECT id FROM mine.t",
+        Ok("hyphen_view_alias") => "CREATE VIEW mine.v AS SELECT id AS `i-d` FROM mine.t",
         Ok("drop_table") => "DROP TABLE mine.t",
         Ok("drop_database") => "DROP DATABASE mine",
         Ok("view" | "invoker_view") => "CREATE VIEW mine.v AS SELECT id FROM mine.t",
@@ -51,6 +56,11 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         "uint32_table",
         "char_table",
         "decimal_table",
+        "hyphen_database",
+        "hyphen_table",
+        "hyphen_column",
+        "hyphen_view",
+        "hyphen_view_alias",
         "drop_database",
         "drop_table",
         "view",
@@ -63,7 +73,10 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
             &["table_grants_removed", "before_commit", "after_commit"]
         } else if object == "drop_view" {
             &["view_grants_removed", "before_commit", "after_commit"]
-        } else if matches!(object, "view" | "invoker_view") {
+        } else if matches!(
+            object,
+            "view" | "invoker_view" | "hyphen_view" | "hyphen_view_alias"
+        ) {
             &[
                 "view_catalog_written",
                 "view_definition_written",
@@ -117,6 +130,10 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     || object == "uint32_table"
                     || object == "char_table"
                     || object == "decimal_table"
+                    || matches!(
+                        object,
+                        "hyphen_table" | "hyphen_column" | "hyphen_view" | "hyphen_view_alias"
+                    )
                     || object == "drop_database"
                     || object == "drop_table"
                     || object == "view"
@@ -125,7 +142,10 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                 {
                     sql(&mut user, "CREATE DATABASE mine");
                 }
-                if matches!(object, "view" | "invoker_view" | "drop_view") {
+                if matches!(
+                    object,
+                    "view" | "invoker_view" | "drop_view" | "hyphen_view" | "hyphen_view_alias"
+                ) {
                     sql(&mut user, "CREATE TABLE mine.t (id INT)");
                     sql(&mut user, "INSERT INTO mine.t VALUES (42)");
                 }
@@ -152,14 +172,29 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
 
                 let previous_version = if matches!(
                     object,
-                    "narrow_table" | "uint32_table" | "char_table" | "decimal_table"
+                    "narrow_table"
+                        | "uint32_table"
+                        | "char_table"
+                        | "decimal_table"
+                        | "hyphen_database"
+                        | "hyphen_table"
+                        | "hyphen_column"
+                        | "hyphen_view"
+                        | "hyphen_view_alias"
                 ) {
                     use redb::ReadableDatabase;
                     let db = redb::Database::open(path.join("mors.redb")).unwrap();
                     let tx = db.begin_read().unwrap();
                     let format = tx.open_table(crate::storage::FORMAT).unwrap();
                     let version = format.get("version").unwrap().unwrap().value();
-                    assert!(version < 46);
+                    assert!(
+                        version
+                            < if object.starts_with("hyphen_") {
+                                50
+                            } else {
+                                46
+                            }
+                    );
                     version
                 } else {
                     0
@@ -286,14 +321,28 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     fs::remove_dir_all(path).unwrap();
                     continue;
                 }
-                let result = if matches!(object, "view" | "invoker_view") {
-                    let admin_result = engine.session_for_tenant(tenant).unwrap().execute(
-                        "SELECT id FROM mine.v",
-                        &[],
-                        false,
-                    );
+                let result = if matches!(
+                    object,
+                    "view" | "invoker_view" | "hyphen_view" | "hyphen_view_alias"
+                ) {
+                    let query = match object {
+                        "hyphen_view" => "SELECT id FROM mine.`v-x`",
+                        "hyphen_view_alias" => "SELECT `i-d` FROM mine.v",
+                        _ => "SELECT id FROM mine.v",
+                    };
+                    let admin_result =
+                        engine
+                            .session_for_tenant(tenant)
+                            .unwrap()
+                            .execute(query, &[], false);
                     assert_eq!(admin_result.is_ok(), stage == "after_commit");
-                    user.execute("SELECT id FROM mine.v", &[], false)
+                    user.execute(query, &[], false)
+                } else if object == "hyphen_table" {
+                    user.execute("SELECT id FROM mine.`t-x`", &[], false)
+                } else if object == "hyphen_column" {
+                    user.execute("SELECT `i-d` FROM mine.t", &[], false)
+                } else if object == "hyphen_database" {
+                    user.execute("CREATE TABLE `owned-x`.check_t(id INT)", &[], false)
                 } else if matches!(
                     object,
                     "table" | "narrow_table" | "uint32_table" | "char_table" | "decimal_table"
@@ -310,7 +359,15 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                 drop((user, engine));
                 if matches!(
                     object,
-                    "narrow_table" | "uint32_table" | "char_table" | "decimal_table"
+                    "narrow_table"
+                        | "uint32_table"
+                        | "char_table"
+                        | "decimal_table"
+                        | "hyphen_database"
+                        | "hyphen_table"
+                        | "hyphen_column"
+                        | "hyphen_view"
+                        | "hyphen_view_alias"
                 ) {
                     use redb::ReadableDatabase;
                     let db = redb::Database::open(path.join("mors.redb")).unwrap();
@@ -325,6 +382,8 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                                 "uint32_table" => 47,
                                 "char_table" => 48,
                                 "decimal_table" => 49,
+                                "hyphen_database" | "hyphen_table" | "hyphen_column"
+                                | "hyphen_view" | "hyphen_view_alias" => 50,
                                 _ => unreachable!(),
                             }
                         } else {

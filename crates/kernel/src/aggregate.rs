@@ -273,7 +273,11 @@ pub(crate) fn plan(query: &Query, source: Option<&Schema>) -> Result<(Query, Sch
     for projection in &mut select.projection {
         let (expr, alias) = match projection {
             SelectItem::UnnamedExpr(expr) => {
-                (expr.clone(), Ident::with_quote('`', expr.to_string()))
+                let label = match expr {
+                    Expr::Identifier(name) => name.value.clone(),
+                    _ => expr.to_string(),
+                };
+                (expr.clone(), Ident::with_quote('`', label))
             }
             SelectItem::ExprWithAlias { expr, alias } => (expr.clone(), alias.clone()),
             _ => {

@@ -47,6 +47,20 @@ pub(crate) enum FormatFeature {
     PersistedType,
 }
 
+fn require_hyphen_format(
+    tx: &WriteTransaction,
+    initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
+) -> Result<()> {
+    initialize_format(tx, FormatFeature::PersistedType)?;
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |value| value.value());
+    format.insert("version", version.max(50)).map_err(storage)?;
+    Ok(())
+}
+
 pub(crate) fn execute(
     command: Command,
     tx: &WriteTransaction,
@@ -137,7 +151,7 @@ pub(crate) fn execute(
                 };
             }
             // Database metadata is part of the same durable redb transaction.
-            let mut dbs = tx.open_table(DATABASES).map_err(storage)?;
+            let dbs = tx.open_table(DATABASES).map_err(storage)?;
             let key = view.key(&name);
             if dbs.get(key.as_str()).map_err(storage)?.is_some() {
                 return if if_not_exists {
@@ -146,8 +160,14 @@ pub(crate) fn execute(
                     Err(Error::new(1007, "HY000", "database already exists"))
                 };
             }
-            dbs.insert(key.as_str(), 1).map_err(storage)?;
             drop(dbs);
+            if name.contains('-') {
+                require_hyphen_format(tx, initialize_format)?;
+            }
+            tx.open_table(DATABASES)
+                .map_err(storage)?
+                .insert(key.as_str(), 1)
+                .map_err(storage)?;
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
@@ -204,6 +224,9 @@ pub(crate) fn execute(
                     .insert("version", version.max(required))
                     .map_err(storage)?;
             }
+            if name.contains('-') || schema.fields.iter().any(|field| field.name.contains('-')) {
+                require_hyphen_format(tx, initialize_format)?;
+            }
             catalog
                 .insert(key.as_str(), data.as_slice())
                 .map_err(storage)?;
@@ -213,6 +236,7 @@ pub(crate) fn execute(
         }
         Command::AlterAddColumn(object, field, position) => {
             let name = table_name(&object, database)?;
+            let hyphen = field.name.contains('-');
             protect_system_table(&view, &name)?;
             let mut schema = view.schema(&name)?;
             if schema.view {
@@ -292,6 +316,9 @@ pub(crate) fn execute(
                     .insert("version", version.max(required))
                     .map_err(storage)?;
             }
+            if hyphen {
+                require_hyphen_format(tx, initialize_format)?;
+            }
             let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
             catalog
                 .insert(view.key(&name).as_str(), data.as_slice())
@@ -344,6 +371,9 @@ pub(crate) fn execute(
             initialize_format(tx, FormatFeature::View)?;
             if definition.invoker {
                 crate::views::require_invoker_format(tx)?;
+            }
+            if name.contains('-') || schema.fields.iter().any(|field| field.name.contains('-')) {
+                require_hyphen_format(tx, initialize_format)?;
             }
             tx.open_table(CATALOG)
                 .map_err(storage)?

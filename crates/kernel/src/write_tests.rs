@@ -148,6 +148,7 @@ fn alter_fault_child() {
         Ok("uint32") => "ALTER TABLE t ADD COLUMN n INT UNSIGNED FIRST",
         Ok("char") => "ALTER TABLE t ADD COLUMN n CHAR(3) FIRST",
         Ok("decimal") => "ALTER TABLE t ADD COLUMN n DECIMAL(65,30) FIRST",
+        Ok("hyphen") => "ALTER TABLE t ADD COLUMN `n-x` INT FIRST",
         _ => "ALTER TABLE t ADD COLUMN n INT FIRST",
     };
     assert!(session.execute(statement, &[], false).is_err());
@@ -156,7 +157,7 @@ fn alter_fault_child() {
 #[test]
 fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
     let executable = std::env::current_exe().unwrap();
-    for kind in ["int", "narrow", "uint32", "char", "decimal"] {
+    for kind in ["int", "narrow", "uint32", "char", "decimal", "hyphen"] {
         for transaction in [false, true] {
             let stages: &[&str] = if transaction {
                 &["alter_catalog_written", "alter_rows_written"]
@@ -273,6 +274,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "uint32" => "uint32",
                                     "char" => "char",
                                     "decimal" => "decimal",
+                                    "hyphen" => "int32",
                                     _ => unreachable!(),
                                 }
                             );
@@ -286,12 +288,21 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                 "INSERT INTO t(n,id) VALUES(1.25,7)",
                                 Cell::Decimal("1.250000000000000000000000000000".into()),
                             ),
+                            "hyphen" => ("INSERT INTO t(`n-x`,id) VALUES(5,7)", Cell::Int(5)),
                             _ => ("INSERT INTO t(n,id) VALUES(5,7)", Cell::Int(5)),
                         };
                         session.execute(insert, &[], false).unwrap();
                         assert_eq!(
                             session
-                                .execute("SELECT n FROM t WHERE id=7", &[], false)
+                                .execute(
+                                    if kind == "hyphen" {
+                                        "SELECT `n-x` FROM t WHERE id=7"
+                                    } else {
+                                        "SELECT n FROM t WHERE id=7"
+                                    },
+                                    &[],
+                                    false
+                                )
                                 .unwrap()
                                 .rows,
                             vec![vec![expected]]
@@ -299,7 +310,15 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                     } else {
                         assert_eq!(
                             session
-                                .execute("SELECT n FROM t", &[], false)
+                                .execute(
+                                    if kind == "hyphen" {
+                                        "SELECT `n-x` FROM t"
+                                    } else {
+                                        "SELECT n FROM t"
+                                    },
+                                    &[],
+                                    false
+                                )
                                 .unwrap_err()
                                 .code,
                             1054
@@ -320,6 +339,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "uint32" => 47,
                                     "char" => 48,
                                     "decimal" => 49,
+                                    "hyphen" => 50,
                                     _ => unreachable!(),
                                 }
                             } else {

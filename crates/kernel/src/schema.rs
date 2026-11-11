@@ -11,10 +11,12 @@ fn join<T: std::fmt::Display>(v: &[T]) -> String {
 pub(crate) fn ident(name: &str) -> Result<String> {
     if name.is_empty()
         || name.len() > 64
-        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
     {
         return Err(Error::unsupported(
-            "identifiers must contain 1..64 ASCII letters, digits or underscores",
+            "identifiers must contain 1..64 ASCII letters, digits, underscores or hyphens",
         ));
     }
     Ok(name.to_ascii_lowercase())

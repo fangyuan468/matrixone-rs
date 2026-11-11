@@ -111,6 +111,10 @@ where
                     _ => variable
                         .clone()
                         .or_else(|| policy_variable.clone())
+                        .or_else(|| match e {
+                            Expr::Identifier(name) => Some(name.value.clone()),
+                            _ => None,
+                        })
                         .or_else(|| metric_label(e))
                         .or_else(|| unary_vector_label(e))
                         .or_else(|| slice_label(e))
