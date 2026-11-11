@@ -94,7 +94,7 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
         let valid = SPECS
             .get(index)
             .is_some_and(|spec| value.value() <= spec.max);
-        if version < 36
+        if version < if index < 8 { 36 } else { 37 }
             || key(tenant, index) != stored_key.value()
             || !valid
             || (tenant != 0
@@ -179,13 +179,21 @@ pub(super) fn execute(
         }
         index += 1;
     }
-    if !word(tokens.get(index), "validate_password")
-        && !word(tokens.get(index), "@@validate_password")
+    let Some(Token::Word(first)) = tokens.get(index) else {
+        return Ok(None);
+    };
+    if first.quote_style.is_some() {
+        return Ok(None);
+    }
+    let first = first.value.strip_prefix("@@").unwrap_or(&first.value);
+    if !first.eq_ignore_ascii_case("validate_password")
+        && !first.eq_ignore_ascii_case("connection_control_failed_connections_threshold")
+        && !first.eq_ignore_ascii_case("connection_control_max_connection_delay")
     {
         return Ok(None);
     }
     index += 1;
-    let mut name = "validate_password".to_owned();
+    let mut name = first.to_owned();
     if tokens.get(index) == Some(&Token::Period) {
         let Some(Token::Word(part)) = tokens.get(index + 1) else {
             return Ok(None);
@@ -249,6 +257,9 @@ pub(super) fn execute(
     let (tx, _permit) = session.engine.write()?;
     View::Write(&tx, session.tenant).check_tenant()?;
     roles::prepare_view_objects_format(&tx)?;
+    if setting >= 8 {
+        super::login_control::initialize(&tx)?;
+    }
     {
         let mut format = tx.open_table(FORMAT).map_err(storage)?;
         format
@@ -258,7 +269,9 @@ pub(super) fn execute(
             .get("version")
             .map_err(storage)?
             .map_or(1, |v| v.value());
-        format.insert("version", version.max(36)).map_err(storage)?;
+        format
+            .insert("version", version.max(if setting < 8 { 36 } else { 37 }))
+            .map_err(storage)?;
     }
     #[cfg(test)]
     checkpoint("before_commit")?;
@@ -410,70 +423,81 @@ mod tests {
             return;
         };
         let engine = Engine::open(std::path::Path::new(&path)).unwrap();
-        assert!(
-            engine
-                .session()
-                .execute("SET GLOBAL validate_password = on", &[], false)
-                .is_err()
-        );
+        let statement = if std::env::var("MORS_TEST_RETRY_POLICY").is_ok() {
+            "SET GLOBAL connection_control_max_connection_delay = 3000"
+        } else {
+            "SET GLOBAL validate_password = on"
+        };
+        assert!(engine.session().execute(statement, &[], false).is_err());
     }
 
     #[test]
     fn policy_commit_and_format_upgrade_survive_faults_and_crashes_atomically() {
-        for stage in ["before_commit", "after_commit"] {
-            for crash in [false, true] {
-                let path = std::env::temp_dir().join(format!(
-                    "mors-policy-fault-{}-{stage}-{crash}",
-                    std::process::id()
-                ));
-                drop(Engine::open(&path).unwrap());
-                let log = path.join("child.log");
-                let mut child = Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "engine::password_policy::tests::policy_fault_child",
-                        "--nocapture",
-                    ])
-                    .env("MORS_TEST_POLICY_PATH", &path)
-                    .env(
-                        if crash {
-                            "MORS_TEST_POLICY_CRASH"
-                        } else {
-                            "MORS_TEST_POLICY_FAIL"
-                        },
-                        stage,
-                    )
-                    .stdout(Stdio::from(fs::File::create(&log).unwrap()))
-                    .spawn()
-                    .unwrap();
-                if crash {
-                    let deadline = Instant::now() + Duration::from_secs(15);
-                    loop {
-                        if fs::read_to_string(&log)
-                            .unwrap()
-                            .contains(&format!("policy-checkpoint:{stage}"))
-                        {
-                            break;
-                        }
-                        assert!(
-                            child.try_wait().unwrap().is_none() && Instant::now() < deadline,
-                            "checkpoint not reached"
-                        );
-                        std::thread::sleep(Duration::from_millis(10));
+        for retry in [false, true] {
+            for stage in ["before_commit", "after_commit"] {
+                for crash in [false, true] {
+                    let path = std::env::temp_dir().join(format!(
+                        "mors-policy-fault-{}-{retry}-{stage}-{crash}",
+                        std::process::id()
+                    ));
+                    drop(Engine::open(&path).unwrap());
+                    let log = path.join("child.log");
+                    let mut command = Command::new(std::env::current_exe().unwrap());
+                    command
+                        .args([
+                            "--exact",
+                            "engine::password_policy::tests::policy_fault_child",
+                            "--nocapture",
+                        ])
+                        .env("MORS_TEST_POLICY_PATH", &path)
+                        .env(
+                            if crash {
+                                "MORS_TEST_POLICY_CRASH"
+                            } else {
+                                "MORS_TEST_POLICY_FAIL"
+                            },
+                            stage,
+                        )
+                        .stdout(Stdio::from(fs::File::create(&log).unwrap()));
+                    if retry {
+                        command.env("MORS_TEST_RETRY_POLICY", "1");
                     }
-                    child.kill().unwrap();
-                    child.wait().unwrap();
-                } else {
-                    assert!(child.wait().unwrap().success());
+                    let mut child = command.spawn().unwrap();
+                    if crash {
+                        let deadline = Instant::now() + Duration::from_secs(15);
+                        loop {
+                            if fs::read_to_string(&log)
+                                .unwrap()
+                                .contains(&format!("policy-checkpoint:{stage}"))
+                            {
+                                break;
+                            }
+                            assert!(
+                                child.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                                "checkpoint not reached"
+                            );
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        child.kill().unwrap();
+                        child.wait().unwrap();
+                    } else {
+                        assert!(child.wait().unwrap().success());
+                    }
+                    let engine = Engine::open(&path).unwrap();
+                    let mut session = engine.session();
+                    let query = if retry {
+                        "SELECT @@global.connection_control_max_connection_delay"
+                    } else {
+                        "SELECT @@global.validate_password"
+                    };
+                    let value = if retry { 3000 } else { 1 };
+                    assert_eq!(
+                        sql(&mut session, query).rows,
+                        vec![vec![Cell::Int(value * i64::from(stage == "after_commit"))]]
+                    );
+                    drop((session, engine));
+                    fs::remove_dir_all(path).unwrap();
                 }
-                let engine = Engine::open(&path).unwrap();
-                let mut session = engine.session();
-                assert_eq!(
-                    sql(&mut session, "SELECT @@global.validate_password").rows,
-                    vec![vec![Cell::Int(i64::from(stage == "after_commit"))]]
-                );
-                drop((session, engine));
-                fs::remove_dir_all(path).unwrap();
             }
         }
     }

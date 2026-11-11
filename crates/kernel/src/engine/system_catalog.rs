@@ -85,6 +85,11 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
             } else {
                 None
             };
+            let attempts = if version >= 37 {
+                Some($tx.open_table(login_control::ATTEMPTS).map_err(storage)?)
+            } else {
+                None
+            };
             let mut seen = BTreeSet::new();
             let mut rows = Vec::with_capacity(names.len());
             for (name, bootstrap) in names {
@@ -110,11 +115,31 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
                 } else {
                     false
                 };
+                let state = if let Some(attempts) = &attempts {
+                    attempts
+                        .get(key.as_str())
+                        .map_err(storage)?
+                        .map(|value| login_control::decode_state(value.value()))
+                        .transpose()?
+                        .unwrap_or_default()
+                } else {
+                    login_control::State::default()
+                };
                 rows.push((
                     String::new(),
                     vec![
                         Cell::Text(name),
-                        Cell::Text(if locked { "forbid" } else { "unlock" }.into()),
+                        Cell::Text(
+                            if locked {
+                                "forbid"
+                            } else if state.locked_at != 0 {
+                                "lock"
+                            } else {
+                                "unlock"
+                            }
+                            .into(),
+                        ),
+                        Cell::Int(state.attempts as i64),
                     ],
                 ));
             }

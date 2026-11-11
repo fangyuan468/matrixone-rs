@@ -106,6 +106,9 @@ func (c *Conn) handshake() error {
 	}
 
 	if err := c.readHandshakeResponse(); err != nil {
+		if hookErr := c.authHandler.OnAuthFailure(c, err); hookErr != nil {
+			err = hookErr
+		}
 		if errors.Is(err, ErrAccessDenied) {
 			var usingPasswd uint16 = mysql.ER_YES
 			if errors.Is(err, ErrAccessDeniedNoPassword) {
@@ -114,7 +117,6 @@ func (c *Conn) handshake() error {
 			err = mysql.NewDefaultError(mysql.ER_ACCESS_DENIED_ERROR, c.user,
 				c.RemoteAddr().String(), mysql.MySQLErrName[usingPasswd])
 		}
-		c.authHandler.OnAuthFailure(c, err)
 		_ = c.writeError(err)
 		return err
 	}

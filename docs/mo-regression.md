@@ -1,5 +1,32 @@
 # MO 原始用例回归与缺口
 
+## 认证重试阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result，元数据比较开启。以下为匹配/不一致/忽略/异常。改密、重试及改密策略文件使用 root 合成夹具，其余使用 fixture，前后保持一致。
+
+| 原始文件 | 上阶段 | 本阶段 | 状态 |
+| --- | --- | --- | --- |
+| `zz_accesscontrol/password_management/password_retry.sql` | 29/7/0/0 | 35/1/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_management_system_variable.sql` | 48/0/0/0 | 48/0/0/0 | 通过 |
+| `zz_accesscontrol/password_management/password_management_create_user.sql` | 47/12/0/0 | 47/12/0/0 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | 18/13/0/0 | 18/13/0/0 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | 64/6/0/0 | 64/6/0/0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | 111/16/0/0 | 111/16/0/0 | 失败 |
+| `tenant/privilege/role.test` | 152/26/0/0 | 152/26/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 104/96/0/0 | 104/96/0/0 | 失败 |
+| `view/view.test` | 62/39/0/0 | 62/39/0/0 | 失败 |
+| `zz_accesscontrol/grant_view.sql` | 48/8/0/0 | 48/8/0/0 | 失败 |
+| `zz_accesscontrol/grant_view_nested_security.sql` | 65/2/0/0 | 65/2/0/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+
+六份通过文件的测试器和包装命令返回 0，十份失败文件均返回 1。16 份文件的忽略、异常、超时、文件级未执行、未报告、解析诊断及预备/清理错误均为 0。按成功 SQL 多重集比较，重试文件新增 6 次匹配，其他文件无增减、无匹配丢失；多重集并非唯一 case 身份。重试文件余下差异为第 49 行 `ALTER USER ... IDENTIFIED BY RANDOM PASSWORD` 的拒绝语义；其他文件的密码历史、错误文本、系统目录、视图及表权限缺口仍在。
+
+隔离 MO 4.2.8/JDBC 的 49 步重试探针只有不存在角色的错误码差异；旧 30 步密码探针差异由 5 减为 0。镜像与固定源码是否同版 Unverified；探针不替代原始用例，也未覆盖全部认证行为。v36→v37 升级及旧版拒读、提交前后故障和进程强杀、双向 ABI 拒绝、真实并发和重启见 [ADR 0067](adr/0067-login-retry.md)及[机器证据](../experiments/results/2026-11-11-login-retry-macos-arm64.json)；完整日志位于 `target/mo-regression/login-control-ship-*`。完整 MO 套件、真实断电、满盘和迁移回退未执行。
+
 ## 密码强度策略阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，未修改原始 case/result，比较保留元数据。以下是匹配/不一致/忽略/异常；改密与重试文件使用 root 夹具，其他使用 fixture，前后夹具一致：

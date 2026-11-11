@@ -13,7 +13,7 @@
 1. **固定目标和业务范围。** 本机 MO 镜像为 `matrixorigin/matrixone:4.2.8`、linux/arm64，digest `sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6`，已用同镜像隔离实例与合成数据验证部分目录和错误行为。继续确认应用驱动、启动参数及所需库表、SQL 和权限类别，不复制业务数据或凭证。镜像无 OCI revision 标签，源码 `f964de9b…` 与 4.2.8 是否对应仍为 Unverified。
 2. **先解除连接和租户阻塞。** 基于原始账号与多会话用例，连通持久身份、认证、租户对象隔离和所需权限；覆盖错误密码、跨身份访问、撤销、事务及重启，不能用成功占位解除阻塞。账号失败导致的未执行项单列，修复后再重新分类。
 
-   租户密码强度变量及创建/改密校验已有[有限子集](adr/0066-password-validation.md)；临时锁、失败次数、历史/重用与有效期仍需基于原始密码用例及真实认证路径实施和验收。
+   租户密码强度变量及创建/改密校验已有[有限子集](adr/0066-password-validation.md)，失败次数和临时锁已有[单机子集](adr/0067-login-retry.md)；历史/重用、有效期、完整认证和余下原始密码用例仍需实施和验收。
 3. **补齐 SQL、事务与客户端。** 按原始 case 推进建表、常用类型、SQL PREPARE、过滤、连接/聚合、索引、约束、并发冲突和隔离；覆盖客户端初始化、结果/NULL/metadata、错误、事务可见性和失败原子性。SQL PREPARE 和用户变量已有[会话子集](adr/0018-session-sql-prepare.md)，标量与行值 IN 列表已有[有限子集](adr/0024-in-list.md)，完整能力与权限仍缺失。现在目录未保存标识符原始大小写，需单独解决。
 4. **向量与融合查询并行推进。** 按 MO 对外能力补向量类型精度/维度、函数、标量过滤和事务读写，实现 ANN/全文及组合查询。向量 abs/sqrt 不包含同名标量重载；`subvector` 和空向量的已验证子集已支持，其他转换与错误仍需对齐。验收区分精确结果和 ANN 召回，覆盖过滤、更新/删除、回滚、重启及索引恢复；目前 VECF32/VECF64 仅是精确扫描子集。
 5. **本地替换门禁。** 对目标镜像运行隔离差分和真实应用的合成/脱敏回放；交付容器启动、健康检查、数据迁移与回退方案，验证故障恢复和数据一致性。用相同语义、持久性、数据量及负载比较冷启动、空闲/峰值 RSS、CPU、延迟与吞吐；没有这些证据不声明更省资源或可替换。
@@ -42,7 +42,7 @@
 真实 MySQL 驱动/CLI → Rust SQL → redb 事务 → 精确向量查询已接通；
 提交前后 SQL/native 进程强杀、损坏头与未知格式拒绝已覆盖。
 仅部分目录与重复键行为已做 MO 差分；仍缺广泛 MO 差分、mid-fsync/短写/满盘注入、native sanitizer、全局计费与完整兼容，不能将 P1 整体标记完成。
-当前版本/能力为 ABI 4.1、stage=local-alpha、feature_bits=31（本地 SQL、精确 f32/f64 向量、signed 自增及 VARCHAR 子集）；FLOAT 和账号均只有子集，未增加能力位。网关已接入[账号创建与初始管理员登录子集](adr/0020-account-login-slice.md)、[有限删除路径](adr/0021-account-deletion.md)、[初始管理员显式角色](adr/0022-explicit-account-admin-role.md)、[参数化账号创建](adr/0023-account-prepared-creation.md)、[普通用户默认角色和建库权限子集](adr/0025-default-role-login.md)、[对象所有权子集](adr/0026-object-ownership.md)、[系统默认角色与有限删除](adr/0027-system-roles-lifecycle.md)、[public 和直接角色成员子集](adr/0029-public-and-role-membership.md)、[批量用户 DDL](adr/0030-batch-user-ddl.md)、[用户改密子集](adr/0031-alter-user-password.md)、[批量用户角色授撤](adr/0032-batch-role-membership.md)、[角色继承子集](adr/0033-role-inheritance.md)及[普通用户主角色切换](adr/0034-set-role.md)、[库级建表授权](adr/0035-database-create-table-grants.md)和[副角色子集](adr/0036-secondary-roles.md)；系统启动用户显式 public 登录、完整用户选项、管理员及事务角色切换、完整副角色与继承、除库表 OWNERSHIP 外的 public 授权以及账号生命周期仍是连接与替换的前置缺口。P0 零能力位只描述历史里程碑。
+当前版本/能力为 ABI 5.0、stage=local-alpha、feature_bits=31（本地 SQL、精确 f32/f64 向量、signed 自增及 VARCHAR 子集）；FLOAT 和账号均只有子集，未增加能力位。网关已接入[账号创建与初始管理员登录子集](adr/0020-account-login-slice.md)、[有限删除路径](adr/0021-account-deletion.md)、[初始管理员显式角色](adr/0022-explicit-account-admin-role.md)、[参数化账号创建](adr/0023-account-prepared-creation.md)、[普通用户默认角色和建库权限子集](adr/0025-default-role-login.md)、[对象所有权子集](adr/0026-object-ownership.md)、[系统默认角色与有限删除](adr/0027-system-roles-lifecycle.md)、[public 和直接角色成员子集](adr/0029-public-and-role-membership.md)、[批量用户 DDL](adr/0030-batch-user-ddl.md)、[用户改密子集](adr/0031-alter-user-password.md)、[批量用户角色授撤](adr/0032-batch-role-membership.md)、[角色继承子集](adr/0033-role-inheritance.md)及[普通用户主角色切换](adr/0034-set-role.md)、[库级建表授权](adr/0035-database-create-table-grants.md)和[副角色子集](adr/0036-secondary-roles.md)；系统启动用户显式 public 登录、完整用户选项、管理员及事务角色切换、完整副角色与继承、除库表 OWNERSHIP 外的 public 授权以及账号生命周期仍是连接与替换的前置缺口。P0 零能力位只描述历史里程碑。
 
 交付一条完整路径：MySQL 客户端 → 受限认证会话 → Rust SQL → 绑定/执行 → 事务/组件存储 → 批次结果。
 范围明确为初始子集：建库建表、基本类型、主键、INSERT/SELECT/UPDATE/DELETE、过滤投影、autocommit 与显式事务。
@@ -66,7 +66,7 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 
 库表 OWNERSHIP 已支持向普通角色及 public 按具体对象和通配范围授撤、继承与有限转授；账户和函数对象拒绝、视图尚不支持。权限和角色状态以 v30 redb 原子持久化，升级后旧程序拒读；[ADR 0056](adr/0056-ownership-grants.md)和[原始回归](mo-regression.md#ownership-授撤阶段复测)列出边界及仍失败的用例。
 
-用户永久锁定已覆盖普通用户、租户管理员和系统启动用户的认证及事务状态；临时锁、密码策略、完整系统用户目录和完整认证仍是缺口。首次写入永久锁定升级到 v31，参考、旧版拒读及原始回归见 [ADR 0057](adr/0057-user-lock.md)。
+用户永久锁定已覆盖普通用户、租户管理员和系统启动用户的认证及事务状态；密码强度和临时锁有有限子集，完整系统用户目录和完整认证仍是缺口。首次写入永久锁定升级到 v31，参考、旧版拒读及原始回归见 [ADR 0057](adr/0057-user-lock.md)和[ADR 0067](adr/0067-login-retry.md)。
 
 用户名大小写及特殊字符已有[有限实现](adr/0058-user-identifiers.md)，原始大小写用例完整通过；首次写入扩展用户名升级到 v32。未知用户错误码、未覆盖标识符和完整账号能力仍是缺口。客户端会话初始库已有[有限对齐](adr/0059-session-default-database.md)；完整会话及系统目录能力仍缺失。
 

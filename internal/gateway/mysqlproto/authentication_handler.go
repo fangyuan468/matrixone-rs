@@ -26,8 +26,8 @@ type AuthenticationHandler interface {
 	OnAuthSuccess(conn *Conn) error
 
 	// OnAuthFailure is called after authentication fails, before the error packet.
-	// This is informational only - the connection will be closed regardless.
-	OnAuthFailure(conn *Conn, err error)
+	// Return an error to report a failed authentication-state update instead.
+	OnAuthFailure(conn *Conn, err error) error
 }
 
 func NewInMemoryAuthenticationHandler(defaultAuthMethod ...string) *InMemoryAuthenticationHandler {
@@ -127,5 +127,6 @@ func (h *InMemoryAuthenticationHandler) OnAuthSuccess(conn *Conn) error {
 	return nil
 }
 
-func (h *InMemoryAuthenticationHandler) OnAuthFailure(conn *Conn, err error) {
+func (h *InMemoryAuthenticationHandler) OnAuthFailure(conn *Conn, err error) error {
+	return nil
 }

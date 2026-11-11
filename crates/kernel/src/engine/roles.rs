@@ -31,11 +31,11 @@ struct Role {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct User {
-    id: u64,
+pub(super) struct User {
+    pub(super) id: u64,
     role: String,
     role_id: u64,
-    verifier: [u8; 20],
+    pub(super) verifier: [u8; 20],
 }
 
 /// Trusted internal identity, never accepted directly from an SQL client.
@@ -648,6 +648,9 @@ impl Engine {
                 .map_err(storage)?;
         }
         super::user_locks::set(&tx, tenant, name, bootstrap, locked)?;
+        if !locked {
+            super::login_control::remove_user(&tx, version, tenant, name, bootstrap)?;
+        }
         #[cfg(test)]
         lifecycle_checkpoint("user_lock_record")?;
         #[cfg(test)]
@@ -2031,6 +2034,7 @@ impl Engine {
                 .map_err(storage)?;
             if !is_role {
                 super::user_locks::remove_user(&tx, version, tenant, name)?;
+                super::login_control::remove_user(&tx, version, tenant, name, false)?;
             }
             changed = true;
             #[cfg(test)]

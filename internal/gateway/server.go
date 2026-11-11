@@ -119,6 +119,7 @@ type handshakeAuth struct {
 	engine   *kernel.Engine
 	tenant   uint64
 	identity *kernel.UserSessionIdentity
+	attempt  *kernel.AuthAttempt
 	h        *handler
 }
 
@@ -153,6 +154,7 @@ func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, err
 		}
 		if identity != nil {
 			a.tenant = identity.Tenant
+			a.attempt = &kernel.AuthAttempt{Tenant: identity.Tenant, User: parts[1], Verifier: identity.Verifier}
 			return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{identity.Verifier}}, true, nil
 		}
 	}
@@ -168,6 +170,7 @@ func (a *handshakeAuth) GetCredential(user string) (server.Credential, bool, err
 		return server.Credential{}, false, nil
 	}
 	a.identity = &identity.Session
+	a.attempt = &kernel.AuthAttempt{Tenant: identity.Session.Tenant, User: identity.Session.User, UserID: identity.Session.UserID, Verifier: identity.Verifier}
 	return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{identity.Verifier}}, true, nil
 }
 
@@ -176,10 +179,18 @@ func (a *handshakeAuth) bootstrapCredential() (server.Credential, bool, error) {
 	if err != nil {
 		return server.Credential{}, false, protocolError(err)
 	}
+	a.attempt = &kernel.AuthAttempt{User: a.user, Bootstrap: true, Verifier: verifier}
 	return server.Credential{AuthPluginName: mysql.AUTH_NATIVE_PASSWORD, NativeHashes: [][20]byte{verifier}}, true, nil
 }
 
 func (a *handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
+	if a.attempt == nil {
+		return mysql.NewError(1045, "authentication identity unavailable")
+	}
+	a.attempt.Matched = true
+	if err := a.engine.RecordAuthAttempt(*a.attempt); err != nil {
+		return protocolError(err)
+	}
 	var err error
 	a.h.session, err = a.engine.NewAuthenticatedSession(a.tenant, a.identity)
 	if err != nil {
@@ -192,7 +203,15 @@ func (a *handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
 	return nil
 }
 
-func (a *handshakeAuth) OnAuthFailure(_ *server.Conn, _ error) {}
+func (a *handshakeAuth) OnAuthFailure(_ *server.Conn, err error) error {
+	if a.attempt == nil || !errors.Is(err, server.ErrAccessDenied) {
+		return nil
+	}
+	if err := a.engine.RecordAuthAttempt(*a.attempt); err != nil {
+		return protocolError(err)
+	}
+	return nil
+}
 
 type handler struct {
 	authenticated bool

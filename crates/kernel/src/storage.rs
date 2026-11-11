@@ -96,6 +96,12 @@ impl View<'_> {
                         nullable: true,
                         auto_increment: false,
                     },
+                    Field {
+                        name: "login_attempts".into(),
+                        kind: Kind::Int,
+                        nullable: true,
+                        auto_increment: false,
+                    },
                 ],
                 primary: None,
                 sequence: None,

@@ -216,6 +216,7 @@ impl Engine {
         super::roles::delete_tenant(&tx, account.tenant, cancel)?;
         super::privilege_cache::remove_tenant(&tx, account.tenant)?;
         super::password_policy::remove_tenant(&tx, account.tenant)?;
+        super::login_control::remove_tenant(&tx, account.tenant, cancel)?;
         tx.open_table(ADMINS)
             .map_err(storage)?
             .remove(tenant_key(account.tenant, &account.admin).as_str())

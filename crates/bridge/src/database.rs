@@ -1,5 +1,5 @@
 use mors_kernel::engine::{
-    Cell, Engine, Error, MAX_REQUEST, MAX_RESULT, Session, UserSessionIdentity,
+    AuthAttempt, Cell, Engine, Error, MAX_REQUEST, MAX_RESULT, Session, UserSessionIdentity,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -91,6 +91,10 @@ enum Request {
     },
     BootstrapLookup {
         engine: u64,
+    },
+    AuthAttempt {
+        engine: u64,
+        attempt: AuthAttempt,
     },
     UserSessionOpen {
         engine: u64,
@@ -279,6 +283,18 @@ fn invoke(request: Request) -> Result<Value> {
                 return Err(invalid());
             }
             Ok(json!({"verifier": verifier}))
+        }
+        Request::AuthAttempt { engine, attempt } => {
+            let instance = registry()?
+                .engines
+                .get(&engine)
+                .cloned()
+                .ok_or_else(invalid)?;
+            instance.record_auth_attempt(&attempt)?;
+            if !registry()?.engines.contains_key(&engine) {
+                return Err(invalid());
+            }
+            Ok(json!({}))
         }
         Request::SessionClose { handle } => {
             let connection = registry()?.sessions.remove(&handle).ok_or_else(invalid)?;

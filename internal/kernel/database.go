@@ -214,6 +214,25 @@ type AccountUser struct {
 	Verifier [20]byte
 }
 
+// AuthAttempt contains a sensitive verifier and is only for the trusted gateway.
+type AuthAttempt struct {
+	Tenant    uint64   `json:"tenant"`
+	User      string   `json:"user"`
+	UserID    uint64   `json:"user_id"`
+	Bootstrap bool     `json:"bootstrap"`
+	Verifier  [20]byte `json:"verifier"`
+	Matched   bool     `json:"matched"`
+}
+
+func (e *Engine) RecordAuthAttempt(attempt AuthAttempt) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.handle == 0 {
+		return errors.New("engine is closed")
+	}
+	return call(map[string]any{"op": "auth_attempt", "engine": e.handle, "attempt": attempt}, nil)
+}
+
 func (e *Engine) LookupAccountUser(account, user, role string) (*AccountUser, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

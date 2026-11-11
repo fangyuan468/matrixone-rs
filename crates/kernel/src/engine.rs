@@ -16,6 +16,7 @@ use std::{
 mod account_sql;
 mod accounts;
 mod bootstrap;
+mod login_control;
 mod password_policy;
 mod privilege_cache;
 mod role_sql;
@@ -28,6 +29,7 @@ mod system_catalog;
 mod user_locks;
 mod view_query;
 pub use accounts::InternalAccountIdentity;
+pub use login_control::AuthAttempt;
 pub use roles::{InternalUserIdentity, UserSessionIdentity};
 
 pub struct Engine {
@@ -88,7 +90,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=36) {
+            if !matches!(version, 1..=37) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -110,6 +112,7 @@ impl Engine {
         }
         user_locks::validate(&tx, version)?;
         password_policy::validate_catalog(&tx, version)?;
+        login_control::validate(&tx, version)?;
         let privilege_cache_globals = privilege_cache::load(&tx, version)?;
         tx.open_table(CATALOG).map_err(storage)?;
         tx.open_table(ROWS).map_err(storage)?;
@@ -371,7 +374,9 @@ impl Session {
         {
             self.begin_transaction()?;
         }
-        let password_policy = if sql.to_ascii_lowercase().contains("validate_password") {
+        let password_policy = if sql.to_ascii_lowercase().contains("validate_password")
+            || sql.to_ascii_lowercase().contains("connection_control_")
+        {
             self.with_view(|view| password_policy::read(&view))?
         } else {
             crate::password_policy::Policy::default()

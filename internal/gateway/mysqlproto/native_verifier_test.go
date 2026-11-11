@@ -19,8 +19,8 @@ func (c nativeFixtureCredentials) GetCredential(user string) (Credential, bool, 
 	digest, ok := c[user]
 	return Credential{NativeHashes: [][20]byte{digest}, AuthPluginName: mysql.AUTH_NATIVE_PASSWORD}, ok, nil
 }
-func (nativeFixtureCredentials) OnAuthSuccess(*Conn) error  { return nil }
-func (nativeFixtureCredentials) OnAuthFailure(*Conn, error) {}
+func (nativeFixtureCredentials) OnAuthSuccess(*Conn) error        { return nil }
+func (nativeFixtureCredentials) OnAuthFailure(*Conn, error) error { return nil }
 
 type nativeFixtureHandler struct{ EmptyHandler }
 

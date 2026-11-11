@@ -8,7 +8,7 @@ pub(crate) struct Spec {
     pub boolean: bool,
 }
 
-pub(crate) const SPECS: [Spec; 8] = [
+pub(crate) const SPECS: [Spec; 10] = [
     Spec {
         name: "validate_password",
         default: 0,
@@ -57,10 +57,22 @@ pub(crate) const SPECS: [Spec; 8] = [
         max: 128,
         boolean: false,
     },
+    Spec {
+        name: "connection_control_failed_connections_threshold",
+        default: 3,
+        max: u32::MAX as u64,
+        boolean: false,
+    },
+    Spec {
+        name: "connection_control_max_connection_delay",
+        default: 0,
+        max: i32::MAX as u64,
+        boolean: false,
+    },
 ];
 
 #[derive(Clone, Copy)]
-pub(crate) struct Policy(pub [u64; 8]);
+pub(crate) struct Policy(pub [u64; 10]);
 
 impl Default for Policy {
     fn default() -> Self {

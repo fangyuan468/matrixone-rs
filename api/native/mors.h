@@ -11,7 +11,9 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
-/* ABI 4.0: bounded JSON request and owned batch reply, not an Arrow stream.
+/* ABI 5.0: bounded JSON request and owned batch reply, not an Arrow stream.
+ * auth_attempt is mandatory after trusted credential comparison; older
+ * gateways must not be used because they could bypass login controls.
  * bootstrap_initialize and bootstrap_lookup are trusted in-process operations;
  * their input/output includes a sensitive verifier. ABI 3 gateways must not
  * be used because their configured password bypasses persisted changes.
