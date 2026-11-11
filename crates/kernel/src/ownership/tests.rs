@@ -27,6 +27,8 @@ fn fault_child() {
         Ok("table") => "CREATE TABLE mine.t(id INT)",
         Ok("drop_table") => "DROP TABLE mine.t",
         Ok("drop_database") => "DROP DATABASE mine",
+        Ok("view") => "CREATE VIEW mine.v AS SELECT id FROM mine.t",
+        Ok("drop_view") => "DROP VIEW mine.v",
         _ => "CREATE DATABASE owned",
     };
     assert!(user.execute(statement, &[], false).is_err());
@@ -35,11 +37,29 @@ fn fault_child() {
 #[test]
 fn ownership_creation_survives_faults_and_crashes_atomically() {
     let exe = std::env::current_exe().unwrap();
-    for object in ["database", "table", "drop_database", "drop_table"] {
+    for object in [
+        "database",
+        "table",
+        "drop_database",
+        "drop_table",
+        "view",
+        "drop_view",
+    ] {
         let stages: &[&str] = if object == "drop_database" {
             &["database_grants_removed", "before_commit", "after_commit"]
         } else if object == "drop_table" {
             &["table_grants_removed", "before_commit", "after_commit"]
+        } else if object == "drop_view" {
+            &["view_grants_removed", "before_commit", "after_commit"]
+        } else if object == "view" {
+            &[
+                "view_catalog_written",
+                "view_definition_written",
+                "before_owner",
+                "after_owner",
+                "before_commit",
+                "after_commit",
+            ]
         } else {
             &[
                 "before_owner",
@@ -80,8 +100,26 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     .unwrap()
                     .session;
                 let mut user = engine.session_for_user(identity).unwrap();
-                if object == "table" || object == "drop_database" || object == "drop_table" {
+                if object == "table"
+                    || object == "drop_database"
+                    || object == "drop_table"
+                    || object == "view"
+                    || object == "drop_view"
+                {
                     sql(&mut user, "CREATE DATABASE mine");
+                }
+                if object == "view" || object == "drop_view" {
+                    sql(&mut user, "CREATE TABLE mine.t (id INT)");
+                    sql(&mut user, "INSERT INTO mine.t VALUES (42)");
+                }
+                if object == "drop_view" {
+                    sql(&mut user, "CREATE VIEW mine.v AS SELECT id FROM mine.t");
+                    sql(&mut admin, "CREATE ROLE worker");
+                    sql(
+                        &mut admin,
+                        "CREATE USER w IDENTIFIED BY 'synthetic' DEFAULT ROLE worker",
+                    );
+                    sql(&mut admin, "GRANT SELECT ON VIEW mine.v TO worker");
                 }
                 if object == "drop_database" || object == "drop_table" {
                     sql(&mut user, "CREATE TABLE mine.t (id INT)");
@@ -147,6 +185,25 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     .unwrap()
                     .session;
                 let mut user = engine.session_for_user(identity).unwrap();
+                if object == "drop_view" {
+                    let committed = stage == "after_commit";
+                    if committed {
+                        sql(&mut user, "CREATE VIEW mine.v AS SELECT id FROM mine.t");
+                    }
+                    let identity = engine
+                        .internal_account_user("a", "w", None)
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut worker = engine.session_for_user(identity).unwrap();
+                    assert_eq!(
+                        worker.execute("SELECT * FROM mine.v", &[], false).is_ok(),
+                        !committed
+                    );
+                    drop((worker, user, engine));
+                    fs::remove_dir_all(path).unwrap();
+                    continue;
+                }
                 if object == "drop_table" {
                     let committed = stage == "after_commit";
                     if committed {
@@ -198,7 +255,9 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     continue;
                 }
                 let result = user.execute(
-                    if object == "table" {
+                    if object == "view" {
+                        "SELECT id FROM mine.v"
+                    } else if object == "table" {
                         "SELECT id FROM mine.t"
                     } else {
                         "CREATE TABLE owned.check_t(id INT)"

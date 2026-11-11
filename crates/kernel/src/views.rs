@@ -1,0 +1,442 @@
+//! Persisted view definitions and view-only SELECT grants.
+use crate::schema::{ident, table_name};
+use crate::sql::relation;
+use crate::storage::{CATALOG, FORMAT, View, tenant_key};
+use crate::types::*;
+use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
+use serde::{Deserialize, Serialize};
+use sqlparser::ast::{Expr, Query, SelectItem, SetExpr, WildcardAdditionalOptions};
+use std::{collections::HashSet, sync::atomic::AtomicBool};
+
+const DEFINITIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("view_definitions_v1");
+const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("view_select_grants_v1");
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Definition {
+    pub sql: String,
+    pub database: String,
+    // The role ID outlives its user, and is never reassigned to a new role.
+    pub role: Option<u64>,
+}
+
+pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
+    tx.open_table(DEFINITIONS).map_err(storage)?;
+    tx.open_table(GRANTS).map_err(storage)?;
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |v| v.value());
+    format.insert("version", version.max(34)).map_err(storage)?;
+    Ok(())
+}
+
+pub(crate) fn validate_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+    let tables = tx
+        .list_tables()
+        .map_err(storage)?
+        .map(|t| t.name().to_owned())
+        .collect::<Vec<_>>();
+    if [DEFINITIONS.name(), GRANTS.name()]
+        .into_iter()
+        .any(|name| tables.iter().any(|t| t == name) != (version >= 34))
+    {
+        return Err(storage("missing or unexpected view object metadata"));
+    }
+    Ok(())
+}
+
+fn version(view: &View<'_>) -> Result<u64> {
+    fn get(table: &impl ReadableTable<&'static str, u64>) -> Result<u64> {
+        Ok(table
+            .get("version")
+            .map_err(storage)?
+            .map_or(1, |v| v.value()))
+    }
+    match view {
+        View::Read(tx, _) => get(&tx.open_table(FORMAT).map_err(storage)?),
+        View::Write(tx, _) => get(&tx.open_table(FORMAT).map_err(storage)?),
+    }
+}
+
+pub(crate) fn definition(view: &View<'_>, name: &str) -> Result<Option<Definition>> {
+    if version(view)? < 34 {
+        return Ok(None);
+    }
+    fn read(
+        table: &impl ReadableTable<&'static str, &'static [u8]>,
+        key: &str,
+    ) -> Result<Option<Definition>> {
+        table
+            .get(key)
+            .map_err(storage)?
+            .map(|value| serde_json::from_slice(value.value()).map_err(storage))
+            .transpose()
+    }
+    let key = view.key(name);
+    let found = match view {
+        View::Read(tx, _) => read(&tx.open_table(DEFINITIONS).map_err(storage)?, &key)?,
+        View::Write(tx, _) => read(&tx.open_table(DEFINITIONS).map_err(storage)?, &key)?,
+    };
+    if found.is_some() && !view.schema(name)?.view {
+        return Err(storage("view definition does not match catalog"));
+    }
+    Ok(found)
+}
+
+pub(crate) fn insert(
+    tx: &WriteTransaction,
+    tenant: u64,
+    name: &str,
+    definition: &Definition,
+) -> Result<()> {
+    let value = serde_json::to_vec(definition).map_err(storage)?;
+    tx.open_table(DEFINITIONS)
+        .map_err(storage)?
+        .insert(tenant_key(tenant, name).as_str(), value.as_slice())
+        .map_err(storage)?;
+    Ok(())
+}
+
+pub(crate) fn schema(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+) -> Result<Schema> {
+    // Reuse the execution binder so unsupported clauses and expressions fail at CREATE.
+    crate::query::select(query, view, context, cancel, true, |_| Ok(None))?;
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Err(Error::unsupported("view query is not implemented"));
+    };
+    let source = select
+        .from
+        .first()
+        .map(|from| table_name(relation(from)?, context.database))
+        .transpose()?;
+    let source = source.as_ref().map(|name| view.schema(name)).transpose()?;
+    let mut fields = Vec::new();
+    let mut names = HashSet::new();
+    for item in &select.projection {
+        match item {
+            SelectItem::Wildcard(options) if *options == WildcardAdditionalOptions::default() => {
+                let source = source
+                    .as_ref()
+                    .ok_or_else(|| bad("wildcard requires a table"))?;
+                for field in &source.fields {
+                    if !names.insert(field.name.clone()) {
+                        return Err(Error::new(1060, "42S21", "duplicate column"));
+                    }
+                    fields.push(Field {
+                        name: field.name.clone(),
+                        kind: field.kind.clone(),
+                        nullable: field.nullable,
+                        auto_increment: false,
+                    });
+                }
+            }
+            SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                let name = match item {
+                    SelectItem::ExprWithAlias { alias, .. } => ident(&alias.value)?,
+                    _ => match expr {
+                        Expr::Identifier(name) => ident(&name.value)?,
+                        _ => {
+                            return Err(Error::unsupported(
+                                "view expressions require a column alias",
+                            ));
+                        }
+                    },
+                };
+                if !names.insert(name.clone()) {
+                    return Err(Error::new(1060, "42S21", "duplicate column"));
+                }
+                fields.push(Field {
+                    name,
+                    kind: crate::bind::validate_expr(expr, source.as_ref())?,
+                    nullable: true,
+                    auto_increment: false,
+                });
+            }
+            _ => return Err(Error::unsupported("view projection is not implemented")),
+        }
+    }
+    if fields.is_empty() || fields.len() > 64 {
+        return Err(Error::unsupported("view requires 1..64 columns"));
+    }
+    Ok(Schema {
+        fields,
+        primary: None,
+        sequence: None,
+        view: true,
+    })
+}
+
+fn grant_key(tenant: u64, scope: &str, role: u64) -> String {
+    format!("{}/{role:016x}", tenant_key(tenant, scope))
+}
+
+pub(crate) fn set_grant(
+    tx: &WriteTransaction,
+    tenant: u64,
+    scope: &str,
+    local: bool,
+    role: u64,
+    grant: bool,
+) -> Result<()> {
+    let mut grants = tx.open_table(GRANTS).map_err(storage)?;
+    let key = grant_key(tenant, scope, role);
+    let old = grants
+        .get(key.as_str())
+        .map_err(storage)?
+        .map_or(0, |v| v.value());
+    if old != 0 && (old & 1 == 0 || old & !3 != 0) {
+        return Err(storage("invalid view grant marker"));
+    }
+    if grant && old == 0 {
+        grants
+            .insert(key.as_str(), 1 | (u8::from(local) * 2))
+            .map_err(storage)?;
+    }
+    if !grant && old != 0 && (old & 2 != 0) == local {
+        grants.remove(key.as_str()).map_err(storage)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64) -> Result<bool> {
+    if version(view)? < 34 {
+        return Ok(false);
+    }
+    fn find(
+        table: &impl ReadableTable<&'static str, u8>,
+        tenant: u64,
+        name: &str,
+        role: u64,
+    ) -> Result<bool> {
+        let (database, _) = name
+            .split_once('.')
+            .ok_or_else(|| storage("invalid view name"))?;
+        for scope in [name.to_owned(), format!("{database}.*"), "*".to_owned()] {
+            match table
+                .get(grant_key(tenant, &scope, role).as_str())
+                .map_err(storage)?
+                .map(|v| v.value())
+            {
+                None => (),
+                Some(value) if value & 1 != 0 && value & !3 == 0 => return Ok(true),
+                Some(_) => return Err(storage("invalid view grant marker")),
+            }
+        }
+        Ok(false)
+    }
+    match view {
+        View::Read(tx, _) => find(&tx.open_table(GRANTS).map_err(storage)?, tenant, name, role),
+        View::Write(tx, _) => find(&tx.open_table(GRANTS).map_err(storage)?, tenant, name, role),
+    }
+}
+
+pub(crate) fn remove_object(tx: &WriteTransaction, tenant: u64, name: &str) -> Result<()> {
+    tx.open_table(DEFINITIONS)
+        .map_err(storage)?
+        .remove(tenant_key(tenant, name).as_str())
+        .map_err(storage)?;
+    let prefix = format!("{}/", tenant_key(tenant, name));
+    let end = format!("{}0", tenant_key(tenant, name));
+    tx.open_table(GRANTS)
+        .map_err(storage)?
+        .retain_in(prefix.as_str()..end.as_str(), |_, _| false)
+        .map_err(storage)?;
+    Ok(())
+}
+
+pub(crate) fn remove_database(tx: &WriteTransaction, tenant: u64, database: &str) -> Result<()> {
+    if version(&View::Write(tx, tenant))? < 34 {
+        return Ok(());
+    }
+    let start = tenant_key(tenant, &format!("{database}."));
+    let end = tenant_key(tenant, &format!("{database}/"));
+    tx.open_table(DEFINITIONS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |_, _| false)
+        .map_err(storage)?;
+    tx.open_table(GRANTS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |_, _| false)
+        .map_err(storage)?;
+    Ok(())
+}
+
+pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
+    if version(&View::Write(tx, tenant))? < 34 {
+        return Ok(());
+    }
+    let start = tenant_key(tenant, "");
+    let end = format!("\x01{tenant:016x}0");
+    tx.open_table(DEFINITIONS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |_, _| false)
+        .map_err(storage)?;
+    tx.open_table(GRANTS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |_, _| false)
+        .map_err(storage)?;
+    Ok(())
+}
+
+pub(crate) fn remove_role(tx: &WriteTransaction, tenant: u64, role: u64) -> Result<()> {
+    if version(&View::Write(tx, tenant))? < 34 {
+        return Ok(());
+    }
+    let start = if tenant == 0 {
+        "\x02".to_owned()
+    } else {
+        tenant_key(tenant, "")
+    };
+    let end = if tenant == 0 {
+        "\u{10ffff}".to_owned()
+    } else {
+        format!("\x01{tenant:016x}0")
+    };
+    let suffix = format!("/{role:016x}");
+    tx.open_table(GRANTS)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |key, _| {
+            !key.ends_with(&suffix)
+        })
+        .map_err(storage)?;
+    Ok(())
+}
+
+pub(crate) fn validate_catalog(
+    tx: &WriteTransaction,
+    role_ids: &impl ReadableTable<u64, u64>,
+    retired: &impl ReadableTable<u64, u64>,
+    tenants: &impl ReadableTable<u64, u8>,
+) -> Result<()> {
+    fn key_parts(key: &str) -> Result<(u64, &str)> {
+        if let Some(rest) = key.strip_prefix('\x01') {
+            if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+                return Err(storage("invalid view tenant key"));
+            }
+            let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
+            if tenant == 0 || format!("{tenant:016x}") != rest[..16] {
+                return Err(storage("invalid view tenant key"));
+            }
+            Ok((tenant, &rest[17..]))
+        } else {
+            Ok((0, key))
+        }
+    }
+    fn scope_valid(scope: &str, wildcard: bool) -> bool {
+        if wildcard && scope == "*" {
+            return true;
+        }
+        let Some((database, object)) = scope.split_once('.') else {
+            return false;
+        };
+        ident(database).is_ok_and(|v| v == database)
+            && ((wildcard && object == "*") || ident(object).is_ok_and(|v| v == object))
+    }
+    let catalog = tx.open_table(CATALOG).map_err(storage)?;
+    let definitions = tx.open_table(DEFINITIONS).map_err(storage)?;
+    for entry in definitions.iter().map_err(storage)? {
+        let (key, value) = entry.map_err(storage)?;
+        let (tenant, name) = key_parts(key.value())?;
+        let definition: Definition = serde_json::from_slice(value.value()).map_err(storage)?;
+        let schema: Schema = serde_json::from_slice(
+            catalog
+                .get(key.value())
+                .map_err(storage)?
+                .ok_or_else(|| storage("missing view catalog entry"))?
+                .value(),
+        )
+        .map_err(storage)?;
+        let valid_role = match definition.role {
+            None | Some(u64::MAX) => true,
+            Some(0) => false,
+            Some(role) => {
+                role_ids.get(role).map_err(storage)?.map(|v| v.value()) == Some(tenant)
+                    || retired.get(role).map_err(storage)?.map(|v| v.value()) == Some(tenant)
+            }
+        };
+        let mut fields = HashSet::new();
+        if !scope_valid(name, false)
+            || !schema.view
+            || schema.primary.is_some()
+            || schema.sequence.is_some()
+            || schema.fields.is_empty()
+            || schema.fields.len() > 64
+            || schema.fields.iter().any(|field| {
+                field.auto_increment
+                    || !ident(&field.name).is_ok_and(|name| name == field.name)
+                    || !fields.insert(&field.name)
+            })
+            || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
+            || View::Write(tx, tenant)
+                .database_exists(name.split('.').next().unwrap())
+                .is_err()
+            || (!definition.database.is_empty()
+                && !ident(&definition.database).is_ok_and(|v| v == definition.database))
+            || !matches!(
+                crate::sql::compile(&definition.sql, &[], false),
+                Ok(crate::sql::Command::Select(_, 0))
+            )
+            || !valid_role
+        {
+            return Err(storage("invalid view definition metadata"));
+        }
+    }
+    for entry in catalog.iter().map_err(storage)? {
+        let (key, value) = entry.map_err(storage)?;
+        let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
+        if schema.view && definitions.get(key.value()).map_err(storage)?.is_none() {
+            return Err(storage("missing view definition"));
+        }
+    }
+    for entry in tx
+        .open_table(GRANTS)
+        .map_err(storage)?
+        .iter()
+        .map_err(storage)?
+    {
+        let (key, marker) = entry.map_err(storage)?;
+        let (tenant, rest) = key_parts(key.value())?;
+        let (scope, role) = rest
+            .rsplit_once('/')
+            .ok_or_else(|| storage("invalid view grant key"))?;
+        let role = u64::from_str_radix(role, 16).map_err(storage)?;
+        let exact_target_valid = if scope != "*" && !scope.ends_with(".*") {
+            catalog
+                .get(tenant_key(tenant, scope).as_str())
+                .map_err(storage)?
+                .map(|value| {
+                    serde_json::from_slice::<Schema>(value.value())
+                        .map(|schema| schema.view)
+                        .map_err(storage)
+                })
+                .transpose()?
+                .unwrap_or(false)
+        } else {
+            true
+        };
+        if !scope_valid(scope, true)
+            || grant_key(tenant, scope, role) != key.value()
+            || marker.value() & 1 == 0
+            || marker.value() & !3 != 0
+            || (scope == "*" && marker.value() & 2 != 0)
+            || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
+            || (scope != "*"
+                && View::Write(tx, tenant)
+                    .database_exists(scope.split('.').next().unwrap())
+                    .is_err())
+            || !exact_target_valid
+            || role == 0
+            || (role != u64::MAX
+                && role_ids.get(role).map_err(storage)?.map(|v| v.value()) != Some(tenant))
+        {
+            return Err(storage("invalid view grant metadata"));
+        }
+    }
+    Ok(())
+}

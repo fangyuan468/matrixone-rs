@@ -76,6 +76,11 @@ pub(crate) struct Schema {
     pub primary: Option<usize>,
     #[serde(default)]
     pub sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub view: bool,
+}
+fn is_false(value: &bool) -> bool {
+    !value
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Column {

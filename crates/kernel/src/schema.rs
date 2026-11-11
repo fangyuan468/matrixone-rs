@@ -185,6 +185,7 @@ pub(crate) fn schema(create: &CreateTable) -> Result<Schema> {
         fields,
         primary,
         sequence: None,
+        view: false,
     })
 }
 

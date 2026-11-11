@@ -1,5 +1,26 @@
 # MO 原始用例回归与缺口
 
+## 定义者视图对象阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未修改原始 case/result。变更后二进制 SHA-256 `d2b7a147515def45b3125dce505fecb020d375b07d536a299a71771fe3e2dfdd`，以下数字为匹配/不一致/忽略/异常：
+
+| 原始文件 | 变更前 | 变更后 | 状态 |
+| --- | --- | --- | --- |
+| `view/view.test` | 47/54/0/0 | 62/39/0/0 | 失败 |
+| `zz_accesscontrol/grant_view.sql` | 37/19/0/0 | 45/11/0/0 | 失败 |
+| `zz_accesscontrol/grant_view_nested_security.sql` | 55/12/0/0 | 62/5/0/0 | 失败 |
+| `tenant/privilege/role.test` | 152/26/0/0 | 152/26/0/0 | 失败 |
+| `tenant/privilege/role3.sql` | 104/96/0/0 | 104/96/0/0 | 失败 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 通过 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 通过 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 通过 |
+
+五份通过文件的测试器及包装命令返回 0，另五份均返回 1；忽略、异常、超时、文件级未执行、未报告、解析诊断及预备/清理错误均为 0。按完整 SQL 成功多重集比较，三份视图文件分别增加 15、9、7 次；`grant_view.sql` 还丢失 1 次匹配。该差异是未支持的 `SET view_security_type=INVOKER` 失败后，用例继续创建了默认定义者视图，随后期望拒绝的查询实际成功；它与前置设置失败相关，不能掩盖或宣称调用者语义已实现。其余七份成功多重集不变。多重集并非唯一 case 身份，不能证明未覆盖行为无回退。
+
+`view.test` 首处剩余差异为多表查询，`grant_view.sql` 为 `current_role()`，嵌套视图文件为 `SET view_security_type`；其他差异包括列元数据、视图 ALL 和完整安全模式。42 步隔离 MO/JDBC 的视图实验差异由 24 减至 1；视图范围和定义角色生命周期实验分别为 28、19 步且无差异，均无未执行，镜像与固定源码是否同版 Unverified。比较范围、持久化/故障测试及局限见 [ADR 0064](adr/0064-definer-view-slice.md)；[机器记录](../experiments/results/2026-11-11-view-objects-macos-arm64.json)保存摘要和实验源码，完整日志在 `target/mo-regression/view-objects-final-*`。完整 MO 测试集及本阶段密码原始用例未运行。
+
 ## 无前缀系统用户连接阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`，官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`，未修改原始 case/result；变更后二进制 SHA-256 `c5cb53af6c19edc17142b089f43a07185c506bc2221b7e5a1d9fce226cd2fa6b`。以下为匹配/不一致/忽略/异常；均使用 fixture 用户：

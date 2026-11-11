@@ -134,6 +134,11 @@ pub(crate) fn show_create(
     prepare: bool,
 ) -> Result<Reply> {
     let (table, schema) = resolve(view, name, database)?;
+    if schema.view {
+        return Err(Error::unsupported(
+            "SHOW CREATE TABLE for views is not implemented",
+        ));
+    }
     let rows = if prepare {
         vec![]
     } else {

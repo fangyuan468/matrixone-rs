@@ -99,6 +99,7 @@ impl View<'_> {
                 ],
                 primary: None,
                 sequence: None,
+                view: false,
             });
         }
         fn get(

@@ -449,6 +449,19 @@ pub(super) fn authorize(
     cancel: &AtomicBool,
 ) -> Result<()> {
     let authorize_role = |role, inherited: bool| -> Result<()> {
+        if let Some((name, crate::table_privileges::SELECT)) =
+            crate::table_privileges::target(command, database)?
+            && crate::views::definition(view, &name)?.is_some()
+        {
+            // TABLE wildcard grants do not authorize VIEW objects in MO.
+            return if crate::ownership::owns_exact(view, identity.tenant, &name, role)?
+                || crate::views::allows(view, identity.tenant, &name, role)?
+            {
+                Ok(())
+            } else {
+                Err(denied())
+            };
+        }
         // Ownership for USE and DROP DATABASE applies to active/direct roles;
         // inherited CONNECT is still an independent account privilege.
         if !inherited
@@ -472,12 +485,26 @@ pub(super) fn authorize(
                     table.split('.').next().unwrap().to_owned(),
                 ))
             }
+            crate::sql::Command::CreateView(name, _) => {
+                let name = crate::schema::table_name(name, database)?;
+                Some((
+                    Privilege::CreateView,
+                    name.split('.').next().unwrap().to_owned(),
+                ))
+            }
             crate::sql::Command::DropDatabase(..) => Some((Privilege::DropDatabase, String::new())),
             crate::sql::Command::Drop(name, _) => {
                 let table = crate::schema::table_name(name, database)?;
                 Some((
                     Privilege::DropTable,
                     table.split('.').next().unwrap().to_owned(),
+                ))
+            }
+            crate::sql::Command::DropView(name, _) => {
+                let name = crate::schema::table_name(name, database)?;
+                Some((
+                    Privilege::DropView,
+                    name.split('.').next().unwrap().to_owned(),
                 ))
             }
             crate::sql::Command::Use(_) => Some((Privilege::Connect, String::new())),

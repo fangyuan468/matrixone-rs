@@ -25,6 +25,7 @@ mod session_vars;
 mod sync_commit;
 mod system_catalog;
 mod user_locks;
+mod view_query;
 pub use accounts::InternalAccountIdentity;
 pub use roles::{InternalUserIdentity, UserSessionIdentity};
 
@@ -85,13 +86,14 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=33) {
+            if !matches!(version, 1..=34) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
         }
         crate::account_privileges::validate_options_version(&tx, version)?;
         crate::database_privileges::validate_view_version(&tx, version)?;
+        crate::views::validate_version(&tx, version)?;
         if version >= 7 {
             validate_tenant_format(&tx, version)?;
         }
@@ -529,20 +531,7 @@ impl Session {
                                 }
                             }
                         }
-                        crate::query::select(
-                            &query,
-                            &view,
-                            context,
-                            &self.cancel,
-                            prepare,
-                            |name| {
-                                if view.virtual_user_table(name)? {
-                                    Ok(Some(system_catalog::users(&view, &self.cancel)?))
-                                } else {
-                                    Ok(None)
-                                }
-                            },
-                        )
+                        view_query::select(&query, &view, context, &self.cancel, prepare)
                     })
                     .map(|mut r| {
                         r.parameters = parameters;
@@ -608,6 +597,7 @@ impl Session {
                         &self.cancel,
                         &self.engine.sequences,
                         self.principal.as_ref().map(|p| p.role_id),
+                        roles::prepare_view_objects_format,
                     )
                 } else {
                     let (tx, _permit) = self.engine.write()?;
@@ -636,7 +626,9 @@ impl Session {
                             command,
                             crate::sql::Command::CreateDatabase(..)
                                 | crate::sql::Command::Create(_)
+                                | crate::sql::Command::CreateView(..)
                                 | crate::sql::Command::Drop(..)
+                                | crate::sql::Command::DropView(..)
                                 | crate::sql::Command::DropDatabase(..)
                         );
                     #[cfg(test)]
@@ -648,6 +640,7 @@ impl Session {
                         &self.cancel,
                         &self.engine.sequences,
                         self.principal.as_ref().map(|p| p.role_id),
+                        roles::prepare_view_objects_format,
                     )?;
                     #[cfg(test)]
                     if owned_ddl {

@@ -125,7 +125,9 @@ pub(super) fn execute(
         && tokens
             .iter()
             .position(|token| keyword(Some(token), "on"))
-            .is_some_and(|index| keyword(tokens.get(index + 1), "table"));
+            .is_some_and(|index| {
+                keyword(tokens.get(index + 1), "table") || keyword(tokens.get(index + 1), "view")
+            });
     let ownership_grant =
         grant && keyword(tokens.get(1), "ownership") && keyword(tokens.get(2), "on");
     if session.principal.is_some()
@@ -428,7 +430,10 @@ pub(super) fn execute(
         )?;
     } else if mixed_account {
         mixed_account_privileges(session, &tokens, grant, if_exists, with_option, actor)?;
-    } else if (grant || revoke) && keyword(tokens.get(1), "all") && !keyword(tokens.get(3), "table")
+    } else if (grant || revoke)
+        && keyword(tokens.get(1), "all")
+        && !keyword(tokens.get(3), "table")
+        && !keyword(tokens.get(3), "view")
     {
         if !keyword(tokens.get(2), "on") {
             return Err(Error::unsupported("ALL privilege scope is not implemented"));
@@ -590,7 +595,8 @@ pub(super) fn execute(
             .iter()
             .position(|token| keyword(Some(token), "on"))
             .ok_or_else(|| Error::unsupported("table privilege statement is not implemented"))?;
-        if !keyword(tokens.get(on + 1), "table") {
+        let view_object = keyword(tokens.get(on + 1), "view");
+        if !keyword(tokens.get(on + 1), "table") && !view_object {
             return Err(Error::unsupported(
                 "table privilege object is not implemented",
             ));
@@ -646,6 +652,7 @@ pub(super) fn execute(
         session.engine.set_table_privileges(
             session.tenant,
             &scope,
+            view_object,
             local,
             &roles,
             bits,

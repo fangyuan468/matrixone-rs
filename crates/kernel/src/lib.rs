@@ -18,6 +18,7 @@ mod variables;
 mod vector;
 mod vector_metrics;
 mod vector_ops;
+mod views;
 mod write;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

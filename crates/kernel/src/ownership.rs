@@ -135,6 +135,38 @@ pub(crate) fn owns_table(view: &View<'_>, tenant: u64, table: &str, role: u64) -
     allows(view, tenant, table, role, true, false)
 }
 
+pub(crate) fn owns_exact(view: &View<'_>, tenant: u64, object: &str, role: u64) -> Result<bool> {
+    let key = key(tenant, object, role);
+    match view {
+        View::Read(tx, _) => {
+            let version = tx
+                .open_table(FORMAT)
+                .map_err(storage)?
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            if version < 11 {
+                Ok(false)
+            } else {
+                has(&tx.open_table(OWNERS).map_err(storage)?, &key, false)
+            }
+        }
+        View::Write(tx, _) => {
+            let version = tx
+                .open_table(FORMAT)
+                .map_err(storage)?
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            if version < 11 {
+                Ok(false)
+            } else {
+                has(&tx.open_table(OWNERS).map_err(storage)?, &key, false)
+            }
+        }
+    }
+}
+
 /// Keep the original privilege level when an existing grant is updated, as MO does.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn set(
@@ -201,6 +233,7 @@ pub(crate) fn authorize(
         Command::DropDatabase(name, _) => name.clone(),
         Command::Show(false) => database.to_owned(),
         Command::Create(create) => db_of(&table(&create.name)?),
+        Command::CreateView(name, _) => db_of(&table(name)?),
         Command::Drop(name, _) => {
             let table = table(name)?;
             match owns(view, tenant, &table, role) {
@@ -208,6 +241,10 @@ pub(crate) fn authorize(
                 Err(error) if error.code == 20101 && !error.fatal => db_of(&table),
                 Err(error) => return Err(error),
             }
+        }
+        Command::DropView(name, _) => {
+            let table = table(name)?;
+            db_of(&table)
         }
         Command::Insert(insert, _) => table(&insert.table_name)?,
         Command::Truncate(name) => table(name)?,

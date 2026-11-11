@@ -15,9 +15,11 @@ pub(crate) enum Command {
     Describe(ObjectName, bool),
     ShowCreate(ObjectName),
     Create(CreateTable),
+    CreateView(ObjectName, Query),
     CreateDatabase(String, bool),
     DropDatabase(String, bool),
     Drop(ObjectName, bool),
+    DropView(ObjectName, bool),
     Truncate(ObjectName),
     Insert(Insert, usize),
     Update(Statement, usize),
@@ -34,7 +36,12 @@ impl Command {
     pub(crate) fn is_ddl(&self) -> bool {
         matches!(
             self,
-            Self::Create(_) | Self::CreateDatabase(..) | Self::DropDatabase(..) | Self::Drop(..)
+            Self::Create(_)
+                | Self::CreateView(..)
+                | Self::CreateDatabase(..)
+                | Self::DropDatabase(..)
+                | Self::Drop(..)
+                | Self::DropView(..)
         )
     }
 }
@@ -343,6 +350,13 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             schema(create)?;
             Ok(Command::Create(create.clone()))
         }
+        Statement::CreateView { name, query, .. } if count == 0 => {
+            supported(&statement, format!("CREATE VIEW {name} AS {query}"))?;
+            match classify(Statement::Query(query.clone()), count, check_shape)? {
+                Command::Select(query, 0) => Ok(Command::CreateView(name.clone(), query)),
+                _ => Err(Error::unsupported("view query is not implemented")),
+            }
+        }
         Statement::Drop {
             object_type: ObjectType::Database,
             if_exists,
@@ -377,6 +391,22 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                 ),
             )?;
             Ok(Command::Drop(names[0].clone(), *if_exists))
+        }
+        Statement::Drop {
+            object_type: ObjectType::View,
+            if_exists,
+            names,
+            ..
+        } if names.len() == 1 => {
+            supported(
+                &statement,
+                format!(
+                    "DROP VIEW {}{}",
+                    if *if_exists { "IF EXISTS " } else { "" },
+                    names[0]
+                ),
+            )?;
+            Ok(Command::DropView(names[0].clone(), *if_exists))
         }
         Statement::Truncate {
             table_names, table, ..

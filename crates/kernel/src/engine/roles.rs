@@ -454,6 +454,13 @@ fn prepare_account_options_format(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn prepare_view_objects_format(tx: &WriteTransaction) -> Result<()> {
+    prepare_account_options_format(tx)?;
+    super::user_locks::initialize(tx)?;
+    crate::database_privileges::initialize_view(tx)?;
+    crate::views::initialize(tx)
+}
+
 pub(super) fn system_name_conflict(tx: &WriteTransaction, name: &str) -> Result<bool> {
     Ok(tx
         .open_table(ROLES)
@@ -1643,6 +1650,7 @@ impl Engine {
         self: &Arc<Self>,
         tenant: u64,
         scope: &str,
+        view_object: bool,
         local: bool,
         names: &[String],
         bits: u8,
@@ -1669,13 +1677,8 @@ impl Engine {
             return Err(Error::unsupported("role name is not supported"));
         }
         let (tx, _permit) = self.write()?;
-        if actor.is_some() {
-            if !granted {
-                return Err(denied());
-            }
-            check_table_grant(&tx, tenant, actor, scope)?;
-        }
         initialize(&tx, tenant)?;
+        let mut is_view = view_object;
         if scope != "*" {
             let (database, table) = scope.split_once('.').ok_or_else(denied)?;
             let view = View::Write(&tx, tenant);
@@ -1686,11 +1689,26 @@ impl Engine {
             }
             if table != "*" {
                 match view.schema(scope) {
-                    Ok(_) => (),
+                    Ok(schema) if view_object && !schema.view => return Err(denied()),
+                    Ok(schema) => is_view = schema.view,
                     Err(error) if error.code == 1146 => return Err(denied()),
                     Err(error) => return Err(error),
                 }
             }
+        }
+        if is_view {
+            if bits != crate::table_privileges::SELECT || with_option {
+                return Err(Error::unsupported("view privilege is not implemented"));
+            }
+            // Delegation on view objects requires its own grant-option model.
+            if actor.is_some() {
+                return Err(denied());
+            }
+        } else if actor.is_some() {
+            if !granted {
+                return Err(denied());
+            }
+            check_table_grant(&tx, tenant, actor, scope)?;
         }
         let ids = {
             let roles = tx.open_table(ROLES).map_err(storage)?;
@@ -1708,6 +1726,16 @@ impl Engine {
             ids
         };
         if ids.is_empty() {
+            return Ok(());
+        }
+        if is_view {
+            prepare_view_objects_format(&tx)?;
+            for id in ids {
+                check_cancel(cancel)?;
+                crate::views::set_grant(&tx, tenant, scope, local, id, granted)?;
+            }
+            check_cancel(cancel)?;
+            commit(tx)?;
             return Ok(());
         }
         inheritance::initialize(&tx)?;
@@ -2014,6 +2042,7 @@ impl Engine {
                     role.id,
                     &AtomicBool::new(false),
                 )?;
+                crate::views::remove_role(&tx, tenant, role.id)?;
                 #[cfg(test)]
                 lifecycle_checkpoint("drop_database_grants")?;
                 if version >= 13 {
@@ -2477,6 +2506,44 @@ pub(super) fn authorize(
     Err(denied())
 }
 
+/// A view binds the defining role, not the lifetime of the creating user.
+pub(super) fn authorize_view_definer(
+    view: &View<'_>,
+    tenant: u64,
+    role: u64,
+    command: &crate::sql::Command,
+    database: &str,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if role != PUBLIC_ROLE_ID {
+        let retired = match view {
+            View::Read(tx, _) => tx
+                .open_table(RETIRED_ROLES)
+                .map_err(storage)?
+                .get(role)
+                .map_err(storage)?
+                .is_some(),
+            View::Write(tx, _) => tx
+                .open_table(RETIRED_ROLES)
+                .map_err(storage)?
+                .get(role)
+                .map_err(storage)?
+                .is_some(),
+        };
+        if retired {
+            return Err(denied());
+        }
+    }
+    let identity = UserSessionIdentity {
+        tenant,
+        role_id: role,
+        user: String::new(),
+        user_id: 0,
+        role: String::new(),
+    };
+    inheritance::authorize(view, &identity, command, database, cancel)
+}
+
 pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
     let version = tx
         .open_table(FORMAT)
@@ -2522,6 +2589,9 @@ pub(super) fn delete_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicB
     }
     if version >= 21 {
         grant_options::remove_tenant(tx, tenant, cancel)?;
+    }
+    if version >= 34 {
+        crate::views::remove_tenant(tx, tenant)?;
     }
     if version >= 12 {
         tx.open_table(RETIRED_ROLES)
@@ -2660,6 +2730,14 @@ pub(super) fn validate_catalog(tx: &WriteTransaction, version: u64) -> Result<()
     }
     if version >= 11 {
         crate::ownership::validate_catalog(tx, &role_ids, &tenants, version)?;
+    }
+    if version >= 34 {
+        crate::views::validate_catalog(
+            tx,
+            &role_ids,
+            &tx.open_table(RETIRED_ROLES).map_err(storage)?,
+            &tenants,
+        )?;
     }
     drop(role_ids);
     tx.delete_table(VALIDATION_ROLES).map_err(storage)?;

@@ -1,0 +1,356 @@
+//! Expand stored views within the caller's catalog snapshot.
+use super::*;
+use crate::types::{Row, Schema};
+use sqlparser::ast::{Query, SetExpr};
+use std::collections::HashSet;
+
+pub(super) fn select(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+) -> Result<Reply> {
+    execute(query, view, context, cancel, prepare, &mut HashSet::new())
+}
+
+fn same_columns(left: &Schema, right: &Schema) -> bool {
+    left.fields.len() == right.fields.len()
+        && left
+            .fields
+            .iter()
+            .zip(&right.fields)
+            .all(|(a, b)| a.name == b.name && a.kind == b.kind)
+}
+
+fn execute(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+    stack: &mut HashSet<String>,
+) -> Result<Reply> {
+    check_cancel(cancel)?;
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Err(Error::unsupported("view query is not implemented"));
+    };
+    let source = select
+        .from
+        .first()
+        .map(|from| crate::schema::table_name(crate::sql::relation(from)?, context.database))
+        .transpose()?;
+    let rows: Option<Vec<(String, Row)>> = if let Some(name) = &source {
+        if let Some(definition) = crate::views::definition(view, name)? {
+            if stack.len() >= 32 || !stack.insert(name.clone()) {
+                return Err(Error::unsupported("cyclic or excessively nested view"));
+            }
+            let command = crate::sql::compile(&definition.sql, &[], false)
+                .map_err(|_| storage("invalid stored view query"))?;
+            let crate::sql::Command::Select(inner, 0) = command else {
+                return Err(storage("invalid stored view query"));
+            };
+            let inner_context = EvalContext {
+                database: &definition.database,
+                ..context
+            };
+            if let Some(role) = definition.role {
+                roles::authorize_view_definer(
+                    view,
+                    context.tenant,
+                    role,
+                    &crate::sql::Command::Select(inner.clone(), 0),
+                    &definition.database,
+                    cancel,
+                )?;
+            }
+            let inner_reply = execute(&inner, view, inner_context, cancel, prepare, stack)?;
+            let current = crate::views::schema(&inner, view, inner_context, cancel)?;
+            if !same_columns(&view.schema(name)?, &current) {
+                return Err(Error::unsupported(
+                    "view definition no longer matches its source columns",
+                ));
+            }
+            stack.remove(name);
+            Some(
+                inner_reply
+                    .rows
+                    .into_iter()
+                    .map(|row| (String::new(), row))
+                    .collect(),
+            )
+        } else if view.virtual_user_table(name)? {
+            Some(system_catalog::users(view, cancel)?)
+        } else {
+            if view.schema(name)?.view {
+                return Err(storage("missing view definition"));
+            }
+            None
+        }
+    } else {
+        None
+    };
+    crate::query::select(query, view, context, cancel, prepare, |_| Ok(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn sql(session: &mut Session, statement: &str) -> Reply {
+        session
+            .execute(statement, &[], false)
+            .unwrap_or_else(|e| panic!("{statement}: {e:?}"))
+    }
+
+    fn user(engine: &Arc<Engine>, name: &str) -> Session {
+        let identity = engine
+            .internal_account_user("sys", name, None)
+            .unwrap()
+            .unwrap()
+            .session;
+        engine.session_for_user(identity).unwrap()
+    }
+
+    fn denied(session: &mut Session, statement: &str) {
+        assert_eq!(
+            session.execute(statement, &[], false).unwrap_err().code,
+            20101,
+            "{statement}"
+        );
+    }
+
+    #[test]
+    fn view_roles_are_checked_in_the_read_snapshot_and_survive_restart() {
+        let path = std::env::temp_dir().join(format!("mors-view-security-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut admin = engine.session();
+        for statement in [
+            "CREATE DATABASE d",
+            "CREATE TABLE d.t (a INT)",
+            "INSERT INTO d.t VALUES (42)",
+            "CREATE ROLE maker, reader",
+            "CREATE USER m IDENTIFIED BY 'synthetic' DEFAULT ROLE maker",
+            "CREATE USER r IDENTIFIED BY 'synthetic' DEFAULT ROLE reader",
+            "GRANT CREATE VIEW ON DATABASE d TO maker",
+            "GRANT SELECT ON TABLE d.t TO maker",
+        ] {
+            sql(&mut admin, statement);
+        }
+        let mut maker = user(&engine, "m");
+        let mut reader = user(&engine, "r");
+        sql(&mut maker, "CREATE VIEW d.v AS SELECT a FROM d.t");
+        denied(&mut maker, "DROP VIEW d.v");
+        sql(&mut admin, "GRANT SELECT ON VIEW d.v TO reader");
+        assert_eq!(
+            sql(&mut reader, "SELECT * FROM d.v").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        denied(&mut reader, "SELECT * FROM d.t");
+        sql(&mut admin, "REVOKE SELECT ON TABLE d.t FROM maker");
+        denied(&mut reader, "SELECT * FROM d.v");
+        denied(&mut reader, "SELECT * FROM d.v LIMIT 0");
+        sql(&mut admin, "GRANT SELECT ON TABLE d.t TO maker");
+        sql(&mut admin, "DROP USER m");
+        assert_eq!(
+            sql(&mut reader, "SELECT * FROM d.v").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        drop((maker, reader, admin, engine));
+        let engine = Engine::open(&path).unwrap();
+        let mut admin = engine.session();
+        let mut reader = user(&engine, "r");
+        assert_eq!(
+            sql(&mut reader, "SELECT * FROM d.v").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        sql(&mut admin, "DROP ROLE maker");
+        denied(&mut reader, "SELECT * FROM d.v");
+        sql(&mut admin, "CREATE ROLE maker");
+        sql(&mut admin, "GRANT SELECT ON TABLE d.t TO maker");
+        denied(&mut reader, "SELECT * FROM d.v");
+        drop((reader, admin, engine));
+        let engine = Engine::open(&path).unwrap();
+        let mut reader = user(&engine, "r");
+        denied(&mut reader, "SELECT * FROM d.v");
+        drop((reader, engine));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn view_and_table_wildcards_stay_separate_and_are_cleaned_up() {
+        let path = std::env::temp_dir().join(format!("mors-view-scopes-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut admin = engine.session();
+        for statement in [
+            "CREATE DATABASE d",
+            "CREATE TABLE d.t (a INT)",
+            "INSERT INTO d.t VALUES (42)",
+            "CREATE VIEW d.v AS SELECT a FROM d.t",
+            "CREATE ROLE a,b",
+            "CREATE USER ua IDENTIFIED BY 'synthetic' DEFAULT ROLE a",
+            "CREATE USER ub IDENTIFIED BY 'synthetic' DEFAULT ROLE b",
+            "GRANT SELECT ON TABLE d.* TO a",
+            "GRANT SELECT ON VIEW d.* TO b",
+        ] {
+            sql(&mut admin, statement);
+        }
+        let mut a = user(&engine, "ua");
+        let mut b = user(&engine, "ub");
+        assert_eq!(
+            sql(&mut a, "SELECT * FROM d.t").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        denied(&mut a, "SELECT * FROM d.v");
+        assert_eq!(
+            sql(&mut b, "SELECT * FROM d.v").rows,
+            vec![vec![Cell::Int(42)]]
+        );
+        denied(&mut b, "SELECT * FROM d.t");
+        sql(&mut admin, "DROP DATABASE d");
+        sql(&mut admin, "CREATE DATABASE d");
+        sql(&mut admin, "CREATE VIEW d.v AS SELECT 1 AS a");
+        denied(&mut b, "SELECT * FROM d.v");
+        drop((a, b, admin, engine));
+        let engine = Engine::open(&path).unwrap();
+        let mut b = user(&engine, "ub");
+        denied(&mut b, "SELECT * FROM d.v");
+        drop((b, engine));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn view_creation_rolls_back_together_with_the_format_upgrade() {
+        let path = std::env::temp_dir().join(format!("mors-view-rollback-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut admin = engine.session();
+        sql(&mut admin, "SET autocommit = 0");
+        sql(&mut admin, "CREATE VIEW default.v AS SELECT 1 AS a");
+        sql(&mut admin, "ROLLBACK");
+        assert!(
+            admin
+                .execute("SELECT * FROM default.v", &[], false)
+                .is_err()
+        );
+        drop((admin, engine));
+        let engine = Engine::open(&path).unwrap();
+        let mut admin = engine.session();
+        assert!(
+            admin
+                .execute("SELECT * FROM default.v", &[], false)
+                .is_err()
+        );
+        drop((admin, engine));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn dropping_one_tenant_does_not_remove_another_tenants_views() {
+        let path = std::env::temp_dir().join(format!("mors-view-tenants-{}", std::process::id()));
+        let engine = Engine::open(&path).unwrap();
+        let mut system = engine.session();
+        for tenant in ["a", "b"] {
+            sql(
+                &mut system,
+                &format!("CREATE ACCOUNT {tenant} ADMIN_NAME admin IDENTIFIED BY 'synthetic'"),
+            );
+            let id = engine
+                .internal_account_admin(tenant, "admin")
+                .unwrap()
+                .unwrap()
+                .tenant;
+            let mut admin = engine.session_for_tenant(id).unwrap();
+            sql(&mut admin, "CREATE ROLE r");
+            sql(
+                &mut admin,
+                "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+            );
+            sql(&mut admin, "CREATE VIEW default.v AS SELECT 1 AS a");
+            sql(&mut admin, "GRANT SELECT ON VIEW default.v TO r");
+        }
+        sql(&mut system, "DROP ACCOUNT a");
+        drop((system, engine));
+        let engine = Engine::open(&path).unwrap();
+        let identity = engine
+            .internal_account_user("b", "u", None)
+            .unwrap()
+            .unwrap()
+            .session;
+        let mut user = engine.session_for_user(identity).unwrap();
+        assert_eq!(
+            sql(&mut user, "SELECT * FROM default.v").rows,
+            vec![vec![Cell::Int(1)]]
+        );
+        drop((user, engine));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn corrupt_view_metadata_fails_closed_on_reopen() {
+        use redb::{Database, TableDefinition};
+        const DEFINITIONS: TableDefinition<&str, &[u8]> =
+            TableDefinition::new("view_definitions_v1");
+        const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("view_select_grants_v1");
+        for damage in [
+            "missing",
+            "bad_json",
+            "unknown_role",
+            "missing_grants",
+            "old_version",
+            "orphan_grant",
+        ] {
+            let path = std::env::temp_dir()
+                .join(format!("mors-view-corrupt-{}-{damage}", std::process::id()));
+            let engine = Engine::open(&path).unwrap();
+            let mut admin = engine.session();
+            sql(&mut admin, "CREATE VIEW default.v AS SELECT 1 AS a");
+            drop((admin, engine));
+            let db = Database::create(path.join("mors.redb")).unwrap();
+            let tx = db.begin_write().unwrap();
+            match damage {
+                "missing" => {
+                    tx.open_table(DEFINITIONS)
+                        .unwrap()
+                        .remove("default.v")
+                        .unwrap();
+                }
+                "bad_json" => {
+                    tx.open_table(DEFINITIONS)
+                        .unwrap()
+                        .insert("default.v", &b"{"[..])
+                        .unwrap();
+                }
+                "unknown_role" => {
+                    tx.open_table(DEFINITIONS)
+                        .unwrap()
+                        .insert(
+                            "default.v",
+                            &br#"{"sql":"SELECT 1 AS a","database":"default","role":123}"#[..],
+                        )
+                        .unwrap();
+                }
+                "missing_grants" => {
+                    tx.delete_table(GRANTS).unwrap();
+                }
+                "old_version" => {
+                    tx.open_table(FORMAT)
+                        .unwrap()
+                        .insert("version", 33)
+                        .unwrap();
+                }
+                "orphan_grant" => {
+                    tx.open_table(GRANTS)
+                        .unwrap()
+                        .insert("default.missing/ffffffffffffffff", 1)
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            tx.commit().unwrap();
+            drop(db);
+            assert!(Engine::open(&path).is_err(), "{damage}");
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+}

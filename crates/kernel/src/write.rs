@@ -34,6 +34,7 @@ pub(crate) fn execute(
     cancel: &AtomicBool,
     sequences: &crate::sequences::Sequences,
     role: Option<u64>,
+    initialize_view_format: fn(&WriteTransaction) -> Result<()>,
 ) -> Result<Reply> {
     let database = context.database;
     let view = View::Write(tx, context.tenant);
@@ -102,6 +103,7 @@ pub(crate) fn execute(
             crate::ownership::remove_database(tx, context.tenant, &name, &finish_cleanup)?;
             crate::database_privileges::remove_database(tx, context.tenant, &name)?;
             crate::table_privileges::remove_database(tx, context.tenant, &name, &finish_cleanup)?;
+            crate::views::remove_database(tx, context.tenant, &name)?;
             #[cfg(test)]
             crate::ownership::checkpoint("database_grants_removed")?;
             Ok(Reply::default())
@@ -182,14 +184,79 @@ pub(crate) fn execute(
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
+        Command::CreateView(object, query) => {
+            let name = table_name(&object, database)?;
+            protect_system_table(&view, &name)?;
+            view.database_exists(name.split('.').next().unwrap())?;
+            let key = view.key(&name);
+            if tx
+                .open_table(CATALOG)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some()
+            {
+                return Err(Error::new(
+                    1050,
+                    "42S01",
+                    format!("table {} already exists", name.rsplit('.').next().unwrap()),
+                ));
+            }
+            let schema = crate::views::schema(&query, &view, context, cancel)?;
+            let data = serde_json::to_vec(&schema).map_err(storage)?;
+            let definition = crate::views::Definition {
+                sql: query.to_string(),
+                database: database.to_owned(),
+                role,
+            };
+            check_cancel(cancel)?;
+            initialize_view_format(tx)?;
+            tx.open_table(CATALOG)
+                .map_err(storage)?
+                .insert(key.as_str(), data.as_slice())
+                .map_err(storage)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("view_catalog_written")?;
+            crate::views::insert(tx, context.tenant, &name, &definition)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("view_definition_written")?;
+            crate::ownership::record(tx, context.tenant, &name, role)?;
+            Ok(Reply::default())
+        }
+        Command::DropView(object, if_exists) => {
+            let name = table_name(&object, database)?;
+            protect_system_table(&view, &name)?;
+            match view.schema(&name) {
+                Ok(schema) if schema.view => (),
+                Ok(_) => return Err(Error::new(1347, "HY000", "object is not a view")),
+                Err(error) if if_exists && error.code == 1146 => return Ok(Reply::default()),
+                Err(error) => return Err(error),
+            }
+            if crate::views::definition(&view, &name)?.is_none() {
+                return Err(storage("missing view definition"));
+            }
+            check_cancel(cancel)?;
+            tx.open_table(CATALOG)
+                .map_err(storage)?
+                .remove(view.key(&name).as_str())
+                .map_err(storage)?;
+            crate::views::remove_object(tx, context.tenant, &name)?;
+            crate::ownership::remove_table(tx, context.tenant, &name, &AtomicBool::new(false))?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("view_grants_removed")?;
+            Ok(Reply::default())
+        }
         Command::Drop(name, if_exists) => {
             let name = table_name(&name, database)?;
             protect_system_table(&view, &name)?;
-            if let Err(e) = view.schema(&name) {
-                if if_exists && e.code == 1146 {
-                    return Ok(Reply::default());
+            match view.schema(&name) {
+                Ok(schema) if schema.view && if_exists => return Ok(Reply::default()),
+                Ok(schema) if schema.view => {
+                    return Err(Error::new(1146, "42S02", format!("no such table {name}")));
                 }
-                return Err(e);
+                Ok(_) => (),
+                Err(e) if if_exists && e.code == 1146 => return Ok(Reply::default()),
+                Err(e) => return Err(e),
             }
             let rows = view.rows(&name, cancel, None)?;
             check_cancel(cancel)?;
@@ -213,6 +280,9 @@ pub(crate) fn execute(
             let name = table_name(&name, database)?;
             protect_system_table(&view, &name)?;
             let mut schema = view.schema(&name)?;
+            if schema.view {
+                return Err(Error::unsupported("TRUNCATE VIEW is not implemented"));
+            }
             // Stage errors and cancellation before changing an existing transaction.
             let rows = view.rows(&name, cancel, None)?;
             check_cancel(cancel)?;
@@ -258,6 +328,11 @@ pub(crate) fn execute(
             };
             protect_system_table(&view, &name)?;
             let schema = view.schema(&name)?;
+            if schema.view {
+                return Err(Error::unsupported(
+                    "writes through views are not implemented",
+                ));
+            }
             if let Some(e) = selection {
                 validate_expr(e, Some(&schema))?;
             }
