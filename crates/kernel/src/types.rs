@@ -124,6 +124,7 @@ pub struct Reply {
 #[derive(Clone, Copy)]
 pub(crate) struct EvalContext<'a> {
     pub database: &'a str,
+    pub current_role: &'a str,
     pub tenant: u64,
     pub last_insert_id: u64,
     pub autocommit: bool,

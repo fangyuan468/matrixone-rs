@@ -1,5 +1,30 @@
 # MO 原始用例回归与缺口
 
+## 会话当前角色阶段复测
+
+2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未改原始 case/result，开启元数据比较，同一原文件前后使用同一合成夹具。数字为匹配/不一致/忽略/异常：
+
+| 原始文件 | 上阶段 | 本阶段 | 测试器退出码 |
+| --- | --- | --- | --- |
+| `zz_accesscontrol/grant_view.sql` | 48/8/0/0 | 49/7/0/0 | 1 |
+| `zz_accesscontrol/grant_view_complex.sql` | 26/11/0/0 | 27/10/0/0 | 1 |
+| `tenant/privilege/role.test` | 158/20/0/0 | 158/20/0/0 | 1 |
+| `tenant/privilege/role3.sql` | 112/88/0/0 | 112/88/0/0 | 1 |
+| `tenant/privilege/alter_user_password.sql` | 65/5/0/0 | 65/5/0/0 | 1 |
+| `zz_accesscontrol/password_management/password_retry.sql` | 35/1/0/0 | 35/1/0/0 | 1 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | 18/13/0/0 | 18/13/0/0 | 1 |
+| `tenant/privilege/create_user_default_role.sql` | 111/16/0/0 | 111/16/0/0 | 1 |
+| `tenant/privilege/owner.sql` | 37/0/0/0 | 37/0/0/0 | 0 |
+| `tenant/privilege/owner1.sql` | 21/0/0/0 | 21/0/0/0 | 0 |
+| `tenant/privilege/role5_inherit.sql` | 118/0/0/0 | 118/0/0/0 | 0 |
+| `tenant/privilege/role6_createuser.sql` | 23/0/0/0 | 23/0/0/0 | 0 |
+| `tenant/privilege/create_user_case_sensitive.sql` | 17/0/0/0 | 17/0/0/0 | 0 |
+| `tenant/privilege/role_inherited_table_view_wgo.sql` | 26/0/0/0 | 26/0/0/0 | 0 |
+
+30 文件中 8 个通过、22 个失败，合计 1883/863/24/0；24 条忽略为上游标记，异常、文件级未执行或漏报、预备/清理错误和超时均为 0。按成功 SQL 多重集对照，两个视图文件各新增 1 条，其他 28 文件无增减，均无丢失；多重集不是唯一 case 身份。`grant_view.sql` 首差转为视图整数字段元数据，复杂视图文件首差仍为未实现的 `mo_role_privs`；`role.test` 和 `role3.sql` 首差仍分别为 INDEX 和 REFERENCE，关联实际索引/约束尚未完成。不能把同一前置条件导致的后续不一致视为独立问题。
+
+隔离 MO/JDBC 的 52 步对照中，上阶段为 15 步相同、33 步不同、4 步未执行；本阶段为 37 步相同、14 步不同、1 步未执行。未执行均由预处理被拒导致，不计为成功；同一前置条件导致的差异也不计作多个独立缺陷。普通查询及视图中的角色名、指定元数据和角色改名保持已连接会话原名称已核对；预处理冻结语义、驱动自动回退、`current_role_id()` 和副角色后的主角色选择仍有差异，详见 [ADR 0077](adr/0077-current-role.md)。其余步骤仅比较状态、首值、错误码与 SQLSTATE，镜像和固定源码是否同版 Unverified。[机器记录](../experiments/results/2026-11-11-current-role-macos-arm64.json)包含全部前后摘要及实验源码；本机完整日志位于 `target/mo-regression/current-role-ship-*`。完整 MO 套件、迁移回退和同负载 CPU/内存对比未执行。
+
 ## 视图所有权阶段复测
 
 2026-11-11，固定 MO 源码 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；未改原始 case/result，开启元数据比较，前后使用同一合成夹具。数字为匹配/不一致/忽略/异常：

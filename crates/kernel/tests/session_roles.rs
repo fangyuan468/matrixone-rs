@@ -1,6 +1,79 @@
 mod common;
 
 use common::{Fixture, sql};
+use mors_kernel::engine::Cell;
+
+#[test]
+fn current_role_uses_the_session_and_rejects_unsupported_frozen_prepares() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = fixture.session();
+    let role = |name: &str| vec![vec![Cell::Text(name.to_owned())]];
+    assert_eq!(
+        sql(&mut admin, "SELECT current_role()").rows,
+        role("moadmin")
+    );
+    engine.create_tenant_namespace(7).unwrap();
+    let mut tenant_admin = engine.session_for_tenant(7).unwrap();
+    assert_eq!(
+        sql(&mut tenant_admin, "SELECT current_role()").rows,
+        role("accountadmin")
+    );
+    for statement in [
+        "CREATE ROLE r1,r2",
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r1",
+        "GRANT r2 TO u",
+        "CREATE TABLE t(id INT)",
+        "INSERT INTO t VALUES(1)",
+        "CREATE VIEW v AS SELECT current_role() AS who FROM t",
+        "CREATE VIEW v2 AS SELECT who FROM v",
+        "GRANT SELECT ON VIEW default.v TO r1,r2",
+        "GRANT SELECT ON VIEW default.v2 TO r1,r2",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "u", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    let result = sql(&mut user, "SELECT current_role()");
+    assert_eq!(result.columns[0].kind, "varchar");
+    assert_eq!(result.rows, role("r1"));
+    assert_eq!(sql(&mut user, "SELECT who FROM v").rows, role("r1"));
+    assert_eq!(sql(&mut user, "SELECT who FROM v2").rows, role("r1"));
+    sql(&mut user, "PREPARE live FROM 'SELECT current_role_name()'");
+    assert_eq!(sql(&mut user, "EXECUTE live").rows, role("r1"));
+    assert_eq!(
+        user.execute("SELECT current_role(1)", &[], false)
+            .unwrap_err()
+            .code,
+        1064
+    );
+    assert!(user.execute("SELECT current_role()", &[], true).is_err());
+    assert!(
+        user.execute("PREPARE frozen FROM 'SELECT current_role()'", &[], false)
+            .is_err()
+    );
+    for view in ["v", "v2"] {
+        let error = user
+            .execute(&format!("SELECT who FROM {view}"), &[], true)
+            .unwrap_err();
+        assert_eq!(error.code, 1235);
+    }
+    user.execute("SELECT 'current_role()'", &[], true).unwrap();
+    sql(&mut user, "SET ROLE r2");
+    assert_eq!(sql(&mut user, "SELECT current_role()").rows, role("r2"));
+    assert_eq!(sql(&mut user, "SELECT who FROM v").rows, role("r2"));
+    assert_eq!(sql(&mut user, "SELECT who FROM v2").rows, role("r2"));
+    assert_eq!(sql(&mut user, "EXECUTE live").rows, role("r2"));
+    sql(&mut user, "SET @who=current_role_name()");
+    sql(&mut user, "PREPARE echo FROM 'SELECT ?'");
+    assert_eq!(sql(&mut user, "EXECUTE echo USING @who").rows, role("r2"));
+    sql(&mut admin, "REVOKE r2 FROM u");
+    assert!(user.execute("SELECT current_role()", &[], false).is_err());
+}
 
 #[test]
 fn switch_role_requires_current_direct_grant_and_is_session_scoped() {

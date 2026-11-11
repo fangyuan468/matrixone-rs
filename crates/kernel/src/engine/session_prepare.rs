@@ -183,6 +183,14 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                         &[],
                         EvalContext {
                             database: &session.database,
+                            current_role: session.principal.as_ref().map_or(
+                                if session.tenant == 0 {
+                                    "moadmin"
+                                } else {
+                                    "accountadmin"
+                                },
+                                |identity| identity.role.as_str(),
+                            ),
                             tenant: session.tenant,
                             last_insert_id: session.last_insert_id,
                             autocommit: session.autocommit,

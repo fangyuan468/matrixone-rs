@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-11 — 会话当前角色函数子集
+
+- 普通查询和有限视图支持 `current_role()` / `current_role_name()`；视图在授权身份切换时仍返回调用会话的角色，主角色变化即时生效。`current_role()` 的 SQL/服务端预处理暂时拒绝：默认 Connector/J 可能回退为客户端执行并返回与 MO 不同的结果；`current_role_id()` 和副角色后主角色选择仍有差异。[ADR 0077](docs/adr/0077-current-role.md)记录参考、实验和取舍；无新增依赖、存储格式或 ABI。
+- 未修改 `grant_view.sql` 从 48/8/0/0 到 49/7/0/0、`grant_view_complex.sql` 从 26/11/0/0 到 27/10/0/0，均仍失败。30 文件共 8 通过、22 失败，1883/863/24/0；24 条为上游忽略，异常、文件级未执行、预备/清理错误和超时为 0。五份既有通过文件继续通过，见[原始回归](docs/mo-regression.md#会话当前角色阶段复测)和[机器证据](experiments/results/2026-11-11-current-role-macos-arm64.json)。
+- 补充隔离 MO/JDBC 52 步，前后分别为 15/33/4 和 37/14/1（相同/不同/未执行），未执行因预处理被拒；仅比较状态、首值、错误码、SQLSTATE 和指定步骤的部分元数据，镜像与固定源码是否同版 Unverified。首次 `cargo test --locked -p mors-kernel --test session_roles --test sql_prepare` 发现预处理视图时把不支持误当存储故障；修复后保留损坏视图的存储故障边界并重测。同时区分严格服务端预处理和驱动自动回退。定向测试修订期间还遇到测试代码访问私有字段及误用尚不支持的多对象授权、`SELECT @var`；已改为现有接口与可观察行为，最终定向测试通过。
+- 最终 `make check` 和 `make inventory` 通过，回归与最终构建二进制的 SHA-256 一致；默认忽略的历史读取器及 Go 浮点 oracle 未逐项重跑。真实 v44 读取器拒绝 v45 的独立验证见上一阶段。
+
 ### 2026-11-11 — 视图所有权与底表权限子集
 
 - 支持视图 OWNERSHIP 的具体对象、库通配及全局授撤，继承、副角色和有限转授；分别检查 `ON VIEW` 与指向视图的精确 `ON TABLE` 别名。底表 OWNERSHIP/ALL 可支持有限单来源视图链读取，但不会由此授予转授能力；普通底表 SELECT 不自动授予视图读取。[ADR 0076](docs/adr/0076-view-ownership.md)记录 MO、PostgreSQL、MySQL 参考、实验和取舍。完整视图 SQL、视图 ALL、非管理员撤权及 ALTER VIEW 尚未完成。

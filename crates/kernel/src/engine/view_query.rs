@@ -122,6 +122,11 @@ fn execute(
             }
             let command = crate::sql::compile(&definition.sql, &[], false)
                 .map_err(|_| storage("invalid stored view query"))?;
+            if prepare {
+                // Validate stored SQL normally first so corruption stays fatal;
+                // then check whether its expressions support preparation.
+                crate::sql::compile(&definition.sql, &[], true)?;
+            }
             let crate::sql::Command::Select(inner, 0) = command else {
                 return Err(storage("invalid stored view query"));
             };
@@ -552,6 +557,7 @@ mod tests {
         for damage in [
             "missing",
             "bad_json",
+            "bad_sql",
             "unknown_role",
             "missing_grants",
             "old_version",
@@ -580,6 +586,15 @@ mod tests {
                     tx.open_table(DEFINITIONS)
                         .unwrap()
                         .insert("default.v", &b"{"[..])
+                        .unwrap();
+                }
+                "bad_sql" => {
+                    tx.open_table(DEFINITIONS)
+                        .unwrap()
+                        .insert(
+                            "default.v",
+                            &br#"{"sql":"SELEC broken","database":"default"}"#[..],
+                        )
                         .unwrap();
                 }
                 "unknown_role" => {

@@ -125,6 +125,16 @@ struct Bind<'a> {
 impl VisitorMut for Bind<'_> {
     type Break = Error;
     fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+        // MO binds CURRENT_ROLE() at prepare time. Until the prepared-plan
+        // owner retains that value, reject it rather than return a live role.
+        if self.prepare
+            && !self.shape
+            && matches!(expr, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("current_role"))
+        {
+            return ControlFlow::Break(Error::unsupported(
+                "preparing current_role is not implemented",
+            ));
+        }
         // Validate syntax shape before binding. Literal content is never round-tripped as SQL.
         if self.shape
             && let Expr::Value(Value::SingleQuotedString(v) | Value::DoubleQuotedString(v)) = expr

@@ -390,6 +390,14 @@ impl Session {
         };
         let context = EvalContext {
             database: &self.database,
+            current_role: self.principal.as_ref().map_or(
+                if self.tenant == 0 {
+                    "moadmin"
+                } else {
+                    "accountadmin"
+                },
+                |identity| identity.role.as_str(),
+            ),
             tenant: self.tenant,
             last_insert_id: self.last_insert_id,
             autocommit: self.autocommit,

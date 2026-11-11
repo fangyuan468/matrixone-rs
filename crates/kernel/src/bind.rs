@@ -264,6 +264,10 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                     Ok(Kind::Int)
                 }
                 "version" | "database" if values.is_empty() => Ok(Kind::Text),
+                "current_role" | "current_role_name" if values.is_empty() => {
+                    Ok(Kind::Varchar(65535))
+                }
+                "current_role" | "current_role_name" => Err(bad("invalid function arguments")),
                 "last_insert_id" if values.is_empty() => Ok(Kind::Int),
                 _ => Err(Error::unsupported("function is not implemented")),
             }

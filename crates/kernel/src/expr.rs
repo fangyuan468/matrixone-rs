@@ -309,6 +309,10 @@ pub(crate) fn eval(
                 ))),
                 "last_insert_id" => Ok(Cell::Int(context.last_insert_id as i64)),
                 "database" => Ok(Cell::Text(context.database.into())),
+                "current_role" | "current_role_name" if values.is_empty() => {
+                    Ok(Cell::Text(context.current_role.into()))
+                }
+                "current_role" | "current_role_name" => Err(bad("invalid function arguments")),
                 "subvector" => {
                     let vector = recurse(values[0])?;
                     let start = recurse(values[1])?;
