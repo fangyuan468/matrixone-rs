@@ -85,6 +85,8 @@ crates/kernel/tests/vector_literal.rs 文本精度、错误、失败语句及事
 crates/kernel/tests/common/mod.rs 两组 SQL 集成测试共用的临时引擎/目录 Fixture
 scripts/code_inventory.py        行数与已有语言/模块边界检查
 scripts/mo_regression.py         单范围官方 case/result、临时 SQL 服务与完整性判定
+scripts/mo_regression_isolate.py 对领域异常文件续跑隔离服务/JVM、增量保存结果
+scripts/mo_regression_report.py  核对输入/二进制后合并领域与隔离报告
 scripts/mo_regression_suite.py   分领域隔离 JVM/引擎、冻结二进制和汇总
 scripts/prepare_mo_tester.py      固定官方工具版本、严格列数补丁和 Java 回归
 scripts/test_mo_regression.py     零执行/部分执行/异常/忽略/超时不能误报通过

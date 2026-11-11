@@ -1,11 +1,16 @@
 import unittest
+import argparse
+import hashlib
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from mo_regression import assess, first_mismatches, infrastructure_errors, parse_report, tester_events, wait_for_server
 from mo_regression_suite import file_outcomes, inventory
 from mo_regression_report import ddl_clusters, merge, scope_digest, summarize
+from mo_regression_isolate import selected_files, validate_records
+import mo_regression_isolate
 
 
 class ReportTests(unittest.TestCase):
@@ -124,6 +129,55 @@ class ReportTests(unittest.TestCase):
 
 
 class MixedReportTests(unittest.TestCase):
+    def test_isolated_selection_and_resume_reject_bad_records(self):
+        files = [dict(file="b.sql", counts=dict(failed=2, abnormal=1)),
+                 dict(file="a.sql", counts=dict(failed=0, abnormal=2)),
+                 dict(file="c.sql", counts=dict(failed=3, abnormal=0))]
+        selected = selected_files(files)
+        self.assertEqual(selected, ["a.sql", "b.sql"])
+        self.assertEqual(validate_records([dict(scope="a.sql")], selected), {"a.sql"})
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            validate_records([dict(scope="a.sql"), dict(scope="a.sql")], selected)
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            validate_records([dict(scope="c.sql")], selected)
+
+    def test_isolated_resume_reuses_completed_report_and_checks_inputs(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cases = root / "mo/test/distributed/cases"
+            cases.mkdir(parents=True)
+            (cases / "a.sql").write_text("SELECT 1;")
+            (cases / "a.result").write_text("1")
+            suite = root / "target/mo-regression/suite"
+            suite.mkdir(parents=True)
+            binary = suite / "mors"
+            binary.write_bytes(b"frozen")
+            cases_inventory = inventory(cases)
+            (suite / "inventory.json").write_text(json.dumps(cases_inventory))
+            (suite / "files.json").write_text(json.dumps([
+                dict(cases_inventory[0], counts=dict(abnormal=1))]))
+            (suite / "summary.json").write_text(json.dumps(
+                dict(binary_sha256=hashlib.sha256(b"frozen").hexdigest())))
+            args = argparse.Namespace(mo_source=root / "mo", tester_source=root / "tester",
+                                      suite_label="suite", label="isolated", jobs=1, timeout=300)
+
+            def fake_run(options):
+                result = root / "target/mo-regression" / options.label
+                result.mkdir()
+                (result / "summary.json").write_text(json.dumps(dict(
+                    scope=options.scope, binary_sha256=hashlib.sha256(b"frozen").hexdigest(),
+                    status="failed", timed_out=True, files=[])))
+
+            with patch.object(mo_regression_isolate, "ROOT", root), \
+                 patch.object(mo_regression_isolate, "run", side_effect=fake_run) as run_mock, \
+                 patch("builtins.print"):
+                self.assertEqual(mo_regression_isolate.isolate(args), 1)
+                self.assertEqual(mo_regression_isolate.isolate(args), 1)
+                self.assertEqual(run_mock.call_count, 1)
+                (cases / "a.result").write_text("changed")
+                with self.assertRaisesRegex(ValueError, "inventory"):
+                    mo_regression_isolate.isolate(args)
+
     def test_scope_digest_detects_changed_results(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1,0 +1,2643 @@
+{
+  "description": "Classify the first unsupported column option in CREATE/ALTER statements whose actual mixed-run error is column option is not implemented. sqlparser 0.53 MySQL AST; groups overlap by file and do not predict passes.",
+  "binary_sha256": "716da219362a98c4b8e8ca93b51e574f32be3a73b4f44235bbdacd19ed37805c",
+  "mixed_report": "2026-11-12-datetime-full-suite-macos-arm64.json",
+  "classifier_source_sha256": "b7a06b4dfb2ab5e58529f71f1f295f6cf2bf9e7c61923413ba775aeab3117723",
+  "classifier_source": "use sqlparser::{ast::*, dialect::MySqlDialect, parser::Parser};\nuse std::io::{self, BufRead};\n\nfn label(option: &ColumnOption) -> &'static str {\n    match option {\n        ColumnOption::Null | ColumnOption::NotNull | ColumnOption::Default(Expr::Value(Value::Null)) => \"supported\",\n        ColumnOption::Unique { is_primary: true, characteristics: None } => \"supported\",\n        ColumnOption::DialectSpecific(tokens) if tokens.len() == 1 && tokens[0].to_string().eq_ignore_ascii_case(\"AUTO_INCREMENT\") => \"supported\",\n        ColumnOption::Default(e) => match e {\n            Expr::Value(Value::Number(..)) | Expr::Value(Value::SingleQuotedString(..) | Value::DoubleQuotedString(..) | Value::Boolean(..)) => \"DEFAULT literal\",\n            Expr::UnaryOp { .. } => \"DEFAULT unary expression\",\n            Expr::Function(_) | Expr::Identifier(_) => \"DEFAULT function/identifier\",\n            _ => \"DEFAULT other expression\",\n        },\n        ColumnOption::Comment(_) => \"COMMENT\",\n        ColumnOption::Unique { .. } => \"UNIQUE/PRIMARY\",\n        ColumnOption::ForeignKey { .. } => \"FOREIGN KEY\",\n        ColumnOption::Check(_) => \"CHECK\",\n        ColumnOption::DialectSpecific(_) => \"dialect-specific\",\n        _ => \"other column option\",\n    }\n}\n\nfn main() {\n    for line in io::stdin().lock().lines() {\n        let data: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();\n        let sql = data[\"sql\"].as_str().unwrap();\n        let parsed = Parser::new(&MySqlDialect{}).with_recursion_limit(64).try_with_sql(sql).and_then(|mut p| p.parse_statements());\n        let mut answer = \"parse/statement mismatch\";\n        if let Ok(statements) = &parsed {\n            if let Some(statement) = statements.first() {\n                let columns: Vec<&ColumnDef> = match statement {\n                    Statement::CreateTable(c) => c.columns.iter().collect(),\n                    Statement::AlterTable { operations, .. } => operations.iter().filter_map(|op| if let AlterTableOperation::AddColumn { column_def, .. } = op { Some(column_def) } else { None }).collect(),\n                    _ => vec![],\n                };\n                answer = \"no unsupported option found\";\n                'outer: for column in columns {\n                    for opt in &column.options {\n                        let found = label(&opt.option);\n                        if found != \"supported\" { answer = found; break 'outer; }\n                    }\n                }\n            }\n        }\n        println!(\"{}\", serde_json::json!({\"file\":data[\"file\"],\"sql\":sql,\"label\":answer}));\n    }\n}\n",
+  "classifications": [
+    {
+      "label": "DEFAULT literal",
+      "statements": 214,
+      "files": 87
+    },
+    {
+      "label": "UNIQUE/PRIMARY",
+      "statements": 78,
+      "files": 26
+    },
+    {
+      "label": "COMMENT",
+      "statements": 60,
+      "files": 48
+    },
+    {
+      "label": "other column option",
+      "statements": 52,
+      "files": 6
+    },
+    {
+      "label": "DEFAULT other expression",
+      "statements": 14,
+      "files": 6
+    },
+    {
+      "label": "DEFAULT function/identifier",
+      "statements": 10,
+      "files": 7
+    },
+    {
+      "label": "CHECK",
+      "statements": 3,
+      "files": 1
+    },
+    {
+      "label": "DEFAULT unary expression",
+      "statements": 1,
+      "files": 1
+    }
+  ],
+  "statements": [
+    {
+      "file": "auto_increment/auto_increment_columns.sql",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1(a int default(-1) auto_increment);",
+      "evidence": "cj-full-datetime-20261112-002"
+    },
+    {
+      "file": "auto_increment/auto_increment_columns.sql",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1(a int primary key default(-1) auto_increment);",
+      "evidence": "cj-full-datetime-20261112-002"
+    },
+    {
+      "file": "auto_increment/auto_increment_columns.sql",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1(a bigint default(-1) auto_increment);",
+      "evidence": "cj-full-datetime-20261112-002"
+    },
+    {
+      "file": "auto_increment/auto_increment_columns.sql",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1(a bigint primary key default(-1) auto_increment);",
+      "evidence": "cj-full-datetime-20261112-002"
+    },
+    {
+      "file": "auto_increment/auto_increment_columns.sql",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1(a int, b int default(10), c int auto_increment);",
+      "evidence": "cj-full-datetime-20261112-002"
+    },
+    {
+      "file": "charset_collation/charset_collation_advanced.sql",
+      "label": "other column option",
+      "sql": "CREATE TABLE t_mixed_charset (\nid INT PRIMARY KEY,\ncol_utf8 VARCHAR(100) CHARACTER SET utf8,\ncol_utf8mb4 VARCHAR(100) CHARACTER SET utf8mb4,\ncol_binary VARBINARY(100)\n);",
+      "evidence": "cj-full-datetime-20261112-004"
+    },
+    {
+      "file": "charset_collation/charset_collation_advanced.sql",
+      "label": "other column option",
+      "sql": "CREATE TABLE t_large_types (\nid INT PRIMARY KEY,\ntext_data TEXT CHARACTER SET utf8mb4,\nblob_data BLOB\n);",
+      "evidence": "cj-full-datetime-20261112-004"
+    },
+    {
+      "file": "charset_collation/charset_collation_advanced.sql",
+      "label": "other column option",
+      "sql": "CREATE TABLE t_max_varchar_utf8 (\nid INT PRIMARY KEY,\ndata VARCHAR(16383) CHARACTER SET utf8\n);",
+      "evidence": "cj-full-datetime-20261112-004"
+    },
+    {
+      "file": "charset_collation/charset_collation_advanced.sql",
+      "label": "other column option",
+      "sql": "CREATE TABLE t_max_varchar_utf8mb4 (\nid INT PRIMARY KEY,\ndata VARCHAR(16383) CHARACTER SET utf8mb4\n);",
+      "evidence": "cj-full-datetime-20261112-004"
+    },
+    {
+      "file": "charset_collation/charset_collation_basic.sql",
+      "label": "other column option",
+      "sql": "CREATE TABLE t_column_charset (\nid INT PRIMARY KEY,\nname_default VARCHAR(100),\nname_utf8 VARCHAR(100) CHARACTER SET utf8,\nname_utf8mb4 VARCHAR(100) CHARACTER SET utf8mb4,\nname_utf8mb4_bin VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,\nname_utf8mb4_general VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci\n);",
+      "evidence": "cj-full-datetime-20261112-004"
+    },
+    {
+      "file": "comment/comment.sql",
+      "label": "COMMENT",
+      "sql": "create table t1(\ncol1 int comment '这是第一列',\ncol2 float comment '\"%$^&*()_+@!',\ncol3 varchar comment 'KNcR5P2ksILgsZD5lTndyuEzw49gxR2RlfU7nkNhAFOKIhig6roVYgS6yQDBkuzH790peOVKgTKUasKxuepzKqsYqQg3gDtgn0KEkC1TGVh2RU6QcdQolDbnwXsnst4gVCsF1RPp975efCff8gtXKgUtRVPdSM41vtgvKkChcUIaHU9UuLvoy6BhSm9g60VKd8NTxWRiYlzdhGiTTwtqVOq7wE9NHZt8Xq55Tz9PogoGGsgObH5llIcRAQkZUraZcYBwRoHHISouTm5whECuV8X84I0s8gx1DrQulbNCQuPVUsaAFFrsawonlvLKAOYgFPg1CheDMg63wwvY7sg1W8uCNu0ZzwmRlltC8BK1y5L1E690OV84bqNbFlkInxgl9W9CsgbIwKrFXoShkfB6DnBN5khLhH4oafYkTMWh71ZEc70t583PAxZFGNEGCALP482teY4z4Vc18EkKnG5lRg4WPNVgR5lkpFkVxvwtD2GgGvVmwdwgcYG5OlSSQGhOLDDM9sIqOlN5eyIG1kcZB8tmpMicgg7IbaKxW0ACt1OlQiLufPCvsSXlU3STSBfr3HPcbZyIGfMqkxFvpGoCHDB1D0fPlLNWIksGPOXGa6ZuXrpgdqNhFgbWTUgSllMnm59RwTZgazXXLitNVgLYK9zlVv8k6T6N0orPot2V7BvLLvxNzEvfTytliQAy418XHMb3fyR5ko34lia7hZXEqsOuEq0iTgIyHBvYn1iD3wlcnu29UTB1267O8dgL03nMmWHPFqEudVMlxeEoabRSGm2LxIlRYN8peOFBvper4Iomg7qAEaodHU1SctIGuGVTuKK5K6d2rfWs8tEokxbolTG4gxMcVzSgrcvv01eNEfCWgEYXdNShX56Wqods5qgRXNn0EeMTHyBP4tZsr6LGNgqKibYemO58VL4SE5GnGURSGW0AmFg27m1zy9qucbgAyGgDmTYGRBkxDIgSNUbVyRNe1u8RYXpWaaSGg4YwEzcgXzUKSBNS0KPXMI8GzbVM',\ncol4 bool comment ''\n);",
+      "evidence": "cj-full-datetime-20261112-005"
+    },
+    {
+      "file": "comment/comment.sql",
+      "label": "COMMENT",
+      "sql": "create table t2(\ncol1 int comment '这是第一列',\ncol2 float comment '\"%$^&*()_+@!\"',\ncol3 varchar comment 'KNcR5P2ksILgsZD5lTndyuEzw49gxR2RlfU7nkNhAFOKIhig6roVYgS6yQDBkuzH790peOVKgTKUasKxuepzKqsYqQg3gDtgn0KEkC1TGVh2RU6QcdQolDbnwXsnst4gVCsF1RPp975efCff8gtXKgUtRVPdSM41vtgvKkChcUIaHU9UuLvoy6BhSm9g60VKd8NTxWRiYlzdhGiTTwtqVOq7wE9NHZt8Xq55Tz9PogoGGsgObH5llIcRAQkZUraZcYBwRoHHISouTm5whECuV8X84I0s8gx1DrQulbNCQuPVUsaAFFrsawonlvLKAOYgFPg1CheDMg63wwvY7sg1W8uCNu0ZzwmRlltC8BK1y5L1E690OV84bqNbFlkInxgl9W9CsgbIwKrFXoShkfB6DnBN5khLhH4oafYkTMW3h71ZEc70t583PAxZFGNEGCALP482teY4z4Vc18EkKnG5lRg4WPNVgR5lkpFkVxvwtD2GgGvVmwdwgcYG5OlSSQGhOLDDM9sIqOlN5eyIG1kcZB8tmpMicgg7IbaKxW0ACt1OlQiLufPCvsSXlU3STSBfr3HPcbZyIGfMqkxFvpGoCHDB1D0fPlLNWIksGPOXGa6ZuXrpgdqNhFgbWTUgSllMnm59RwTZgazXXLitNVgLYK9zlVv8k6T6N0orPot2V7BvLLvxNzEvfTytliQAy418XHMb3fyR5ko34lia7hZXEqsOuEq0iTgIyHBvYn1iD3wlcnu29UTB1267O8dgL03nMmWHPFqEudVMlxeEoabRSGm2LxIlRYN8peOFBvper4Iomg7qAEaodHU1SctIGuGVTuKK5K6d2rfWs8tEokxbolTG4gxMcVzSgrcvv01eNEfCWgEYXdNShX56Wqods5qgRXNn0EeMTHyBP4tZsr6LGNgqKibYemO58VL4SE5GnGURSGW0AmFg27m1zy9qucbgAyGgDmTYGRBkxDIgSNUbVyRNe1u8RYXpWaaSGg4YwEzcgXzUKSBNS0KPXMI8GzbVM',\ncol4 bool comment ''\n);",
+      "evidence": "cj-full-datetime-20261112-005"
+    },
+    {
+      "file": "comment/comment.sql",
+      "label": "COMMENT",
+      "sql": "create table t8(\ncol1 int comment '这是第一列',\ncol2 float comment '\"%$^&*()_+@!\\'',\ncol3 varchar comment 'KNcR5P2ksILgsZD5lTndyuEzw49gxR2RlfU7nkNhAFOKIhig6roVYgS6yQDBkuzH790peOVKgTKUasKxuepzKqsYqQg3gDtgn0KEkC1TGVh2RU6QcdQolDbnwXsnst4gVCsF1RPp975efCff8gtXKgUtRVPdSM41vtgvKkChcUIaHU9UuLvoy6BhSm9g60VKd8NTxWRiYlzdhGiTTwtqVOq7wE9NHZt8Xq55Tz9PogoGGsgObH5llIcRAQkZUraZcYBwRoHHISouTm5whECuV8X84I0s8gx1DrQulbNCQuPVUsaAFFrsawonlvLKAOYgFPg1CheDMg63wwvY7sg1W8uCNu0ZzwmRlltC8BK1y5L1E690OV84bqNbFlkInxgl9W9CsgbIwKrFXoShkfB6DnBN5khLhH4oafYkTMWh71ZEc70t583PAxZFGNEGCALP482teY4z4Vc18EkKnG5lRg4WPNVgR5lkpFkVxvwtD2GgGvVmwdwgcYG5OlSSQGhOLDDM9sIqOlN5eyIG1kcZB8tmpMicgg7IbaKxW0ACt8OlQiLufPCvsSXlU3STSBfr3HPcbZyIGfMqkxFvpGoCHDB1D0fPlLNWIksGPOXGa6ZuXrpgdqNhFgbWTUgSllMnm59RwTZgazXXLitNVgLYK9zlVv8k6T6N0orPot2V7BvLLvxNzEvfTytliQAy418XHMb3fyR5ko34lia7hZXEqsOuEq0iTgIyHBvYn1iD3wlcnu29UTB1267O8dgL03nMmWHPFqEudVMlxeEoabRSGm2LxIlRYN8peOFBvper4Iomg7qAEaodHU1SctIGuGVTuKK5K6d2rfWs8tEokxbolTG4gxMcVzSgrcvv01eNEfCWgEYXdNShX56Wqods5qgRXNn0EeMTHyBP4tZsr6LGNgqKibYemO58VL4SE5GnGURSGW0AmFg27m1zy9qucbgAyGgDmTYGRBkxDIgSNUbVyRNe1u8RYXpWaaSGg4YwEzcgXzUKSBNS0KPXMI8GzbVM',\ncol4 bool comment ''\n);",
+      "evidence": "cj-full-datetime-20261112-005"
+    },
+    {
+      "file": "ddl/alter.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t4 (\nid int primary key,\nname varchar(20) not null,\nemail varchar(50),\nstatus varchar(10) default 'active'\n);",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (a INTEGER, b CHAR(10), c datetime PRIMARY KEY default '2023-06-21' on update CURRENT_TIMESTAMP);",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1(a INTEGER PRIMARY KEY, b CHAR(10), c date default '1990-12-17', d decimal(7,2), UNIQUE KEY(a, b));",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table alter04 (col1 int not null default 100 primary key );",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/alter_table_check_foreign_key.sql",
+      "label": "COMMENT",
+      "sql": "create table emp(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) COMMENT '雇员姓名',\njob varchar(10) COMMENT '雇员职位',\nmgr int unsigned COMMENT '雇员对应的领导的编号',\nhiredate date COMMENT '雇员的雇佣日期',\nsal decimal(7,2) COMMENT '雇员的基本工资',\ncomm decimal(7,2) COMMENT '奖金',\ndeptno int unsigned COMMENT '所在部门',\nprimary key(empno),\nconstraint `c1` FOREIGN KEY (deptno) REFERENCES dept(deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/alter_table_check_foreign_key.sql",
+      "label": "COMMENT",
+      "sql": "create table emp(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) COMMENT '雇员姓名',\njob varchar(10) COMMENT '雇员职位',\nmgr int unsigned COMMENT '雇员对应的领导的编号',\nhiredate date COMMENT '雇员的雇佣日期',\nsal decimal(7,2) COMMENT '雇员的基本工资',\ncomm decimal(7,2) COMMENT '奖金',\ndeptno int unsigned COMMENT '所在部门',\nprimary key(empno),\nFOREIGN KEY (deptno) REFERENCES dept(deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/alter_table_check_foreignkey_reference.sql",
+      "label": "COMMENT",
+      "sql": "create table emp(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) COMMENT '雇员姓名',\njob varchar(10) COMMENT '雇员职位',\nmgr int unsigned COMMENT '雇员对应的领导的编号',\nhiredate date COMMENT '雇员的雇佣日期',\nsal decimal(7,2) COMMENT '雇员的基本工资',\ncomm decimal(7,2) COMMENT '奖金',\ndeptno int unsigned COMMENT '所在部门',\nprimary key(empno),\nconstraint `c1` FOREIGN KEY (deptno) REFERENCES dept(deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/alter_table_check_foreignkey_reference.sql",
+      "label": "COMMENT",
+      "sql": "create table emp(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) COMMENT '雇员姓名',\njob varchar(10) COMMENT '雇员职位',\nmgr int unsigned COMMENT '雇员对应的领导的编号',\nhiredate date COMMENT '雇员的雇佣日期',\nsal decimal(7,2) COMMENT '雇员的基本工资',\ncomm decimal(7,2) COMMENT '奖金',\ndeptno int unsigned COMMENT '所在部门',\nprimary key(empno),\nconstraint `c1` FOREIGN KEY (deptno) REFERENCES dept(deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/alter_table_check_foreignkey_reference.sql",
+      "label": "COMMENT",
+      "sql": "create table emp(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) COMMENT '雇员姓名',\njob varchar(10) COMMENT '雇员职位',\nmgr int unsigned COMMENT '雇员对应的领导的编号',\nhiredate date COMMENT '雇员的雇佣日期',\nsal decimal(7,2) COMMENT '雇员的基本工资',\ncomm decimal(7,2) COMMENT '奖金',\ndeptno int unsigned COMMENT '所在部门',\nprimary key(empno),\nconstraint `c1` FOREIGN KEY (deptno) REFERENCES dept(deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/alter_table_check_foreignkey_reference.sql",
+      "label": "COMMENT",
+      "sql": "create table emp(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) COMMENT '雇员姓名',\njob varchar(10) COMMENT '雇员职位',\nmgr int unsigned COMMENT '雇员对应的领导的编号',\nhiredate date COMMENT '雇员的雇佣日期',\nsal decimal(7,2) COMMENT '雇员的基本工资',\ncomm decimal(7,2) COMMENT '奖金',\ndeptno int unsigned COMMENT '所在部门',\nprimary key(empno),\nconstraint `c1` FOREIGN KEY (deptno) REFERENCES dept(deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/alter_table_modify_column.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (a INTEGER, b CHAR(10), c datetime PRIMARY KEY default '2023-06-21' on update CURRENT_TIMESTAMP);",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/alter_table_modify_column.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table alter04 (col1 int not null default 100 primary key );",
+      "evidence": "cj-full-datetime-20261112-009"
+    },
+    {
+      "file": "ddl/create_table_as_select.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t1(a int default 123, b char(5));",
+      "evidence": "cj-datetime-isolated-20261112-000"
+    },
+    {
+      "file": "ddl/create_table_as_select.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table table01(a int default 123, b char(5));",
+      "evidence": "cj-datetime-isolated-20261112-000"
+    },
+    {
+      "file": "ddl/create_table_as_select.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t1(a int default 123, b char(5));",
+      "evidence": "cj-datetime-isolated-20261112-000"
+    },
+    {
+      "file": "ddl/create_table_as_select.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table table01 (col1 int primary key , col2 char default 'c', col3 decimal not null);",
+      "evidence": "cj-datetime-isolated-20261112-000"
+    },
+    {
+      "file": "ddl/create_table_as_select.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table math01 (col1 int default 0, col2 decimal, col3 float, col4 double not null);",
+      "evidence": "cj-datetime-isolated-20261112-000"
+    },
+    {
+      "file": "ddl/delete.sql",
+      "label": "COMMENT",
+      "sql": "create table `update_controller_portal5`(\n`id` int not null comment 'id',\n`mo_table_name` varchar(63) default null,\n`dataset_name` varchar(63) not null comment '知识库名称',\n`document_name` varchar(63) not null comment '文档名称',\n`status` int default null comment '是否调动，1为调动',\n`doc_type` int default null,\n`target_sql` text not null comment '同步目标sql',\n`table_name` varchar(255) not null comment '主表名',\n`keys` varchar(255) not null comment '联合键',\n`create_at` datetime default current_timestamp(0),\n`update_at` datetime default current_timestamp(0),\n`dataset_id` varchar(255) default null comment '知识库id',\n`ducoment_id` varchar(255) default null comment '文档id',\nprimary key (`id`),\nKEY `this_id`(`id`)\n);",
+      "evidence": "cj-datetime-isolated-20261112-002"
+    },
+    {
+      "file": "ddl/drop_table_multiple.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table c1(\nid int primary key auto_increment,\nname varchar(50) not null unique,\nage int default 0\n);",
+      "evidence": "cj-datetime-isolated-20261112-005"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t1 (a int, b int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t2 (a int, b int, c int generated always as (a + b) stored, d int generated always as (a * b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t3 (a int, b int, c int generated always as (a + b) stored, d int generated always as (c * 2) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t4 (x int, y int, z int as (x - y) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t5 (first_name varchar(50), last_name varchar(50), full_name varchar(101) generated always as (concat(first_name, ' ', last_name)) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t6 (id int primary key, val int, doubled int generated always as (val * 2) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t7 (a int, b int, c int generated always as (a + b) virtual);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t8 (x int, y int, z int as (x * y));",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t9 (first_name varchar(50), last_name varchar(50), full_name varchar(101) generated always as (concat(first_name, ' ', last_name)) virtual);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t10 (a int, b int, c int as (a + b) virtual, d int as (c * 2) virtual);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t11 (a int, b int, c int generated always as (a + b) stored, d varchar(100) as (concat(cast(a as varchar), '-', cast(b as varchar))) virtual);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t12 (a int, b int, d int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "alter table t13 add column c int generated always as (a + b) stored;",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t14 (id int primary key, a int, b int, c int generated always as (a * b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t16 (a int, b int, c int generated always as (a + b) stored, index idx_c (c));",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t17 (a int, b int, c int, d int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t18 (a int, b int, c int not null generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t20 (a int, b int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t21 (a int, b int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t22 (a int, b int generated always as (a + 1) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t23 (a int, c int generated always as (a + b) stored, b int);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t24_fail (a int, c int generated always as (d + 1) stored, d int generated always as (a + 1) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t24_self_fail (a int generated always as (a + 1) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t25 (a int, b int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t26 (a int, b int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t27_fail (a int, b double generated always as (rand()) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t28_fail (a int, b varchar(36) generated always as (uuid()) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t29_dup (a int primary key, b int, c int generated always as (b + 1) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t30_fail (id int auto_increment primary key, x int generated always as (id + 1) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t31_fail (a int, b varchar(200) generated always as (@@sql_mode) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t32_parent (a int, b int generated always as (a + 1) virtual, unique key uk_b (b));",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t33_load (a int, b int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t34_remap (a int, b int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "DEFAULT literal",
+      "sql": "alter table t34_remap add column x int default 0 first;",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t35_remap (a int, b int, c int generated always as (a * b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "DEFAULT literal",
+      "sql": "alter table t35_remap add column y int default 0 after a;",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t36_remap (a int, b int, d int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t37_odku_pk (a int, b int generated always as (a*2) stored, primary key(b));",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t38_modify (a int, b int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t39_vpk (a int, b int generated always as (a+1) virtual, primary key(b));",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t40_qualname (a int, b int generated always as (t40_qualname.a + 1) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t41_load_bulk (id int, a int, b int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "label": "other column option",
+      "sql": "create table t42_churn (id int primary key, a int, b int, c int generated always as (a + b) stored);",
+      "evidence": "cj-datetime-isolated-20261112-007"
+    },
+    {
+      "file": "ddl/mysql_ddl_2.sql",
+      "label": "COMMENT",
+      "sql": "CREATE TABLE `projects` (\n`project_id` VARCHAR(64) NOT NULL,\n`company_id` VARCHAR(64) NOT NULL,\n`project_no` VARCHAR(255) DEFAULT null,\n`project_name` VARCHAR(255) NOT NULL,\n`project_type` VARCHAR(255) NOT NULL,\n`project_unit` VARCHAR(255) DEFAULT null,\n`project_leader` VARCHAR(255) NOT NULL,\n`address` VARCHAR(255) DEFAULT null,\n`number_of_building` INT DEFAULT null,\n`project_state` VARCHAR(64) DEFAULT null,\n`supervisor` VARCHAR(255) DEFAULT null,\n`build_license` VARCHAR(64) DEFAULT null,\n`ceiling_normal_plane_distance` VARCHAR(32) DEFAULT null COMMENT '顶板距法面距离',\n`floor_normal_plane_distance` VARCHAR(32) DEFAULT null COMMENT '底板距法面距离',\n`ext1` VARCHAR(1024) DEFAULT null COMMENT '扩展字段',\n`ext2` VARCHAR(1024) DEFAULT null COMMENT '扩展字段',\n`ext3` VARCHAR(1024) DEFAULT null COMMENT '扩展字段',\n`sub_company_id` VARCHAR(64) DEFAULT null,\n`parent_project_id` VARCHAR(64) DEFAULT null,\n`distinguish_suite` INT DEFAULT '1' COMMENT '是否分户(0,否 1，是)',\n`draw_switch` INT DEFAULT null,\n`version` VARCHAR(64) DEFAULT null,\n`created_by` VARCHAR(64) DEFAULT null,\n`created_time` DATETIME DEFAULT null,\n`updated_by` VARCHAR(64) DEFAULT null,\n`updated_time` DATETIME DEFAULT null,\n`is_deleted` INT DEFAULT null,\n`deleted_by` VARCHAR(64) DEFAULT null,\n`deleted_time` DATETIME DEFAULT null,\nPRIMARY KEY (`project_id`),\nUNIQUE KEY `idx_projects_project_id` (`project_id`),\nKEY `idx_company_id` (`company_id`),\nKEY `idx_project_state` (`project_state`),\nKEY `idx_sub_company_id` (`sub_company_id`)\n);",
+      "evidence": "cj-datetime-isolated-20261112-012"
+    },
+    {
+      "file": "ddl/mysql_ddl_3.sql",
+      "label": "COMMENT",
+      "sql": "CREATE TABLE mysql_ddl_test_t33 (\n`created_at` datetime NOT NULL COMMENT 'create time')\n/*!50100 PARTITION BY RANGE (TO_DAYS(created_at))\n(PARTITION p20221109 VALUES LESS THAN (738855) ENGINE = InnoDB,\nPARTITION p20221208 VALUES LESS THAN (738862) ENGINE = InnoDB,\nPARTITION p20221209 VALUES LESS THAN (738863) ENGINE = InnoDB,\nPARTITION p20221210 VALUES LESS THAN (738864) ENGINE = InnoDB,\nPARTITION p20221211 VALUES LESS THAN (738865) ENGINE = InnoDB,\nPARTITION p20221212 VALUES LESS THAN (738866) ENGINE = InnoDB,\nPARTITION p20221213 VALUES LESS THAN (738867) ENGINE = InnoDB,\nPARTITION p20221214 VALUES LESS THAN (738868) ENGINE = InnoDB) */;",
+      "evidence": "cj-datetime-isolated-20261112-013"
+    },
+    {
+      "file": "ddl/rename_to_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table rename_table_25(a int primary key auto_increment,b varchar(10) not null,c decimal(5,3) default 0.05);",
+      "evidence": "cj-datetime-isolated-20261112-020"
+    },
+    {
+      "file": "ddl/rename_to_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "alter table w_06 add column c decimal(4,2) default 0.05;",
+      "evidence": "cj-datetime-isolated-20261112-020"
+    },
+    {
+      "file": "ddl/secondary_index_insert.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t1(id int primary key, val int unique);",
+      "evidence": "cj-datetime-isolated-20261112-024"
+    },
+    {
+      "file": "ddl/table_kind.sql",
+      "label": "DEFAULT literal",
+      "sql": "alter table t1 add column sal int default 2000;",
+      "evidence": "cj-datetime-isolated-20261112-027"
+    },
+    {
+      "file": "dml/insert/insert_current_timestamp_precision.sql",
+      "label": "DEFAULT function/identifier",
+      "sql": "create table t_default_precision (id int primary key, dt0 datetime(0) default current_timestamp(0), dt3 datetime(3) default current_timestamp(3));",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE indup_00(\n`id` INT UNSIGNED,\n`act_name` VARCHAR(20) NOT NULL,\n`spu_id` VARCHAR(30) NOT NULL,\n`uv`  BIGINT NOT NULL,\n`update_time` DATE DEFAULT '2020-10-10' COMMENT 'latest time',\nUNIQUE KEY idx_act_name_spu_id_0 (act_name, spu_id)\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE indup_01(\n`id` INT UNSIGNED,\n`act_name` VARCHAR(20) NOT NULL,\n`spu_id` VARCHAR(30) NOT NULL,\n`uv`  BIGINT NOT NULL,\n`update_time` DATE DEFAULT '2020-10-10' COMMENT 'latest time',\nPRIMARY KEY (`id`),\nUNIQUE KEY idx_act_name_spu_id_1 (act_name, spu_id)\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE indup_02(\ncol1 INT,\ncol2 VARCHAR(20) NOT NULL,\ncol3 VARCHAR(30) NOT NULL,\ncol4 BIGINT DEFAULT 30,\nPRIMARY KEY (col1)\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE indup_03(\n`id` INT,\n`act_name` VARCHAR(20) NOT NULL,\n`spu_id` VARCHAR(30) NOT NULL,\n`uv` BIGINT NOT NULL,\n`update_time` DATE DEFAULT '2020-10-10' COMMENT 'latest time',\nPRIMARY KEY (`id`, `act_name`)\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE indup_05(\ncol1 INT,\ncol2 VARCHAR(20) NOT NULL,\ncol3 VARCHAR(30) NOT NULL,\ncol4 BIGINT DEFAULT 30\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE indup_null_01(\nid INT PRIMARY KEY,\ncol1 VARCHAR(50),\ncol2 INT,\ncol3 VARCHAR(50) DEFAULT 'default_value'\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE indup_def_01(\nid INT PRIMARY KEY,\nname VARCHAR(50) NOT NULL,\nstatus VARCHAR(20) DEFAULT 'active',\ncounter INT DEFAULT 0,\ncreated_at DATETIME DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE user_stats(\nuser_id INT PRIMARY KEY,\nusername VARCHAR(50),\nvisit_count INT DEFAULT 0,\nlast_visit DATETIME,\ntotal_time INT DEFAULT 0\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE inventory(\nproduct_id INT PRIMARY KEY,\nproduct_name VARCHAR(100),\nquantity INT DEFAULT 0,\nreserved INT DEFAULT 0,\nlast_updated DATETIME\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "label": "DEFAULT function/identifier",
+      "sql": "CREATE TABLE users (\nid INT PRIMARY KEY AUTO_INCREMENT,\ncounter INT,\ncreate_at DATETIME DEFAULT CURRENT_TIMESTAMP,\nupdate_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/insert_ignore.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table insert_ignore_04 (product_id INT NOT NULL AUTO_INCREMENT,product_name VARCHAR(255) NOT NULL,quantity_in_stock INT DEFAULT 0,price DECIMAL(10, 2) NOT NULL,PRIMARY KEY (product_id));",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/on_duplicate_key.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE IF NOT EXISTS indup_00(`id` INT UNSIGNED,`act_name` VARCHAR(20) NOT NULL,`spu_id` VARCHAR(30) NOT NULL,`uv`  BIGINT NOT NULL,`update_time` date default '2020-10-10' COMMENT 'lastest time',unique key idx_act_name_spu_id (act_name,spu_id));",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/on_duplicate_key.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE IF NOT EXISTS indup(\ncol1 INT primary key,\ncol2 VARCHAR(20) NOT NULL,\ncol3 VARCHAR(30) NOT NULL,\ncol4 BIGINT default 30\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/on_duplicate_key.sql",
+      "label": "DEFAULT function/identifier",
+      "sql": "create table users (id int primary key auto_increment, counter int, create_at datetime default current_timestamp, update_at datetime default current_timestamp on update current_timestamp);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/on_duplicate_key_edge.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_odku_null (\nid int primary key,\nuk_col int unique,\nval varchar(50)\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/on_duplicate_key_edge.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_odku_multi_uk (\nid int primary key,\nuk1 int unique,\nuk2 varchar(20) unique,\nval int default 0\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/on_duplicate_key_edge.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_odku_composite (\na int,\nb int,\nc varchar(20) unique,\nval int default 0,\nprimary key (a, b)\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/on_duplicate_key_edge.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t_odku_expr (\nid int primary key,\ncnt int default 0,\nlast_updated timestamp default current_timestamp\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/on_duplicate_key_edge.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_odku_auto (\nid int auto_increment primary key,\nuk_val int unique,\ndata varchar(50)\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/insert/on_duplicate_key_edge.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table ai_duplicate_test (\nid int auto_increment primary key,\ncode varchar(20) unique,\ncount int\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t1(a int primary key, b int unique, c varchar(255), key(c));",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_replace_dup_uk(id int primary key, u int unique, v int);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_replace_dup_uk_existing(id int primary key, u int unique, v int);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_pk_uk(id int primary key, a int unique, b varchar(64));",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table ai_replace_test (id int auto_increment primary key, name varchar(50) unique, value int);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table ai_multi_uk (id int auto_increment primary key, name varchar(50) unique, email varchar(100) unique, value int);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_replace_cross_key_keep_last(id int primary key, u int unique, v int);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_replace_pk_not_first(a int null, id int primary key, u int unique);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_replace_not_null_after_filter(a int null, id int primary key, u int unique, b int not null);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_replace_multi_uk_fanout (id int auto_increment primary key, name varchar(50) unique, email varchar(100) unique, value int);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_replace_pk_and_uk_fanout (id int primary key, name varchar(50) unique, email varchar(100) unique, value int);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_replace_fakepk_multi_uk (a varchar(50) unique, b varchar(100) unique, v int);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t_replace_multi_uk_batch (id int auto_increment primary key, name varchar(50) unique, email varchar(100) unique, value int);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/select/minus.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t11 (\nRID int(11) not null default '0',\nIID int(11) not null default '0',\nnada varchar(50)  not null,\nNAME varchar(50) not null,\nPHONE varchar(50) not null);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/select/select.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big bigint );",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/select/select.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big bigint unsigned);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/select/union_and_union_all.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t14 (\n`pseudo` char(35) NOT NULL default '',\n`pseudo1` char(35) NOT NULL default '',\n`same` tinyint(1) unsigned NOT NULL default '1',\nPRIMARY KEY  (`pseudo1`),\nKEY `pseudo` (`pseudo`)\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/select/union_and_union_all.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t15 (\nid int(3) unsigned default '0'\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/select/union_and_union_all.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t16 (\nid int(3) unsigned default '0',\nid_master int(5) default '0',\ntext15 varchar(5) default NULL,\ntext16 varchar(5) default NULL\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/select/union_and_union_all.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t17 (\nRID int(11) not null default '0',\nIID int(11) not null default '0',\nnada varchar(50)  not null,\nNAME varchar(50) not null,\nPHONE varchar(50) not null);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/show/show.test",
+      "label": "COMMENT",
+      "sql": "create table tt(col2 float comment '\"%$^&*()_+@!\\'');",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/show/show.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1(c1 int primary key auto_increment,c2 tinyint not null default 4,c3 smallint,c4 bigint,c5 tinyint unsigned,c6 smallint unsigned,c7 int unsigned,c8 bigint unsigned,c9 float,c10 double,c11 date,c12 datetime,c13 timestamp on update current_timestamp,c14 char,c15 varchar default 'q',c16 json,c17 decimal,c18 text,c19 blob,c20 uuid);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/show/show.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE show_02 (\nh1 varchar(16) NOT NULL default '',\nu1 varchar(16) NOT NULL default '',\nPRIMARY KEY  (h1,u1)\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/show/show_create_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t (\na int NOT NULL PRIMARY KEY,\nb int NOT NULL DEFAULT 10,\nc int NULL DEFAULT 20,\nd varchar(20) not null default 'xxx',\ne timestamp DEFAULT NULL,\nf timestamp NULL DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/show/show_create_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "alter table t add column yy varchar(50) not null default 'foo';",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/show/show_create_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (\na int NOT NULL PRIMARY KEY,\nb int NOT NULL DEFAULT 10,\nc int NULL DEFAULT 20,\nd varchar(20) not null default 'xxx',\ne timestamp DEFAULT NULL,\nf timestamp NULL DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/show/show_create_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t2 (\na int NOT NULL PRIMARY KEY,\nb int NOT NULL DEFAULT 10,\nc int NULL DEFAULT 20,\nd varchar(20) not null default 'xxx',\ne timestamp DEFAULT NULL,\nf timestamp NULL DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/show/show_create_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t4 (\nid INT PRIMARY KEY,\na VARCHAR(30) NULL default 'foo',\nb VARCHAR(30) NOT NULL default 'foo',\nc INT NULL DEFAULT 1000,\nd INT NOT NULL DEFAULT 2000\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/show/show_create_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t5 (\ny datetime NOT NULL DEFAULT '2023-06-21 00:00:00' PRIMARY KEY,\na int DEFAULT NULL,\nb char(10) DEFAULT NULL\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/update/update.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (a int default 222);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/update/update.test",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1 (a int, b int default 251 + 38);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/update/update.test",
+      "label": "DEFAULT other expression",
+      "sql": "create table t2 (a int, b int default 111* 3);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/update/update.test",
+      "label": "other column option",
+      "sql": "create table t1(\nid int,\na datetime ON UPDATE CURRENT_TIMESTAMP,\nb datetime NOT NULL DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/update/update.test",
+      "label": "other column option",
+      "sql": "create table t1(a int, b int, c datetime on update CURRENT_TIMESTAMP);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/update/update_index.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t1(a int unique, b int, c int);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/update/update_index.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t2(a int primary key, b int unique, c int);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/update/update_pg_style_from.sql",
+      "label": "other column option",
+      "sql": "CREATE TABLE gen_t (\nid INT PRIMARY KEY,\nbase INT,\ngen_col INT AS (base * 2) STORED\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dml/update/update_pg_style_from.sql",
+      "label": "other column option",
+      "sql": "CREATE TABLE fk_child (\nid INT PRIMARY KEY,\nparent_id INT,\nbase INT,\ngen_col INT AS (base * 10) STORED,\nFOREIGN KEY (parent_id) REFERENCES fk_parent(id)\n);",
+      "evidence": "cj-full-datetime-20261112-012"
+    },
+    {
+      "file": "dtype/bigint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big bigint primary key );",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/bigint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big bigint unsigned primary key);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/bigint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na bigint not null,\nb bigint not null default 0,\nc bigint not null default 0,\nd bigint not null default 0,\ne bigint not null default 0,\nf bigint not null default 0,\ng bigint not null default 0,\nh bigint not null default 0,\ni bigint not null default 0,\nj bigint not null default 0,\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/bigint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na bigint not null,\nb bigint not null default 0,\nc bigint not null default 0,\nd bigint not null default 0,\ne bigint not null default 0,\nf bigint not null default 0,\ng bigint not null default 0,\nh bigint not null default 0,\ni bigint not null default 0,\nj bigint not null default 0,\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/boundary_comprehensive.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE t_unique (\nid INT PRIMARY KEY AUTO_INCREMENT,\ncode VARCHAR(50) UNIQUE\n);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/char.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na char(10) not null,\nb char(10) not null default '0',\nc char(10) not null default '0',\nd char(10) not null default '0',\ne char(10) not null default '0',\nf char(10) not null default '0',\ng char(10) not null default '0',\nh char(10) not null default '0',\ni char(10) not null default '0',\nj char(10) not null default '0',\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/char.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na char(10) not null,\nb char(10) not null default '0',\nc char(10) not null default '0',\nd char(10) not null default '0',\ne char(10) not null default '0',\nf char(10) not null default '0',\ng char(10) not null default '0',\nh char(10) not null default '0',\ni char(10) not null default '0',\nj char(10) not null default '0',\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/date.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big date primary key);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/date.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (id date not null default '2022-01-31', a int, primary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/date.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na date not null,\nb date not null default '2000-01-01'\n);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/date.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na date not null,\nb date not null default '2000-01-01');",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/datetime.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big datetime(4) primary key);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/datetime.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (id datetime(6) not null default \"2022-01-31 00:00:00.0000006\", a int, primary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/datetime.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na datetime(0) primary key,\nb datetime(4) not null default '2000-01-01 00:00:00'\n);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/datetime.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na datetime(0) primary key,\nb datetime(4) not null default '2000-01-01 00:00:00');",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/decimal.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big decimal(29,11) );",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/decimal.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big decimal(20,4) primary key);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/decimal.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na decimal(10,5) not null,\nb int not null default 12346,\nc decimal(10,5) not null default 12345.67890,\nd decimal(10,5) not null default 12345.67890,\ne decimal(10,5) not null default 12345.67890,\nf decimal(10,5) not null default 12345.67890,\ng decimal(10,5) not null default 12345.67890,\nh decimal(10,5) not null default 12345.67890,\ni decimal(10,5) not null default 12345.67890,\nj decimal(10,5) not null default 12345.67890,\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/decimal.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na decimal(10,5) not null,\nb int not null default 12346,\nc decimal(10,5) not null default 12345.67890,\nd decimal(10,5) not null default 12345.67890,\ne decimal(10,5) not null default 12345.67890,\nf decimal(10,5) not null default 12345.67890,\ng decimal(10,5) not null default 12345.67890,\nh decimal(10,5) not null default 12345.67890,\ni decimal(10,5) not null default 12345.67890,\nj decimal(10,5) not null default 12345.67890,\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/decimal.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE decimal10 (a DECIMAL(10,9) PRIMARY KEY DEFAULT 0, b tinyint unsigned, c bigint,id int);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/double.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a double not null default 1, big double);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/float.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a float not null default 1, big float);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/int.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, int32 int primary key);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/int.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, int32 int unsigned primary key);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/int.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na int not null,\nb int not null default 0,\nc int not null default 0,\nd int not null default 0,\ne int not null default 0,\nf int not null default 0,\ng int not null default 0,\nh int not null default 0,\ni int not null default 0,\nj int not null default 0,\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/int.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na int not null,\nb int not null default 0,\nc int not null default 0,\nd int not null default 0,\ne int not null default 0,\nf int not null default 0,\ng int not null default 0,\nh int not null default 0,\ni int not null default 0,\nj int not null default 0,\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/smallint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a smallint not null default 1, smallint16 smallint primary key);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/smallint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a smallint not null default 1, smallint16 smallint unsigned);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/smallint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na smallint not null,\nb smallint not null default 0,\nc smallint not null default 0,\nd smallint not null default 0,\ne smallint not null default 0,\nf smallint not null default 0,\ng smallint not null default 0,\nh smallint not null default 0,\ni smallint not null default 0,\nj smallint not null default 0,\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/smallint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na smallint not null,\nb smallint not null default 0,\nc smallint not null default 0,\nd smallint not null default 0,\ne smallint not null default 0,\nf smallint not null default 0,\ng smallint not null default 0,\nh smallint not null default 0,\ni smallint not null default 0,\nj smallint not null default 0,\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/text.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na text not null,\nb text not null default '0'\n);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/text_1.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na text not null,\nb text default '111'\n);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/timestamp.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big timestamp(4) primary key);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/tinyint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a tinyint not null default 1, tinyint8 tinyint primary key);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/tinyint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a tinyint not null default 1, tinyint8 tinyint unsigned primary key);",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/tinyint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na tinyint not null,\nb tinyint not null default 0,\nc tinyint not null default 0,\nd tinyint not null default 0,\ne tinyint not null default 0,\nf tinyint not null default 0,\ng tinyint not null default 0,\nh tinyint not null default 0,\ni tinyint not null default 0,\nj tinyint not null default 0,\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/tinyint.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na tinyint not null,\nb tinyint not null default 0,\nc tinyint not null default 0,\nd tinyint not null default 0,\ne tinyint not null default 0,\nf tinyint not null default 0,\ng tinyint not null default 0,\nh tinyint not null default 0,\ni tinyint not null default 0,\nj tinyint not null default 0,\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/uuid_type_and_uuid_func.sql",
+      "label": "DEFAULT function/identifier",
+      "sql": "create table t1 (a int default uuid());",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/uuid_type_and_uuid_func.sql",
+      "label": "DEFAULT other expression",
+      "sql": "create table t5 (id varchar(191) not null default (uuid()), n varchar(50), primary key(id));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/uuid_type_and_uuid_func.sql",
+      "label": "DEFAULT function/identifier",
+      "sql": "CREATE TABLE ratings (   `book_id` bigint,   `user_id` bigint,   `score` tinyint,   `rated_at` datetime DEFAULT NOW(),   PRIMARY KEY (`book_id`,`user_id`) );",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/varchar.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na varchar(10) not null,\nb varchar(10) not null default '0',\nc varchar(10) not null default '0',\nd varchar(10) not null default '0',\ne varchar(10) not null default '0',\nf varchar(10) not null default '0',\ng varchar(10) not null default '0',\nh varchar(10) not null default '0',\ni varchar(10) not null default '0',\nj varchar(10) not null default '0',\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "dtype/varchar.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na varchar(10) not null,\nb varchar(10) not null default '0',\nc varchar(10) not null default '0',\nd varchar(10) not null default '0',\ne varchar(10) not null default '0',\nf varchar(10) not null default '0',\ng varchar(10) not null default '0',\nh varchar(10) not null default '0',\ni varchar(10) not null default '0',\nj varchar(10) not null default '0',\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-013"
+    },
+    {
+      "file": "expression/case_when.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t1(a float, b int default 3);",
+      "evidence": "cj-full-datetime-20261112-014"
+    },
+    {
+      "file": "expression/case_when.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (\nid int NOT NULL AUTO_INCREMENT,\nkey_num int NOT NULL DEFAULT '0',\nhiredate date NOT NULL,\nPRIMARY KEY (id),\nKEY key_num (key_num)\n);",
+      "evidence": "cj-full-datetime-20261112-014"
+    },
+    {
+      "file": "foreign_key/fk_base.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t2(b int, a int unique);",
+      "evidence": "cj-full-datetime-20261112-017"
+    },
+    {
+      "file": "foreign_key/fk_base.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table t2(b int, a int unique);",
+      "evidence": "cj-full-datetime-20261112-017"
+    },
+    {
+      "file": "foreign_key/fk_foreign_key_checks4.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "alter table t1 add column c int unique;",
+      "evidence": "cj-full-datetime-20261112-017"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table fk_02(col1 int primary key auto_increment,col2 varchar(25),col3 char(5) default 'm',col4 int,constraint ck foreign key(col4) REFERENCES fk_01(col1) on delete NO ACTION on update NO ACTION);",
+      "evidence": "cj-full-datetime-20261112-017"
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table fk_02(col1 int primary key auto_increment,col2 varchar(25),col3 char(5) default 'm',col4 int,constraint ck foreign key(col4) REFERENCES fk_01(col1) on delete SET DEFAULT on update SET DEFAULT);",
+      "evidence": "cj-full-datetime-20261112-017"
+    },
+    {
+      "file": "fulltext/fulltext_pushdown.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table articles (\nid bigint primary key,\ntitle varchar(200) not null,\nbody text not null,\ncategory varchar(50) not null,\nstatus int not null default 1\n);",
+      "evidence": "cj-full-datetime-20261112-018"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (\nbug_id bigint(9) NOT NULL,\ngroupset bigint(20) DEFAULT 0 NOT NULL,\nassigned_to bigint(9) DEFAULT 0 NOT NULL,\nbug_file_loc varchar(255)\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_aggr_bitwise.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big bigint );",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_aggr_count.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (\nbug_id bigint(9) NOT NULL,\ngroupset bigint(20) DEFAULT 0 NOT NULL,\nassigned_to bigint(9) DEFAULT 0 NOT NULL,\nbug_file_loc varchar(255)\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_aggr_max.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big bigint );",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_aggr_min.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big bigint );",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_aggr_std.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big bigint );",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_aggr_var_pop.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big bigint );",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_aggr_var_pop.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big bigint );",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_aggr_var_samp.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 ( a int not null default 1, big bigint );",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_cume_dist.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table test_cd_unique (\nid int primary key,\nemail varchar(100) unique,\nscore int\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_cume_dist.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table test_cd_default (\nid int,\npriority int default 5,\nstatus varchar(20) default 'active'\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_if.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE test_grids_1 (\nunq_id int(11) NOT NULL DEFAULT 0,\nvar_fld int(11) DEFAULT 0\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_if.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE test_grid_dtl_1 (\ndtl_id int(11) NOT NULL DEFAULT 0,\nunq_id int(11) DEFAULT 0\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_ntile.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table test_ntile_unique (\nid int primary key,\nemail varchar(100) unique,\nscore int\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_ntile.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table test_ntile_default (\nid int,\npriority int default 5,\nstatus varchar(20) default 'active'\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_percent_rank.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table test_pr_default (\nid int,\nstatus varchar(20) default 'active',\npriority int default 5,\ncreated_at timestamp default current_timestamp\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_percent_rank.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table test_pr_unique (\nid int primary key,\nemail varchar(100) unique,\nscore int\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_percent_rank.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table test_pr_multi_constraint (\nid bigint primary key auto_increment,\nname varchar(50) not null,\nemail varchar(100) unique,\nage int default 0,\nstatus enum('active', 'inactive') default 'active',\nscore decimal(5,2) not null,\nindex idx_score (score)\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_percent_rank.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table test_pr_salary_analysis (\nemp_id bigint primary key auto_increment,\nemp_name varchar(50) not null,\ndepartment varchar(30) not null,\ntitle varchar(50) default 'staff',\nsalary decimal(12,2) not null,\nhire_date date not null,\nis_active boolean default true,\nperformance_rating tinyint unsigned,\nunique index idx_name_dept (emp_name, department),\nindex idx_salary (salary),\nindex idx_hire_date (hire_date)\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_string_char_length.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE kb_portal_article_order (\nid INT AUTO_INCREMENT PRIMARY KEY,\nuniqueCode VARCHAR(50) NOT NULL UNIQUE,\nesId VARCHAR(50),\noriginalName VARCHAR(255),\ntitle VARCHAR(255) NOT NULL,\nspaceId INT NOT NULL,\nfolderFullPath VARCHAR(500)\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_string_char_length.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE kb_portal_article_item (\nitemId INT AUTO_INCREMENT PRIMARY KEY,\nuniqueCode VARCHAR(50) NOT NULL UNIQUE,\nrtfContent TEXT,\nFOREIGN KEY (uniqueCode) REFERENCES kb_portal_article_order(uniqueCode)\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_string_concat_ws.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1(id int(11) NOT NULL,pc int(11) NOT NULL default 0,title varchar(20) default NULL,PRIMARY KEY (id));",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_string_concat_ws.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1(trackid     int(10) unsigned NOT NULL,trackname   varchar(100) NOT NULL default '',PRIMARY KEY (trackid));",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_string_concat_ws.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t2(artistid    int(10) unsigned NOT NULL,artistname  varchar(100) NOT NULL default '',PRIMARY KEY (artistid));",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_string_findinset.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (\naccess_id int NOT NULL default 0,\nname varchar(20) default NULL,\n`rank` int NOT NULL default 0,\nPRIMARY KEY idx (access_id)\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_string_findinset.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t2 (\nfaq_group_id int NOT NULL default 0,\nfaq_id int NOT NULL default 0,\naccess_id int default NULL,\nPRIMARY KEY idx1 (faq_id)\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_string_replace.test",
+      "label": "COMMENT",
+      "sql": "CREATE TABLE replace_01(\ns_id int(20) NOT NULL AUTO_INCREMENT,\ns_name CHAR(5) DEFAULT NULL COMMENT '姓名',\nphone VARCHAR(11) DEFAULT NULL COMMENT '电话',\nPRIMARY KEY (s_id)\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/func_string_uuid.test",
+      "label": "DEFAULT literal",
+      "sql": "create table tttt(a int default 0 primary key, b int);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/function_group_concat.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE group_concat_16 (\naID smallint(5) unsigned NOT NULL auto_increment,\nsometitle varchar(255) NOT NULL default '',\nbID smallint(5) unsigned NOT NULL,\nPRIMARY KEY  (aID),\nUNIQUE KEY sometitle (sometitle)\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "function/function_group_concat.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE group_concat_17 (\nbID smallint(5) unsigned NOT NULL auto_increment,\nsomename varchar(255) NOT NULL default '',\nPRIMARY KEY  (bID),\nUNIQUE KEY somename (somename)\n);",
+      "evidence": "cj-full-datetime-20261112-019"
+    },
+    {
+      "file": "git4data/clone/clone_db_table_to_new_db_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table rs01 (col1 int, col2 decimal(6), col3 varchar(30), col4 float default 11);",
+      "evidence": "cj-full-datetime-20261112-021"
+    },
+    {
+      "file": "git4data/clone/clone_db_table_to_new_db_table.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-021"
+    },
+    {
+      "file": "git4data/clone/clone_db_table_to_new_db_table.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-021"
+    },
+    {
+      "file": "git4data/clone/clone_sys_db_table_to_new_db_table.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-035"
+    },
+    {
+      "file": "hint/hint.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t_user (\nid           int primary key,\nusername     varchar(50) not null,\nnick         char(10)     default 'guest',\nbio          text,\nstatus       enum('active','inactive') not null default 'active',\ncreated_at   datetime not null default current_timestamp,\nupdated_ts   timestamp,\nemail        varchar(100),\nphone        varchar(20),\navatar       blob,\nprofile      json,\nft           varchar,\nbin_tag      binary(8)\n);",
+      "evidence": "cj-full-datetime-20261112-022"
+    },
+    {
+      "file": "hint/hint.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t_order (\norder_id     int primary key,\nuser_id      int not null,\namount       float not null default 0,\norder_date   date not null,\nnote         text,\ndetail       json,\npayload      binary(16),\nstatus       enum('NEW','PAID','CANCEL') not null default 'NEW',\ncreated_ts   timestamp,\nforeign key (user_id) references t_user(id)\n);",
+      "evidence": "cj-full-datetime-20261112-022"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table uq_a(id int, u int unique, v varchar(5));",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table uq_b(id int, u int unique, v varchar(5));",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table nn_a(id int primary key, status varchar(10) not null default 'new', cnt int not null default 0);",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table nn_b(id int primary key, note varchar(10) not null default 'n/a');",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "CHECK",
+      "sql": "create table ck_c1(id int primary key, age int check(age >= 0), v varchar(5));",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "CHECK",
+      "sql": "create table ck_c2(id int primary key, age int check(age < 200), v varchar(5));",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "DEFAULT function/identifier",
+      "sql": "create table ts_a(\nid int primary key,\ncreated datetime default now(),\nupdated timestamp default current_timestamp on update current_timestamp,\nv varchar(10)\n);",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "other column option",
+      "sql": "create table g1(a int, b int, c int as (a+b));",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "other column option",
+      "sql": "create table g2(a int, b int, c int as (a+b));",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table combo_users(\nuid int primary key,\nemail varchar(50) not null unique,\nstatus enum('active','disabled') not null default 'active'\n);",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "CHECK",
+      "sql": "create table combo_orders(\noid int primary key auto_increment,\nuid int not null,\namt decimal(10,2) not null check(amt >= 0),\ncreated datetime default now(),\nkey idx_uid(uid),\nforeign key(uid) references combo_users(uid)\n);",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table combo_items(\niid int primary key auto_increment,\noid int not null,\nsku varchar(20) not null,\nqty int not null default 1 check(qty > 0),\nunique key uk_oid_sku(oid, sku),\nforeign key(oid) references combo_orders(oid)\n);",
+      "evidence": "cj-full-datetime-20261112-023"
+    },
+    {
+      "file": "join/join.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (\nid int,\ntoken varchar(100) DEFAULT '' NOT NULL,\ncount int DEFAULT 0 NOT NULL,\nqty int,\nphone char(1) DEFAULT '' NOT NULL,\ntimes datetime DEFAULT '2000-01-01 00:00:00' NOT NULL\n);",
+      "evidence": "cj-datetime-isolated-20261112-042"
+    },
+    {
+      "file": "join/join.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t2 (\nid int,\ncategory int DEFAULT 0 NOT NULL,\ncounty int DEFAULT 0 NOT NULL,\nstate int DEFAULT 0 NOT NULL,\nphones int DEFAULT 0 NOT NULL,\nnophones int DEFAULT 0 NOT NULL\n);",
+      "evidence": "cj-datetime-isolated-20261112-042"
+    },
+    {
+      "file": "load_data/load_data.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table load_data_t3(col1 int not null, col2 varchar(20) default \"jane\", col3 int);",
+      "evidence": "cj-full-datetime-20261112-025"
+    },
+    {
+      "file": "load_data/load_data.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table load_data_t4(col1 int default 22, col2 int);",
+      "evidence": "cj-full-datetime-20261112-025"
+    },
+    {
+      "file": "load_data/load_data_csv_values.sql",
+      "label": "COMMENT",
+      "sql": "CREATE TABLE `rawlog` (\n`raw_item` VARCHAR(1024) NOT NULL COMMENT 'raw log item',\n`node_uuid` VARCHAR(36) NOT NULL COMMENT 'node uuid, which node gen this data.',\n`node_type` VARCHAR(1024) NOT NULL COMMENT 'node type in MO, val in [DN, CN, LOG]',\n`span_id` VARCHAR(16) DEFAULT '0' COMMENT 'span uniq id',\n`trace_id` VARCHAR(36) NOT NULL COMMENT 'trace uniq id',\n`logger_name` VARCHAR(1024) NOT NULL COMMENT 'logger name',\n`timestamp` DATETIME NOT NULL COMMENT 'timestamp of action',\n`level` VARCHAR(1024) NOT NULL COMMENT 'log level, enum: debug, info, warn, error, panic, fatal',\n`caller` VARCHAR(1024) NOT NULL COMMENT 'where it log, like: package/file.go:123',\n`message` TEXT NOT NULL COMMENT 'log message',\n`extra` TEXT DEFAULT '{}' COMMENT 'log dynamic fields',\n`err_code` VARCHAR(1024) DEFAULT '0' COMMENT 'error code info',\n`error` TEXT NOT NULL COMMENT 'error message',\n`stack` VARCHAR(2048) NOT NULL COMMENT 'stack info',\n`span_name` VARCHAR(1024) NOT NULL COMMENT 'span name, for example: step name of execution plan, function name in code, ...',\n`parent_span_id` VARCHAR(16) DEFAULT '0' COMMENT 'parent span uniq id',\n`start_time` DATETIME NOT NULL COMMENT 'start time',\n`end_time` DATETIME NOT NULL COMMENT 'end time',\n`duration` BIGINT UNSIGNED DEFAULT '0' COMMENT 'exec time, unit: ns',\n`resource` TEXT DEFAULT '{}' COMMENT 'static resource information',\n`span_kind` VARCHAR(1024) NOT NULL COMMENT 'span kind, enum: internal, statement, remote',\n`statement_id` VARCHAR(36) NOT NULL COMMENT 'statement id',\n`session_id` VARCHAR(36) NOT NULL COMMENT 'session id'\n);",
+      "evidence": "cj-full-datetime-20261112-025"
+    },
+    {
+      "file": "load_data/load_data_jsonline.test",
+      "label": "DEFAULT literal",
+      "sql": "create table jsonline_t5 (col1 char(225),col2 varchar(225),col3 text,col4 varchar(225),col5 int default 10);",
+      "evidence": "cj-full-datetime-20261112-025"
+    },
+    {
+      "file": "load_data/load_data_jsonline.test",
+      "label": "DEFAULT literal",
+      "sql": "create table jsonline_t8(\ncol1 tinyint default 10,\ncol2 smallint,\ncol3 int,\ncol4 bigint,\ncol5 tinyint unsigned,\ncol6 smallint unsigned,\ncol7 int unsigned,\ncol8 bigint unsigned\n);",
+      "evidence": "cj-full-datetime-20261112-025"
+    },
+    {
+      "file": "load_data/load_data_parquet.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `parquet_complex_types` (\n`test_id` bigint NOT NULL,\n`decimal_small` decimal(10,2) NOT NULL DEFAULT 0.0,\n`decimal_medium` decimal(18,4) NOT NULL DEFAULT 0.0,\n`decimal_large` decimal(38,6) NOT NULL DEFAULT 0.0,\n`timestamp_utc` timestamp NOT NULL DEFAULT '1970-01-01 00:00:00',\n`timestamp_micros` timestamp(6) NOT NULL DEFAULT '1970-01-01 00:00:00',\n`timestamp_millis` timestamp(3) NOT NULL DEFAULT '1970-01-01 00:00:00',\n`map_string_int` json DEFAULT NULL,\n`map_string_string` json DEFAULT NULL,\n`struct_simple` json DEFAULT NULL,\n`struct_nested` json DEFAULT NULL,\n`list_int` json DEFAULT NULL,\n`list_string` json DEFAULT NULL,\n`list_struct` json DEFAULT NULL\n);",
+      "evidence": "cj-full-datetime-20261112-025"
+    },
+    {
+      "file": "operator/is_operator.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (\nid smallint(5) unsigned NOT NULL,\nname char(60) DEFAULT '' NOT NULL,\nPRIMARY KEY (id)\n);",
+      "evidence": "cj-full-datetime-20261112-029"
+    },
+    {
+      "file": "operator/is_operator.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t2 (\nid smallint(5) unsigned NOT NULL,\nowner smallint(5) unsigned DEFAULT 0 NOT NULL,\nname char(60),\nPRIMARY KEY (id)\n);",
+      "evidence": "cj-full-datetime-20261112-029"
+    },
+    {
+      "file": "operator/is_operator.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t1` (\n`numeropost` int(8) unsigned NOT NULL,\n`maxnumrep` int(10) unsigned NOT NULL default 0,\nPRIMARY KEY  (`numeropost`)\n) ;",
+      "evidence": "cj-full-datetime-20261112-029"
+    },
+    {
+      "file": "operator/is_operator.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t2` (\n`mot` varchar(30) NOT NULL default '',\n`topic` int(8) unsigned NOT NULL default 0,\n`dt` date,\n`pseudo` varchar(35) NOT NULL default '',\nPRIMARY KEY  (`topic`)\n) ;",
+      "evidence": "cj-full-datetime-20261112-029"
+    },
+    {
+      "file": "operator/operator.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t3(\ncont_nr int(11) NOT NULL primary key,\nver_nr int(11) NOT NULL default 0,\naufnr int(11) NOT NULL default 0,\nusername varchar(50) NOT NULL default ''\n);",
+      "evidence": "cj-full-datetime-20261112-029"
+    },
+    {
+      "file": "optimistic/atomicity_1.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t_code_rule` (\n`code_id` bigint(20) NOT NULL AUTO_INCREMENT,\n`code_no` varchar(50) NOT NULL,\n`org_no` varchar(50) NOT NULL,\n`org_name` varchar(50) NOT NULL,\n`code_type` int(11) NOT NULL DEFAULT '0',\nPRIMARY KEY (`code_id`),\nUNIQUE KEY `code_type` (`code_type`),\nKEY `code_no` (`code_no`),\nKEY `org_no` (`org_no`)\n);",
+      "evidence": "cj-datetime-isolated-20261112-049"
+    },
+    {
+      "file": "optimistic/insert.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table weights(a int unique);",
+      "evidence": "cj-datetime-isolated-20261112-058"
+    },
+    {
+      "file": "optimistic/insert.test",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1(a int default (1+12), b int);",
+      "evidence": "cj-datetime-isolated-20261112-058"
+    },
+    {
+      "file": "optimistic/insert.test",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1(a int primary key default (1+12));",
+      "evidence": "cj-datetime-isolated-20261112-058"
+    },
+    {
+      "file": "optimistic/insert.test",
+      "label": "DEFAULT function/identifier",
+      "sql": "create table t1 (a datetime default now());",
+      "evidence": "cj-datetime-isolated-20261112-058"
+    },
+    {
+      "file": "optimistic/insert.test",
+      "label": "DEFAULT function/identifier",
+      "sql": "create table t1 (a date default DATE(\"2017-06-15 09:34:21\"));",
+      "evidence": "cj-datetime-isolated-20261112-058"
+    },
+    {
+      "file": "optimistic/isolation_2.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table dis_table_06(a int auto_increment primary key,b varchar(25),c double default 0.0);",
+      "evidence": "cj-datetime-isolated-20261112-061"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table index_table_01 (col1 bigint auto_increment primary key,col2 varchar(25),col3 float default 87.01,col4 int,unique key num_phone(col2),key num_id(col4));",
+      "evidence": "cj-datetime-isolated-20261112-068"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table index_table_02 (col1 bigint primary key,col2 varchar(25) not null,col3 float default 87.01,col4 int,unique key num_phone(col2),key num_id(col4));",
+      "evidence": "cj-datetime-isolated-20261112-068"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table index_table_02 (col1 bigint primary key,col2 int default 0,unique key col2(col2));",
+      "evidence": "cj-datetime-isolated-20261112-068"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE IF NOT EXISTS `t_code_rule` (\n`code_id` bigint(20) NOT NULL ,\n`code_no` varchar(50) NOT NULL,\n`org_no` varchar(50) NOT NULL,\n`org_name` varchar(50) NOT NULL,\n`ancestors` varchar(255) NOT NULL,\n`code_rule_no` varchar(50) NOT NULL,\n`code_rule_name` varchar(50) NOT NULL,\n`code_name` varchar(50) NOT NULL,\n`code_type` int(11),\n`split` varchar(50) DEFAULT NULL,\n`remark` varchar(255),\n`create_time` datetime NOT NULL,\n`create_user` varchar(50) DEFAULT NULL,\n`last_update_time` datetime DEFAULT NULL,\n`last_update_user` varchar(50) DEFAULT NULL,\n`is_system_code` varchar(20)  NOT NULL DEFAULT 'N',\nPRIMARY KEY (`code_id`),\nUNIQUE KEY `code_type` (`code_type`),\nKEY `code_no` (`code_no`),\nKEY `code_rule_no` (`code_rule_no`),\nKEY `org_no` (`org_no`)\n);",
+      "evidence": "cj-datetime-isolated-20261112-068"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table index_table_06 (col1 bigint not null auto_increment,col2 varchar(25),col3 int default 10,col4 varchar(50),primary key (col1),key col2(col2),key col3(col3));",
+      "evidence": "cj-datetime-isolated-20261112-068"
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table create_secondary_03 (col1 bigint auto_increment,col2 int default 1000,col3 float,col4 int);",
+      "evidence": "cj-datetime-isolated-20261112-068"
+    },
+    {
+      "file": "optimizer/index.test",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t14 (`pseudo` char(35) NOT NULL default '',`pseudo1` char(35) NOT NULL default '',\n`same` tinyint(1) unsigned NOT NULL default '1',PRIMARY KEY  (`pseudo1`),KEY `pseudo` (`pseudo`));",
+      "evidence": "cj-full-datetime-20261112-031"
+    },
+    {
+      "file": "optimizer/index.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t_repro (id varchar(32) primary key, uid varchar(64) not null, typ varchar(20) not null, flag smallint not null default 1, index idx_uid_typ_flag (uid, typ, flag));",
+      "evidence": "cj-full-datetime-20261112-031"
+    },
+    {
+      "file": "pessimistic_transaction/alter_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "alter table t1 add column col5 int default 0;",
+      "evidence": "cj-datetime-isolated-20261112-070"
+    },
+    {
+      "file": "pessimistic_transaction/alter_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "alter table t1 add column col5 int default 0;",
+      "evidence": "cj-datetime-isolated-20261112-070"
+    },
+    {
+      "file": "pessimistic_transaction/alter_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "alter table t1 add column col5 int default 0;",
+      "evidence": "cj-datetime-isolated-20261112-070"
+    },
+    {
+      "file": "pessimistic_transaction/alter_table.sql",
+      "label": "DEFAULT literal",
+      "sql": "alter table t1 add column col5 int default 0;",
+      "evidence": "cj-datetime-isolated-20261112-070"
+    },
+    {
+      "file": "pessimistic_transaction/atomicity.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE IF NOT EXISTS indup_07(\ncol1 INT primary key,\ncol2 VARCHAR(20) NOT NULL,\ncol3 VARCHAR(30) NOT NULL,\ncol4 BIGINT default 30\n);",
+      "evidence": "cj-datetime-isolated-20261112-071"
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (\nid int,\ntoken varchar(100) DEFAULT '' NOT NULL,\ncount int DEFAULT 0 NOT NULL,\nqty int,\nphone char(1) DEFAULT '' NOT NULL,\ntimes datetime DEFAULT '2000-01-01 00:00:00' NOT NULL\n);",
+      "evidence": "cj-full-datetime-20261112-032"
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t2 (\nid int,\ncategory int DEFAULT 0 NOT NULL,\ncounty int DEFAULT 0 NOT NULL,\nstate int DEFAULT 0 NOT NULL,\nphones int DEFAULT 0 NOT NULL,\nnophones int DEFAULT 0 NOT NULL\n);",
+      "evidence": "cj-full-datetime-20261112-032"
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (\na bigint not null,\nb bigint not null default 0,\nc bigint not null default 0,\nd bigint not null default 0,\ne bigint not null default 0,\nf bigint not null default 0,\ng bigint not null default 0,\nh bigint not null default 0,\ni bigint not null default 0,\nj bigint not null default 0,\nprimary key (a));",
+      "evidence": "cj-full-datetime-20261112-032"
+    },
+    {
+      "file": "pessimistic_transaction/index_table_rowid_eob.sql",
+      "label": "DEFAULT literal",
+      "sql": "ALTER TABLE mowl_workflow_cases ADD COLUMN scheduler_visible TINYINT(1) NOT NULL DEFAULT 1;",
+      "evidence": "cj-datetime-isolated-20261112-085"
+    },
+    {
+      "file": "pessimistic_transaction/insert.test",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table weights(a int unique);",
+      "evidence": "cj-datetime-isolated-20261112-086"
+    },
+    {
+      "file": "pessimistic_transaction/insert.test",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1(a int default (1+12), b int);",
+      "evidence": "cj-datetime-isolated-20261112-086"
+    },
+    {
+      "file": "pessimistic_transaction/insert.test",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1(a int primary key default (1+12));",
+      "evidence": "cj-datetime-isolated-20261112-086"
+    },
+    {
+      "file": "pessimistic_transaction/insert.test",
+      "label": "DEFAULT function/identifier",
+      "sql": "create table t1 (a datetime default now());",
+      "evidence": "cj-datetime-isolated-20261112-086"
+    },
+    {
+      "file": "pessimistic_transaction/insert.test",
+      "label": "DEFAULT function/identifier",
+      "sql": "create table t1 (a date default DATE(\"2017-06-15 09:34:21\"));",
+      "evidence": "cj-datetime-isolated-20261112-086"
+    },
+    {
+      "file": "pessimistic_transaction/isolation_2.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table dis_table_06(a int auto_increment primary key,b varchar(25),c double default 0.0);",
+      "evidence": "cj-datetime-isolated-20261112-089"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table index_table_01 (col1 bigint auto_increment primary key,col2 varchar(25),col3 float default 87.01,col4 int,unique key num_phone(col2),key num_id(col4));",
+      "evidence": "cj-datetime-isolated-20261112-101"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table index_table_02 (col1 bigint primary key,col2 varchar(25) not null,col3 float default 87.01,col4 int,unique key num_phone(col2),key num_id(col4));",
+      "evidence": "cj-datetime-isolated-20261112-101"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table index_table_02 (col1 bigint primary key,col2 int default 0,unique key col2(col2));",
+      "evidence": "cj-datetime-isolated-20261112-101"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE IF NOT EXISTS `t_code_rule` (\n`code_id` bigint(20) NOT NULL ,\n`code_no` varchar(50) NOT NULL,\n`org_no` varchar(50) NOT NULL,\n`org_name` varchar(50) NOT NULL,\n`ancestors` varchar(255) NOT NULL,\n`code_rule_no` varchar(50) NOT NULL,\n`code_rule_name` varchar(50) NOT NULL,\n`code_name` varchar(50) NOT NULL,\n`code_type` int(11),\n`split` varchar(50) DEFAULT NULL,\n`remark` varchar(255),\n`create_time` datetime NOT NULL,\n`create_user` varchar(50) DEFAULT NULL,\n`last_update_time` datetime DEFAULT NULL,\n`last_update_user` varchar(50) DEFAULT NULL,\n`is_system_code` varchar(20)  NOT NULL DEFAULT 'N',\nPRIMARY KEY (`code_id`),\nUNIQUE KEY `code_type` (`code_type`),\nKEY `code_no` (`code_no`),\nKEY `code_rule_no` (`code_rule_no`),\nKEY `org_no` (`org_no`)\n);",
+      "evidence": "cj-datetime-isolated-20261112-101"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table index_table_06 (col1 bigint not null auto_increment,col2 varchar(25),col3 int default 10,col4 varchar(50),primary key (col1),key col2(col2),key col3(col3));",
+      "evidence": "cj-datetime-isolated-20261112-101"
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table create_secondary_03 (col1 bigint auto_increment,col2 int default 1000,col3 float,col4 int);",
+      "evidence": "cj-datetime-isolated-20261112-101"
+    },
+    {
+      "file": "pessimistic_transaction/ww_conflict.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table dis_table_02(a int not null default 10,b varchar(25) not null,c datetime);",
+      "evidence": "cj-datetime-isolated-20261112-108"
+    },
+    {
+      "file": "pessimistic_transaction/ww_conflict.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table dis_table_02(a int not null default 10,b varchar(25) not null,c datetime,primary key (b));",
+      "evidence": "cj-datetime-isolated-20261112-108"
+    },
+    {
+      "file": "prepare/prepare.test",
+      "label": "COMMENT",
+      "sql": "CREATE TABLE user\n(\nid BIGINT(20) NOT NULL COMMENT '主键ID',\nname VARCHAR(30) NULL DEFAULT NULL COMMENT '姓名',\nage INT(11) NULL DEFAULT NULL COMMENT '年龄',\nemail VARCHAR(50) NULL DEFAULT NULL COMMENT '邮箱',\nPRIMARY KEY (id)\n);",
+      "evidence": "cj-full-datetime-20261112-037"
+    },
+    {
+      "file": "prepare/prepare_transaction.sql",
+      "label": "COMMENT",
+      "sql": "CREATE TABLE user\n(\nid BIGINT(20) NOT NULL COMMENT '主键ID',\nage INT(11) NULL DEFAULT NULL COMMENT '年龄',\nPRIMARY KEY (id)\n);",
+      "evidence": "cj-full-datetime-20261112-037"
+    },
+    {
+      "file": "prepare/prepare_transaction.sql",
+      "label": "COMMENT",
+      "sql": "CREATE TABLE user\n(\nid BIGINT(20) NOT NULL COMMENT '主键ID',\nage INT(11) NULL DEFAULT NULL COMMENT '年龄',\nPRIMARY KEY (id)\n);",
+      "evidence": "cj-full-datetime-20261112-037"
+    },
+    {
+      "file": "publication_subscription/pub_sub2.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-039"
+    },
+    {
+      "file": "publication_subscription/pub_sub3.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t2 ( a tinyint not null default 1, tinyint8 tinyint primary key);",
+      "evidence": "cj-full-datetime-20261112-039"
+    },
+    {
+      "file": "publication_subscription/pub_sub3.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t3 ( a tinyint not null default 1, tinyint8 tinyint unsigned primary key);",
+      "evidence": "cj-full-datetime-20261112-039"
+    },
+    {
+      "file": "publication_subscription/pub_sub_improve2.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-039"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-050"
+    },
+    {
+      "file": "snapshot/cluster/resore_account_using_cluster_sp_to_new.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-050"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_simple.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-050"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_simple.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-050"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_simple.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-050"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_simple.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-050"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_table.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-050"
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_table.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-050"
+    },
+    {
+      "file": "snapshot/cluster/restore_database_using_cluster_sp.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-full-datetime-20261112-050"
+    },
+    {
+      "file": "snapshot/cluster/snapshot_restore_skip_master_db.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint c1 foreign key (deptno) references test03.pri01(deptno));",
+      "evidence": "cj-datetime-isolated-20261112-118"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_cluster.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-119"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_cluster.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-119"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_pub_sub.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-120"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_pubsub.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-121"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_to_nonsys_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-124"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_to_nonsys_account.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "create table stu (\nstudent_id INT AUTO_INCREMENT PRIMARY KEY,\nname VARCHAR(100) NOT NULL,\nemail VARCHAR(100) UNIQUE NOT NULL\n);",
+      "evidence": "cj-datetime-isolated-20261112-124"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_to_sys_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-125"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_newnonsys.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-126"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_nonsys.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-127"
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_view_to_sys.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-128"
+    },
+    {
+      "file": "snapshot/nonsys_create_snapshot_for_nonsys_db_table_level.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-131"
+    },
+    {
+      "file": "snapshot/nonsys_create_snapshot_without_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-132"
+    },
+    {
+      "file": "snapshot/nonsys_restore_to_nonsys_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-134"
+    },
+    {
+      "file": "snapshot/nonsys_restore_view_to_nonsys_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-135"
+    },
+    {
+      "file": "snapshot/restore_dropped_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-136"
+    },
+    {
+      "file": "snapshot/restore_fk_table.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-137"
+    },
+    {
+      "file": "snapshot/restore_fk_table.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-137"
+    },
+    {
+      "file": "snapshot/restore_fk_table.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references test01.pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-137"
+    },
+    {
+      "file": "snapshot/restore_pub_sub.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-138"
+    },
+    {
+      "file": "snapshot/restore_sub.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-140"
+    },
+    {
+      "file": "snapshot/snapshot_database_level.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-144"
+    },
+    {
+      "file": "snapshot/snapshot_database_level_restore.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-145"
+    },
+    {
+      "file": "snapshot/snapshot_database_level_restore.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-145"
+    },
+    {
+      "file": "snapshot/snapshot_database_level_restore.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-145"
+    },
+    {
+      "file": "snapshot/snapshot_database_level_restore.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-145"
+    },
+    {
+      "file": "snapshot/snapshot_database_level_restore.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-145"
+    },
+    {
+      "file": "snapshot/snapshot_read.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-146"
+    },
+    {
+      "file": "snapshot/snapshot_read.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE new_users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-146"
+    },
+    {
+      "file": "snapshot/snapshot_read.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-146"
+    },
+    {
+      "file": "snapshot/snapshot_read.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE new_users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-146"
+    },
+    {
+      "file": "snapshot/snapshot_restore_account_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-150"
+    },
+    {
+      "file": "snapshot/snapshot_restore_account_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-150"
+    },
+    {
+      "file": "snapshot/snapshot_restore_account_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-150"
+    },
+    {
+      "file": "snapshot/snapshot_restore_account_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-150"
+    },
+    {
+      "file": "snapshot/snapshot_restore_database_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-152"
+    },
+    {
+      "file": "snapshot/snapshot_restore_database_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-152"
+    },
+    {
+      "file": "snapshot/snapshot_restore_database_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-152"
+    },
+    {
+      "file": "snapshot/snapshot_restore_database_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-152"
+    },
+    {
+      "file": "snapshot/snapshot_restore_database_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-152"
+    },
+    {
+      "file": "snapshot/snapshot_restore_database_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-152"
+    },
+    {
+      "file": "snapshot/snapshot_restore_database_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-152"
+    },
+    {
+      "file": "snapshot/snapshot_restore_database_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-152"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-160"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE new_users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-160"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-160"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-160"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-160"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE new_users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-160"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-160"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-160"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-160"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-160"
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE users (\nid INT AUTO_INCREMENT PRIMARY KEY,\nusername VARCHAR(255) NOT NULL,\nemail VARCHAR(255) NOT NULL UNIQUE,\npassword VARCHAR(255) NOT NULL,\ncreated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n);",
+      "evidence": "cj-datetime-isolated-20261112-160"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-162"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_fk_2.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-163"
+    },
+    {
+      "file": "snapshot/snapshot_restore_to_table_partition.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-164"
+    },
+    {
+      "file": "snapshot/sys_create_snapshot_for_sys_db_table_level.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-168"
+    },
+    {
+      "file": "snapshot/sys_restore_pubsub_to_sys_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-169"
+    },
+    {
+      "file": "snapshot/sys_restore_to_newnonsys_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-173"
+    },
+    {
+      "file": "snapshot/sys_restore_to_nonsys_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-174"
+    },
+    {
+      "file": "snapshot/sys_restore_to_sys_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-175"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_newnonsys_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-176"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_nonsys_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-177"
+    },
+    {
+      "file": "snapshot/sys_restore_view_to_sys_account.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-datetime-isolated-20261112-178"
+    },
+    {
+      "file": "stage/external_stage.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t3(\ncol1 char(225) default 'a',\ncol2 varchar(225),\ncol3 text,\ncol4 varchar(225)\n);",
+      "evidence": "cj-full-datetime-20261112-053"
+    },
+    {
+      "file": "stage/external_stage_columns.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t3(\ncol1 char(225) default 'a',\ncol2 varchar(225),\ncol3 text,\ncol4 varchar(225)\n);",
+      "evidence": "cj-full-datetime-20261112-053"
+    },
+    {
+      "file": "stage/external_stage_columns.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t3(\ncol1 char(225) default 'a',\ncol3 text\n);",
+      "evidence": "cj-full-datetime-20261112-053"
+    },
+    {
+      "file": "stage/stage_based_stage.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t3(\ncol1 char(225) default 'a',\ncol2 varchar(225),\ncol3 text,\ncol4 varchar(225)\n);",
+      "evidence": "cj-full-datetime-20261112-053"
+    },
+    {
+      "file": "stage/stage_based_stage_columns.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t3(\ncol1 char(225) default 'a',\ncol2 varchar(225),\ncol3 text,\ncol4 varchar(225)\n);",
+      "evidence": "cj-full-datetime-20261112-053"
+    },
+    {
+      "file": "stage/stage_based_stage_columns.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table ex_table_1(\ncol1 tinyint default 8,\ncol2 smallint null,\ncol3 int,\ncol4 bigint,\ncol5 tinyint unsigned,\ncol6 smallint unsigned,\ncol7 int unsigned,\ncol8 bigint unsigned,\ncol9 float,\ncol10 double,\ncol11 varchar(255),\ncol12 Date,\ncol13 DateTime,\ncol14 timestamp,\ncol15 bool,\ncol16 decimal(5,2),\ncol17 text,\ncol18 varchar(255),\ncol19 varchar(255),\ncol20 varchar(255),\nprimary key(col1));",
+      "evidence": "cj-full-datetime-20261112-053"
+    },
+    {
+      "file": "subquery/subquery-with-any.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t1` (\n`numeropost` int(8) unsigned NOT NULL,\n`maxnumrep` int(10) unsigned NOT NULL default 0,\nPRIMARY KEY  (`numeropost`)\n);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-any.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t2` (\n`mot` varchar(30) NOT NULL default '',\n`topic` int(8) unsigned NOT NULL default 0,\n`dt` date,\n`pseudo` varchar(35) NOT NULL default ''\n);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t1` (\n`numeropost` int(8) unsigned NOT NULL,\n`maxnumrep` int(10) unsigned NOT NULL default 0,\nPRIMARY KEY  (`numeropost`)\n);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t2` (\n`mot` varchar(30) NOT NULL default '',\n`topic` int(8) unsigned NOT NULL default 0,\n`dt` date,\n`pseudo` varchar(35) NOT NULL default ''\n);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t1` (\n`mot` varchar(30) NOT NULL default '',\n`topic` int(8) unsigned NOT NULL default 0,\n`dt` date ,\n`pseudo` varchar(35) NOT NULL default ''\n);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t2` (\n`mot` varchar(30) NOT NULL default '',\n`topic` int(8) unsigned NOT NULL default 0,\n`dt` date,\n`pseudo` varchar(35) NOT NULL default ''\n) ;",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t3` (\n`numeropost` int(8) unsigned NOT NULL,\n`maxnumrep` int(10) unsigned NOT NULL default 0,\nPRIMARY KEY  (`numeropost`)\n);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (id int not null, text varchar(20) not null default '', primary key (id));",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (id int not null, text varchar(20) not null default '', primary key (id));",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t1` (\n`numeropost` int(8) unsigned NOT NULL,\n`maxnumrep` int(10) unsigned NOT NULL default 0,\nPRIMARY KEY  (`numeropost`)\n) ;",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t2` (\n`mot` varchar(30) NOT NULL default '',\n`topic` int(8) unsigned NOT NULL default 0,\n`dt` date,\n`pseudo` varchar(35) NOT NULL default '',\nPRIMARY KEY  (`topic`)\n) ;",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (a int(11) NOT NULL default 0, PRIMARY KEY  (a));",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t2 (a int(11) default 0, INDEX (a));",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t3 (a int(11) default 0);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (a int(11) NOT NULL default 0, PRIMARY KEY  (a));",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t2 (a int(11) default 0);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t3 (a int(11) default 0);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t1` ( `aid` int(11) NOT NULL default 0, `bid` int(11) NOT NULL default 0);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t2` ( `aid` int(11) NOT NULL default 0, `bid` int(11) NOT NULL default 0);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "UNIQUE/PRIMARY",
+      "sql": "CREATE TABLE t1 (\npk INT PRIMARY KEY,\nint_key INT,\nvarchar_key VARCHAR(5) UNIQUE,\nvarchar_nokey VARCHAR(5)\n);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `test` (\n`id` BIGINT NOT NULL,\n`tenant_id` VARCHAR(50),\n`bill_no` VARCHAR(255) DEFAULT null,\n`category` VARCHAR(50) DEFAULT '',\n`type` VARCHAR(50) DEFAULT '',\n`reference_type` VARCHAR(50) DEFAULT '',\n`reference_no` VARCHAR(255) DEFAULT null,\n`reference_code` VARCHAR(255) DEFAULT null,\n`reference_name` VARCHAR(255) DEFAULT null,\n`in_wh_id` BIGINT DEFAULT null,\n`in_wh_code` VARCHAR(50) DEFAULT null,\n`in_wh_name` VARCHAR(50) DEFAULT null,\n`out_wh_id` BIGINT DEFAULT null,\n`out_wh_code` VARCHAR(50) DEFAULT null,\n`out_wh_name` VARCHAR(50) DEFAULT null,\n`audit_user` BIGINT DEFAULT null,\n`audit_time` TIMESTAMP DEFAULT null,\n`posting_date` TIMESTAMP DEFAULT null,\n`count_qty` DECIMAL(20,6) DEFAULT 0.000000,\n`count_plan_qty` DECIMAL(20,6) DEFAULT null,\n`create_user` BIGINT DEFAULT null,\n`create_org` BIGINT DEFAULT null,\n`use_org` BIGINT DEFAULT null,\n`create_dept` BIGINT DEFAULT null,\n`create_user_name` VARCHAR(50) DEFAULT null,\n`create_time` TIMESTAMP NOT NULL,\n`update_user` BIGINT DEFAULT null,\n`update_user_name` VARCHAR(50) DEFAULT null,\n`update_time` TIMESTAMP DEFAULT null,\n`remark` TEXT DEFAULT null,\n`status` INT NOT NULL,\n`is_deleted` INT NOT NULL,\nPRIMARY KEY (`id`),\nKEY `reference_no` (`reference_no`),\nKEY `type` (`category`)\n);",
+      "evidence": "cj-full-datetime-20261112-055"
+    },
+    {
+      "file": "system/system.sql",
+      "label": "COMMENT",
+      "sql": "create table aff01(\nempno int unsigned auto_increment COMMENT '雇员编号',\nename varchar(15) comment '雇员姓名',\njob varchar(10) comment '雇员职位',\nmgr int unsigned comment '雇员对应的领导的编号',\nhiredate date comment '雇员的雇佣日期',\nsal decimal(7,2) comment '雇员的基本工资',\ncomm decimal(7,2) comment '奖金',\ndeptno int unsigned comment '所在部门',\nprimary key(empno),\nconstraint `c1` foreign key (deptno) references pri01 (deptno)\n);",
+      "evidence": "cj-full-datetime-20261112-056"
+    },
+    {
+      "file": "table/create_table.test",
+      "label": "DEFAULT literal",
+      "sql": "create table table15 (a varchar(5) default 'abcde');",
+      "evidence": "cj-full-datetime-20261112-058"
+    },
+    {
+      "file": "table/create_table.test",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1 (`a` varchar(255) DEFAULT b'0');",
+      "evidence": "cj-full-datetime-20261112-058"
+    },
+    {
+      "file": "table/create_table.test",
+      "label": "DEFAULT other expression",
+      "sql": "create table t1 (`a` varchar(255) DEFAULT x'30');",
+      "evidence": "cj-full-datetime-20261112-058"
+    },
+    {
+      "file": "table/new_table.test",
+      "label": "DEFAULT literal",
+      "sql": "create table table15 (a varchar(5) default 'abcde');",
+      "evidence": "cj-full-datetime-20261112-058"
+    },
+    {
+      "file": "table/new_table.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (ordid int not null default 1, ord  varchar(50) not null);",
+      "evidence": "cj-full-datetime-20261112-058"
+    },
+    {
+      "file": "table/new_table.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (a varchar(5) default 'abcde');",
+      "evidence": "cj-full-datetime-20261112-058"
+    },
+    {
+      "file": "table/new_table.test",
+      "label": "DEFAULT literal",
+      "sql": "create table t1(str varchar(10) default 'def',strnull varchar(10),intg int default 10,rel double default 3.14);",
+      "evidence": "cj-full-datetime-20261112-058"
+    },
+    {
+      "file": "table/new_table.test",
+      "label": "DEFAULT unary expression",
+      "sql": "create table t1(name varchar(10), age smallint default -1);",
+      "evidence": "cj-full-datetime-20261112-058"
+    },
+    {
+      "file": "temporary/temporary_table_session.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table users (\nid int,\nname varchar(50),\ntype varchar(20) default 'permanent'\n);",
+      "evidence": "cj-full-datetime-20261112-060"
+    },
+    {
+      "file": "temporary/temporary_table_session.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table test_table (\nid int,\ntype varchar(20) default 'permanent'\n);",
+      "evidence": "cj-full-datetime-20261112-060"
+    },
+    {
+      "file": "union/union.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t2 ( id int(3) unsigned default '0', id_master int(5) default '0', text1 varchar(5) default NULL, text2 varchar(5) default NULL);",
+      "evidence": "cj-full-datetime-20261112-065"
+    },
+    {
+      "file": "vector/vector_ivf_mode.sql",
+      "label": "COMMENT",
+      "sql": "CREATE TABLE `mini_vector_data` (`id` VARCHAR(64) NOT NULL, `text` TEXT DEFAULT NULL, `vec` vecf32(8) DEFAULT NULL COMMENT '8-dim embedding vector', `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (`id`));",
+      "evidence": "cj-full-datetime-20261112-067"
+    },
+    {
+      "file": "vector/vector_ivf_mode.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE mini_embed_data (id VARCHAR(64) NOT NULL, embedding VECF32(8) DEFAULT NULL, content TEXT DEFAULT NULL, description VARCHAR(255) DEFAULT NULL, file_id VARCHAR(64) DEFAULT NULL, score FLOAT DEFAULT NULL, disabled TINYINT DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (id), KEY idx_file_id (file_id));",
+      "evidence": "cj-full-datetime-20261112-067"
+    },
+    {
+      "file": "vector/vector_ivf_session_var.sql",
+      "label": "COMMENT",
+      "sql": "CREATE TABLE `mini_vector_data` (`id` VARCHAR(64) NOT NULL, `text` TEXT DEFAULT NULL, `vec` vecf32(8) DEFAULT NULL COMMENT '8-dim embedding vector', `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (`id`));",
+      "evidence": "cj-full-datetime-20261112-067"
+    },
+    {
+      "file": "view/view-subquery-with-any.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t1` (\n`numeropost` int(8) unsigned NOT NULL,\n`maxnumrep` int(10) unsigned NOT NULL default 0,\nPRIMARY KEY  (`numeropost`)\n);",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-any.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t2` (\n`mot` varchar(30) NOT NULL default '',\n`topic` int(8) unsigned NOT NULL default 0,\n`dt` date,\n`pseudo` varchar(35) NOT NULL default ''\n);",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t1` (\n`numeropost` int(8) unsigned NOT NULL,\n`maxnumrep` int(10) unsigned NOT NULL default 0,\nPRIMARY KEY  (`numeropost`)\n);",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t2` (\n`mot` varchar(30) NOT NULL default '',\n`topic` int(8) unsigned NOT NULL default 0,\n`dt` date,\n`pseudo` varchar(35) NOT NULL default ''\n);",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t1` (\n`mot` varchar(30) NOT NULL default '',\n`topic` int(8) unsigned NOT NULL default 0,\n`dt` date ,\n`pseudo` varchar(35) NOT NULL default ''\n);",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t2` (\n`mot` varchar(30) NOT NULL default '',\n`topic` int(8) unsigned NOT NULL default 0,\n`dt` date,\n`pseudo` varchar(35) NOT NULL default ''\n) ;",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t3` (\n`numeropost` int(8) unsigned NOT NULL,\n`maxnumrep` int(10) unsigned NOT NULL default 0,\nPRIMARY KEY  (`numeropost`)\n);",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-exists.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (id int not null, text varchar(20) not null default '', primary key (id));",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "create table t1 (id int not null, text varchar(20) not null default '', primary key (id));",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t1` (\n`numeropost` int(8) unsigned NOT NULL,\n`maxnumrep` int(10) unsigned NOT NULL default 0,\nPRIMARY KEY  (`numeropost`)\n) ;",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t2` (\n`mot` varchar(30) NOT NULL default '',\n`topic` int(8) unsigned NOT NULL default 0,\n`dt` date,\n`pseudo` varchar(35) NOT NULL default '',\nPRIMARY KEY  (`topic`)\n) ;",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (a int(11) NOT NULL default 0, PRIMARY KEY  (a));",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t2 (a int(11) default 0, INDEX (a));",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t3 (a int(11) default 0);",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t1 (a int(11) NOT NULL default 0, PRIMARY KEY  (a));",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t2 (a int(11) default 0);",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE t3 (a int(11) default 0);",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t1` ( `aid` int(11) NOT NULL default 0, `bid` int(11) NOT NULL default 0);",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "label": "DEFAULT literal",
+      "sql": "CREATE TABLE `t2` ( `aid` int(11) NOT NULL default 0, `bid` int(11) NOT NULL default 0);",
+      "evidence": "cj-full-datetime-20261112-068"
+    },
+    {
+      "file": "zz_accesscontrol/grant_privs_truncate.sql",
+      "label": "DEFAULT literal",
+      "sql": "alter table test_table add column age int DEFAULT 0;",
+      "evidence": "cj-datetime-isolated-20261112-225"
+    }
+  ]
+}

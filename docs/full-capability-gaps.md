@@ -12,9 +12,9 @@
 
 ## 当前最大的执行阻塞
 
-**Confirmed（2026-11-12）：** DATE 阶段冻结二进制对 1009 份原 case 的 72 领域官方执行均有报告；领域口径为 18 通过、756 失败、7 上游忽略、227 异常、1 未执行。234 份含异常文件独立复跑后混合口径为 30/967/7/4/1，语句 34287/58807/1179/2029；3 份有准备/清理错误，与文件状态重叠。混合结果不是一次跨领域端到端执行，详见[全量回归](mo-regression.md#2026-11-12-date-二进制全量及隔离复跑)。
+**Confirmed（2026-11-12）：** DATETIME 阶段冻结二进制对 1009 份原 case 的 72 领域官方执行均有报告；领域口径为 18 通过、756 失败、7 上游忽略、227 异常、1 未执行。234 份含异常文件独立复跑后混合口径为 30/967/7/4/1，语句 35014/58080/1179/2029；2 份有准备/清理错误，与文件状态重叠。混合结果不是一次跨领域端到端执行，详见[全量回归](mo-regression.md#2026-11-12-datetime-二进制全量及隔离复跑)。
 
-混合报告的建表/加列实际错误中，不同精度 DATETIME 未实现共涉及 143 份文件；同一文件可能还遇到约束、默认值和其他类型缺口，不能把此数量当作修复后通过数。DATETIME 列、精度、单列主键和有限比较已有[子集](adr/0085-datetime-columns.md)，新二进制的 66 份阶段回归仍有 36 份失败、另有 943 份未执行，见[回归](mo-regression.md#2026-11-12-datetime-列子集阶段回归)。表约束和 ALTER 操作错误分别涉及 146 和 74 份，但各自混有多种语义；含 `DEFAULT` 文本的列选项错误涉及 108 份，文本命中不等于已识别被拒选项。DATE 阶段另有影响数据的整数谓词/DELETE 对照差异，见 [ADR 0084](adr/0084-date-columns.md)。
+DATETIME 列、精度、单列主键和有限比较已有[子集](adr/0085-datetime-columns.md)。新混合报告的实际错误中，表约束和 ALTER 操作分别涉及 154、74 份，但各自混有多种语义；TIMESTAMP 类型涉及 103 份。列选项错误经 MySQL AST 解析后，首个被拒选项为字面量默认值的涉及 87 份，其他有 UNIQUE、COMMENT、表达式默认值等，见[分类证据](../compatibility/results/2026-11-12-datetime-ddl-option-clusters-macos-arm64.json)。这些文件可重叠，也可能继续被其他缺口阻断，不能当成修复后通过数。DATE 阶段另有影响数据的整数谓词/DELETE 对照差异，见 [ADR 0084](adr/0084-date-columns.md)。
 已按建表依赖聚类补 TINYINT/SMALLINT 的四种有符号和无符号窄整数，取值范围、持久格式和客户端边界见 [ADR 0079](adr/0079-narrow-integer-types.md)；随后补 INT UNSIGNED、MEDIUMINT 和整数声明宽度及所测元数据，详见 [ADR 0080](adr/0080-integer-32-types.md)。旧二进制混合报告中 403 条建表失败直接报告 CHAR 未实现，涉及 154 份文件；现已补 [CHAR 列子集](adr/0081-char-columns.md)，不能把 154 份当成已修复文件。同一报告中 193 份文件的 618 条错误直接报告 DECIMAL 建表或加列未实现，现已补[精确 DECIMAL 列子集](adr/0082-decimal-columns.md)，这些文件仍可能被完整 DECIMAL 算术、日期、字符语义及约束阻断。函数、语法/表达式和连接/事务是不同根因簇；不能将缺表连锁错误当作独立修复收益。COUNT/MIN/MAX、GROUP BY/HAVING 仍是子集；SUM/AVG、类型/连接依赖、spill 与聚合字段标签/NULL 类型仍有缺口，见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)。
 
 **Confirmed：** 早期 72 领域回归选中 1009 个文件，汇总为 5544 success、24706 failed、
