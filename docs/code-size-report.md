@@ -121,6 +121,10 @@
 | [experiments/mysql-auth-probe/long_data_probe.go](../experiments/mysql-auth-probe/long_data_probe.go) | 81 |
 | [experiments/mysql-auth-probe/main.go](../experiments/mysql-auth-probe/main.go) | 141 |
 | [experiments/run.py](../experiments/run.py) | 237 |
+| [experiments/scalar-math/oracle.go](../experiments/scalar-math/oracle.go) | 77 |
+| [experiments/scalar-math/probe.rs](../experiments/scalar-math/probe.rs) | 56 |
+| [experiments/scalar-math/run.py](../experiments/scalar-math/run.py) | 191 |
+| [experiments/scalar-math/run_official.py](../experiments/scalar-math/run_official.py) | 118 |
 | [experiments/service_smoke.py](../experiments/service_smoke.py) | 87 |
 | [internal/gateway/account_login_test.go](../internal/gateway/account_login_test.go) | 238 |
 | [internal/gateway/auth_native_test.go](../internal/gateway/auth_native_test.go) | 161 |
@@ -242,6 +246,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 235 个代码文件，49982 行。
+合计 239 个代码文件，50424 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-12 — 标量数学函数隔离实验
+
+- Added：独立实验 `LN/LOG/LOG2/LOG10/EXP/POWER/PI` 的定义域、NULL 和浮点位模式，比较 Rust 标准库、`libm` 与 Go；[ADR 0080](docs/adr/0080-scalar-math-isolation.md) 记录后续集成边界及完整函数范围。不接入 SQL，不改变兼容性声明、依赖、配置或存储。
+- 验证：3180 个合成输入的跨实现比较和 10 个边界分类通过实验运行；Rust 标准库/`libm` 分别有 295/249 个逐位差异，Go 探针并非 MO 服务。六个未修改官方原文件在基线下 96 匹配、155 不匹配、0 忽略/异常/文件级未执行/基础设施错误，均失败，与既有全量中相同文件逐项一致，不将两轮相加。未新增 SQL 能力，完整接入、`make check` 和 `make experiments` 留给主线串行验证。
+
 ### 2026-11-12 — 聚合阶段恢复验证
 
 - Fixed：官方回归的临时用例、资源和数据改放系统私有临时目录，避免并行 `go vet ./...` 在仓库内遍历时遇到删除中的目录；本次首次 `make check` 因该竞争在 vet 阶段报 `no such file or directory`，Go race 已通过。修改后官方 `owner.sql` 以 37/37 通过，完整 `make check` 重跑通过。

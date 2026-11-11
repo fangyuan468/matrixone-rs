@@ -1,0 +1,316 @@
+{
+  "baseline_commit": "7e1fef5c276b872c3db73c7a207f678ac180dce2",
+  "baseline_binary_sha256": "bcdaf8c9dbb36a495cc8ff8030cb10135bcb871e8dc276ad42c2c49b7f9e3153",
+  "wrapper_sha256": "abd66289e3cd807bd89c33aa1a1eddcfdac93fb3a4b371e0ddc203a88fc7e746",
+  "note": "Original SQL files against the baseline; isolated math probe is not wired in.",
+  "jobs": 1,
+  "listen": "127.0.0.1:56137",
+  "files": [
+    {
+      "scope": "function/func_math_exp.test",
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 39,
+        "success": 16,
+        "failed": 23,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/function/func_math_exp.test",
+          "total": 39,
+          "success": 16,
+          "failed": 23,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "case_result_sha256": "0a94d956459fbdf9832560c95fdca9a3a64bb571cf49bef922ad8d8e5a809728",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "mismatch_actual_first_lines": {
+        "function is not implemented": 14,
+        "only INSERT VALUES is implemented": 2,
+        "➤ a[8,54,0]": 1,
+        "type TINYINT is not implemented": 1,
+        "table func_math_exp.t1 does not exist": 3,
+        "statement contains unsupported clauses": 1,
+        "joins, table aliases and table functions are not implemented": 1
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/function/func_math_exp.test",
+          "row": 2,
+          "sql": "select log(exp(10));",
+          "expected": "➤ log(exp(10))[12,0,0]  𝄀\n10.0",
+          "actual": "function is not implemented"
+        }
+      ]
+    },
+    {
+      "scope": "function/func_math_ln.test",
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 38,
+        "success": 16,
+        "failed": 22,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/function/func_math_ln.test",
+          "total": 38,
+          "success": 16,
+          "failed": 22,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "case_result_sha256": "6edc2bf2ccb53bf81eb0fb7645a712e5e9ec4ee68450761e4f3418605271f2bc",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "mismatch_actual_first_lines": {
+        "function is not implemented": 13,
+        "only INSERT VALUES is implemented": 2,
+        "➤ a[8,54,0]": 1,
+        "type TINYINT is not implemented": 1,
+        "table func_math_ln.t1 does not exist": 3,
+        "statement contains unsupported clauses": 1,
+        "joins, table aliases and table functions are not implemented": 1
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/function/func_math_ln.test",
+          "row": 2,
+          "sql": "select log(ln(10)),ln(log(2));",
+          "expected": "➤ log(ln(10))[12,0,0]  ¦  ln(log(2))[12,0,0]  𝄀\n0.834032445247956  ¦  -0.36651292058166435",
+          "actual": "function is not implemented"
+        }
+      ]
+    },
+    {
+      "scope": "function/func_math_log.test",
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 47,
+        "success": 16,
+        "failed": 31,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/function/func_math_log.test",
+          "total": 47,
+          "success": 16,
+          "failed": 31,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "case_result_sha256": "a9d9aaf320a0c1fa91fd5847e8dc2a51373245f43fef8d888e669e9159314970",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "mismatch_actual_first_lines": {
+        "function is not implemented": 20,
+        "only INSERT VALUES is implemented": 3,
+        "➤ a[8,54,0]": 1,
+        "type TINYINT is not implemented": 1,
+        "table func_math_log.t1 does not exist": 4,
+        "statement contains unsupported clauses": 1,
+        "joins, table aliases and table functions are not implemented": 1
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/function/func_math_log.test",
+          "row": 2,
+          "sql": "select log(exp(10)),log(-1),log(NULL),log(1,1),log(3,9),log(-1,2),log(NULL,2);",
+          "expected": "➤ log(exp(10))[12,0,0]  ¦  log(-1)[12,0,0]  ¦  log(NULL)[12,0,0]  ¦  log(1,1)[12,0,0]  ¦  log(3,9)[12,0,0]  ¦  log(-1,2)[12,0,0]  ¦  log(NULL,2)[12,0,0]  𝄀\n10.0  ¦  null  ¦  null  ¦  null  ¦  2.0  ¦  null  ¦  null",
+          "actual": "function is not implemented"
+        }
+      ]
+    },
+    {
+      "scope": "function/func_math_log10.test",
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 38,
+        "success": 16,
+        "failed": 22,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/function/func_math_log10.test",
+          "total": 38,
+          "success": 16,
+          "failed": 22,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "case_result_sha256": "f6510ec2fac4f6aba9e07ce476b032e59a20a3eed2e3fcd85ff6b646ffb56af2",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "mismatch_actual_first_lines": {
+        "function is not implemented": 13,
+        "only INSERT VALUES is implemented": 2,
+        "➤ a[8,54,0]": 1,
+        "type TINYINT is not implemented": 1,
+        "table func_math_log10.t1 does not exist": 3,
+        "statement contains unsupported clauses": 1,
+        "joins, table aliases and table functions are not implemented": 1
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/function/func_math_log10.test",
+          "row": 2,
+          "sql": "select log10(log10(10000)),log10(log10(10));",
+          "expected": "➤ log10(log10(10000))[12,0,0]  ¦  log10(log10(10))[12,0,0]  𝄀\n0.6020599913279624  ¦  0.0",
+          "actual": "function is not implemented"
+        }
+      ]
+    },
+    {
+      "scope": "function/func_math_log2.test",
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 38,
+        "success": 16,
+        "failed": 22,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/function/func_math_log2.test",
+          "total": 38,
+          "success": 16,
+          "failed": 22,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "case_result_sha256": "e3b72800b5f5f1cd8d26a6fb5ef108ed1e055cdcad8ebb5f746e6560a0eac583",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "mismatch_actual_first_lines": {
+        "function is not implemented": 13,
+        "only INSERT VALUES is implemented": 2,
+        "➤ a[8,54,0]": 1,
+        "type TINYINT is not implemented": 1,
+        "table func_math_log2.t1 does not exist": 3,
+        "statement contains unsupported clauses": 1,
+        "joins, table aliases and table functions are not implemented": 1
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/function/func_math_log2.test",
+          "row": 2,
+          "sql": "select log2(log2(256)),log2(log2(2));",
+          "expected": "➤ log2(log2(256))[12,0,0]  ¦  log2(log2(2))[12,0,0]  𝄀\n3.0  ¦  0.0",
+          "actual": "function is not implemented"
+        }
+      ]
+    },
+    {
+      "scope": "function/func_math_power.test",
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 51,
+        "success": 16,
+        "failed": 35,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/function/func_math_power.test",
+          "total": 51,
+          "success": 16,
+          "failed": 35,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "case_result_sha256": "08f9612ab2e1100afe5833a94ef7ba1b96d40bc70356a6db027e556aba5f2776",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "mismatch_actual_first_lines": {
+        "function is not implemented": 25,
+        "only INSERT VALUES is implemented": 3,
+        "➤ a[8,54,0]": 1,
+        "type TINYINT is not implemented": 1,
+        "table func_math_power.t1 does not exist": 3,
+        "statement contains unsupported clauses": 1,
+        "joins, table aliases and table functions are not implemented": 1
+      },
+      "first_mismatches": [
+        {
+          "file": "cases/function/func_math_power.test",
+          "row": 2,
+          "sql": "select power(exp(10), log(100)),exp(power(2,2)),power(-1,1),power(NULL,0),power(1,1),power(3,9),power(-1,2),power(NULL,2);",
+          "expected": "➤ power(exp(10), log(100))[12,0,0]  ¦  exp(power(2, 2))[12,0,0]  ¦  power(-1, 1)[12,0,0]  ¦  power(null, 0)[12,0,0]  ¦  power(1, 1)[12,0,0]  ¦  power(3, 9)[12,0,0]  ¦  power(-1, 2)[12,0,0]  ¦  power(null, 2)[12,0,0]  𝄀\n1.0000000000000046E20  ¦  54.598150033144236  ¦  -1.0  ¦  null  ¦  1.0  ¦  19683.0  ¦  1.0  ¦  null",
+          "actual": "function is not implemented"
+        }
+      ]
+    }
+  ]
+}

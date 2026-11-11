@@ -1,0 +1,630 @@
+{
+  "description": "Isolated binary64 probe; not SQL execution or an official pass count",
+  "repository_head_before_probe": "7e1fef5c276b872c3db73c7a207f678ac180dce2",
+  "mo_source_head": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "rust_version": "rustc 1.97.1 (8bab26f4f 2026-07-14)\nbinary: rustc\ncommit-hash: 8bab26f4f68e0e26f0bb7960be334d5b520ea452\ncommit-date: 2026-07-14\nhost: aarch64-apple-darwin\nrelease: 1.97.1\nLLVM version: 22.1.6",
+  "go_version": "go version go1.25.7 darwin/arm64",
+  "libm_version": "0.2.16",
+  "libm_license": "MIT",
+  "libm_source_sha256": "083950b3d8cc35db054a89f4931eb8747e691accb76e26ee9c780ff407b50286",
+  "libm_default_features": true,
+  "probe_source_sha256": {
+    "run.py": "b70697c772f5e9b7df9ba0054c757279d25e396034f433b7c99895b50e7b2f38",
+    "oracle.go": "5ca11772a2730bf98f3bc2dc16852a575d68d6183a58701c0143c9d504d66ec2",
+    "probe.rs": "a5f9174333a47c63820aa4b5869da8e709df8dded129ec5df1fe7411ad3d667a"
+  },
+  "random_seed": 20261112,
+  "corpus_count": 3180,
+  "corpus_sha256": "8d131cd267c22145a645c76533e4c936051df1b7eb283d6c8818cd6272f501e0",
+  "boundary_checks": {
+    "vectors": 10,
+    "implementations": 3,
+    "passed": true
+  },
+  "counts_by_function": {
+    "rust_std": {
+      "exp_different": 45,
+      "exp_equal": 490,
+      "ln_different": 2,
+      "ln_equal": 533,
+      "log10_different": 91,
+      "log10_equal": 444,
+      "log2_different": 2,
+      "log2_equal": 533,
+      "log_different": 11,
+      "log_equal": 508,
+      "pi_equal": 1,
+      "pow_different": 144,
+      "pow_equal": 376
+    },
+    "rust_libm": {
+      "exp_different": 10,
+      "exp_equal": 525,
+      "ln_equal": 535,
+      "log10_different": 91,
+      "log10_equal": 444,
+      "log2_different": 3,
+      "log2_equal": 532,
+      "log_different": 3,
+      "log_equal": 516,
+      "pi_equal": 1,
+      "pow_different": 142,
+      "pow_equal": 378
+    }
+  },
+  "difference_examples": {
+    "rust_std": {
+      "ln": [
+        {
+          "input": [
+            "ln",
+            "3"
+          ],
+          "go": "3ff193ea7aad030a",
+          "rust_std": "3ff193ea7aad030b"
+        },
+        {
+          "input": [
+            "ln",
+            "0.141241241241313"
+          ],
+          "go": "bfff510b0a66a8dc",
+          "rust_std": "bfff510b0a66a8db"
+        }
+      ],
+      "log2": [
+        {
+          "input": [
+            "log2",
+            "3"
+          ],
+          "go": "3ff95c01a39fbd69",
+          "rust_std": "3ff95c01a39fbd68"
+        },
+        {
+          "input": [
+            "log2",
+            "9"
+          ],
+          "go": "40095c01a39fbd69",
+          "rust_std": "40095c01a39fbd68"
+        }
+      ],
+      "log10": [
+        {
+          "input": [
+            "log10",
+            "5e-324"
+          ],
+          "go": "c07434e6420f4373",
+          "rust_std": "c07434e6420f4374"
+        },
+        {
+          "input": [
+            "log10",
+            "0.1"
+          ],
+          "go": "bfefffffffffffff",
+          "rust_std": "bff0000000000000"
+        },
+        {
+          "input": [
+            "log10",
+            "3"
+          ],
+          "go": "3fde8927964fd5fc",
+          "rust_std": "3fde8927964fd5fd"
+        },
+        {
+          "input": [
+            "log10",
+            "9"
+          ],
+          "go": "3fee8927964fd5fe",
+          "rust_std": "3fee8927964fd5fd"
+        }
+      ],
+      "log": [
+        {
+          "input": [
+            "log",
+            "3",
+            "9"
+          ],
+          "go": "4000000000000001",
+          "rust_std": "4000000000000000"
+        },
+        {
+          "input": [
+            "log",
+            "0.00083163608753549498",
+            "20533798207.108231"
+          ],
+          "go": "c00ac8f9583997de",
+          "rust_std": "c00ac8f9583997dd"
+        },
+        {
+          "input": [
+            "log",
+            "0.27777545822729111",
+            "5.070374632015049e-69"
+          ],
+          "go": "405eb0f6e2d0448c",
+          "rust_std": "405eb0f6e2d0448b"
+        },
+        {
+          "input": [
+            "log",
+            "698.72313313376026",
+            "1.8506045944498687e-114"
+          ],
+          "go": "c043fe38b972236b",
+          "rust_std": "c043fe38b972236a"
+        }
+      ],
+      "pow": [
+        {
+          "input": [
+            "pow",
+            "10",
+            "100"
+          ],
+          "go": "54b249ad2594c37e",
+          "rust_std": "54b249ad2594c37d"
+        },
+        {
+          "input": [
+            "pow",
+            "3.7487734420293535",
+            "-5.0036804441783334"
+          ],
+          "go": "3f5605b28b7c123e",
+          "rust_std": "3f5605b28b7c123f"
+        },
+        {
+          "input": [
+            "pow",
+            "5.787012249213026",
+            "3.4078942416860336"
+          ],
+          "go": "4078c9c3b31bf670",
+          "rust_std": "4078c9c3b31bf66f"
+        },
+        {
+          "input": [
+            "pow",
+            "4.7335365152907727",
+            "2.9979592724226141"
+          ],
+          "go": "405a6e6ce7dc146d",
+          "rust_std": "405a6e6ce7dc146e"
+        }
+      ],
+      "exp": [
+        {
+          "input": [
+            "exp",
+            "-133.222276907067"
+          ],
+          "go": "33ebdfe90b1bb3e2",
+          "rust_std": "33ebdfe90b1bb3e1"
+        },
+        {
+          "input": [
+            "exp",
+            "-357.264770094548"
+          ],
+          "go": "1fb7d979ae9c0f8c",
+          "rust_std": "1fb7d979ae9c0f8b"
+        },
+        {
+          "input": [
+            "exp",
+            "-44.727395165742223"
+          ],
+          "go": "3be63150426d4384",
+          "rust_std": "3be63150426d4385"
+        },
+        {
+          "input": [
+            "exp",
+            "691.50180802934028"
+          ],
+          "go": "7e48b247ac8348ac",
+          "rust_std": "7e48b247ac8348ab"
+        }
+      ]
+    },
+    "rust_libm": {
+      "log2": [
+        {
+          "input": [
+            "log2",
+            "3"
+          ],
+          "go": "3ff95c01a39fbd69",
+          "rust_libm": "3ff95c01a39fbd68"
+        },
+        {
+          "input": [
+            "log2",
+            "9"
+          ],
+          "go": "40095c01a39fbd69",
+          "rust_libm": "40095c01a39fbd68"
+        },
+        {
+          "input": [
+            "log2",
+            "2.3437089043215549"
+          ],
+          "go": "3ff3a9234300ed09",
+          "rust_libm": "3ff3a9234300ed08"
+        }
+      ],
+      "log10": [
+        {
+          "input": [
+            "log10",
+            "5e-324"
+          ],
+          "go": "c07434e6420f4373",
+          "rust_libm": "c07434e6420f4374"
+        },
+        {
+          "input": [
+            "log10",
+            "0.1"
+          ],
+          "go": "bfefffffffffffff",
+          "rust_libm": "bff0000000000000"
+        },
+        {
+          "input": [
+            "log10",
+            "3"
+          ],
+          "go": "3fde8927964fd5fc",
+          "rust_libm": "3fde8927964fd5fd"
+        },
+        {
+          "input": [
+            "log10",
+            "9"
+          ],
+          "go": "3fee8927964fd5fe",
+          "rust_libm": "3fee8927964fd5fd"
+        }
+      ],
+      "exp": [
+        {
+          "input": [
+            "exp",
+            "1"
+          ],
+          "go": "4005bf0a8b145769",
+          "rust_libm": "4005bf0a8b14576a"
+        },
+        {
+          "input": [
+            "exp",
+            "-399.73086993554062"
+          ],
+          "go": "1be3d6bea829f4ce",
+          "rust_libm": "1be3d6bea829f4cf"
+        },
+        {
+          "input": [
+            "exp",
+            "-672.66237820390052"
+          ],
+          "go": "03477ab9096c3850",
+          "rust_libm": "03477ab9096c384f"
+        },
+        {
+          "input": [
+            "exp",
+            "677.51328500783961"
+          ],
+          "go": "7d05c82921ffefb7",
+          "rust_libm": "7d05c82921ffefb8"
+        }
+      ],
+      "pow": [
+        {
+          "input": [
+            "pow",
+            "10",
+            "100"
+          ],
+          "go": "54b249ad2594c37e",
+          "rust_libm": "54b249ad2594c37d"
+        },
+        {
+          "input": [
+            "pow",
+            "3.7487734420293535",
+            "-5.0036804441783334"
+          ],
+          "go": "3f5605b28b7c123e",
+          "rust_libm": "3f5605b28b7c123f"
+        },
+        {
+          "input": [
+            "pow",
+            "5.787012249213026",
+            "3.4078942416860336"
+          ],
+          "go": "4078c9c3b31bf670",
+          "rust_libm": "4078c9c3b31bf66f"
+        },
+        {
+          "input": [
+            "pow",
+            "4.7335365152907727",
+            "2.9979592724226141"
+          ],
+          "go": "405a6e6ce7dc146d",
+          "rust_libm": "405a6e6ce7dc146e"
+        }
+      ],
+      "log": [
+        {
+          "input": [
+            "log",
+            "2914084548.2280951",
+            "6.1079515659181532e+268"
+          ],
+          "go": "403c663d17d153e2",
+          "rust_libm": "403c663d17d153e1"
+        },
+        {
+          "input": [
+            "log",
+            "1.2038120491427424",
+            "7.4857443498100794e-22"
+          ],
+          "go": "c07063d9d8deebc1",
+          "rust_libm": "c07063d9d8deebc0"
+        },
+        {
+          "input": [
+            "log",
+            "1.6247709636325243",
+            "1.785280637593332e+212"
+          ],
+          "go": "408f7764aaea6c4e",
+          "rust_libm": "408f7764aaea6c4f"
+        }
+      ]
+    }
+  },
+  "official_result_samples": [
+    {
+      "case": "test/distributed/cases/function/func_math_ln.test",
+      "result_line": 6,
+      "sql": "SELECT ln(2);",
+      "column": 1,
+      "input": [
+        "ln",
+        "2"
+      ],
+      "expected": "0.6931471805599453",
+      "expected_bits": "3fe62e42fefa39ef",
+      "case_sha256": "dac64ec387b2c19064df23259f58c6fc7f57327ab74343de10d707ed07f5bacb",
+      "result_sha256": "10c7d8d17ee58f246c88e3c556a64078edc125d1b354574577077c4e813534d5",
+      "candidate_bits": {
+        "go": "3fe62e42fefa39ef",
+        "rust_std": "3fe62e42fefa39ef",
+        "rust_libm": "3fe62e42fefa39ef"
+      },
+      "matches_numeric_bits": {
+        "go": true,
+        "rust_std": true,
+        "rust_libm": true
+      }
+    },
+    {
+      "case": "test/distributed/cases/function/func_math_log.test",
+      "result_line": 9,
+      "sql": "SELECT LOG(2);",
+      "column": 1,
+      "input": [
+        "ln",
+        "2"
+      ],
+      "expected": "0.6931471805599453",
+      "expected_bits": "3fe62e42fefa39ef",
+      "case_sha256": "fa3966650a78ede1321502a69e6c7b36ddd5aeaaf8ce2486ff76c113b84c3f7d",
+      "result_sha256": "60231067ae770252ea112cd2e35bb5678fb71467ff25ee77a4f8e989a48a87e7",
+      "candidate_bits": {
+        "go": "3fe62e42fefa39ef",
+        "rust_std": "3fe62e42fefa39ef",
+        "rust_libm": "3fe62e42fefa39ef"
+      },
+      "matches_numeric_bits": {
+        "go": true,
+        "rust_std": true,
+        "rust_libm": true
+      }
+    },
+    {
+      "case": "test/distributed/cases/function/func_math_log.test",
+      "result_line": 18,
+      "sql": "SELECT LOG(10,100);",
+      "column": 1,
+      "input": [
+        "log",
+        "10",
+        "100"
+      ],
+      "expected": "2.0",
+      "expected_bits": "4000000000000000",
+      "case_sha256": "fa3966650a78ede1321502a69e6c7b36ddd5aeaaf8ce2486ff76c113b84c3f7d",
+      "result_sha256": "60231067ae770252ea112cd2e35bb5678fb71467ff25ee77a4f8e989a48a87e7",
+      "candidate_bits": {
+        "go": "4000000000000000",
+        "rust_std": "4000000000000000",
+        "rust_libm": "4000000000000000"
+      },
+      "matches_numeric_bits": {
+        "go": true,
+        "rust_std": true,
+        "rust_libm": true
+      }
+    },
+    {
+      "case": "test/distributed/cases/function/func_math_log10.test",
+      "result_line": 6,
+      "sql": "SELECT log10(1000);",
+      "column": 1,
+      "input": [
+        "log10",
+        "1000"
+      ],
+      "expected": "3.0",
+      "expected_bits": "4008000000000000",
+      "case_sha256": "b93338dfeed3106d6f0071d3034698d21f0ae511e67d0c988a31215fe2348deb",
+      "result_sha256": "968b3e0725534ab435a82554d645ec8a3c895dbbf2df1c701e5ad518cace7c00",
+      "candidate_bits": {
+        "go": "4008000000000000",
+        "rust_std": "4008000000000000",
+        "rust_libm": "4008000000000000"
+      },
+      "matches_numeric_bits": {
+        "go": true,
+        "rust_std": true,
+        "rust_libm": true
+      }
+    },
+    {
+      "case": "test/distributed/cases/function/func_math_log2.test",
+      "result_line": 6,
+      "sql": "SELECT log2(1024);",
+      "column": 1,
+      "input": [
+        "log2",
+        "1024"
+      ],
+      "expected": "10.0",
+      "expected_bits": "4024000000000000",
+      "case_sha256": "6ec07fbda93991f247a907cbbcdf11107494994971963e444a57ad28a878b983",
+      "result_sha256": "6e685b06271b4aa86b69ff11b093b3219ec7a94af16cadf8e7870e4505b1a7a3",
+      "candidate_bits": {
+        "go": "4024000000000000",
+        "rust_std": "4024000000000000",
+        "rust_libm": "4024000000000000"
+      },
+      "matches_numeric_bits": {
+        "go": true,
+        "rust_std": true,
+        "rust_libm": true
+      }
+    },
+    {
+      "case": "test/distributed/cases/function/func_math_exp.test",
+      "result_line": 9,
+      "sql": "SELECT EXP(2);",
+      "column": 1,
+      "input": [
+        "exp",
+        "2"
+      ],
+      "expected": "7.38905609893065",
+      "expected_bits": "401d8e64b8d4ddae",
+      "case_sha256": "79f697ea608adb4e7b6f9b88c594e4fff7d82e608459eaabd0c24606b67cfc39",
+      "result_sha256": "74e2e71ef220b2096b0a89037aae256fbc2dc66aee480a78c12acc0668c2f9c7",
+      "candidate_bits": {
+        "go": "401d8e64b8d4ddae",
+        "rust_std": "401d8e64b8d4ddae",
+        "rust_libm": "401d8e64b8d4ddae"
+      },
+      "matches_numeric_bits": {
+        "go": true,
+        "rust_std": true,
+        "rust_libm": true
+      }
+    },
+    {
+      "case": "test/distributed/cases/function/func_math_power.test",
+      "result_line": 36,
+      "sql": "SELECT power(10,100);",
+      "column": 1,
+      "input": [
+        "pow",
+        "10",
+        "100"
+      ],
+      "expected": "1.0000000000000002E100",
+      "expected_bits": "54b249ad2594c37e",
+      "case_sha256": "7820375a663aa8fe3068f4a2b36a88b99ebdc83f4907b02216e4f9d20a508474",
+      "result_sha256": "3d26a8a7c4b9cf0c795443df54496a119f1d784bf3c3030abe9df66a42d626a7",
+      "candidate_bits": {
+        "go": "54b249ad2594c37e",
+        "rust_std": "54b249ad2594c37d",
+        "rust_libm": "54b249ad2594c37d"
+      },
+      "matches_numeric_bits": {
+        "go": true,
+        "rust_std": false,
+        "rust_libm": false
+      }
+    },
+    {
+      "case": "test/distributed/cases/function/func_math_power.test",
+      "result_line": 33,
+      "sql": "SELECT power(2,100);",
+      "column": 1,
+      "input": [
+        "pow",
+        "2",
+        "100"
+      ],
+      "expected": "1.2676506002282294E30",
+      "expected_bits": "4630000000000000",
+      "case_sha256": "7820375a663aa8fe3068f4a2b36a88b99ebdc83f4907b02216e4f9d20a508474",
+      "result_sha256": "3d26a8a7c4b9cf0c795443df54496a119f1d784bf3c3030abe9df66a42d626a7",
+      "candidate_bits": {
+        "go": "4630000000000000",
+        "rust_std": "4630000000000000",
+        "rust_libm": "4630000000000000"
+      },
+      "matches_numeric_bits": {
+        "go": true,
+        "rust_std": true,
+        "rust_libm": true
+      }
+    },
+    {
+      "case": "test/distributed/cases/function/func_math_log.test",
+      "result_line": 3,
+      "sql": "select log(exp(10)),log(-1),log(NULL),log(1,1),log(3,9),log(-1,2),log(NULL,2);",
+      "column": 5,
+      "input": [
+        "log",
+        "3",
+        "9"
+      ],
+      "expected": "2.0",
+      "expected_bits": "4000000000000000",
+      "case_sha256": "fa3966650a78ede1321502a69e6c7b36ddd5aeaaf8ce2486ff76c113b84c3f7d",
+      "result_sha256": "60231067ae770252ea112cd2e35bb5678fb71467ff25ee77a4f8e989a48a87e7",
+      "candidate_bits": {
+        "go": "4000000000000001",
+        "rust_std": "4000000000000000",
+        "rust_libm": "4000000000000001"
+      },
+      "matches_numeric_bits": {
+        "go": false,
+        "rust_std": true,
+        "rust_libm": false
+      }
+    }
+  ],
+  "limits": [
+    "no SQL parser, binder, server, wire metadata or implicit casts",
+    "Go reference mirrors pinned MO math wrappers but is not the MO server",
+    "NaN/Inf are classifications; SQL transport behavior is unverified",
+    "bit comparisons of selected result values are not official tester results"
+  ]
+}
