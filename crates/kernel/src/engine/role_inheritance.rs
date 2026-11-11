@@ -191,6 +191,28 @@ pub(super) fn management_allowed(
     Ok(false)
 }
 
+pub(super) fn can_grant_create_table(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    scope: &str,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    if crate::database_privileges::can_grant_create_table(
+        view,
+        identity.tenant,
+        scope,
+        identity.role_id,
+    )? {
+        return Ok(true);
+    }
+    for (role, _) in inherited(view, identity, cancel)? {
+        if crate::database_privileges::can_grant_create_table(view, identity.tenant, scope, role)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn may_create(
     view: &View<'_>,
     identity: &UserSessionIdentity,

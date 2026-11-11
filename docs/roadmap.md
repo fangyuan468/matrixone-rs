@@ -63,7 +63,7 @@
 补齐类型/函数、DDL、系统目录、预处理、变量、索引、约束、角色/权限和多租户。库级建表授权、普通用户副角色和 CONNECT/SHOW 授权已实现有限子集，见 [ADR 0035](adr/0035-database-create-table-grants.md)、[ADR 0036](adr/0036-secondary-roles.md) 和 [ADR 0037](adr/0037-connect-and-show-grants.md)；系统启动用户改密见 [ADR 0038](adr/0038-system-bootstrap-credentials.md)，表数据授权和有限条件撤权见 [ADR 0039](adr/0039-table-data-grants.md)、[ADR 0040](adr/0040-revoke-if-exists.md)；完整副角色、管理及其他通用授权、转授及启动用户显式 public 登录仍待完成。
 根据 MO 差分确定隔离、锁、DDL 提交、savepoint、错误后的事务状态和权限撤销语义。
 
-账号级用户增删改、角色增删的普通角色授权及撤销已有有限实现，见 [ADR 0041](adr/0041-account-management-grants.md)；转授、其他通用权限和默认角色转授仍待按原始用例完成。
+账号级用户增删改、角色增删的普通角色授权及撤销已有有限实现，见 [ADR 0041](adr/0041-account-management-grants.md)；库级 CREATE TABLE 转授见 [ADR 0042](adr/0042-create-table-grant-option.md)。其他权限及角色转授、其他通用权限和默认角色转授仍待按原始用例完成。
 
 门禁：细粒度 MO 回归清单、并发事务历史、跨租户负向测试、视图/过程依赖授权、目录变更导致重绑定、恢复后数据与权限一致。
 所有客户端实际使用的变量和协议能力必须识别，不支持时明确拒绝。

@@ -85,6 +85,34 @@ fn check_management(
     Err(denied())
 }
 
+fn check_create_table_grant(
+    tx: &WriteTransaction,
+    tenant: u64,
+    actor: Actor<'_>,
+    scope: &str,
+) -> Result<()> {
+    let Some((identity, secondary, cancel)) = actor else {
+        return Ok(());
+    };
+    let view = View::Write(tx, tenant);
+    view.check_tenant()?;
+    if identity.tenant != tenant {
+        return Err(denied());
+    }
+    check(&view, identity, false, secondary, cancel)?;
+    if inheritance::can_grant_create_table(&view, identity, scope, cancel)? {
+        return Ok(());
+    }
+    if secondary {
+        for role in direct_roles(&view, identity, cancel)? {
+            if inheritance::can_grant_create_table(&view, &role, scope, cancel)? {
+                return Ok(());
+            }
+        }
+    }
+    Err(denied())
+}
+
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
@@ -623,6 +651,8 @@ impl Engine {
         privilege: crate::database_privileges::Privilege,
         granted: bool,
         if_exists: bool,
+        with_option: bool,
+        actor: Actor<'_>,
         cancel: &AtomicBool,
     ) -> Result<()> {
         if names.len() > 4096 {
@@ -642,6 +672,12 @@ impl Engine {
             return Err(Error::unsupported("role name is not supported"));
         }
         let (tx, _permit) = self.write()?;
+        if actor.is_some() {
+            if !granted || privilege != crate::database_privileges::Privilege::CreateTable {
+                return Err(denied());
+            }
+            check_create_table_grant(&tx, tenant, actor, scope)?;
+        }
         initialize(&tx, tenant)?;
         if !privilege.is_account() && scope != "*" && scope != "*.*" {
             match View::Write(&tx, tenant).database_exists(scope) {
@@ -674,9 +710,29 @@ impl Engine {
         } else {
             crate::database_privileges::initialize_display(&tx)?;
         }
+        if with_option {
+            crate::database_privileges::initialize_display(&tx)?;
+            super::bootstrap::prepare_v18(&tx)?;
+            crate::table_privileges::initialize(&tx)?;
+            crate::account_privileges::initialize(&tx)?;
+            let mut format = tx.open_table(FORMAT).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            format.insert("version", version.max(20)).map_err(storage)?;
+        }
         for id in role_ids {
             check_cancel(cancel)?;
-            crate::database_privileges::set(&tx, tenant, scope, id, privilege, granted)?;
+            crate::database_privileges::set(
+                &tx,
+                tenant,
+                scope,
+                id,
+                privilege,
+                granted,
+                with_option,
+            )?;
             #[cfg(test)]
             lifecycle_checkpoint("database_grant_record")?;
         }
@@ -740,10 +796,13 @@ impl Engine {
         super::bootstrap::prepare_v18(&tx)?;
         crate::table_privileges::initialize(&tx)?;
         crate::account_privileges::initialize(&tx)?;
-        tx.open_table(FORMAT)
+        let mut format = tx.open_table(FORMAT).map_err(storage)?;
+        let version = format
+            .get("version")
             .map_err(storage)?
-            .insert("version", 19)
-            .map_err(storage)?;
+            .map_or(1, |v| v.value());
+        format.insert("version", version.max(19)).map_err(storage)?;
+        drop(format);
         for id in ids {
             check_cancel(cancel)?;
             crate::account_privileges::set(&tx, tenant, id, privilege, grant)?;
