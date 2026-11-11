@@ -10,7 +10,7 @@
 | [api/native/mors.h](../api/native/mors.h) | 48 |
 | [cmd/mors/main.go](../cmd/mors/main.go) | 74 |
 | [cmd/mors/main_test.go](../cmd/mors/main_test.go) | 37 |
-| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 536 |
+| [crates/bridge/src/database.rs](../crates/bridge/src/database.rs) | 562 |
 | [crates/bridge/src/experiments.rs](../crates/bridge/src/experiments.rs) | 115 |
 | [crates/bridge/src/lib.rs](../crates/bridge/src/lib.rs) | 36 |
 | [crates/kernel/src/account_privileges.rs](../crates/kernel/src/account_privileges.rs) | 367 |
@@ -20,7 +20,7 @@
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 266 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
 | [crates/kernel/src/database_privileges.rs](../crates/kernel/src/database_privileges.rs) | 471 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 829 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 837 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 211 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 752 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 221 |
@@ -109,6 +109,7 @@
 | [internal/gateway/autocommit_test.go](../internal/gateway/autocommit_test.go) | 131 |
 | [internal/gateway/catalog_test.go](../internal/gateway/catalog_test.go) | 199 |
 | [internal/gateway/connection_limit_test.go](../internal/gateway/connection_limit_test.go) | 68 |
+| [internal/gateway/default_database_test.go](../internal/gateway/default_database_test.go) | 108 |
 | [internal/gateway/long_data_budget_test.go](../internal/gateway/long_data_budget_test.go) | 213 |
 | [internal/gateway/mysqlproto/auth.go](../internal/gateway/mysqlproto/auth.go) | 184 |
 | [internal/gateway/mysqlproto/auth_switch_response.go](../internal/gateway/mysqlproto/auth_switch_response.go) | 116 |
@@ -131,7 +132,7 @@
 | [internal/gateway/result.go](../internal/gateway/result.go) | 233 |
 | [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 120 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
-| [internal/gateway/server.go](../internal/gateway/server.go) | 298 |
+| [internal/gateway/server.go](../internal/gateway/server.go) | 292 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 353 |
 | [internal/gateway/system_role_test.go](../internal/gateway/system_role_test.go) | 82 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
@@ -141,11 +142,11 @@
 | [internal/gateway/vector_slice_test.go](../internal/gateway/vector_slice_test.go) | 53 |
 | [internal/gateway/vector_unary_test.go](../internal/gateway/vector_unary_test.go) | 59 |
 | [internal/kernel/account_test.go](../internal/kernel/account_test.go) | 53 |
-| [internal/kernel/database.go](../internal/kernel/database.go) | 413 |
+| [internal/kernel/database.go](../internal/kernel/database.go) | 429 |
 | [internal/kernel/database_test.go](../internal/kernel/database_test.go) | 144 |
 | [internal/kernel/experiments.go](../internal/kernel/experiments.go) | 74 |
 | [internal/kernel/experiments_test.go](../internal/kernel/experiments_test.go) | 129 |
-| [internal/kernel/native.go](../internal/kernel/native.go) | 29 |
+| [internal/kernel/native.go](../internal/kernel/native.go) | 32 |
 | [internal/kernel/native_test.go](../internal/kernel/native_test.go) | 16 |
 | [internal/kernel/recovery_test.go](../internal/kernel/recovery_test.go) | 209 |
 | [internal/kernel/tenant_test.go](../internal/kernel/tenant_test.go) | 127 |
@@ -162,6 +163,7 @@
 | [scripts/CheckConnect.java](../scripts/CheckConnect.java) | 9 |
 | [scripts/DatabaseAllProbe.java](../scripts/DatabaseAllProbe.java) | 92 |
 | [scripts/DatabaseGrantProbe.java](../scripts/DatabaseGrantProbe.java) | 78 |
+| [scripts/DefaultDatabaseProbe.java](../scripts/DefaultDatabaseProbe.java) | 49 |
 | [scripts/DenialProbe.java](../scripts/DenialProbe.java) | 53 |
 | [scripts/DisplayGrantProbe.java](../scripts/DisplayGrantProbe.java) | 93 |
 | [scripts/DropGrantOptionProbe.java](../scripts/DropGrantOptionProbe.java) | 88 |
@@ -205,7 +207,7 @@
 | [scripts/prepare_mo_tester.py](../scripts/prepare_mo_tester.py) | 35 |
 | [scripts/role_probe.py](../scripts/role_probe.py) | 93 |
 | [scripts/scalar_float_probe.py](../scripts/scalar_float_probe.py) | 155 |
-| [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 83 |
+| [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 84 |
 | [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 62 |
 | [scripts/user_name_case_lab.py](../scripts/user_name_case_lab.py) | 69 |
 | [scripts/vector_hex_oracle.go](../scripts/vector_hex_oracle.go) | 91 |
@@ -216,6 +218,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 209 个代码文件，40357 行。
+合计 211 个代码文件，40562 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

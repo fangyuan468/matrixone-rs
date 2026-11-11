@@ -295,6 +295,11 @@ fn validate_tenant_format(tx: &WriteTransaction, version: u64) -> Result<()> {
 }
 
 impl Session {
+    /// Start an authenticated client without an implicitly selected database.
+    pub fn clear_current_database(&mut self) {
+        self.database.clear();
+    }
+
     pub fn execute(&mut self, sql: &str, params: &[Cell], prepare: bool) -> Result<Reply> {
         if self.engine.stopped.load(Ordering::Acquire) {
             return Err(storage(
@@ -422,6 +427,9 @@ impl Session {
                             self.secondary_roles,
                             &self.cancel,
                         )?;
+                    }
+                    if !databases && self.database.is_empty() {
+                        return Err(Error::new(1046, "3D000", "No database selected"));
                     }
                     if databases {
                         v.databases()

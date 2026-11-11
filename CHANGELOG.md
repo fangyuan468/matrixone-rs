@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-11 — 客户端会话初始数据库子集
+
+- 未指定库的客户端连接从无当前库开始；握手显式选库和 `USE` 仍经原有权限及存在性校验。无当前库的 `SHOW TABLES` 在权限检查后返回 1046，删除当前库后同样生效；`DATABASE()` 保留 MO 实测的空字符串。[ADR 0059](docs/adr/0059-session-default-database.md)记录 MO/MySQL 参考与取舍。
+- Go/Rust ABI 提升至 4.1，无磁盘格式或依赖变化。新 Go 拒绝 4.0 内核；4.0 Go/4.1 Rust 的版本及三类身份 JDBC 查询、4.1 Go/4.0 Rust 的启动拒绝已实际交叉链接验证，其他混用路径未验证。
+- 未改官方 `create_user_default_role.sql` 从 109/18/0/0 改为 110/17/0/0，仍失败，首处剩余差异为 `mo_catalog` 缺失；四份 SQL 全匹配的权限文件仍被 `mo_ctl` 预备/清理阻塞。大小写用例完整通过，其他文件及失败/忽略/异常见[原始回归](docs/mo-regression.md#客户端会话缺省库阶段复测)。隔离 JDBC 33 步差异从 9 降至 0，无未执行；`make check`、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone`、`make inventory` 通过，默认忽略的其他历史读取器和 Go 浮点 oracle 未单独重跑。
+- 初次临时 JDBC 实验因遗漏 `CheckConnect` 辅助类超时，补齐后复测通过；初次租户连接测试因驱动 DSN 将用户名中的冒号当作分隔符而失败，改用结构化连接配置后通过。
+
 ### 2026-11-11 — 用户名标识符子集
 
 - 用户名创建、删除、角色授撤、锁定和登录支持经验证的 `$`、点、斜杠、Unicode 等名称；普通/反引号名称折叠，单引号名称保留大小写，登录按目录名称精确匹配。系统启动用户与仅大小写不同的单引号用户可共存。

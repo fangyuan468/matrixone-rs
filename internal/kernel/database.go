@@ -122,7 +122,19 @@ func (e *Engine) Close() error {
 	return err
 }
 func (e *Engine) NewSession() (*Session, error) {
-	return e.newSession("session_open", 0)
+	return e.newSession("session_open", 0, false)
+}
+
+// NewAuthenticatedSession is only for trusted code after authentication.
+// A client without a handshake database starts with no database selected.
+func (e *Engine) NewAuthenticatedSession(tenant uint64, identity *UserSessionIdentity) (*Session, error) {
+	if identity != nil {
+		return e.newUserSession(*identity, true)
+	}
+	if tenant == 0 {
+		return e.newSession("session_open", 0, true)
+	}
+	return e.newSession("tenant_session_open", tenant, true)
 }
 
 // InitializeBootstrap and BootstrapVerifier are only for trusted authentication code.
@@ -233,6 +245,10 @@ func (e *Engine) LookupAccountUser(account, user, role string) (*AccountUser, er
 }
 
 func (e *Engine) NewUserSession(identity UserSessionIdentity) (*Session, error) {
+	return e.newUserSession(identity, false)
+}
+
+func (e *Engine) newUserSession(identity UserSessionIdentity, noDatabase bool) (*Session, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.handle == 0 {
@@ -241,7 +257,7 @@ func (e *Engine) NewUserSession(identity UserSessionIdentity) (*Session, error) 
 	var result struct {
 		Handle uint64 `json:"handle"`
 	}
-	if err := call(map[string]any{"op": "user_session_open", "engine": e.handle, "identity": identity}, &result); err != nil {
+	if err := call(map[string]any{"op": "user_session_open", "engine": e.handle, "identity": identity, "no_database": noDatabase}, &result); err != nil {
 		return nil, err
 	}
 	return &Session{handle: result.Handle}, nil
@@ -253,10 +269,10 @@ func (e *Engine) NewTenantSession(tenant uint64) (*Session, error) {
 	if tenant == 0 {
 		return nil, errors.New("system namespace requires the system session path")
 	}
-	return e.newSession("tenant_session_open", tenant)
+	return e.newSession("tenant_session_open", tenant, false)
 }
 
-func (e *Engine) newSession(op string, tenant uint64) (*Session, error) {
+func (e *Engine) newSession(op string, tenant uint64, noDatabase bool) (*Session, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.handle == 0 {
@@ -265,7 +281,7 @@ func (e *Engine) newSession(op string, tenant uint64) (*Session, error) {
 	var result struct {
 		Handle uint64 `json:"handle"`
 	}
-	request := map[string]any{"op": op, "engine": e.handle}
+	request := map[string]any{"op": op, "engine": e.handle, "no_database": noDatabase}
 	if tenant != 0 {
 		request["tenant"] = tenant
 	}

@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 客户端会话缺省库阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `2dc9d9a05c81ce5ef8050ee64ed83da534c9ad3a2b8acd33f7f1dc09910a6818`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 134/44/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 95/105/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 110/17/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 37/0/0/0 | 11 | 预备/清理阻塞 |
+| `tenant/privilege/owner1.sql` | fixture | 21/0/0/0 | 6 | 预备/清理阻塞 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 118/0/0/0 | 2 | 预备/清理阻塞 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 23/0/0/0 | 3 | 预备/清理阻塞 |
+| `tenant/privilege/alter_user_password.sql` | root | 57/13/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 17/0/0/0 | 0 | 通过 |
+| `zz_accesscontrol/password_management/password_retry.sql` | root | 29/7/0/0 | 8 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | root | 8/23/0/0 | 2 | 失败 |
+
+大小写文件的测试器及包装命令返回 0，其余十条包装命令返回 1。四份阻塞文件的 SQL 全匹配且测试器返回 0，但 `mo_ctl` 预备/清理失败；其他六份测试器返回 1。忽略、异常、超时、文件级未执行、未报告及解析诊断均为 0；所选文件不含上游忽略标记。与上一阶段按完整 SQL 成功多重集比较，默认角色文件增加 1 次，其余不变，均无丢失；这不是唯一 case 身份，也不能证明未覆盖行为无回退。默认角色文件的首处剩余差异是第 26 行 `use mo_catalog`：期望成功，实际报库不存在。
+
+隔离 MO 4.2.8/JDBC 的 33 步实验差异从 9 降为 0，无未执行；仅比较首值、状态、错误码及 SQLSTATE，并非完整结果集。镜像与固定源码是否同版 Unverified。客户端测试覆盖系统、租户管理员、普通用户、握手选库及权限优先级；4.0/4.1 ABI 实际交叉链接只验证版本、三类身份 JDBC 查询和新旧组合的启动拒绝。[机器记录](../experiments/results/2026-11-11-default-database-macos-arm64.json)包含原始摘要、实验和修正过的测试失败，本机日志在 `target/mo-regression/default-db-ship-*`。完整 MO 测试集和其他领域未重跑。
+
 ## 用户名标识符阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `5a06bfee1bf91cadfbb3b5f775b93fcde31d5ae50f0bebe24137a4b3f504a41d`。数字为匹配/不一致/忽略/异常；预备和清理错误单列：

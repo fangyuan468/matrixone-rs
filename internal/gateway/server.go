@@ -176,13 +176,7 @@ func (a *handshakeAuth) bootstrapCredential() (server.Credential, bool, error) {
 
 func (a *handshakeAuth) OnAuthSuccess(_ *server.Conn) error {
 	var err error
-	if a.identity != nil {
-		a.h.session, err = a.engine.NewUserSession(*a.identity)
-	} else if a.tenant == 0 {
-		a.h.session, err = a.engine.NewSession()
-	} else {
-		a.h.session, err = a.engine.NewTenantSession(a.tenant)
-	}
+	a.h.session, err = a.engine.NewAuthenticatedSession(a.tenant, a.identity)
 	if err != nil {
 		return err
 	}

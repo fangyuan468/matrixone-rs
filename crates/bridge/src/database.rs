@@ -64,10 +64,14 @@ enum Request {
     },
     SessionOpen {
         engine: u64,
+        #[serde(default)]
+        no_database: bool,
     },
     TenantSessionOpen {
         engine: u64,
         tenant: u64,
+        #[serde(default)]
+        no_database: bool,
     },
     AccountAdminLookup {
         engine: u64,
@@ -91,6 +95,8 @@ enum Request {
     UserSessionOpen {
         engine: u64,
         identity: UserSessionIdentity,
+        #[serde(default)]
+        no_database: bool,
     },
     SessionClose {
         handle: u64,
@@ -128,7 +134,7 @@ enum SessionIdentity {
     User(UserSessionIdentity),
 }
 
-fn open_session(handle: u64, identity: SessionIdentity) -> Result<Value> {
+fn open_session(handle: u64, identity: SessionIdentity, no_database: bool) -> Result<Value> {
     let engine = registry()?
         .engines
         .get(&handle)
@@ -136,7 +142,7 @@ fn open_session(handle: u64, identity: SessionIdentity) -> Result<Value> {
         .ok_or_else(invalid)?;
     // Opening a tenant checks durable metadata. Do not hold the registry lock
     // across storage I/O: cancellation and close must remain independently usable.
-    let session = match identity {
+    let mut session = match identity {
         SessionIdentity::Tenant(0) => {
             return Err(Error::new(1045, "28000", "invalid tenant namespace"));
         }
@@ -144,6 +150,9 @@ fn open_session(handle: u64, identity: SessionIdentity) -> Result<Value> {
         SessionIdentity::System => engine.session(),
         SessionIdentity::User(identity) => engine.session_for_user(identity)?,
     };
+    if no_database {
+        session.clear_current_database();
+    }
     let mut registry = registry()?;
     // An engine may have closed while tenant metadata was being read.
     if !registry.engines.contains_key(&handle) {
@@ -188,13 +197,20 @@ fn invoke(request: Request) -> Result<Value> {
             registry()?.engines.remove(&handle).ok_or_else(invalid)?;
             Ok(json!({}))
         }
-        Request::SessionOpen { engine } => open_session(engine, SessionIdentity::System),
-        Request::TenantSessionOpen { engine, tenant } => {
-            open_session(engine, SessionIdentity::Tenant(tenant))
-        }
-        Request::UserSessionOpen { engine, identity } => {
-            open_session(engine, SessionIdentity::User(identity))
-        }
+        Request::SessionOpen {
+            engine,
+            no_database,
+        } => open_session(engine, SessionIdentity::System, no_database),
+        Request::TenantSessionOpen {
+            engine,
+            tenant,
+            no_database,
+        } => open_session(engine, SessionIdentity::Tenant(tenant), no_database),
+        Request::UserSessionOpen {
+            engine,
+            identity,
+            no_database,
+        } => open_session(engine, SessionIdentity::User(identity), no_database),
         Request::AccountAdminLookup {
             engine,
             account,
@@ -432,7 +448,13 @@ mod tests {
         assert!(value.get("error").is_some());
         assert_eq!(mors_buffer_free(buffer.token), 0);
         assert_eq!(mors_buffer_free(buffer.token), -1);
-        assert!(invoke(Request::SessionOpen { engine: u64::MAX }).is_err());
+        assert!(
+            invoke(Request::SessionOpen {
+                engine: u64::MAX,
+                no_database: false,
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -466,14 +488,16 @@ mod tests {
         assert!(
             invoke(Request::TenantSessionOpen {
                 engine: handle,
-                tenant: 0
+                tenant: 0,
+                no_database: false,
             })
             .is_err()
         );
         assert!(
             invoke(Request::TenantSessionOpen {
                 engine: handle,
-                tenant: 13
+                tenant: 13,
+                no_database: false,
             })
             .is_err()
         );
@@ -486,6 +510,7 @@ mod tests {
                 match invoke(Request::TenantSessionOpen {
                     engine: handle,
                     tenant: 11,
+                    no_database: false,
                 }) {
                     Ok(opened) => {
                         let session = opened["handle"].as_u64().unwrap();
@@ -526,7 +551,8 @@ mod tests {
         assert!(
             invoke(Request::TenantSessionOpen {
                 engine: handle,
-                tenant: 11
+                tenant: 11,
+                no_database: false,
             })
             .is_err()
         );
