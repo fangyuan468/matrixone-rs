@@ -6,8 +6,10 @@ use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("account_management_grants_v1");
 const V19_BITS: u8 = 31;
 const V24_BITS: u8 = 63;
+const MANAGE_GRANTS_OPTION: u8 = 128;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum Privilege {
     CreateUser = 1,
     DropUser = 2,
@@ -15,10 +17,23 @@ pub(crate) enum Privilege {
     CreateRole = 8,
     DropRole = 16,
     AlterRole = 32,
+    ManageGrants = 64,
+    ManageGrantsOption = MANAGE_GRANTS_OPTION,
 }
 
 fn valid_bits(version: u64) -> u8 {
-    if version >= 24 { V24_BITS } else { V19_BITS }
+    if version >= 25 {
+        u8::MAX
+    } else if version >= 24 {
+        V24_BITS
+    } else {
+        V19_BITS
+    }
+}
+
+fn valid_marker(bits: u8, version: u64) -> bool {
+    bits & !valid_bits(version) == 0
+        && (bits & MANAGE_GRANTS_OPTION == 0 || bits & Privilege::ManageGrants as u8 != 0)
 }
 
 fn key(tenant: u64, role: u64) -> String {
@@ -45,22 +60,33 @@ pub(crate) fn set(
     role: u64,
     privilege: Privilege,
     grant: bool,
+    with_option: bool,
 ) -> Result<()> {
-    let valid = valid_bits(version(tx)?);
+    let version = version(tx)?;
     let mut grants = tx.open_table(GRANTS).map_err(storage)?;
     let key = key(tenant, role);
     let old = grants
         .get(key.as_str())
         .map_err(storage)?
         .map_or(0, |v| v.value());
-    if old & !valid != 0 || (privilege as u8) & !valid != 0 {
+    if !valid_marker(old, version)
+        || (privilege as u8) & !valid_bits(version) != 0
+        || privilege == Privilege::ManageGrantsOption
+    {
         return Err(storage("invalid account management privilege"));
     }
-    let next = if grant {
+    let mut next = if grant {
         old | privilege as u8
     } else {
         old & !(privilege as u8)
     };
+    if privilege == Privilege::ManageGrants {
+        if grant && with_option {
+            next |= MANAGE_GRANTS_OPTION;
+        } else {
+            next &= !MANAGE_GRANTS_OPTION;
+        }
+    }
     if next == 0 {
         grants.remove(key.as_str()).map_err(storage)?;
     } else {
@@ -96,7 +122,7 @@ pub(crate) fn allows(
         version: u64,
     ) -> Result<bool> {
         let bits = table.get(key).map_err(storage)?.map_or(0, |v| v.value());
-        if bits & !valid_bits(version) != 0 {
+        if !valid_marker(bits, version) {
             return Err(storage("invalid account management privilege"));
         }
         Ok(bits & privilege as u8 != 0)
@@ -149,7 +175,6 @@ pub(crate) fn validate(
     roles: &impl ReadableTable<u64, u64>,
     version: u64,
 ) -> Result<()> {
-    let valid = valid_bits(version);
     if !tx
         .list_tables()
         .map_err(storage)?
@@ -182,7 +207,7 @@ pub(crate) fn validate(
         if role == 0
             || format!("{role:016x}") != role_hex
             || bits == 0
-            || bits & !valid != 0
+            || !valid_marker(bits, version)
             || roles.get(role).map_err(storage)?.map(|v| v.value()) != Some(tenant)
         {
             return Err(storage("invalid account management privilege metadata"));

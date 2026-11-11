@@ -67,23 +67,69 @@ fn check_management(
     actor: Actor<'_>,
     privilege: crate::account_privileges::Privilege,
 ) -> Result<()> {
+    if has_management(tx, tenant, actor, privilege)? {
+        Ok(())
+    } else {
+        Err(denied())
+    }
+}
+
+fn has_management(
+    tx: &WriteTransaction,
+    tenant: u64,
+    actor: Actor<'_>,
+    privilege: crate::account_privileges::Privilege,
+) -> Result<bool> {
     let view = View::Write(tx, tenant);
     view.check_tenant()?;
     let Some((identity, secondary, cancel)) = actor else {
-        return Ok(());
+        return Ok(true);
     };
     if identity.tenant != tenant {
         return Err(denied());
     }
     check(&view, identity, false, secondary, cancel)?;
     if inheritance::management_allowed(&view, identity, privilege, cancel)? {
-        return Ok(());
+        return Ok(true);
     }
     if secondary {
         for role in direct_roles(&view, identity, cancel)? {
             if inheritance::management_allowed(&view, &role, privilege, cancel)? {
-                return Ok(());
+                return Ok(true);
             }
+        }
+    }
+    Ok(false)
+}
+
+fn check_manage_grants_option(tx: &WriteTransaction, tenant: u64, actor: Actor<'_>) -> Result<()> {
+    let Some((identity, secondary, cancel)) = actor else {
+        return Ok(());
+    };
+    let view = View::Write(tx, tenant);
+    view.check_tenant()?;
+    if identity.tenant != tenant {
+        return Err(denied());
+    }
+    check(&view, identity, false, secondary, cancel)?;
+    let mut active = vec![identity.role_id];
+    if secondary {
+        active.extend(
+            direct_roles(&view, identity, cancel)?
+                .into_iter()
+                .map(|role| role.role_id),
+        );
+    }
+    let inherited = inheritance::grantable_roles(tx, tenant, &active, cancel)?;
+    for role in active.into_iter().chain(inherited) {
+        check_cancel(cancel)?;
+        if crate::account_privileges::allows(
+            &view,
+            tenant,
+            role,
+            crate::account_privileges::Privilege::ManageGrantsOption,
+        )? {
+            return Ok(());
         }
     }
     Err(denied())
@@ -816,6 +862,7 @@ impl Engine {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_account_management(
         self: &Arc<Self>,
         tenant: u64,
@@ -823,6 +870,8 @@ impl Engine {
         privilege: Option<crate::account_privileges::Privilege>,
         grant: bool,
         if_exists: bool,
+        with_option: bool,
+        actor: Actor<'_>,
         cancel: &AtomicBool,
     ) -> Result<()> {
         if names.len() > 4096 {
@@ -830,6 +879,12 @@ impl Engine {
         }
         let (tx, _permit) = self.write()?;
         initialize(&tx, tenant)?;
+        if actor.is_some() {
+            if !grant || privilege != Some(crate::account_privileges::Privilege::ManageGrants) {
+                return Err(denied());
+            }
+            check_manage_grants_option(&tx, tenant, actor)?;
+        }
         let ids = {
             let roles = tx.open_table(ROLES).map_err(storage)?;
             let mut ids = Vec::new();
@@ -862,7 +917,11 @@ impl Engine {
         if ids.is_empty() {
             return Ok(());
         }
-        if privilege == crate::account_privileges::Privilege::AlterRole {
+        if matches!(
+            privilege,
+            crate::account_privileges::Privilege::AlterRole
+                | crate::account_privileges::Privilege::ManageGrants
+        ) {
             prepare_privilege_cache_format(&tx)?;
         } else {
             inheritance::initialize(&tx)?;
@@ -876,10 +935,10 @@ impl Engine {
             .get("version")
             .map_err(storage)?
             .map_or(1, |v| v.value());
-        let minimum = if privilege == crate::account_privileges::Privilege::AlterRole {
-            24
-        } else {
-            19
+        let minimum = match privilege {
+            crate::account_privileges::Privilege::ManageGrants => 25,
+            crate::account_privileges::Privilege::AlterRole => 24,
+            _ => 19,
         };
         format
             .insert("version", version.max(minimum))
@@ -887,7 +946,7 @@ impl Engine {
         drop(format);
         for id in ids {
             check_cancel(cancel)?;
-            crate::account_privileges::set(&tx, tenant, id, privilege, grant)?;
+            crate::account_privileges::set(&tx, tenant, id, privilege, grant, with_option)?;
             #[cfg(test)]
             lifecycle_checkpoint("account_management_grant_record")?;
         }
@@ -1065,7 +1124,14 @@ impl Engine {
             }
             ids
         };
-        if actor.is_some() {
+        if actor.is_some()
+            && !has_management(
+                &tx,
+                tenant,
+                actor,
+                crate::account_privileges::Privilege::ManageGrants,
+            )?
+        {
             if !granted {
                 return Err(denied());
             }

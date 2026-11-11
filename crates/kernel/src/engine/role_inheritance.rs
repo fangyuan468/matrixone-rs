@@ -58,7 +58,7 @@ pub(super) fn can_grant_role(
     Ok(grantable_roles(tx, tenant, active, cancel)?.contains(&target))
 }
 
-fn grantable_roles(
+pub(super) fn grantable_roles(
     tx: &WriteTransaction,
     tenant: u64,
     active: &[u64],

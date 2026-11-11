@@ -194,6 +194,10 @@ fn fault_child() {
         }
         Ok("alter_role_grant") => "GRANT ALTER ROLE ON ACCOUNT * TO r,s",
         Ok("alter_role_revoke") => "REVOKE IF EXISTS ALTER ROLE ON ACCOUNT * FROM r,missing,s",
+        Ok("manage_grants_grant") => "GRANT MANAGE GRANTS ON ACCOUNT * TO r,s WITH GRANT OPTION",
+        Ok("manage_grants_revoke") => {
+            "REVOKE IF EXISTS MANAGE GRANTS ON ACCOUNT * FROM r,missing,s"
+        }
         Ok("rename_role") => "ALTER ROLE r RENAME TO renamed",
         Ok("database_role_drop") => "DROP ROLE r,s",
         Ok("display_grant") => "GRANT CONNECT ON ACCOUNT * TO r,s",
@@ -206,6 +210,70 @@ fn fault_child() {
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn manage_grants_survives_failures_and_crashes_atomically() {
+    for object in ["manage_grants_grant", "manage_grants_revoke"] {
+        for stage in [
+            "account_management_grant_record",
+            "account_management_grant_before_commit",
+            "account_management_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-manage-grants-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s,target,recipient",
+                    "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+                    "CREATE USER v IDENTIFIED BY 'synthetic' DEFAULT ROLE s",
+                    "CREATE USER victim IDENTIFIED BY 'synthetic' DEFAULT ROLE recipient",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object == "manage_grants_revoke" {
+                    sql(
+                        &mut admin,
+                        "GRANT MANAGE GRANTS ON ACCOUNT * TO r,s WITH GRANT OPTION",
+                    );
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage == "account_management_grant_after_commit";
+                let expected = if object == "manage_grants_grant" {
+                    committed
+                } else {
+                    !committed
+                };
+                for user in ["u", "v"] {
+                    let identity = engine
+                        .internal_account_user("sys", user, None)
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut actor = engine.session_for_user(identity).unwrap();
+                    for statement in [
+                        "GRANT target TO victim",
+                        "GRANT MANAGE GRANTS ON ACCOUNT * TO recipient",
+                    ] {
+                        assert_eq!(
+                            actor.execute(statement, &[], false).is_ok(),
+                            expected,
+                            "{object} {stage} {mode} {user} {statement}"
+                        );
+                    }
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]

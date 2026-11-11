@@ -1,5 +1,25 @@
 # MO 原始用例回归与缺口
 
+## 角色管理权限阶段复测
+
+2026-11-11，固定 MO `f964de9b…`、官方测试器 `309a0ca6…`，未改原始 case/result；运行二进制 SHA-256 `fdfb954ad9feb49a2315cf1d26bde39117b516fcab3719fc6ec4fe57b2db8d6d`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 113/65/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 64/136/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 98/29/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 30/7/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | fixture | 20/1/0/0 | 6 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 83/35/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 22/1/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 40/30/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 5/12/0/0 | 0 | 失败 |
+
+九条命令均返回 1；无超时、文件级未执行、未报告或解析诊断，预备/清理错误是未实现的 `mo_ctl`。测试器开启其上游 `ignore` 模式，会跳过 `@bvt:issue` 标记语句；已核对这九个原始文件均无此标记，测试器汇总的忽略数也均为零。对照上一阶段的完整 SQL 成功多重集，`role3.sql` 新增 `REVOKE [IF EXISTS] MANAGE GRANTS` 两次匹配且无丢失，其余八个文件无增减；这不证明未覆盖行为没有回退。`role.test` 和 `role3.sql` 的首个剩余差异均为账号级 `ALL`，但后续还有其他权限和错误语义缺口。连接异常为零，不能推断完整租户兼容性。
+
+隔离 MO 4.2.8/JDBC 扩展实验 57 步、无未执行，50 步首行或错误码/状态一致；7 步差异都是未实现账号级 `ALL` 的授撤及其后续行为。初版实验给新角色和用户用了同一名称，MO 的建用户错误不能说明 `ALL` 缺少建用户权限；改用不同名称后 MO 建用户成功。持 `MANAGE GRANTS` 可授撤角色，不可任意授撤其他具体权限；该权限的转授选项、带选项的继承链及副角色均已实验。`CREATE USER` 带默认角色的特定实验仍被 MO 拒绝，不能概括全部路径。镜像与固定源码是否同版 Unverified；补充实验不替代原始 case。其他范围和完整 MO 测试集未跑。[机器记录](../experiments/results/2026-11-11-manage-grants-macos-arm64.json)保存前后摘要和差分；本机日志在 `target/mo-regression/manage-grants-*`。
+
 ## 角色改名与授权阶段复测
 
 2026-11-11，固定 MO `f964de9b…` 与官方测试器 `309a0ca6…`，原始 case/result 未改；执行二进制 SHA-256 `83903b449ae4725548d73180b4103579984bd7944c7566e3ba550b899545aa25`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：

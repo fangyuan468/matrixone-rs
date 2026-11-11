@@ -76,7 +76,14 @@ pub(super) fn execute(
     let role_grant = grant
         && tokens.iter().any(|token| keyword(Some(token), "to"))
         && !tokens.iter().any(|token| keyword(Some(token), "on"));
-    if session.principal.is_some() && (revoke || (grant && !scoped_grant && !role_grant)) {
+    let role_revoke = revoke
+        && tokens.iter().any(|token| keyword(Some(token), "from"))
+        && !tokens.iter().any(|token| keyword(Some(token), "on"));
+    let manage_grant =
+        grant && keyword(tokens.get(1), "manage") && keyword(tokens.get(2), "grants");
+    if session.principal.is_some()
+        && ((revoke && !role_revoke) || (grant && !scoped_grant && !role_grant && !manage_grant))
+    {
         return Err(Error::new(
             20101,
             "HY000",
@@ -97,7 +104,7 @@ pub(super) fn execute(
     if if_exists {
         tokens.drain(1..3);
     }
-    let with_option = (scoped_grant || role_grant)
+    let with_option = (scoped_grant || role_grant || manage_grant)
         && tokens.len() >= 3
         && keyword(tokens.get(tokens.len() - 3), "with")
         && keyword(tokens.get(tokens.len() - 2), "grant")
@@ -244,6 +251,40 @@ pub(super) fn execute(
             actor,
         )?;
     } else if (grant || revoke)
+        && keyword(tokens.get(1), "manage")
+        && keyword(tokens.get(2), "grants")
+    {
+        if !keyword(tokens.get(3), "on") {
+            return Err(Error::unsupported(
+                "manage grants syntax is not implemented",
+            ));
+        }
+        if !keyword(tokens.get(4), "account") {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                "internal error: the privilege \"manage grants\" can only be granted to the object type \"account\"",
+            ));
+        }
+        if tokens.get(5) != Some(&Token::Mul)
+            || !keyword(tokens.get(6), if grant { "to" } else { "from" })
+        {
+            return Err(Error::unsupported(
+                "manage grants syntax is not implemented",
+            ));
+        }
+        let roles = names(tokens.get(7..).unwrap_or_default())?;
+        session.engine.set_account_management(
+            session.tenant,
+            &roles,
+            Some(crate::account_privileges::Privilege::ManageGrants),
+            grant,
+            if_exists,
+            with_option,
+            actor,
+            &session.cancel,
+        )?;
+    } else if (grant || revoke)
         && ["create", "drop", "alter"]
             .iter()
             .any(|word| keyword(tokens.get(1), word))
@@ -311,6 +352,8 @@ pub(super) fn execute(
             privilege,
             grant,
             if_exists,
+            false,
+            actor,
             &session.cancel,
         )?;
     } else if (grant || revoke)
