@@ -81,8 +81,17 @@ pub(super) fn execute(
         && !tokens.iter().any(|token| keyword(Some(token), "on"));
     let manage_grant =
         grant && keyword(tokens.get(1), "manage") && keyword(tokens.get(2), "grants");
+    let account_grant = grant
+        && ((keyword(tokens.get(1), "all") && keyword(tokens.get(2), "on"))
+            || (keyword(tokens.get(1), "connect") && keyword(tokens.get(2), "on"))
+            || (["create", "drop", "alter", "show"]
+                .iter()
+                .any(|word| keyword(tokens.get(1), word))
+                && keyword(tokens.get(3), "on")
+                && keyword(tokens.get(4), "account")));
     if session.principal.is_some()
-        && ((revoke && !role_revoke) || (grant && !scoped_grant && !role_grant && !manage_grant))
+        && ((revoke && !role_revoke)
+            || (grant && !scoped_grant && !role_grant && !manage_grant && !account_grant))
     {
         return Err(Error::new(
             20101,
@@ -104,7 +113,7 @@ pub(super) fn execute(
     if if_exists {
         tokens.drain(1..3);
     }
-    let with_option = (scoped_grant || role_grant || manage_grant)
+    let with_option = (scoped_grant || role_grant || manage_grant || account_grant)
         && tokens.len() >= 3
         && keyword(tokens.get(tokens.len() - 3), "with")
         && keyword(tokens.get(tokens.len() - 2), "grant")
@@ -250,6 +259,26 @@ pub(super) fn execute(
             if_not_exists,
             actor,
         )?;
+    } else if (grant || revoke) && keyword(tokens.get(1), "all") {
+        if !keyword(tokens.get(2), "on")
+            || !keyword(tokens.get(3), "account")
+            || tokens.get(4) != Some(&Token::Mul)
+            || !keyword(tokens.get(5), if grant { "to" } else { "from" })
+        {
+            return Err(Error::unsupported("ALL privilege scope is not implemented"));
+        }
+        let roles = names(tokens.get(6..).unwrap_or_default())?;
+        session.engine.set_scoped_privilege(
+            session.tenant,
+            "*",
+            &roles,
+            crate::database_privileges::Privilege::AccountAll,
+            grant,
+            if_exists,
+            with_option,
+            actor,
+            &session.cancel,
+        )?;
     } else if (grant || revoke)
         && keyword(tokens.get(1), "manage")
         && keyword(tokens.get(2), "grants")
@@ -292,6 +321,11 @@ pub(super) fn execute(
             .iter()
             .any(|word| keyword(tokens.get(2), word))
     {
+        if with_option {
+            return Err(Error::unsupported(
+                "account management grant option is not implemented",
+            ));
+        }
         let verb = if keyword(tokens.get(1), "create") {
             "create"
         } else if keyword(tokens.get(1), "drop") {
@@ -426,12 +460,18 @@ pub(super) fn execute(
         && tokens.get(5) == Some(&Token::Mul)
         && keyword(tokens.get(6), if grant { "to" } else { "from" })
     {
+        if with_option {
+            return Err(Error::unsupported(
+                "create database grant option is not implemented",
+            ));
+        }
         let roles = names(&tokens[7..])?;
         session.engine.set_create_database(
             session.tenant,
             &roles,
             grant,
             if_exists,
+            actor,
             &session.cancel,
         )?;
     } else if (grant || revoke)
@@ -509,6 +549,9 @@ pub(super) fn execute(
         } else {
             crate::database_privileges::Privilege::ShowDatabases
         };
+        if with_option && privilege != crate::database_privileges::Privilege::DropDatabase {
+            return Err(Error::unsupported("grant option is not implemented"));
+        }
         session.engine.set_scoped_privilege(
             session.tenant,
             "*",

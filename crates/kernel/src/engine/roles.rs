@@ -102,6 +102,29 @@ fn has_management(
     Ok(false)
 }
 
+fn has_account_all(tx: &WriteTransaction, tenant: u64, actor: Actor<'_>) -> Result<bool> {
+    let Some((identity, secondary, cancel)) = actor else {
+        return Ok(true);
+    };
+    let view = View::Write(tx, tenant);
+    view.check_tenant()?;
+    if identity.tenant != tenant {
+        return Err(denied());
+    }
+    check(&view, identity, false, secondary, cancel)?;
+    if inheritance::account_all_allowed(&view, identity, cancel)? {
+        return Ok(true);
+    }
+    if secondary {
+        for role in direct_roles(&view, identity, cancel)? {
+            if inheritance::account_all_allowed(&view, &role, cancel)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn check_manage_grants_option(tx: &WriteTransaction, tenant: u64, actor: Actor<'_>) -> Result<()> {
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(());
@@ -128,6 +151,12 @@ fn check_manage_grants_option(tx: &WriteTransaction, tenant: u64, actor: Actor<'
             tenant,
             role,
             crate::account_privileges::Privilege::ManageGrantsOption,
+        )? || crate::database_privileges::can_grant(
+            &view,
+            tenant,
+            "",
+            role,
+            crate::database_privileges::Privilege::AccountAll,
         )? {
             return Ok(());
         }
@@ -596,7 +625,7 @@ impl Engine {
             actor,
             crate::account_privileges::Privilege::CreateUser,
         )?;
-        if actor.is_some() && role_name != "public" {
+        if role_name != "public" && !has_account_all(&tx, tenant, actor)? {
             return Err(denied());
         }
         initialize(&tx, tenant)?;
@@ -685,6 +714,7 @@ impl Engine {
         names: &[String],
         granted: bool,
         if_exists: bool,
+        actor: Actor<'_>,
         cancel: &AtomicBool,
     ) -> Result<()> {
         if names.len() > 4096 {
@@ -704,6 +734,18 @@ impl Engine {
             return Err(Error::unsupported("role name is not supported"));
         }
         let (tx, _permit) = self.write()?;
+        if actor.is_some() {
+            if !granted {
+                return Err(denied());
+            }
+            check_scoped_privilege_grant(
+                &tx,
+                tenant,
+                actor,
+                "",
+                crate::database_privileges::Privilege::AccountAll,
+            )?;
+        }
         initialize(&tx, tenant)?;
         let mut changed = false;
         {
@@ -781,6 +823,9 @@ impl Engine {
                     crate::database_privileges::Privilege::CreateTable
                         | crate::database_privileges::Privilege::DropDatabase
                         | crate::database_privileges::Privilege::DropTable
+                        | crate::database_privileges::Privilege::Connect
+                        | crate::database_privileges::Privilege::ShowDatabases
+                        | crate::database_privileges::Privilege::AccountAll
                 )
             {
                 return Err(denied());
@@ -819,7 +864,15 @@ impl Engine {
         } else {
             crate::database_privileges::initialize_display(&tx)?;
         }
-        if privilege.is_drop() {
+        if privilege == crate::database_privileges::Privilege::AccountAll {
+            prepare_privilege_cache_format(&tx)?;
+            let mut format = tx.open_table(FORMAT).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            format.insert("version", version.max(26)).map_err(storage)?;
+        } else if privilege.is_drop() {
             grant_options::initialize(&tx)?;
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let version = format
@@ -880,10 +933,20 @@ impl Engine {
         let (tx, _permit) = self.write()?;
         initialize(&tx, tenant)?;
         if actor.is_some() {
-            if !grant || privilege != Some(crate::account_privileges::Privilege::ManageGrants) {
+            if !grant {
                 return Err(denied());
             }
-            check_manage_grants_option(&tx, tenant, actor)?;
+            if privilege == Some(crate::account_privileges::Privilege::ManageGrants) {
+                check_manage_grants_option(&tx, tenant, actor)?;
+            } else {
+                check_scoped_privilege_grant(
+                    &tx,
+                    tenant,
+                    actor,
+                    "",
+                    crate::database_privileges::Privilege::AccountAll,
+                )?;
+            }
         }
         let ids = {
             let roles = tx.open_table(ROLES).map_err(storage)?;

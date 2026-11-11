@@ -174,6 +174,8 @@ fn fault_child() {
         Ok("role_option_revoke") => "REVOKE r FROM s,u",
         Ok("database_grant") => "GRANT CREATE TABLE ON DATABASE d TO r,s",
         Ok("database_revoke") => "REVOKE CREATE TABLE ON DATABASE d FROM r,s",
+        Ok("account_all_grant") => "GRANT ALL ON ACCOUNT * TO r,s WITH GRANT OPTION",
+        Ok("account_all_revoke") => "REVOKE ALL ON ACCOUNT * FROM r,s",
         Ok("create_table_option_grant") => {
             "GRANT CREATE TABLE ON DATABASE * TO r,s WITH GRANT OPTION"
         }
@@ -210,6 +212,69 @@ fn fault_child() {
         _ => "DROP USER u",
     };
     assert!(system.execute(statement, &[], false).is_err());
+}
+
+#[test]
+fn account_all_survives_failures_and_crashes_atomically() {
+    for object in ["account_all_grant", "account_all_revoke"] {
+        for stage in [
+            "database_grant_record",
+            "database_grant_before_commit",
+            "database_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-account-all-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s,recipient",
+                    "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+                    "CREATE USER v IDENTIFIED BY 'synthetic' DEFAULT ROLE s",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object == "account_all_revoke" {
+                    sql(
+                        &mut admin,
+                        "GRANT ALL ON ACCOUNT * TO r,s WITH GRANT OPTION",
+                    );
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage == "database_grant_after_commit";
+                let expected = if object == "account_all_grant" {
+                    committed
+                } else {
+                    !committed
+                };
+                for user in ["u", "v"] {
+                    let identity = engine
+                        .internal_account_user("sys", user, None)
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut actor = engine.session_for_user(identity).unwrap();
+                    for statement in [
+                        format!("CREATE ROLE created_{user}"),
+                        "GRANT ALL ON ACCOUNT * TO recipient".to_owned(),
+                    ] {
+                        assert_eq!(
+                            actor.execute(&statement, &[], false).is_ok(),
+                            expected,
+                            "{object} {stage} {mode} {user} {statement}"
+                        );
+                    }
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 }
 
 #[test]

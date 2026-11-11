@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+### 2026-11-11 — 账号级 ALL 授权子集
+
+#### Added / Changed
+
+- 支持普通角色的 `GRANT/REVOKE [IF EXISTS] ALL ON ACCOUNT *`，并检查账号管理、角色成员、建库/删库和目录访问；支持继承、副角色和账号 ALL 的有限转授。账号级 ALL 不自动授予库表权限，单项权限和 ALL 可独立撤销，具体范围和参考见 [ADR 0048](docs/adr/0048-account-all.md)。
+- 首次对有效目标授撤将 redb 目录提升至 v26；真实 v25 程序拒绝打开，旧格式的新权限位及孤立选项拒读。无新增依赖或 ABI；升级前需一致备份，不支持在线降级。
+
+#### Validation / Limitations
+
+- 九个未改 MO 原始权限文件仍全部失败；`role.test` 从 113/65/0/0 变为 115/63/0/0，`role3.sql` 从 64/136/0/0 变为 65/135/0/0，其余汇总不变。预备/清理的 `mo_ctl` 错误、异常、忽略及文件级未执行分别记录，详见[回归记录](docs/mo-regression.md#账号级-all-阶段复测)。
+- 隔离 MO/JDBC 的账号 ALL 69 步和角色管理 57 步对照均无差异、无未执行；仅比较执行状态或首行及错误码/状态，镜像与固定源码是否同版 Unverified。跨租户、重启、损坏目录、批量授撤故障注入和强杀、真实旧程序拒读通过；真实断电、满盘未测。数据库级 ALL、public 自定义授权、其他权限的转授选项和完整权限语义仍未完成。
+- `make check`、`make experiments MO_SOURCE=/Users/fangyuan/code/matrixone` 和 `make inventory` 通过；补充的去除转授权断言在独立目标测试中通过。
+- 初次 `make check` 因旧测试仍预期账号 ALL 不受支持而失败，改为检查仍未实现的数据库 ALL 后重跑。除单独执行的 v25 reader 外，默认忽略的历史读取器和 Go 浮点 oracle 未重跑。
+
 ### 2026-11-11 — MANAGE GRANTS 角色管理子集
 
 #### Added / Changed

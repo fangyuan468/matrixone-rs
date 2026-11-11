@@ -6,6 +6,8 @@ use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("database_create_table_grants_v1");
 const ACCOUNT: &str = "@"; // Cannot be a valid database identifier.
+const ACCOUNT_ALL: u8 = 1;
+const ACCOUNT_ALL_OPTION: u8 = 2;
 const CREATE_TABLE_OPTION: u8 = 16;
 // Account and database scopes are disjoint, so each can use these two bits.
 const DROP: u8 = 32;
@@ -19,18 +21,20 @@ pub(crate) enum Privilege {
     ShowDatabases = 8,
     DropDatabase = 32,
     DropTable = 64,
+    AccountAll = 128,
 }
 
 impl Privilege {
     pub(crate) fn is_account(self) -> bool {
         matches!(
             self,
-            Self::Connect | Self::ShowDatabases | Self::DropDatabase
+            Self::Connect | Self::ShowDatabases | Self::DropDatabase | Self::AccountAll
         )
     }
 
     fn bit(self) -> u8 {
         match self {
+            Self::AccountAll => ACCOUNT_ALL,
             Self::DropDatabase | Self::DropTable => DROP,
             _ => self as u8,
         }
@@ -38,6 +42,7 @@ impl Privilege {
 
     fn option(self) -> Option<u8> {
         match self {
+            Self::AccountAll => Some(ACCOUNT_ALL_OPTION),
             Self::CreateTable => Some(CREATE_TABLE_OPTION),
             Self::DropDatabase | Self::DropTable => Some(DROP_OPTION),
             _ => None,
@@ -55,12 +60,13 @@ fn key(tenant: u64, scope: &str, role: u64) -> String {
 
 fn marker(scope: &str, value: u8) -> Result<u8> {
     let allowed = if scope == ACCOUNT {
-        12 | DROP | DROP_OPTION
+        ACCOUNT_ALL | ACCOUNT_ALL_OPTION | 12 | DROP | DROP_OPTION
     } else {
         3 | CREATE_TABLE_OPTION | DROP | DROP_OPTION
     };
     if value == 0
         || value & !allowed != 0
+        || (scope == ACCOUNT && value & ACCOUNT_ALL_OPTION != 0 && value & ACCOUNT_ALL == 0)
         || (value & CREATE_TABLE_OPTION != 0 && value & Privilege::CreateTable as u8 == 0)
         || (value & DROP_OPTION != 0 && value & DROP == 0)
     {
@@ -192,7 +198,13 @@ pub(crate) fn can_grant(
             .get("version")
             .map_err(storage)?
             .map_or(1, |v| v.value())
-            < if privilege.is_drop() { 22 } else { 20 }
+            < if privilege == Privilege::AccountAll {
+                26
+            } else if privilege.is_drop() {
+                22
+            } else {
+                20
+            }
         {
             return Ok(false);
         }
@@ -251,7 +263,9 @@ pub(crate) fn allows(
             .map_err(storage)?
             .map(|v| v.value())
             .unwrap_or(1)
-            < if privilege.is_drop() {
+            < if privilege == Privilege::AccountAll {
+                26
+            } else if privilege.is_drop() {
                 22
             } else if privilege == Privilege::CreateTable {
                 15
@@ -421,8 +435,12 @@ pub(crate) fn validate(
         if version >= 22 {
             allowed |= DROP | DROP_OPTION;
         }
+        if version >= 26 && scope == ACCOUNT {
+            allowed |= ACCOUNT_ALL | ACCOUNT_ALL_OPTION;
+        }
         if marker == 0
             || marker & !allowed != 0
+            || (scope == ACCOUNT && marker & ACCOUNT_ALL_OPTION != 0 && marker & ACCOUNT_ALL == 0)
             || (marker & CREATE_TABLE_OPTION != 0 && marker & Privilege::CreateTable as u8 == 0)
             || (marker & DROP_OPTION != 0 && marker & DROP == 0)
             || role == 0

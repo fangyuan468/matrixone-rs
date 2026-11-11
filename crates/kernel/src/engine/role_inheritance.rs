@@ -245,11 +245,38 @@ pub(super) fn management_allowed(
     privilege: crate::account_privileges::Privilege,
     cancel: &AtomicBool,
 ) -> Result<bool> {
+    if account_all_allowed(view, identity, cancel)? {
+        return Ok(true);
+    }
     if crate::account_privileges::allows(view, identity.tenant, identity.role_id, privilege)? {
         return Ok(true);
     }
     for (role, _) in inherited(view, identity, cancel)? {
         if crate::account_privileges::allows(view, identity.tenant, role, privilege)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn account_all_allowed(
+    view: &View<'_>,
+    identity: &UserSessionIdentity,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    for role in std::iter::once(identity.role_id).chain(
+        inherited(view, identity, cancel)?
+            .into_iter()
+            .map(|(id, _)| id),
+    ) {
+        check_cancel(cancel)?;
+        if crate::database_privileges::allows(
+            view,
+            identity.tenant,
+            "",
+            role,
+            crate::database_privileges::Privilege::AccountAll,
+        )? {
             return Ok(true);
         }
     }
@@ -264,13 +291,20 @@ pub(super) fn can_grant_scoped_privilege(
     cancel: &AtomicBool,
 ) -> Result<bool> {
     let view = View::Write(tx, identity.tenant);
-    if crate::database_privileges::can_grant(
-        &view,
-        identity.tenant,
-        scope,
-        identity.role_id,
-        privilege,
-    )? {
+    let permitted = |role| -> Result<bool> {
+        Ok(
+            crate::database_privileges::can_grant(&view, identity.tenant, scope, role, privilege)?
+                || (privilege.is_account()
+                    && crate::database_privileges::can_grant(
+                        &view,
+                        identity.tenant,
+                        "",
+                        role,
+                        crate::database_privileges::Privilege::AccountAll,
+                    )?),
+        )
+    };
+    if permitted(identity.role_id)? {
         return Ok(true);
     }
     let roles: Vec<u64> = if privilege.is_account() {
@@ -284,7 +318,7 @@ pub(super) fn can_grant_scoped_privilege(
             .collect()
     };
     for role in roles {
-        if crate::database_privileges::can_grant(&view, identity.tenant, scope, role, privilege)? {
+        if permitted(role)? {
             return Ok(true);
         }
     }
@@ -296,6 +330,9 @@ pub(super) fn may_create(
     identity: &UserSessionIdentity,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    if account_all_allowed(view, identity, cancel)? {
+        return Ok(());
+    }
     if identity.role_id == PUBLIC_ROLE_ID {
         return Err(denied());
     }
@@ -399,7 +436,15 @@ pub(super) fn authorize(
                     &scope,
                     role,
                     privilege,
-                )?)
+                )?
+                || (privilege.is_account()
+                    && crate::database_privileges::allows(
+                        view,
+                        identity.tenant,
+                        "",
+                        role,
+                        Privilege::AccountAll,
+                    )?))
         {
             return Ok(());
         }

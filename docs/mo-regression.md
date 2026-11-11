@@ -1,5 +1,25 @@
 # MO 原始用例回归与缺口
 
+## 账号级 ALL 阶段复测
+
+2026-11-11，固定 MO `f964de9b…` 和官方测试器 `309a0ca6…`，原始 case/result 未改；运行二进制 SHA-256 `555ac15973ab3cb3107a78365ca97b9ed3de084bb11b71b9e6c2cc0b858fe226`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 115/63/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 65/135/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 98/29/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 30/7/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | fixture | 20/1/0/0 | 6 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 83/35/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 22/1/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 40/30/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 5/12/0/0 | 0 | 失败 |
+
+九条命令均返回 1；无超时、文件级未执行、未报告或解析诊断，预备/清理错误为未实现的 `mo_ctl`。测试器启用上游 ignore 模式，但已核对这九个原始文件没有 `@bvt:issue` 标记，实际忽略均为 0。对照上一阶段的完整 SQL 成功多重集，`role.test` 新增账号 ALL 的授撤各一次，`role3.sql` 新增其条件撤权一次，均无丢失；其他七文件无增减。这不证明未覆盖行为没有回退；连接异常为零也不代表完整租户兼容。
+
+隔离 MO/JDBC 的账号 ALL 69 步补充对照由 31 处差异降至 0，角色管理 57 步对照由 7 处差异降至 0，均无未执行；前者仅比较执行状态及错误码/SQLSTATE，后者仅比较首行及错误码/状态。镜像与固定源码是否同版 Unverified。两份原始角色文件的首个剩余不一致均为 `OWNERSHIP ON ACCOUNT` 的拒绝语义，后续仍有其他权限和错误缺口；数据库级 ALL、其他权限的转授选项仍不完整。完整测试集和其他领域未重跑。[机器记录](../experiments/results/2026-11-11-account-all-macos-arm64.json)保存前后摘要及实验，本机日志在 `target/mo-regression/account-all-{v1,final}-*`。
+
 ## 角色管理权限阶段复测
 
 2026-11-11，固定 MO `f964de9b…`、官方测试器 `309a0ca6…`，未改原始 case/result；运行二进制 SHA-256 `fdfb954ad9feb49a2315cf1d26bde39117b516fcab3719fc6ec4fe57b2db8d6d`。数字为匹配/不一致/忽略/异常，预备与清理错误单列：
