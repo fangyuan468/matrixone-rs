@@ -1,5 +1,25 @@
 # MO 原始用例回归与缺口
 
+## 删除权限与转授阶段复测
+
+2026-11-11，固定源码 `f964de9b…` 与官方测试器 `309a0ca6…`，使用未修改的原始 case/result；执行二进制 SHA-256 `7e98b3c648d48e8231227bf423876d45db73cf1753d6025f1d98daeb0d153a52`。下列四个数字为匹配/不一致/忽略/异常，工具预备与清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+|---|---|---:|---:|---|
+| `tenant/privilege/role.test` | fixture | 109/69/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 58/142/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 96/31/0/0 | 45 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 28/9/0/0 | 11 | 失败 |
+| `tenant/privilege/owner1.sql` | fixture | 18/3/0/0 | 6 | 失败 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 81/37/0/0 | 2 | 失败 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 20/3/0/0 | 3 | 失败 |
+| `tenant/privilege/alter_user_password.sql` | root | 38/32/0/0 | 14 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 3/14/0/0 | 0 | 失败 |
+
+九个命令均返回 1；无超时、文件级未执行、未报告或解析诊断。预备/清理错误是未实现的 `mo_ctl`，不当作成功；无异常不代表完整权限能力已覆盖。与上阶段相比，`role5` 由 65/53 改为 81/37、`role.test` 由 101/77 改为 109/69、`role3` 由 54/146 改为 58/142、默认角色文件由 90/37 改为 96/31，其余汇总不变。剩余 `SET GLOBAL enable_privilege_cache` 是共享的变量与缓存语义缺口，不计为九个独立缺陷；其他权限、错误文案及部分 DDL 仍未对齐。
+
+初次 55 步隔离对照无差异，但原始 `role5` 暴露通过带转授选项的角色继承链授予账号级删除权限仍失败；扩展对照有 2 处差异，修正后 68 步零差异、零未执行。隔离实验仅比较首行与错误码/状态，镜像与固定源码是否同版 Unverified，不替代原始 case。完整测试集及其他领域未运行；[机器记录](../experiments/results/2026-11-11-drop-privileges-macos-arm64.json)保存原始摘要与实验，本机日志位于 `target/mo-regression/drop-v2-*`。
+
 ## 角色转授阶段复测
 
 2026-11-11，macOS arm64；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `5655fdcaff87c096bcf4f94206df581ebd1296f32d2d7bf5b4aad837320832c7`。匹配包含预期错误。

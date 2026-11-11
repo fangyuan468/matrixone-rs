@@ -55,11 +55,30 @@ pub(super) fn can_grant_role(
     target: u64,
     cancel: &AtomicBool,
 ) -> Result<bool> {
+    Ok(grantable_roles(tx, tenant, active, cancel)?.contains(&target))
+}
+
+fn grantable_roles(
+    tx: &WriteTransaction,
+    tenant: u64,
+    active: &[u64],
+    cancel: &AtomicBool,
+) -> Result<BTreeSet<u64>> {
+    let version = tx.open_table(FORMAT).map_err(storage)?;
+    if version
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |v| v.value())
+        < 21
+    {
+        return Ok(BTreeSet::new());
+    }
     let edges = tx.open_table(EDGES).map_err(storage)?;
     let options = tx
         .open_table(super::grant_options::ROLE_OPTIONS)
         .map_err(storage)?;
     let mut seen = BTreeSet::new();
+    let mut reachable = BTreeSet::new();
     let mut pending = active.to_vec();
     while let Some(id) = pending.pop() {
         check_cancel(cancel)?;
@@ -86,14 +105,12 @@ pub(super) fn can_grant_role(
                 .map_err(storage)?
                 .is_some_and(|v| v.value())
             {
-                if granted == target {
-                    return Ok(true);
-                }
+                reachable.insert(granted);
                 pending.push(granted);
             }
         }
     }
-    Ok(false)
+    Ok(reachable)
 }
 
 pub(super) fn initialize(tx: &WriteTransaction) -> Result<()> {
@@ -239,22 +256,35 @@ pub(super) fn management_allowed(
     Ok(false)
 }
 
-pub(super) fn can_grant_create_table(
-    view: &View<'_>,
+pub(super) fn can_grant_scoped_privilege(
+    tx: &WriteTransaction,
     identity: &UserSessionIdentity,
     scope: &str,
+    privilege: crate::database_privileges::Privilege,
     cancel: &AtomicBool,
 ) -> Result<bool> {
-    if crate::database_privileges::can_grant_create_table(
-        view,
+    let view = View::Write(tx, identity.tenant);
+    if crate::database_privileges::can_grant(
+        &view,
         identity.tenant,
         scope,
         identity.role_id,
+        privilege,
     )? {
         return Ok(true);
     }
-    for (role, _) in inherited(view, identity, cancel)? {
-        if crate::database_privileges::can_grant_create_table(view, identity.tenant, scope, role)? {
+    let roles: Vec<u64> = if privilege.is_account() {
+        grantable_roles(tx, identity.tenant, &[identity.role_id], cancel)?
+            .into_iter()
+            .collect()
+    } else {
+        inherited(&view, identity, cancel)?
+            .into_iter()
+            .map(|(role, _)| role)
+            .collect()
+    };
+    for role in roles {
+        if crate::database_privileges::can_grant(&view, identity.tenant, scope, role, privilege)? {
             return Ok(true);
         }
     }
@@ -335,6 +365,14 @@ pub(super) fn authorize(
                 let table = crate::schema::table_name(&create.name, database)?;
                 Some((
                     Privilege::CreateTable,
+                    table.split('.').next().unwrap().to_owned(),
+                ))
+            }
+            crate::sql::Command::DropDatabase(..) => Some((Privilege::DropDatabase, String::new())),
+            crate::sql::Command::Drop(name, _) => {
+                let table = crate::schema::table_name(name, database)?;
+                Some((
+                    Privilege::DropTable,
                     table.split('.').next().unwrap().to_owned(),
                 ))
             }

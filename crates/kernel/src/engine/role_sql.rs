@@ -57,15 +57,18 @@ pub(super) fn execute(
     {
         return Ok(None);
     }
-    let create_table_grant = grant
-        && keyword(tokens.get(1), "create")
-        && keyword(tokens.get(2), "table")
+    let scoped_grant = grant
         && keyword(tokens.get(3), "on")
-        && keyword(tokens.get(4), "database");
+        && (((keyword(tokens.get(1), "create") || keyword(tokens.get(1), "drop"))
+            && keyword(tokens.get(2), "table")
+            && keyword(tokens.get(4), "database"))
+            || (keyword(tokens.get(1), "drop")
+                && keyword(tokens.get(2), "database")
+                && keyword(tokens.get(4), "account")));
     let role_grant = grant
         && tokens.iter().any(|token| keyword(Some(token), "to"))
         && !tokens.iter().any(|token| keyword(Some(token), "on"));
-    if session.principal.is_some() && (revoke || (grant && !create_table_grant && !role_grant)) {
+    if session.principal.is_some() && (revoke || (grant && !scoped_grant && !role_grant)) {
         return Err(Error::new(
             20101,
             "HY000",
@@ -86,7 +89,7 @@ pub(super) fn execute(
     if if_exists {
         tokens.drain(1..3);
     }
-    let with_option = (create_table_grant || role_grant)
+    let with_option = (scoped_grant || role_grant)
         && tokens.len() >= 3
         && keyword(tokens.get(tokens.len() - 3), "with")
         && keyword(tokens.get(tokens.len() - 2), "grant")
@@ -98,6 +101,26 @@ pub(super) fn execute(
         .principal
         .as_ref()
         .map(|p| (p, session.secondary_roles, session.cancel.as_ref()));
+    if (grant || revoke) && keyword(tokens.get(1), "drop") && keyword(tokens.get(3), "on") {
+        let expected = if keyword(tokens.get(2), "database") {
+            Some(("drop database", "account"))
+        } else if keyword(tokens.get(2), "table") {
+            Some(("drop table", "database"))
+        } else {
+            None
+        };
+        if let Some((privilege, object)) = expected
+            && !keyword(tokens.get(4), object)
+        {
+            return Err(Error::new(
+                20101,
+                "HY000",
+                format!(
+                    "internal error: the privilege \"{privilege}\" can only be granted to the object type \"{object}\""
+                ),
+            ));
+        }
+    }
     if alter_user {
         let if_exists = keyword(tokens.get(2), "if") && keyword(tokens.get(3), "exists");
         let index = if if_exists { 4 } else { 2 };
@@ -345,7 +368,8 @@ pub(super) fn execute(
             &session.cancel,
         )?;
     } else if (grant || revoke)
-        && ((keyword(tokens.get(1), "create") && keyword(tokens.get(2), "table"))
+        && (((keyword(tokens.get(1), "create") || keyword(tokens.get(1), "drop"))
+            && keyword(tokens.get(2), "table"))
             || (keyword(tokens.get(1), "show") && keyword(tokens.get(2), "tables")))
         && keyword(tokens.get(3), "on")
         && keyword(tokens.get(4), "database")
@@ -367,6 +391,8 @@ pub(super) fn execute(
         let roles = names(tokens.get(separator + 1..).unwrap_or_default())?;
         let privilege = if keyword(tokens.get(1), "create") {
             crate::database_privileges::Privilege::CreateTable
+        } else if keyword(tokens.get(1), "drop") {
+            crate::database_privileges::Privilege::DropTable
         } else {
             crate::database_privileges::Privilege::ShowTables
         };
@@ -383,6 +409,7 @@ pub(super) fn execute(
         )?;
     } else if (grant || revoke)
         && (keyword(tokens.get(1), "connect")
+            || (keyword(tokens.get(1), "drop") && keyword(tokens.get(2), "database"))
             || (keyword(tokens.get(1), "show") && keyword(tokens.get(2), "databases")))
     {
         let connect = keyword(tokens.get(1), "connect");
@@ -410,6 +437,8 @@ pub(super) fn execute(
         }
         let privilege = if connect {
             crate::database_privileges::Privilege::Connect
+        } else if keyword(tokens.get(1), "drop") {
+            crate::database_privileges::Privilege::DropDatabase
         } else {
             crate::database_privileges::Privilege::ShowDatabases
         };
@@ -420,8 +449,8 @@ pub(super) fn execute(
             privilege,
             grant,
             if_exists,
-            false,
-            None,
+            with_option,
+            actor,
             &session.cancel,
         )?;
     } else if (grant || revoke) && tokens.len() >= 4 {

@@ -27,7 +27,7 @@ def main():
     parser.add_argument("--reference-image", required=True, help="existing local image; never pulled")
     parser.add_argument("--binary", type=Path, default=ROOT / "bin/mors")
     parser.add_argument("--tester", type=Path, default=ROOT / "target/mo-tester")
-    parser.add_argument("--probe", choices=["system", "batch", "membership", "batch-user", "password", "bootstrap-password", "role-graph", "role-switch", "database-grant", "secondary-role", "display-grant", "table-grant", "revoke-if-exists", "account-management", "grant-option", "role-grant-option"], default="system")
+    parser.add_argument("--probe", choices=["system", "batch", "membership", "batch-user", "password", "bootstrap-password", "role-graph", "role-switch", "database-grant", "secondary-role", "display-grant", "table-grant", "revoke-if-exists", "account-management", "grant-option", "role-grant-option", "drop-grant-option"], default="system")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
@@ -41,7 +41,7 @@ def main():
                   "secondary-role": "SecondaryRoleProbe", "display-grant": "DisplayGrantProbe",
                   "table-grant": "TableGrantProbe", "revoke-if-exists": "RevokeIfExistsProbe",
                   "account-management": "AccountManagementProbe", "grant-option": "GrantOptionProbe",
-                  "role-grant-option": "RoleGrantOptionProbe"}[args.probe]
+                  "role-grant-option": "RoleGrantOptionProbe", "drop-grant-option": "DropGrantOptionProbe"}[args.probe]
     probe_source = ROOT / f"scripts/{class_name}.java"
     with tempfile.TemporaryDirectory(prefix="mors-system-role-classes-") as classes:
         classpath = os.pathsep.join([classes, str(jdbc)])

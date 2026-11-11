@@ -7,6 +7,9 @@ use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 const GRANTS: TableDefinition<&str, u8> = TableDefinition::new("database_create_table_grants_v1");
 const ACCOUNT: &str = "@"; // Cannot be a valid database identifier.
 const CREATE_TABLE_OPTION: u8 = 16;
+// Account and database scopes are disjoint, so each can use these two bits.
+const DROP: u8 = 32;
+const DROP_OPTION: u8 = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Privilege {
@@ -14,11 +17,35 @@ pub(crate) enum Privilege {
     ShowTables = 2,
     Connect = 4,
     ShowDatabases = 8,
+    DropDatabase = 32,
+    DropTable = 64,
 }
 
 impl Privilege {
     pub(crate) fn is_account(self) -> bool {
-        matches!(self, Self::Connect | Self::ShowDatabases)
+        matches!(
+            self,
+            Self::Connect | Self::ShowDatabases | Self::DropDatabase
+        )
+    }
+
+    fn bit(self) -> u8 {
+        match self {
+            Self::DropDatabase | Self::DropTable => DROP,
+            _ => self as u8,
+        }
+    }
+
+    fn option(self) -> Option<u8> {
+        match self {
+            Self::CreateTable => Some(CREATE_TABLE_OPTION),
+            Self::DropDatabase | Self::DropTable => Some(DROP_OPTION),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_drop(self) -> bool {
+        matches!(self, Self::DropDatabase | Self::DropTable)
     }
 }
 
@@ -28,13 +55,14 @@ fn key(tenant: u64, scope: &str, role: u64) -> String {
 
 fn marker(scope: &str, value: u8) -> Result<u8> {
     let allowed = if scope == ACCOUNT {
-        12
+        12 | DROP | DROP_OPTION
     } else {
-        3 | CREATE_TABLE_OPTION
+        3 | CREATE_TABLE_OPTION | DROP | DROP_OPTION
     };
     if value == 0
         || value & !allowed != 0
         || (value & CREATE_TABLE_OPTION != 0 && value & Privilege::CreateTable as u8 == 0)
+        || (value & DROP_OPTION != 0 && value & DROP == 0)
     {
         return Err(storage("invalid database privilege marker"));
     }
@@ -90,7 +118,7 @@ pub(crate) fn set(
         scope
     };
     let key = key(tenant, scope, role);
-    let bit = privilege as u8;
+    let bit = privilege.bit();
     if grant {
         // MO treats both wildcard spellings as one object and retains the
         // spelling of the first grant; REVOKE only removes that spelling.
@@ -106,11 +134,11 @@ pub(crate) fn set(
                 .map(|v| v.value());
             match alternate_value {
                 Some(value) if marker(other, value)? & bit != 0 => {
-                    if privilege == Privilege::CreateTable {
+                    if let Some(option) = privilege.option() {
                         let next = if with_option {
-                            value | CREATE_TABLE_OPTION
+                            value | option
                         } else {
-                            value & !CREATE_TABLE_OPTION
+                            value & !option
                         };
                         grants.insert(alternate.as_str(), next).map_err(storage)?;
                     }
@@ -130,11 +158,11 @@ pub(crate) fn set(
         .transpose()?
         .unwrap_or(0);
     let mut next = if grant { old | bit } else { old & !bit };
-    if privilege == Privilege::CreateTable {
+    if let Some(option) = privilege.option() {
         next = if grant && with_option {
-            next | CREATE_TABLE_OPTION
+            next | option
         } else {
-            next & !CREATE_TABLE_OPTION
+            next & !option
         };
     }
     if next == 0 {
@@ -145,11 +173,12 @@ pub(crate) fn set(
     Ok(())
 }
 
-pub(crate) fn can_grant_create_table(
+pub(crate) fn can_grant(
     view: &View<'_>,
     tenant: u64,
     scope: &str,
     role: u64,
+    privilege: Privilege,
 ) -> Result<bool> {
     fn find(
         format: &impl ReadableTable<&'static str, u64>,
@@ -157,19 +186,28 @@ pub(crate) fn can_grant_create_table(
         tenant: u64,
         scope: &str,
         role: u64,
+        privilege: Privilege,
     ) -> Result<bool> {
         if format
             .get("version")
             .map_err(storage)?
             .map_or(1, |v| v.value())
-            < 20
+            < if privilege.is_drop() { 22 } else { 20 }
         {
             return Ok(false);
         }
-        for scope in [scope, "*", "*.*"] {
+        let Some(option) = privilege.option() else {
+            return Ok(false);
+        };
+        let scopes: &[&str] = if privilege.is_account() {
+            &[ACCOUNT]
+        } else {
+            &[scope, "*", "*.*"]
+        };
+        for scope in scopes {
             let key = key(tenant, scope, role);
             if let Some(value) = grants.get(key.as_str()).map_err(storage)?
-                && marker(scope, value.value())? & CREATE_TABLE_OPTION != 0
+                && marker(scope, value.value())? & option != 0
             {
                 return Ok(true);
             }
@@ -183,6 +221,7 @@ pub(crate) fn can_grant_create_table(
             tenant,
             scope,
             role,
+            privilege,
         ),
         View::Write(tx, _) => find(
             &tx.open_table(FORMAT).map_err(storage)?,
@@ -190,6 +229,7 @@ pub(crate) fn can_grant_create_table(
             tenant,
             scope,
             role,
+            privilege,
         ),
     }
 }
@@ -211,7 +251,9 @@ pub(crate) fn allows(
             .map_err(storage)?
             .map(|v| v.value())
             .unwrap_or(1)
-            < if privilege == Privilege::CreateTable {
+            < if privilege.is_drop() {
+                22
+            } else if privilege == Privilege::CreateTable {
                 15
             } else {
                 16
@@ -241,7 +283,7 @@ pub(crate) fn allows(
                 .map_err(storage)?
                 .map(|v| v.value())
             {
-                Some(value) if marker(scope, value)? & (privilege as u8) != 0 => return Ok(true),
+                Some(value) if marker(scope, value)? & privilege.bit() != 0 => return Ok(true),
                 Some(value) => {
                     marker(scope, value)?;
                 }
@@ -367,7 +409,7 @@ pub(crate) fn validate(
                 .get(self::key(tenant, "*.*", role).as_str())
                 .map_err(storage)?
                 .is_some_and(|other| other.value() & marker != 0);
-        let allowed = if version < 16 {
+        let mut allowed = if version < 16 {
             1
         } else if scope == ACCOUNT {
             12
@@ -376,9 +418,13 @@ pub(crate) fn validate(
         } else {
             3 | CREATE_TABLE_OPTION
         };
+        if version >= 22 {
+            allowed |= DROP | DROP_OPTION;
+        }
         if marker == 0
             || marker & !allowed != 0
             || (marker & CREATE_TABLE_OPTION != 0 && marker & Privilege::CreateTable as u8 == 0)
+            || (marker & DROP_OPTION != 0 && marker & DROP == 0)
             || role == 0
             || format!("{role:016x}") != role_hex
             || !valid_scope

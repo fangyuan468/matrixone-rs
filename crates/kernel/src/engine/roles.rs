@@ -87,11 +87,12 @@ fn check_management(
     Err(denied())
 }
 
-fn check_create_table_grant(
+fn check_scoped_privilege_grant(
     tx: &WriteTransaction,
     tenant: u64,
     actor: Actor<'_>,
     scope: &str,
+    privilege: crate::database_privileges::Privilege,
 ) -> Result<()> {
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(());
@@ -102,12 +103,12 @@ fn check_create_table_grant(
         return Err(denied());
     }
     check(&view, identity, false, secondary, cancel)?;
-    if inheritance::can_grant_create_table(&view, identity, scope, cancel)? {
+    if inheritance::can_grant_scoped_privilege(tx, identity, scope, privilege, cancel)? {
         return Ok(());
     }
     if secondary {
         for role in direct_roles(&view, identity, cancel)? {
-            if inheritance::can_grant_create_table(&view, &role, scope, cancel)? {
+            if inheritance::can_grant_scoped_privilege(tx, &role, scope, privilege, cancel)? {
                 return Ok(());
             }
         }
@@ -721,10 +722,17 @@ impl Engine {
         }
         let (tx, _permit) = self.write()?;
         if actor.is_some() {
-            if !granted || privilege != crate::database_privileges::Privilege::CreateTable {
+            if !granted
+                || !matches!(
+                    privilege,
+                    crate::database_privileges::Privilege::CreateTable
+                        | crate::database_privileges::Privilege::DropDatabase
+                        | crate::database_privileges::Privilege::DropTable
+                )
+            {
                 return Err(denied());
             }
-            check_create_table_grant(&tx, tenant, actor, scope)?;
+            check_scoped_privilege_grant(&tx, tenant, actor, scope, privilege)?;
         }
         initialize(&tx, tenant)?;
         if !privilege.is_account() && scope != "*" && scope != "*.*" {
@@ -758,7 +766,15 @@ impl Engine {
         } else {
             crate::database_privileges::initialize_display(&tx)?;
         }
-        if with_option {
+        if privilege.is_drop() {
+            grant_options::initialize(&tx)?;
+            let mut format = tx.open_table(FORMAT).map_err(storage)?;
+            let version = format
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |v| v.value());
+            format.insert("version", version.max(22)).map_err(storage)?;
+        } else if with_option {
             crate::database_privileges::initialize_display(&tx)?;
             super::bootstrap::prepare_v18(&tx)?;
             crate::table_privileges::initialize(&tx)?;

@@ -178,6 +178,12 @@ fn fault_child() {
             "GRANT CREATE TABLE ON DATABASE * TO r,s WITH GRANT OPTION"
         }
         Ok("create_table_option_revoke") => "REVOKE CREATE TABLE ON DATABASE * FROM r,s",
+        Ok("drop_table_option_grant") => "GRANT DROP TABLE ON DATABASE * TO r,s WITH GRANT OPTION",
+        Ok("drop_table_option_revoke") => "REVOKE DROP TABLE ON DATABASE * FROM r,s",
+        Ok("drop_database_option_grant") => {
+            "GRANT DROP DATABASE ON ACCOUNT * TO r,s WITH GRANT OPTION"
+        }
+        Ok("drop_database_option_revoke") => "REVOKE DROP DATABASE ON ACCOUNT * FROM r,s",
         Ok("create_database_grant") => "GRANT CREATE DATABASE ON ACCOUNT * TO r,s",
         Ok("create_database_revoke") => {
             "REVOKE IF EXISTS CREATE DATABASE ON ACCOUNT * FROM r,missing,s"
@@ -249,6 +255,76 @@ fn role_options_and_memberships_survive_failures_and_crashes_atomically() {
                     }
                     assert_eq!(
                         actor.execute("GRANT r TO recipient", &[], false).is_ok(),
+                        expected,
+                        "{object} {stage} {mode} {user}"
+                    );
+                }
+                drop(engine);
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn drop_options_survive_failures_and_crashes_atomically() {
+    for object in [
+        "drop_table_option_grant",
+        "drop_table_option_revoke",
+        "drop_database_option_grant",
+        "drop_database_option_revoke",
+    ] {
+        let privilege = if object.contains("drop_table") {
+            "DROP TABLE ON DATABASE *"
+        } else {
+            "DROP DATABASE ON ACCOUNT *"
+        };
+        for stage in [
+            "database_grant_record",
+            "database_grant_before_commit",
+            "database_grant_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-drop-option-{}-{object}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut admin = engine.session();
+                for statement in [
+                    "CREATE ROLE r,s,recipient",
+                    "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+                    "CREATE USER v IDENTIFIED BY 'synthetic' DEFAULT ROLE s",
+                ] {
+                    sql(&mut admin, statement);
+                }
+                if object.ends_with("revoke") {
+                    sql(
+                        &mut admin,
+                        &format!("GRANT {privilege} TO r,s WITH GRANT OPTION"),
+                    );
+                }
+                drop((admin, engine));
+                run_injected(&path, object, stage, mode);
+                let engine = Engine::open(&path).unwrap();
+                let committed = stage.ends_with("after_commit");
+                let expected = if object.ends_with("grant") {
+                    committed
+                } else {
+                    !committed
+                };
+                for user in ["u", "v"] {
+                    let identity = engine
+                        .internal_account_user("sys", user, None)
+                        .unwrap()
+                        .unwrap()
+                        .session;
+                    let mut actor = engine.session_for_user(identity).unwrap();
+                    assert_eq!(
+                        actor
+                            .execute(&format!("GRANT {privilege} TO recipient"), &[], false)
+                            .is_ok(),
                         expected,
                         "{object} {stage} {mode} {user}"
                     );
