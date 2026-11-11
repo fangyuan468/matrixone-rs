@@ -1,0 +1,128 @@
+//! Tenant-scoped, read-only projections of the existing identity directory.
+use super::*;
+use crate::types::{MAX_SCAN, Row};
+use redb::ReadableTable;
+use std::collections::BTreeSet;
+
+fn append_names(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    tenant: u64,
+    names: &mut Vec<(String, bool)>,
+    bytes: &mut usize,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let prefix = tenant_key(tenant, "");
+    let end = format!("\x01{tenant:016x}0");
+    let range = if tenant == 0 {
+        // Valid SQL user names cannot start with a control character; the
+        // 0x01-prefixed keys belong exclusively to other tenants.
+        table.range("\x02"..).map_err(storage)?
+    } else {
+        table
+            .range(prefix.as_str()..end.as_str())
+            .map_err(storage)?
+    };
+    for entry in range {
+        check_cancel(cancel)?;
+        let (key, _) = entry.map_err(storage)?;
+        let name = key
+            .value()
+            .strip_prefix(&prefix)
+            .ok_or_else(|| storage("invalid user namespace"))?;
+        *bytes = bytes.saturating_add(name.len());
+        if *bytes > MAX_SCAN || names.len() >= 100_000 {
+            return Err(Error::resource(
+                "user catalog scan exceeds local-alpha budget",
+            ));
+        }
+        names.push((name.to_owned(), false));
+    }
+    Ok(())
+}
+
+pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
+    // Read all three identity sources and lock states from the same transaction
+    // used for authorization and the surrounding query.
+    macro_rules! collect {
+        ($tx:expr, $tenant:expr) => {{
+            let tenant = *$tenant;
+            let version = $tx
+                .open_table(FORMAT)
+                .map_err(storage)?
+                .get("version")
+                .map_err(storage)?
+                .map_or(1, |value| value.value());
+            let mut names = Vec::new();
+            let mut bytes = 0usize;
+            if tenant == 0 && version >= 17 {
+                let bootstrap = $tx.open_table(bootstrap::BOOTSTRAP).map_err(storage)?;
+                if let Some(name) = bootstrap.get("name").map_err(storage)? {
+                    let name = std::str::from_utf8(name.value()).map_err(storage)?;
+                    bytes = bytes.saturating_add(name.len());
+                    names.push((name.to_owned(), true));
+                }
+            }
+            if tenant != 0 && version >= 8 {
+                append_names(
+                    &$tx.open_table(accounts::ADMINS).map_err(storage)?,
+                    tenant,
+                    &mut names,
+                    &mut bytes,
+                    cancel,
+                )?;
+            }
+            if version >= 10 {
+                append_names(
+                    &$tx.open_table(roles::USERS).map_err(storage)?,
+                    tenant,
+                    &mut names,
+                    &mut bytes,
+                    cancel,
+                )?;
+            }
+            let locks = if version >= 31 {
+                Some($tx.open_table(user_locks::LOCKS).map_err(storage)?)
+            } else {
+                None
+            };
+            let mut seen = BTreeSet::new();
+            let mut rows = Vec::with_capacity(names.len());
+            for (name, bootstrap) in names {
+                check_cancel(cancel)?;
+                if !seen.insert(name.clone()) {
+                    return Err(storage("duplicate user catalog identity"));
+                }
+                let key = if bootstrap {
+                    user_locks::BOOTSTRAP.to_owned()
+                } else {
+                    user_locks::user_key(tenant, &name)
+                };
+                let locked = if let Some(locks) = &locks {
+                    match locks
+                        .get(key.as_str())
+                        .map_err(storage)?
+                        .map(|value| value.value())
+                    {
+                        None => false,
+                        Some(1) => true,
+                        Some(_) => return Err(storage("invalid user lock metadata")),
+                    }
+                } else {
+                    false
+                };
+                rows.push((
+                    String::new(),
+                    vec![
+                        Cell::Text(name),
+                        Cell::Text(if locked { "forbid" } else { "unlock" }.into()),
+                    ],
+                ));
+            }
+            Ok(rows)
+        }};
+    }
+    match view {
+        View::Read(tx, tenant) => collect!(tx, tenant),
+        View::Write(tx, tenant) => collect!(tx, tenant),
+    }
+}

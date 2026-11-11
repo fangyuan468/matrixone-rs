@@ -7,13 +7,17 @@ use crate::types::*;
 use sqlparser::ast::*;
 use std::{cmp::Ordering, sync::atomic::AtomicBool};
 
-pub(crate) fn select(
+pub(crate) fn select<F>(
     query: &Query,
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     prepare: bool,
-) -> Result<Reply> {
+    virtual_rows: F,
+) -> Result<Reply>
+where
+    F: FnOnce(&str) -> Result<Option<Vec<(String, Row)>>>,
+{
     let SetExpr::Select(select) = query.body.as_ref() else {
         unreachable!()
     };
@@ -23,6 +27,19 @@ pub(crate) fn select(
         .map(|from| table_name(relation(from)?, context.database))
         .transpose()?;
     let schema = name.as_ref().map(|name| view.schema(name)).transpose()?;
+    if let Some(name) = &name
+        && view.virtual_user_table(name)?
+        && select.projection.iter().any(|item| {
+            matches!(
+                item,
+                SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _)
+            )
+        })
+    {
+        return Err(Error::unsupported(
+            "complete system user columns are not implemented",
+        ));
+    }
     let mut expressions = Vec::new();
     let mut columns = Vec::new();
     for projection in &select.projection {
@@ -116,11 +133,18 @@ pub(crate) fn select(
         });
     }
     let input = if let Some(name) = &name {
-        view.rows(
-            name,
-            cancel,
-            crate::expr::primary_key(select.selection.as_ref(), schema.as_ref().unwrap(), context),
-        )?
+        match virtual_rows(name)? {
+            Some(rows) => rows,
+            None => view.rows(
+                name,
+                cancel,
+                crate::expr::primary_key(
+                    select.selection.as_ref(),
+                    schema.as_ref().unwrap(),
+                    context,
+                ),
+            )?,
+        }
     } else {
         vec![(String::new(), vec![])]
     };

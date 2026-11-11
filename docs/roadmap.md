@@ -62,7 +62,7 @@
 
 库表 OWNERSHIP 已支持向普通角色及 public 按具体对象和通配范围授撤、继承与有限转授；账户和函数对象拒绝、视图尚不支持。权限和角色状态以 v30 redb 原子持久化，升级后旧程序拒读；[ADR 0056](adr/0056-ownership-grants.md)和[原始回归](mo-regression.md#ownership-授撤阶段复测)列出边界及仍失败的用例。
 
-用户永久锁定已覆盖普通用户、租户管理员和系统启动用户的认证及事务状态；临时锁、密码策略、系统用户目录和完整认证仍是缺口。首次写入永久锁定升级到 v31，参考、旧版拒读及原始回归见 [ADR 0057](adr/0057-user-lock.md)。
+用户永久锁定已覆盖普通用户、租户管理员和系统启动用户的认证及事务状态；临时锁、密码策略、完整系统用户目录和完整认证仍是缺口。首次写入永久锁定升级到 v31，参考、旧版拒读及原始回归见 [ADR 0057](adr/0057-user-lock.md)。
 
 用户名大小写及特殊字符已有[有限实现](adr/0058-user-identifiers.md)，原始大小写用例完整通过；首次写入扩展用户名升级到 v32。未知用户错误码、未覆盖标识符和完整账号能力仍是缺口。客户端会话初始库已有[有限对齐](adr/0059-session-default-database.md)；完整会话及系统目录能力仍缺失。
 
@@ -73,7 +73,7 @@
 
 普通表事务截表及自增重置已有[有限切片](adr/0051-truncate-table.md)，单独截表授权、完整 DDL 与相关原始 case 仍未完成。
 
-账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐；四个原始权限文件连同预备/清理完整通过，但 [mo_ctl 单机屏障子集](adr/0060-single-node-synccommit.md)的返回值仍与 MO 时间戳不同，其余状态见[最新回归](mo-regression.md#单机提交可见性屏障阶段复测)。`mo_catalog.mo_user` 等仍缺失。
+账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐；四个原始权限文件连同预备/清理完整通过，但 [mo_ctl 单机屏障子集](adr/0060-single-node-synccommit.md)的返回值仍与 MO 时间戳不同。`mo_catalog.mo_user` 的用户名和锁定状态有[只读子集](adr/0061-user-catalog-slice.md)，完整系统目录及冲突旧库迁移仍缺失，其余状态见[最新回归](mo-regression.md#租户用户目录阶段复测)。
 
 门禁：细粒度 MO 回归清单、并发事务历史、跨租户负向测试、视图/过程依赖授权、目录变更导致重绑定、恢复后数据与权限一致。
 所有客户端实际使用的变量和协议能力必须识别，不支持时明确拒绝。

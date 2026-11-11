@@ -18,12 +18,12 @@
 | [crates/kernel/src/bin/storage_lab.rs](../crates/kernel/src/bin/storage_lab.rs) | 299 |
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 266 |
-| [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 164 |
+| [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 169 |
 | [crates/kernel/src/database_privileges.rs](../crates/kernel/src/database_privileges.rs) | 471 |
-| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 844 |
+| [crates/kernel/src/engine.rs](../crates/kernel/src/engine.rs) | 858 |
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 211 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 752 |
-| [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 221 |
+| [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 222 |
 | [crates/kernel/src/engine/privilege_cache.rs](../crates/kernel/src/engine/privilege_cache.rs) | 281 |
 | [crates/kernel/src/engine/role_grant_options.rs](../crates/kernel/src/engine/role_grant_options.rs) | 170 |
 | [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 616 |
@@ -35,23 +35,24 @@
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 99 |
 | [crates/kernel/src/engine/session_vars.rs](../crates/kernel/src/engine/session_vars.rs) | 128 |
 | [crates/kernel/src/engine/sync_commit.rs](../crates/kernel/src/engine/sync_commit.rs) | 108 |
+| [crates/kernel/src/engine/system_catalog.rs](../crates/kernel/src/engine/system_catalog.rs) | 128 |
 | [crates/kernel/src/engine/user_locks.rs](../crates/kernel/src/engine/user_locks.rs) | 159 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 406 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 34 |
 | [crates/kernel/src/ownership.rs](../crates/kernel/src/ownership.rs) | 437 |
 | [crates/kernel/src/ownership/tests.rs](../crates/kernel/src/ownership/tests.rs) | 219 |
-| [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 290 |
+| [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 314 |
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 304 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 255 |
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 483 |
-| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 203 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 261 |
 | [crates/kernel/src/table_privileges.rs](../crates/kernel/src/table_privileges.rs) | 471 |
 | [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 139 |
 | [crates/kernel/src/variables.rs](../crates/kernel/src/variables.rs) | 84 |
 | [crates/kernel/src/vector.rs](../crates/kernel/src/vector.rs) | 355 |
 | [crates/kernel/src/vector_metrics.rs](../crates/kernel/src/vector_metrics.rs) | 192 |
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 202 |
-| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 439 |
+| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 466 |
 | [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 134 |
 | [crates/kernel/tests/account_all.rs](../crates/kernel/tests/account_all.rs) | 233 |
 | [crates/kernel/tests/account_directory.rs](../crates/kernel/tests/account_directory.rs) | 400 |
@@ -88,7 +89,7 @@
 | [crates/kernel/tests/system_roles.rs](../crates/kernel/tests/system_roles.rs) | 177 |
 | [crates/kernel/tests/table_all.rs](../crates/kernel/tests/table_all.rs) | 268 |
 | [crates/kernel/tests/table_grants.rs](../crates/kernel/tests/table_grants.rs) | 288 |
-| [crates/kernel/tests/tenant_namespaces.rs](../crates/kernel/tests/tenant_namespaces.rs) | 290 |
+| [crates/kernel/tests/tenant_namespaces.rs](../crates/kernel/tests/tenant_namespaces.rs) | 292 |
 | [crates/kernel/tests/truncate.rs](../crates/kernel/tests/truncate.rs) | 103 |
 | [crates/kernel/tests/user_ddl_boundaries.rs](../crates/kernel/tests/user_ddl_boundaries.rs) | 88 |
 | [crates/kernel/tests/user_identifiers.rs](../crates/kernel/tests/user_identifiers.rs) | 186 |
@@ -131,11 +132,12 @@
 | [internal/gateway/packet_budget_test.go](../internal/gateway/packet_budget_test.go) | 135 |
 | [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 198 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 233 |
-| [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 127 |
+| [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 192 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
 | [internal/gateway/server.go](../internal/gateway/server.go) | 292 |
 | [internal/gateway/server_test.go](../internal/gateway/server_test.go) | 353 |
 | [internal/gateway/sync_commit_test.go](../internal/gateway/sync_commit_test.go) | 72 |
+| [internal/gateway/system_catalog_test.go](../internal/gateway/system_catalog_test.go) | 25 |
 | [internal/gateway/system_role_test.go](../internal/gateway/system_role_test.go) | 82 |
 | [internal/gateway/varchar_test.go](../internal/gateway/varchar_test.go) | 93 |
 | [internal/gateway/vector_literal_test.go](../internal/gateway/vector_literal_test.go) | 40 |
@@ -162,6 +164,7 @@
 | [scripts/BatchRoleProbe.java](../scripts/BatchRoleProbe.java) | 42 |
 | [scripts/BatchUserProbe.java](../scripts/BatchUserProbe.java) | 34 |
 | [scripts/BootstrapPasswordProbe.java](../scripts/BootstrapPasswordProbe.java) | 46 |
+| [scripts/CatalogProbe.java](../scripts/CatalogProbe.java) | 68 |
 | [scripts/CheckConnect.java](../scripts/CheckConnect.java) | 9 |
 | [scripts/DatabaseAllProbe.java](../scripts/DatabaseAllProbe.java) | 92 |
 | [scripts/DatabaseGrantProbe.java](../scripts/DatabaseGrantProbe.java) | 78 |
@@ -204,14 +207,14 @@
 | [scripts/autocommit_probe.py](../scripts/autocommit_probe.py) | 179 |
 | [scripts/code_inventory.py](../scripts/code_inventory.py) | 73 |
 | [scripts/in_list_probe.py](../scripts/in_list_probe.py) | 73 |
-| [scripts/mo_regression.py](../scripts/mo_regression.py) | 244 |
+| [scripts/mo_regression.py](../scripts/mo_regression.py) | 258 |
 | [scripts/mo_regression_suite.py](../scripts/mo_regression_suite.py) | 81 |
 | [scripts/ownership_probe.py](../scripts/ownership_probe.py) | 62 |
 | [scripts/prepare_mo_tester.py](../scripts/prepare_mo_tester.py) | 35 |
 | [scripts/role_probe.py](../scripts/role_probe.py) | 93 |
 | [scripts/scalar_float_probe.py](../scripts/scalar_float_probe.py) | 155 |
-| [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 84 |
-| [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 62 |
+| [scripts/system_role_probe.py](../scripts/system_role_probe.py) | 85 |
+| [scripts/test_mo_regression.py](../scripts/test_mo_regression.py) | 67 |
 | [scripts/user_name_case_lab.py](../scripts/user_name_case_lab.py) | 69 |
 | [scripts/vector_hex_oracle.go](../scripts/vector_hex_oracle.go) | 91 |
 | [scripts/vector_hex_probe.py](../scripts/vector_hex_probe.py) | 94 |
@@ -221,6 +224,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 214 个代码文件，40808 行。
+合计 217 个代码文件，41245 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

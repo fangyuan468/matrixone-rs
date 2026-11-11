@@ -23,6 +23,7 @@ mod session_prepare;
 mod session_roles;
 mod session_vars;
 mod sync_commit;
+mod system_catalog;
 mod user_locks;
 pub use accounts::InternalAccountIdentity;
 pub use roles::{InternalUserIdentity, UserSessionIdentity};
@@ -527,7 +528,20 @@ impl Session {
                                 }
                             }
                         }
-                        crate::query::select(&query, &view, context, &self.cancel, prepare)
+                        crate::query::select(
+                            &query,
+                            &view,
+                            context,
+                            &self.cancel,
+                            prepare,
+                            |name| {
+                                if view.virtual_user_table(name)? {
+                                    Ok(Some(system_catalog::users(&view, &self.cancel)?))
+                                } else {
+                                    Ok(None)
+                                }
+                            },
+                        )
                     })
                     .map(|mut r| {
                         r.parameters = parameters;

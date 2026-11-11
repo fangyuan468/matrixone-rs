@@ -1,5 +1,29 @@
 # MO 原始用例回归与缺口
 
+## 租户用户目录阶段复测
+
+2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `d7691716a828281f13851e4dfb895402d93bab6eb5ad5fee9177e89ffd3a51fd`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：
+
+| 原始文件 | 启动用户 | 匹配/不一致/忽略/异常 | 预备/清理错误 | 状态 |
+| --- | --- | --- | --- | --- |
+| `tenant/privilege/role.test` | fixture | 134/44/0/0 | 0 | 失败 |
+| `tenant/privilege/role3.sql` | fixture | 95/105/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_default_role.sql` | fixture | 111/16/0/0 | 0 | 失败 |
+| `tenant/privilege/owner.sql` | fixture | 37/0/0/0 | 0 | 通过 |
+| `tenant/privilege/owner1.sql` | fixture | 21/0/0/0 | 0 | 通过 |
+| `tenant/privilege/role5_inherit.sql` | fixture | 118/0/0/0 | 0 | 通过 |
+| `tenant/privilege/role6_createuser.sql` | fixture | 23/0/0/0 | 0 | 通过 |
+| `tenant/privilege/alter_user_password.sql` | root | 64/6/0/0 | 0 | 失败 |
+| `tenant/privilege/create_user_case_sensitive.sql` | fixture | 17/0/0/0 | 0 | 通过 |
+| `zz_accesscontrol/password_management/password_retry.sql` | root | 29/7/0/0 | 0 | 失败 |
+| `zz_accesscontrol/password_management/password_management_alter_user.sql` | root | 8/23/0/0 | 0 | 失败 |
+
+五份通过文件的测试器和包装命令均返回 0，六份失败文件均返回 1；忽略、异常、超时、文件级未执行、未报告、结果解析诊断及基础设施错误均为 0。与上一阶段按完整 SQL 成功多重集比较，默认角色增加 1 次、改密增加 7 次，其余无增减，均无丢失；多重集不是唯一 case 身份，也不能证明未覆盖行为无回退。默认角色文件首处剩余差异是第 27 行 `show tables`：本实现只列出 `mo_user`，预期有其他系统表且结果元数据不同。改密文件首处剩余差异是第 14 行 `PASSWORD HISTORY DEFAULT`；角色文件仍以视图权限为首处差异。
+
+首次运行中，包装器只把 `default` 当作内置库，测试器对每个文件均尝试删除 `mo_catalog` 并记录 1 条清理错误；包装器当时漏记此类错误，不能将那次 SQL 全匹配文件认定为完整通过。修正包装器后沿用固定版本官方测试器的内置库列表并额外保留 `default`，将删除库失败纳入基础设施错误，再运行上述 11 份原始文件；本表来自重跑，清理错误为 0，SQL 摘要与首次运行一致。没有改动原始 case/result 或测试器比较结果。
+
+隔离 MO 4.2.8/JDBC 的 39 步实验差异从 19 降为 0，无未执行，仅比较状态、错误码、SQLSTATE 和最多两列数据，不证明完整系统目录兼容；实验镜像与固定源码是否同版 Unverified。真实旧程序创建的同名物理库经新程序写入后旧程序仍能重新打开，另一个无冲突租户能使用系统目录。具体取舍与限制见 [ADR 0061](adr/0061-user-catalog-slice.md)，[机器记录](../experiments/results/2026-11-11-user-catalog-macos-arm64.json)包含前后原始摘要、隔离实验和修正过的检查失败；最终本机日志在 `target/mo-regression/user-catalog-ship-*`，首次日志保留在 `target/mo-regression/user-catalog-first-*`。完整 MO 测试集和其他领域未重跑。
+
 ## 单机提交可见性屏障阶段复测
 
 2026-11-11，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方测试器 `309a0ca650e0c55e90292767fd61e4976818d66d`；原始 case/result 未修改，二进制 SHA-256 `a519dcc7958849477e842b3d10cc1d323be303da5dc5dfd152bef07dbb3986ed`。数字为匹配/不一致/忽略/异常，预备和清理错误单列：

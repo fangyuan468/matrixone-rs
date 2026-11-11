@@ -8,6 +8,21 @@ use redb::{ReadableTable, WriteTransaction};
 use sqlparser::ast::*;
 use std::{collections::HashSet, sync::atomic::AtomicBool};
 
+fn protect_system_database(view: &View<'_>, database: &str) -> Result<()> {
+    if view.virtual_system_database(database)? {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: do not have privilege to execute the statement",
+        ));
+    }
+    Ok(())
+}
+
+fn protect_system_table(view: &View<'_>, name: &str) -> Result<()> {
+    protect_system_database(view, name.split('.').next().unwrap_or_default())
+}
+
 #[cfg(test)]
 #[path = "write_tests.rs"]
 mod tests;
@@ -29,6 +44,7 @@ pub(crate) fn execute(
                     "local-alpha built-in default database cannot be dropped",
                 ));
             }
+            protect_system_database(&view, &name)?;
             if let Err(error) = view.database_exists(&name) {
                 return if error.code == 1049 && if_exists {
                     Ok(Reply::default())
@@ -91,6 +107,13 @@ pub(crate) fn execute(
             Ok(Reply::default())
         }
         Command::CreateDatabase(name, if_not_exists) => {
+            if view.virtual_system_database(&name)? {
+                return if if_not_exists {
+                    Ok(Reply::default())
+                } else {
+                    Err(Error::new(1007, "HY000", "database already exists"))
+                };
+            }
             // Database metadata is part of the same durable redb transaction.
             let mut dbs = tx.open_table(DATABASES).map_err(storage)?;
             let key = view.key(&name);
@@ -108,6 +131,7 @@ pub(crate) fn execute(
         }
         Command::Create(create) => {
             let name = table_name(&create.name, database)?;
+            protect_system_table(&view, &name)?;
             view.database_exists(name.split('.').next().unwrap())?;
             let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
             let key = view.key(&name);
@@ -160,6 +184,7 @@ pub(crate) fn execute(
         }
         Command::Drop(name, if_exists) => {
             let name = table_name(&name, database)?;
+            protect_system_table(&view, &name)?;
             if let Err(e) = view.schema(&name) {
                 if if_exists && e.code == 1146 {
                     return Ok(Reply::default());
@@ -186,6 +211,7 @@ pub(crate) fn execute(
         }
         Command::Truncate(name) => {
             let name = table_name(&name, database)?;
+            protect_system_table(&view, &name)?;
             let mut schema = view.schema(&name)?;
             // Stage errors and cancellation before changing an existing transaction.
             let rows = view.rows(&name, cancel, None)?;
@@ -230,6 +256,7 @@ pub(crate) fn execute(
                 }
                 _ => return Err(Error::unsupported("write statement is not implemented")),
             };
+            protect_system_table(&view, &name)?;
             let schema = view.schema(&name)?;
             if let Some(e) = selection {
                 validate_expr(e, Some(&schema))?;

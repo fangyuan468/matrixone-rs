@@ -2,7 +2,8 @@
 use super::*;
 use redb::{ReadableTableMetadata, TableDefinition};
 
-const BOOTSTRAP: TableDefinition<&str, &[u8]> = TableDefinition::new("system_bootstrap_v1");
+pub(super) const BOOTSTRAP: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("system_bootstrap_v1");
 const UNINITIALIZED: &str = "uninitialized";
 const MAX_NAME: usize = 16_384;
 

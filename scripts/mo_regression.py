@@ -47,6 +47,12 @@ def first_mismatches(text):
     return list(first.values())
 
 
+def infrastructure_errors(text):
+    markers = ("Failed to execute sql", "Failed to drop database [",
+               "Failed to clean databases", "Unexpected exception has happened when cleaning up databases")
+    return [line for line in text.splitlines() if any(marker in line for marker in markers)]
+
+
 def assess(entries, expected, timed_out, exit_code):
     summary = next((entry for entry in entries if entry["file"] == "SUMMARY"), None)
     files = [entry for entry in entries if entry["file"] != "SUMMARY"]
@@ -89,6 +95,12 @@ def run(args):
         raise ValueError("tester source revision differs from pinned revision")
     if not (tester / "target/classes/io/mo/Tester.class").is_file():
         raise ValueError("compile the pinned tester first: mvn -q -DskipTests compile")
+    builtins = re.search(r"^builtindb:\s*([^\r\n#]+)", (tester / "run.yml").read_text(), re.M)
+    if not builtins:
+        raise ValueError("pinned tester built-in database list missing")
+    builtin_databases = ["default", *[name.strip() for name in builtins.group(1).split(",")]]
+    if any(not re.fullmatch(r"[a-zA-Z0-9_]+", name) for name in builtin_databases):
+        raise ValueError("invalid tester built-in database name")
     case_root = source / "test/distributed/cases"
     selection = (case_root / args.scope).resolve()
     if not selection.is_relative_to(case_root) or not selection.exists():
@@ -112,6 +124,7 @@ def run(args):
                 "scope": args.scope, "case_files": len(files), "case_result_sha256": digest.hexdigest(),
                 "metadata_compared": True, "known_issue_blocks_ignored": True,
                 "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+                "tester_builtin_databases": builtin_databases,
                 "java": "see java-version.txt", "fixture_user": args.fixture_user,
                 "driver_timezone": "UTC", "socket_timeout_ms": 6000}
     compiled = hashlib.sha256()
@@ -174,7 +187,9 @@ debug:
   serverIP: "127.0.0.1"
   port: 0
 ''')
-            (workspace / "run.yml").write_text('path: "cases/"\nmethod: "run"\nrate: 100\nbuiltindb: default\noutfiles: "mors-tester-out"\nwaittime: 2000\n')
+            (workspace / "run.yml").write_text('path: "cases/"\nmethod: "run"\nrate: 100\n'
+                                                f'builtindb: {",".join(builtin_databases)}\n'
+                                                'outfiles: "mors-tester-out"\nwaittime: 2000\n')
             shutil.copy2(tester / "log4j.properties", workspace)
             jars = [p for p in sorted((tester / "lib").glob("*.jar")) if not p.name.startswith("mo-tester-")]
             classpath = os.pathsep.join(map(str, [workspace, tester / "target/classes", *jars]))
@@ -209,8 +224,7 @@ debug:
             log_text = (output / "tester.log").read_text()
             manifest["result_parser_diagnostics"] = [line for line in log_text.splitlines()
                                                      if "ResultParser:" in line]
-            manifest["infrastructure_errors"] = [line for line in log_text.splitlines()
-                                                   if "Failed to execute sql" in line]
+            manifest["infrastructure_errors"] = infrastructure_errors(log_text)
             if manifest["status"] == "passed" and (manifest["result_parser_diagnostics"] or manifest["infrastructure_errors"]):
                 manifest["status"] = "blocked"
         except Exception as error:

@@ -7,6 +7,8 @@ pub(crate) const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("rows
 pub(crate) const DATABASES: TableDefinition<&str, u8> = TableDefinition::new("databases_v1");
 pub(crate) const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 pub(crate) const TENANTS: TableDefinition<u64, u8> = TableDefinition::new("tenants_v1");
+pub(crate) const SYSTEM_DATABASE: &str = "mo_catalog";
+pub(crate) const SYSTEM_USER_TABLE: &str = "mo_catalog.mo_user";
 
 // SQL identifiers cannot contain the marker. The system tenant keeps existing
 // keys, while every other tenant has a disjoint, fixed-width numeric prefix.
@@ -25,6 +27,34 @@ pub(crate) enum View<'a> {
     Write(&'a WriteTransaction, u64),
 }
 impl View<'_> {
+    /// Existing user-created databases retain precedence over the new virtual
+    /// system namespace so an upgrade cannot hide preexisting data.
+    pub(crate) fn virtual_system_database(&self, name: &str) -> Result<bool> {
+        if name != SYSTEM_DATABASE {
+            return Ok(false);
+        }
+        let key = self.key(name);
+        let exists = match self {
+            Self::Read(tx, _) => tx
+                .open_table(DATABASES)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some(),
+            Self::Write(tx, _) => tx
+                .open_table(DATABASES)
+                .map_err(storage)?
+                .get(key.as_str())
+                .map_err(storage)?
+                .is_some(),
+        };
+        Ok(!exists)
+    }
+
+    pub(crate) fn virtual_user_table(&self, name: &str) -> Result<bool> {
+        Ok(name == SYSTEM_USER_TABLE && self.virtual_system_database(SYSTEM_DATABASE)?)
+    }
+
     pub(crate) fn check_tenant(&self) -> Result<()> {
         fn check(table: &impl ReadableTable<u64, u8>, tenant: u64) -> Result<()> {
             match table
@@ -51,6 +81,26 @@ impl View<'_> {
         tenant_key(tenant, name)
     }
     pub(crate) fn schema(&self, name: &str) -> Result<Schema> {
+        if self.virtual_user_table(name)? {
+            return Ok(Schema {
+                fields: vec![
+                    Field {
+                        name: "user_name".into(),
+                        kind: Kind::Varchar(300),
+                        nullable: true,
+                        auto_increment: false,
+                    },
+                    Field {
+                        name: "status".into(),
+                        kind: Kind::Varchar(8),
+                        nullable: true,
+                        auto_increment: false,
+                    },
+                ],
+                primary: None,
+                sequence: None,
+            });
+        }
         fn get(
             table: &impl ReadableTable<&'static str, &'static [u8]>,
             name: &str,
@@ -139,10 +189,15 @@ impl View<'_> {
                 })
                 .collect()
         }
-        match self {
+        let mut names = match self {
             Self::Read(tx, tenant) => list(&tx.open_table(DATABASES).map_err(storage)?, *tenant),
             Self::Write(tx, tenant) => list(&tx.open_table(DATABASES).map_err(storage)?, *tenant),
+        }?;
+        if !names.iter().any(|name| name == SYSTEM_DATABASE) {
+            names.push(SYSTEM_DATABASE.into());
+            names.sort();
         }
+        Ok(names)
     }
     pub(crate) fn database_exists(&self, name: &str) -> Result<()> {
         if self.databases()?.iter().any(|s| s == name) {
@@ -156,6 +211,9 @@ impl View<'_> {
         }
     }
     pub(crate) fn tables(&self, database: &str) -> Result<Vec<String>> {
+        if self.virtual_system_database(database)? {
+            return Ok(vec!["mo_user".into()]);
+        }
         fn list(
             t: &impl ReadableTable<&'static str, &'static [u8]>,
             prefix: &str,

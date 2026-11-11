@@ -83,6 +83,71 @@ func TestRoleLoginAndLiveRevocation(t *testing.T) {
 		t.Fatalf("ungranted role login returned %v", err)
 	}
 	member := connect("a:member:r1", "synthetic-user", "")
+	// The virtual user catalog reads the same tenant-scoped identity and lock
+	// records as authentication, and checks grants on every execution.
+	execSQL(t, system, "CREATE ACCOUNT b ADMIN_NAME admin IDENTIFIED BY 'synthetic-admin'")
+	otherAdmin := connect("b:admin", "synthetic-admin", "")
+	for _, db := range []*sql.DB{admin, otherAdmin} {
+		execSQL(t, db, "CREATE USER overlap IDENTIFIED BY 'synthetic-user'")
+	}
+	execSQL(t, admin, "ALTER USER overlap LOCK")
+	for _, tc := range []struct {
+		db     *sql.DB
+		status string
+	}{{admin, "forbid"}, {otherAdmin, "unlock"}} {
+		var name, status string
+		err := tc.db.QueryRow("SELECT user_name,status FROM mo_catalog.mo_user WHERE user_name='overlap'").Scan(&name, &status)
+		if err != nil || name != "overlap" || status != tc.status {
+			t.Fatalf("tenant catalog: %s %s %v", name, status, err)
+		}
+	}
+	var name, status string
+	if err := system.QueryRow("SELECT user_name,status FROM mo_catalog.mo_user WHERE user_name='overlap'").Scan(&name, &status); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("system tenant saw another tenant's user: %v", err)
+	}
+	userQuery := "SELECT user_name,status FROM mo_catalog.mo_user WHERE user_name=?"
+	if err := member.QueryRow(userQuery, "member").Scan(&name, &status); err == nil {
+		t.Fatal("catalog read without SELECT succeeded")
+	}
+	execSQL(t, admin, "GRANT CONNECT ON ACCOUNT * TO r1")
+	execSQL(t, admin, "GRANT SELECT ON TABLE mo_catalog.mo_user TO r1")
+	preparedCatalog, err := member.Prepare(userQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := preparedCatalog.QueryRow("member").Scan(&name, &status); err != nil || name != "member" || status != "unlock" {
+		t.Fatalf("granted catalog read: %s %s %v", name, status, err)
+	}
+	execSQL(t, admin, "REVOKE SELECT ON TABLE mo_catalog.mo_user FROM r1")
+	if err := preparedCatalog.QueryRow("member").Scan(&name, &status); err == nil {
+		t.Fatal("prepared catalog query bypassed revocation")
+	}
+	preparedCatalog.Close()
+	execSQL(t, admin, "REVOKE CONNECT ON ACCOUNT * FROM r1")
+	for _, query := range []string{
+		"SELECT * FROM mo_catalog.mo_user",
+		"SELECT authentication_string FROM mo_catalog.mo_user",
+		"DESCRIBE mo_catalog.mo_user",
+	} {
+		if _, err := admin.Exec(query); err == nil {
+			t.Fatalf("incomplete system catalog query succeeded: %s", query)
+		}
+	}
+	for _, query := range []string{
+		"CREATE TABLE mo_catalog.denied(id INT)",
+		"UPDATE mo_catalog.mo_user SET status='unlock' WHERE user_name='overlap'",
+		"DELETE FROM mo_catalog.mo_user WHERE user_name='overlap'",
+		"TRUNCATE TABLE mo_catalog.mo_user",
+		"DROP TABLE mo_catalog.mo_user",
+		"DROP DATABASE mo_catalog",
+	} {
+		_, err := admin.Exec(query)
+		var mysqlErr *driver.MySQLError
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 20101 {
+			t.Fatalf("system catalog write %s: %v", query, err)
+		}
+	}
+	execSQL(t, system, "DROP ACCOUNT b")
 	for _, db := range []*sql.DB{admin, member} {
 		_, err := db.Exec("SELECT mo_ctl('cn','synccommit','')")
 		var mysqlErr *driver.MySQLError

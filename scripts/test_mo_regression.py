@@ -1,6 +1,6 @@
 import unittest
 
-from mo_regression import assess, first_mismatches, parse_report
+from mo_regression import assess, first_mismatches, infrastructure_errors, parse_report
 
 
 class ReportTests(unittest.TestCase):
@@ -56,6 +56,11 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result[0]["row"], 7)
         self.assertEqual(result[0]["sql"], "SELECT\n1;")
         self.assertEqual(result[0]["expected"], "1\n1")
+
+    def test_cleanup_failure_is_reported_as_infrastructure_error(self):
+        log = ("INFO ready\nERROR Failed to drop database [mo_catalog]: permission denied\n"
+               "ERROR Failed to execute sql: synccommit\n")
+        self.assertEqual(len(infrastructure_errors(log)), 2)
 
 
 if __name__ == "__main__":
