@@ -51,6 +51,7 @@ pub enum Cell {
     Date(String),
     DateTime(String),
     Timestamp(String),
+    Time(i64),
     Json(String),
     Text(String),
     Vector(Vec<f32>),
@@ -76,6 +77,7 @@ pub(crate) enum Kind {
     Date,
     DateTime(usize),
     Timestamp(usize),
+    Time(usize),
     Json,
     Text,
     Char(usize),
@@ -180,6 +182,7 @@ impl Column {
                 Kind::Date => "date",
                 Kind::DateTime(_) => "datetime",
                 Kind::Timestamp(_) => "timestamp",
+                Kind::Time(_) => "time",
                 Kind::Json => "json",
                 Kind::Char(_) => "char",
                 Kind::Varchar(_) => "varchar",
@@ -196,9 +199,10 @@ impl Column {
                 _ => None,
             },
             scale: match kind {
-                Kind::Decimal(_, scale) | Kind::DateTime(scale) | Kind::Timestamp(scale) => {
-                    Some(*scale)
-                }
+                Kind::Decimal(_, scale)
+                | Kind::DateTime(scale)
+                | Kind::Timestamp(scale)
+                | Kind::Time(scale) => Some(*scale),
                 _ => None,
             },
         }

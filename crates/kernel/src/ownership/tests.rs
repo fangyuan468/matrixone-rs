@@ -37,6 +37,7 @@ fn fault_child() {
         Ok("decimal_table") => "CREATE TABLE mine.t(id DECIMAL(65,30))",
         Ok("date_table") => "CREATE TABLE mine.t(id DATE)",
         Ok("datetime_table") => "CREATE TABLE mine.t(id DATETIME(3))",
+        Ok("time_table") => "CREATE TABLE mine.t(id TIME(3) DEFAULT '-12:34:56.1235')",
         Ok("timestamp_table") => {
             "CREATE TABLE mine.t(id TIMESTAMP(3) DEFAULT '2024-01-01 12:00:00')"
         }
@@ -46,6 +47,9 @@ fn fault_child() {
         }
         Ok("datetime_view") => {
             "CREATE VIEW mine.v AS SELECT CAST('2024-02-29' AS DATETIME(3)) AS id FROM mine.t"
+        }
+        Ok("time_view") => {
+            "CREATE VIEW mine.v AS SELECT CAST('-12:34:56.1235' AS TIME(3)) AS id FROM mine.t"
         }
         Ok("hyphen_database") => "CREATE DATABASE `owned-x`",
         Ok("hyphen_table") => "CREATE TABLE mine.`t-x`(id INT)",
@@ -74,6 +78,8 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         "date_table",
         "date_view",
         "datetime_table",
+        "time_table",
+        "time_view",
         "timestamp_table",
         "default_table",
         "datetime_view",
@@ -94,6 +100,26 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
             &["table_grants_removed", "before_commit", "after_commit"]
         } else if object == "drop_view" {
             &["view_grants_removed", "before_commit", "after_commit"]
+        } else if object == "time_view" {
+            &[
+                "index_table_created",
+                "index_format_written",
+                "view_catalog_written",
+                "view_definition_written",
+                "before_owner",
+                "after_owner",
+                "before_commit",
+                "after_commit",
+            ]
+        } else if object == "time_table" {
+            &[
+                "index_table_created",
+                "index_format_written",
+                "before_owner",
+                "after_owner",
+                "before_commit",
+                "after_commit",
+            ]
         } else if matches!(
             object,
             "view"
@@ -102,6 +128,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                 | "hyphen_view_alias"
                 | "date_view"
                 | "datetime_view"
+                | "time_view"
         ) {
             &[
                 "view_catalog_written",
@@ -159,6 +186,8 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     || object == "date_table"
                     || object == "date_view"
                     || object == "datetime_table"
+                    || object == "time_table"
+                    || object == "time_view"
                     || object == "timestamp_table"
                     || object == "default_table"
                     || object == "datetime_view"
@@ -183,6 +212,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "hyphen_view_alias"
                         | "date_view"
                         | "datetime_view"
+                        | "time_view"
                 ) {
                     sql(&mut user, "CREATE TABLE mine.t (id INT)");
                     sql(&mut user, "INSERT INTO mine.t VALUES (42)");
@@ -217,6 +247,8 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "date_table"
                         | "date_view"
                         | "datetime_table"
+                        | "time_table"
+                        | "time_view"
                         | "timestamp_table"
                         | "default_table"
                         | "datetime_view"
@@ -373,6 +405,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "hyphen_view_alias"
                         | "date_view"
                         | "datetime_view"
+                        | "time_view"
                 ) {
                     let query = match object {
                         "hyphen_view" => "SELECT id FROM mine.`v-x`",
@@ -401,6 +434,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "decimal_table"
                         | "date_table"
                         | "datetime_table"
+                        | "time_table"
                         | "timestamp_table"
                         | "default_table"
                 ) {
@@ -433,6 +467,21 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         )]]
                     );
                 }
+                if object == "time_table" && stage == "after_commit" {
+                    sql(&mut user, "INSERT INTO mine.t VALUES(DEFAULT)");
+                    assert_eq!(
+                        user.execute("SELECT id FROM mine.t", &[], false)
+                            .unwrap()
+                            .rows,
+                        vec![vec![crate::types::Cell::Time(-45_296_124_000)]]
+                    );
+                }
+                if object == "time_view" && stage == "after_commit" {
+                    assert_eq!(
+                        result.unwrap().rows,
+                        vec![vec![crate::types::Cell::Time(-45_296_124_000)]]
+                    );
+                }
                 drop((user, engine));
                 if matches!(
                     object,
@@ -443,6 +492,8 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         | "date_table"
                         | "date_view"
                         | "datetime_table"
+                        | "time_table"
+                        | "time_view"
                         | "timestamp_table"
                         | "default_table"
                         | "datetime_view"
@@ -467,6 +518,7 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                                 "decimal_table" => 49,
                                 "date_table" | "date_view" => 51,
                                 "datetime_table" | "datetime_view" => 52,
+                                "time_table" | "time_view" => 60,
                                 "timestamp_table" => 54,
                                 "default_table" => 53,
                                 "hyphen_database" | "hyphen_table" | "hyphen_column"

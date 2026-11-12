@@ -89,6 +89,7 @@ fn entry(
             (Cell::Int(v), _) => v.to_string(),
             (Cell::UInt(v), _) => v.to_string(),
             (Cell::Float(v), _) => v.to_string(),
+            (Cell::Time(v), Kind::Time(scale)) => crate::time::format(*v, *scale),
             (Cell::DateTime(v), Kind::DateTime(scale))
             | (Cell::Timestamp(v), Kind::Timestamp(scale)) => {
                 let length = 19 + if *scale == 0 { 0 } else { 1 + scale };

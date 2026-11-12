@@ -84,7 +84,7 @@ fn assignment(
             )
         });
     }
-    if matches!(field.kind, Kind::Decimal(..))
+    if matches!(field.kind, Kind::Decimal(..) | Kind::Time(_))
         && let Some(value) = crate::decimal::literal(expr)
     {
         return Ok(Cell::Decimal(value));
@@ -99,6 +99,7 @@ fn primary_id(value: &Cell, field: &Field) -> Result<i64> {
         Cell::Date(value) => crate::date::primary(value),
         Cell::DateTime(value) => crate::datetime::primary(value),
         Cell::Timestamp(value) => crate::timestamp::primary(value),
+        Cell::Time(value) => Ok(*value),
         _ => Err(bad("invalid primary key")),
     }
 }
@@ -109,6 +110,7 @@ fn duplicate_primary(value: &Cell, field: &Field) -> Result<Error> {
         (Cell::Int(value), _) => value.to_string(),
         (Cell::UInt(value), _) => value.to_string(),
         (Cell::Date(value), _) => value.clone(),
+        (Cell::Time(value), Kind::Time(scale)) => crate::time::format(*value, *scale),
         (Cell::DateTime(value), Kind::DateTime(scale))
         | (Cell::Timestamp(value), Kind::Timestamp(scale)) => {
             let length = 19 + if *scale == 0 { 0 } else { 1 + scale };
@@ -289,6 +291,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::Time(_) => 60,
                     Kind::Json => 57,
                     Kind::Uint64 => 56,
                     Kind::Bool => 55,
@@ -318,7 +321,9 @@ pub(crate) fn execute(
             if required >= 46 {
                 initialize_format(tx, FormatFeature::PersistedType)?;
             }
-            if !schema.indexes.is_empty() {
+            // Every format from v58 onward requires the secondary-index table,
+            // even when this particular schema has no indexes.
+            if required >= 58 {
                 crate::indexes::initialize(tx)?;
             }
             if required > 1 {
@@ -478,6 +483,7 @@ pub(crate) fn execute(
                 }
             }
             let required = match field.kind {
+                Kind::Time(_) => 60,
                 Kind::Json => 57,
                 Kind::Uint64 => 56,
                 Kind::Bool => 55,
@@ -821,6 +827,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|field| match field.kind {
+                    Kind::Time(_) => 60,
                     Kind::Json => 57,
                     Kind::Uint64 => 56,
                     Kind::Bool => 55,
@@ -833,6 +840,9 @@ pub(crate) fn execute(
                 .unwrap_or(1);
             if temporal_version > 1 {
                 initialize_format(tx, FormatFeature::PersistedType)?;
+                if temporal_version >= 58 {
+                    crate::indexes::initialize(tx)?;
+                }
                 let mut format = tx.open_table(FORMAT).map_err(storage)?;
                 let version = format
                     .get("version")

@@ -46,6 +46,8 @@ func TestSQLCrashWorker(t *testing.T) {
 	execute("INSERT INTO floats VALUES(1,0.1)")
 	execute("CREATE TABLE dates(id DATE PRIMARY KEY, d DATE)")
 	execute("INSERT INTO dates VALUES('2024-02-29','2020-01-01')")
+	execute("CREATE TABLE durations(id TIME(3) PRIMARY KEY, t TIME(3) UNIQUE)")
+	execute("INSERT INTO durations VALUES('-12:00:00.125','26:00:00.500')")
 	execute("CREATE TABLE flags(id INT PRIMARY KEY, b BOOL)")
 	execute("INSERT INTO flags VALUES(1,false)")
 	execute("CREATE TABLE indexed(id INT PRIMARY KEY, v INT UNIQUE, KEY(v))")
@@ -54,6 +56,7 @@ func TestSQLCrashWorker(t *testing.T) {
 	execute("UPDATE indexed SET v=20 WHERE id=1")
 	execute("UPDATE flags SET b=true WHERE id=1")
 	execute("UPDATE dates SET d='2021-12-31' WHERE id='2024-02-29'")
+	execute("UPDATE durations SET t='-01:00:00.250' WHERE id='-12:00:00.125'")
 	execute("UPDATE floats SET x=1.5 WHERE id=1")
 	execute("UPDATE slices SET v=subvector(v,3) WHERE id=1")
 	execute("UPDATE labels SET name='已更新' WHERE id=1")
@@ -142,6 +145,14 @@ func TestSQLProcessCrashRecovery(t *testing.T) {
 			}
 			if err != nil || len(dates.Rows) != 1 || dates.Columns[0].Kind != "date" || dates.Rows[0][0].Type != "date" || string(dates.Rows[0][0].Value) != `"2024-02-29"` || string(dates.Rows[0][1].Value) != wantDate {
 				t.Fatalf("DATE after %s: %+v %v", stage, dates, err)
+			}
+			durations, err := session.Execute(context.Background(), "SELECT t FROM durations")
+			wantTime := "93600500000"
+			if stage == "committed" {
+				wantTime = "-3600250000"
+			}
+			if err != nil || len(durations.Rows) != 1 || durations.Rows[0][0].Type != "time" || string(durations.Rows[0][0].Value) != wantTime {
+				t.Fatalf("TIME after %s: %+v %v", stage, durations, err)
 			}
 			floats, err := session.Execute(context.Background(), "SELECT x FROM floats WHERE id=1")
 			wantFloat := "0.10000000149011612"

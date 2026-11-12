@@ -339,6 +339,7 @@ impl VisitorMut for Bind<'_> {
                 Cell::Decimal(v) => Expr::Value(Value::SingleQuotedString(v)),
                 Cell::Date(v) => Expr::Value(Value::SingleQuotedString(v)),
                 Cell::DateTime(v) => Expr::Value(Value::SingleQuotedString(v)),
+                Cell::Time(v) => Expr::Value(Value::SingleQuotedString(crate::time::format(v, 6))),
                 Cell::Timestamp(_) => {
                     return ControlFlow::Break(Error::unsupported(
                         "typed TIMESTAMP parameters are not implemented",

@@ -309,7 +309,31 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 	// Calendar parameters carry a binary tuple rather than UTF-8 text.
 	for i, arg := range args {
 		if value, ok := arg.(mysql.TypedBytes); ok {
-			if value.Type == mysql.MYSQL_TYPE_DATE || value.Type == mysql.MYSQL_TYPE_NEWDATE || value.Type == mysql.MYSQL_TYPE_DATETIME || value.Type == mysql.MYSQL_TYPE_TIMESTAMP {
+			if value.Type == mysql.MYSQL_TYPE_TIME {
+				if len(value.Bytes) == 0 {
+					args[i] = "00:00:00"
+				} else if len(value.Bytes) == 8 || len(value.Bytes) == 12 {
+					if value.Bytes[0] > 1 || value.Bytes[5] > 23 || value.Bytes[6] > 59 || value.Bytes[7] > 59 {
+						return nil, mysql.ErrMalformPacket
+					}
+					hours := uint64(binary.LittleEndian.Uint32(value.Bytes[1:]))*24 + uint64(value.Bytes[5])
+					sign := ""
+					if value.Bytes[0] == 1 {
+						sign = "-"
+					}
+					clock := fmt.Sprintf("%s%02d:%02d:%02d", sign, hours, value.Bytes[6], value.Bytes[7])
+					if len(value.Bytes) == 12 {
+						micros := binary.LittleEndian.Uint32(value.Bytes[8:])
+						if micros > 999999 {
+							return nil, mysql.ErrMalformPacket
+						}
+						clock += fmt.Sprintf(".%06d", micros)
+					}
+					args[i] = clock
+				} else {
+					return nil, mysql.ErrMalformPacket
+				}
+			} else if value.Type == mysql.MYSQL_TYPE_DATE || value.Type == mysql.MYSQL_TYPE_NEWDATE || value.Type == mysql.MYSQL_TYPE_DATETIME || value.Type == mysql.MYSQL_TYPE_TIMESTAMP {
 				switch len(value.Bytes) {
 				case 0:
 					args[i] = "0000-00-00"
@@ -351,7 +375,7 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 				// rows using the prepare-time type even if the table was replaced.
 				actual := result.Resultset.Fields[i]
 				calendar := func(typ byte) bool {
-					return typ == mysql.MYSQL_TYPE_DATE || typ == mysql.MYSQL_TYPE_DATETIME || typ == mysql.MYSQL_TYPE_TIMESTAMP
+					return typ == mysql.MYSQL_TYPE_DATE || typ == mysql.MYSQL_TYPE_DATETIME || typ == mysql.MYSQL_TYPE_TIMESTAMP || typ == mysql.MYSQL_TYPE_TIME
 				}
 				calendarChanged := (field.Type != actual.Type && (calendar(field.Type) || calendar(actual.Type))) ||
 					(field.Type == actual.Type && (field.Type == mysql.MYSQL_TYPE_DATETIME || field.Type == mysql.MYSQL_TYPE_TIMESTAMP) && field.Decimal != actual.Decimal)

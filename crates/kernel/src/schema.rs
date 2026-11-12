@@ -111,6 +111,9 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             DataType::Date => Kind::Date,
             DataType::JSON => Kind::Json,
             DataType::Datetime(scale) => Kind::DateTime(crate::datetime::precision(*scale)?),
+            DataType::Time(scale, TimezoneInfo::None) => {
+                Kind::Time(crate::time::precision(*scale)?)
+            }
             DataType::Timestamp(scale, TimezoneInfo::None) => {
                 Kind::Timestamp(crate::datetime::precision(*scale)?)
             }
@@ -302,9 +305,10 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
         && fields[primary].kind != Kind::Date
         && !matches!(fields[primary].kind, Kind::DateTime(_))
         && !matches!(fields[primary].kind, Kind::Timestamp(_))
+        && !matches!(fields[primary].kind, Kind::Time(_))
     {
         return Err(Error::unsupported(
-            "primary key must be BOOL, an integer, DATE, DATETIME or TIMESTAMP",
+            "primary key must be BOOL, an integer, DATE, DATETIME, TIMESTAMP or TIME",
         ));
     }
     if create.auto_increment_offset.is_some() && !fields.iter().any(|f| f.auto_increment) {
@@ -474,7 +478,7 @@ fn literal_default(
         } else {
             expr.to_string()
         };
-        let value = if matches!(field.kind, Kind::Decimal(..)) {
+        let value = if matches!(field.kind, Kind::Decimal(..) | Kind::Time(_)) {
             Cell::Decimal(number)
         } else if number.contains(['.', 'e', 'E']) {
             let value: f64 = number.parse().map_err(|_| bad("invalid default number"))?;
@@ -594,6 +598,7 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
         (Kind::Json, value) => crate::json::assignment(value),
         (Kind::Bool, value) => crate::boolean::assignment(value),
         (Kind::DateTime(scale), value) => crate::datetime::assignment(value, *scale),
+        (Kind::Time(scale), value) => crate::time::assignment(value, *scale),
         (kind, Cell::Int(v)) if kind.is_bounded_integer() => {
             let (in_range, name) = match kind {
                 Kind::Int32 | Kind::Int24 => (i32::try_from(v).is_ok(), "int32"),

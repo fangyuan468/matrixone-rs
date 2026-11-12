@@ -535,6 +535,7 @@ pub(crate) enum Key {
     Date(String),
     DateTime(String),
     Timestamp(String),
+    Time(i64),
     Text(String),
 }
 pub(crate) fn key(value: &Cell) -> Result<Key> {
@@ -547,6 +548,7 @@ pub(crate) fn key(value: &Cell) -> Result<Key> {
         Cell::Date(v) => Key::Date(v.clone()),
         Cell::DateTime(v) => Key::DateTime(v.clone()),
         Cell::Timestamp(v) => Key::Timestamp(v.clone()),
+        Cell::Time(v) => Key::Time(*v),
         Cell::Text(v) => Key::Text(v.clone()),
         _ => return Err(Error::unsupported("aggregate key must be a finite scalar")),
     })

@@ -630,6 +630,7 @@ fn alter_fault_child() {
         Ok("decimal") => "ALTER TABLE t ADD COLUMN n DECIMAL(65,30) FIRST",
         Ok("date") => "ALTER TABLE t ADD COLUMN n DATE FIRST",
         Ok("datetime") => "ALTER TABLE t ADD COLUMN n DATETIME(3) FIRST",
+        Ok("time") => "ALTER TABLE t ADD COLUMN n TIME(3) DEFAULT '-12:34:56.1235' FIRST",
         Ok("timestamp") => {
             "ALTER TABLE t ADD COLUMN n TIMESTAMP(3) DEFAULT '2024-01-01 12:00:00' FIRST"
         }
@@ -655,6 +656,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
         "hyphen",
         "date",
         "datetime",
+        "time",
         "timestamp",
         "boolean",
         "json",
@@ -766,6 +768,8 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                         Cell::Int(1)
                     } else if kind == "timestamp" {
                         Cell::Timestamp("2024-01-01 04:00:00.000000".into())
+                    } else if kind == "time" {
+                        Cell::Time(-45_296_124_000)
                     } else {
                         Cell::Null
                     };
@@ -799,6 +803,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "decimal" => "decimal",
                                     "date" => "date",
                                     "datetime" => "datetime",
+                                    "time" => "time",
                                     "timestamp" => "timestamp",
                                     "boolean" => "boolean",
                                     "json" => "json",
@@ -830,6 +835,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                 "INSERT INTO t(id) VALUES(7)",
                                 Cell::Timestamp("2024-01-01 04:00:00.000000".into()),
                             ),
+                            "time" => ("INSERT INTO t(id) VALUES(7)", Cell::Time(-45_296_124_000)),
                             "boolean" => ("INSERT INTO t(id) VALUES(7)", Cell::Int(1)),
                             "json" => (
                                 "INSERT INTO t(n,id) VALUES('{\"a\":1}',7)",
@@ -915,6 +921,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "decimal" => 49,
                                     "date" => 51,
                                     "datetime" => 52,
+                                    "time" => 60,
                                     "timestamp" => 54,
                                     "boolean" => 55,
                                     "json" => 57,

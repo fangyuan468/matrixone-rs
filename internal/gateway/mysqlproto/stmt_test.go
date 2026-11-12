@@ -122,6 +122,27 @@ func TestStmtExecuteDateParametersAndMalformedLengths(t *testing.T) {
 	}
 }
 
+func TestStmtExecuteTimeParametersAndMalformedLengths(t *testing.T) {
+	h := &recordingStmtHandler{}
+	c := &Conn{h: h, stmts: map[uint32]*Stmt{1: newTestStmt(2)}}
+	types := []byte{mysql.MYSQL_TYPE_TIME, 0, mysql.MYSQL_TYPE_LONG, 0}
+	for _, value := range [][]byte{{}, {1, 1, 0, 0, 0, 2, 3, 4}, {0, 1, 0, 0, 0, 2, 3, 4, 0x78, 0xe0, 1, 0}} {
+		packet := append([]byte{byte(len(value))}, value...)
+		packet = append(packet, 7, 0, 0, 0)
+		if _, err := c.handleStmtExecute(executePacket(1, 0, types, packet)); err != nil {
+			t.Fatalf("TIME %v: %v", value, err)
+		}
+		if !reflect.DeepEqual(h.args, []any{mysql.TypedBytes{Type: mysql.MYSQL_TYPE_TIME, Bytes: value}, int32(7)}) {
+			t.Fatalf("TIME %v: %#v", value, h.args)
+		}
+	}
+	for _, value := range [][]byte{{4, 0, 0, 0, 0, 7, 0, 0, 0}, {12, 1, 0, 0}} {
+		if _, err := c.handleStmtExecute(executePacket(1, 0, types, value)); err == nil {
+			t.Fatalf("accepted malformed TIME %v", value)
+		}
+	}
+}
+
 func TestStmtExecuteLongDataAndReset(t *testing.T) {
 	h := &recordingStmtHandler{}
 	c := &Conn{h: h, stmts: map[uint32]*Stmt{1: newTestStmt(2)}}

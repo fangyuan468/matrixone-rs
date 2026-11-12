@@ -45,6 +45,7 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
         (Cell::Date(a), Cell::Date(b)) => Ok(a.cmp(b)),
         (Cell::DateTime(a), Cell::DateTime(b)) => Ok(a.cmp(b)),
         (Cell::Timestamp(a), Cell::Timestamp(b)) => Ok(a.cmp(b)),
+        (Cell::Time(a), Cell::Time(b)) => Ok(a.cmp(b)),
         (Cell::Vector(_) | Cell::Vector64(_), _) | (_, Cell::Vector(_) | Cell::Vector64(_)) => {
             crate::vector_ops::compare(a, b)
         }
@@ -102,6 +103,12 @@ fn comparison_value_cached(
     }
     if let Kind::Timestamp(scale) = other_kind {
         return crate::timestamp::comparison(value()?, scale, context.time_zone);
+    }
+    if let Kind::Time(scale) = other_kind {
+        if let Some(literal) = crate::decimal::literal(expr) {
+            return crate::time::comparison(Cell::Decimal(literal), scale);
+        }
+        return crate::time::comparison(value()?, scale);
     }
     if matches!(other_kind, Kind::Decimal(..)) {
         if let Some(value) = crate::decimal::comparison_literal(expr)? {
@@ -253,6 +260,12 @@ pub(crate) fn eval(
                 crate::boolean::comparison(recurse(expr)?)
             } else if let DataType::Datetime(scale) = data_type {
                 crate::datetime::cast(recurse(expr)?, crate::datetime::precision(*scale)?)
+            } else if let DataType::Time(scale, TimezoneInfo::None) = data_type {
+                let value = match crate::decimal::literal(expr) {
+                    Some(literal) => Cell::Decimal(literal),
+                    None => recurse(expr)?,
+                };
+                crate::time::cast(value, crate::time::precision(*scale)?)
             } else {
                 crate::vector::cast(recurse(expr)?, &vector_kind(data_type)?)
             }

@@ -1,0 +1,9 @@
+{
+  "old_source_revision": "d31324325064394bea81ef4a8d7727608b5d4add",
+  "old_archive": "target/release/deps/libmors_bridge-6497d03661b8d701.a",
+  "old_archive_sha256": "e1a51930625dbd62c82065caad6434fb5f2f8fd96454795d04676446c0a8ec51",
+  "new_archive_sha256": "ad5bf2fcfe10a8d84ea8a2dee74dbf30c2b42a7ce42c88970cb26215ef692d6a",
+  "old_go_sha256": "395b61fd560ad01165110a6869ec333aee6e4398db1ec77df42d2347f1070e08",
+  "old_header_sha256": "2463588e50a206e6d596aa08057c2dae26dbf34456685ce5c27cf452d3bc19de",
+  "result": "ABI 12 Go/13 Rust and ABI 13 Go/12 Rust both rejected"
+}

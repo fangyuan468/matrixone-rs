@@ -70,6 +70,7 @@ fn metric_args(
                         Kind::Date => "DATE",
                         Kind::DateTime(_) => "DATETIME",
                         Kind::Timestamp(_) => "TIMESTAMP",
+                        Kind::Time(_) => "TIME",
                         Kind::Json => "JSON",
                         Kind::Vector(_) => "VECF32",
                         Kind::Vector64(_) => "VECF64",
@@ -134,6 +135,9 @@ fn comparable(left: &Kind, right: &Kind) -> bool {
         || (matches!(left, Kind::Timestamp(_))
             && (matches!(right, Kind::Timestamp(_)) || text(right)))
         || (matches!(right, Kind::Timestamp(_)) && text(left))
+        || (matches!(left, Kind::Time(_))
+            && (matches!(right, Kind::Time(_)) || text(right) || right.is_number()))
+        || (matches!(right, Kind::Time(_)) && (text(left) || left.is_number()))
 }
 
 fn decimal_comparison(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()> {
@@ -266,6 +270,24 @@ fn validate_expr_with(
                     ));
                 }
                 Ok(Kind::DateTime(crate::datetime::precision(*scale)?))
+            } else if let DataType::Time(scale, TimezoneInfo::None) = data_type {
+                if !null_literal(expr)
+                    && !(input.is_number()
+                        || matches!(
+                            input,
+                            Kind::Text
+                                | Kind::Char(_)
+                                | Kind::Varchar(_)
+                                | Kind::Date
+                                | Kind::DateTime(_)
+                                | Kind::Time(_)
+                        ))
+                {
+                    return Err(Error::unsupported(
+                        "CAST to TIME from this type is not implemented",
+                    ));
+                }
+                Ok(Kind::Time(crate::time::precision(*scale)?))
             } else {
                 vector_kind(data_type)
             }
@@ -350,6 +372,7 @@ fn validate_expr_with(
                     (Kind::Date, Kind::Date)
                         | (Kind::DateTime(_), Kind::DateTime(_))
                         | (Kind::Timestamp(_), Kind::Timestamp(_))
+                        | (Kind::Time(_), Kind::Time(_))
                 );
             let null_subquery = matches!(subquery.body.as_ref(), SetExpr::Select(select)
                 if matches!(select.projection.as_slice(), [SelectItem::UnnamedExpr(value) | SelectItem::ExprWithAlias { expr: value, .. }] if null_literal(value)));
@@ -358,7 +381,11 @@ fn validate_expr_with(
                     || text(kind)
                     || matches!(
                         kind,
-                        Kind::Bool | Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_)
+                        Kind::Bool
+                            | Kind::Date
+                            | Kind::DateTime(_)
+                            | Kind::Timestamp(_)
+                            | Kind::Time(_)
                     )
             };
             if !scalar(&left)
@@ -465,6 +492,9 @@ fn validate_expr_with(
                         return Err(Error::unsupported(
                             "TIMESTAMP arithmetic is not implemented",
                         ));
+                    }
+                    if matches!(l, Kind::Time(_)) || matches!(r, Kind::Time(_)) {
+                        return Err(Error::unsupported("TIME arithmetic is not implemented"));
                     }
                     if matches!(l, Kind::Decimal(..)) || matches!(r, Kind::Decimal(..)) {
                         return Err(Error::unsupported("DECIMAL arithmetic is not implemented"));

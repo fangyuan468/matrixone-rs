@@ -26,6 +26,7 @@ pub(crate) fn type_name(kind: &Kind, expr: &Expr) -> &'static str {
         Kind::Date => "DATE",
         Kind::DateTime(_) => "DATETIME",
         Kind::Timestamp(_) => "TIMESTAMP",
+        Kind::Time(_) => "TIME",
         Kind::Json => "JSON",
         Kind::Vector(_) => "VECF32",
         Kind::Vector64(_) => "VECF64",
