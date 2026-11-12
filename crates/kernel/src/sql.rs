@@ -6,7 +6,7 @@ use sqlparser::{
     dialect::MySqlDialect,
     keywords::Keyword,
     parser::Parser,
-    tokenizer::{Token, TokenWithSpan, Tokenizer, Whitespace},
+    tokenizer::{Token, TokenWithSpan, Tokenizer, Whitespace, Word},
 };
 use std::ops::ControlFlow;
 
@@ -59,7 +59,10 @@ pub(crate) fn parse_legacy(sql: &str) -> Result<Statement> {
 
 fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
     let dialect = MySqlDialect {};
-    let tokens = tokenize(sql, legacy)?;
+    let mut tokens = tokenize(sql, legacy)?;
+    if !legacy {
+        normalize_cast_integer_aliases(&mut tokens);
+    }
     let mut statements = Parser::new(&dialect)
         .with_recursion_limit(24)
         .with_tokens_with_locations(tokens)
@@ -69,6 +72,58 @@ fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
         return Err(Error::unsupported("exactly one SQL statement is required"));
     }
     Ok(statements.remove(0))
+}
+
+// sqlparser accepts CAST(... AS SIGNED), but not MO's optional INT/INTEGER.
+// Combine only the final type tokens inside a CAST; strings and other syntax
+// remain untouched, and the resulting AST still round-trips through this parser.
+fn normalize_cast_integer_aliases(tokens: &mut Vec<TokenWithSpan>) {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(i, token)| (!matches!(token.token, Token::Whitespace(_))).then_some(i))
+        .collect::<Vec<_>>();
+    let word = |token: &Token, name: &str| {
+        matches!(token, Token::Word(w)
+        if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(name))
+    };
+    let mut stack = Vec::new();
+    let mut replacements = Vec::new();
+    for (n, &index) in positions.iter().enumerate() {
+        match tokens[index].token {
+            Token::LParen => stack.push(n > 0 && word(&tokens[positions[n - 1]].token, "cast")),
+            Token::RParen => {
+                stack.pop();
+            }
+            _ if stack.last() == Some(&true)
+                && word(&tokens[index].token, "as")
+                && n + 3 < positions.len() =>
+            {
+                let alias = &tokens[positions[n + 1]].token;
+                let integer = &tokens[positions[n + 2]].token;
+                if (word(alias, "signed") || word(alias, "unsigned"))
+                    && (word(integer, "int") || word(integer, "integer"))
+                    && matches!(tokens[positions[n + 3]].token, Token::RParen)
+                    && let (Token::Word(alias), Token::Word(integer)) = (alias, integer)
+                {
+                    replacements.push((
+                        positions[n + 1],
+                        positions[n + 2],
+                        format!("{} {}", alias.value, integer.value),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (alias, integer, value) in replacements.into_iter().rev() {
+        tokens[alias].token = Token::Word(Word {
+            value,
+            quote_style: None,
+            keyword: Keyword::NoKeyword,
+        });
+        tokens.remove(integer);
+    }
 }
 
 pub(crate) fn tokenize(sql: &str, legacy: bool) -> Result<Vec<TokenWithSpan>> {

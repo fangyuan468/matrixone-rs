@@ -325,6 +325,11 @@ pub(crate) fn schema(
     if crate::sql::is_multi(query) {
         return Err(Error::unsupported("multi-source views are not implemented"));
     }
+    if crate::numeric_cast::in_query(query) {
+        return Err(Error::unsupported(
+            "stored views using numeric CAST are not implemented",
+        ));
+    }
     if crate::string_functions::in_query(query) {
         return Err(Error::unsupported(
             "stored views using string functions are not implemented",

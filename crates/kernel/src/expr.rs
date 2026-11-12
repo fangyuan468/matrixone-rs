@@ -254,7 +254,9 @@ pub(crate) fn eval(
             data_type,
             format: None,
         } => {
-            if *data_type == DataType::Date {
+            if let Some(target) = crate::numeric_cast::target(data_type) {
+                crate::numeric_cast::cast(recurse(expr)?, &target)
+            } else if *data_type == DataType::Date {
                 crate::date::cast(recurse(expr)?)
             } else if matches!(data_type, DataType::Bool | DataType::Boolean) {
                 crate::boolean::comparison(recurse(expr)?)

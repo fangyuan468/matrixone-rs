@@ -38,6 +38,8 @@ MO 与 MySQL 并非所有行为一致，见
 
 密码历史次数与时间间隔已有[租户级子集](adr/0069-password-history.md)，敏感历史摘要不向 SQL 投影；MO 对应目录查询、现代抗离线猜测哈希和完整密码管理仍是缺口。首次设置历史变量或保存非默认 host 升级至 v39，旧版拒读，升级前需要一致备份。
 
+数值 `CAST` 支持整数、浮点和字符串到数值类型的有限转换及 SIGNED/UNSIGNED 别名；浮点文本中的十六进制前缀或下划线暂明确拒绝，精度、二进制、DECIMAL、日期时间、部分特殊值、持久视图和完整错误/元数据仍有缺口。转换与列赋值规则独立，官方用例和隔离参考中的差异见 [ADR 0116](adr/0116-numeric-cast.md)。
+
 数据库和表目录查询支持 `LIKE`、有限 `WHERE`，以及 `SHOW TABLES FROM/IN` 指定库；复用租户事务视图和指定库的权限检查。`SHOW FULL TABLES`、参数化过滤、快照和发布订阅等仍未实现，结果元数据与隔离 MO 参考仍不同；范围、参考及原始回归见 [ADR 0105](adr/0105-show-catalog-filters.md)。
 
 SELECT 中不引用外层列的 `EXISTS` / `NOT EXISTS` 和单列 `IN` / `NOT IN` 有有限实现，复用事务视图并在预处理及执行时检查底层对象权限。普通 `EXISTS` 跳过未使用的投影；含聚合和 HAVING 的表达式消除、数字序号排序等仍有已知求值差异。相关、行值和标量子查询、UPDATE/DELETE 谓词及持久视图、完整类型转换及资源溢写仍未完成；预算、参考和差异见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。

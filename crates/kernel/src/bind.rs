@@ -233,7 +233,9 @@ fn validate_expr_with(
         } => {
             let input = validate_expr(expr, schema)?;
             reject_json(&input)?;
-            if *data_type == DataType::Date {
+            if let Some(target) = crate::numeric_cast::target(data_type) {
+                crate::numeric_cast::validate(&input, target)
+            } else if *data_type == DataType::Date {
                 if input.is_integer() && !null_literal(expr) {
                     return Err(Error::new(
                         20203,

@@ -1,0 +1,4238 @@
+{
+  "description": "Synthetic JDBC supplement, not an official case. Reference is a new disposable image without mounts and the mors instances use temporary data. Image/source version equality is Unverified.",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "image": "matrixorigin/matrixone:4.2.8",
+  "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef13b03ee6822fc6",
+  "image_source_version_equal": "Unverified",
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "gson_sha256": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81",
+  "java_version": "openjdk version \"17.0.19\" 2026-04-21\nOpenJDK Runtime Environment Homebrew (build 17.0.19+0)\nOpenJDK 64-Bit Server VM Homebrew (build 17.0.19+0, mixed mode, sharing)\n",
+  "source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class NumericCastProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0] + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      String[][] q = {\n        {\"setup-db\", \"CREATE DATABASE numeric_cast_fixture\"},\n        {\"setup-use\", \"USE numeric_cast_fixture\"},\n        {\"setup-table\", \"CREATE TABLE t(id INT, s VARCHAR(64), i BIGINT, u BIGINT UNSIGNED, f DOUBLE)\"},\n        {\"setup-data\", \"INSERT INTO t VALUES(1,'  +12  ',-12,18446744073709551615,2.5),(2,NULL,NULL,NULL,NULL),(3,'-1',-1,0,-2.5)\"},\n        {\"aliases\", \"SELECT CAST(123 AS SIGNED), CAST(123 AS UNSIGNED), CAST(123 AS INT), CAST(123 AS BIGINT), CAST(123 AS FLOAT), CAST(123 AS DOUBLE)\"},\n        {\"typed-width\", \"SELECT CAST(127 AS TINYINT), CAST(32767 AS SMALLINT), CAST(2147483647 AS INT), CAST(4294967295 AS INT UNSIGNED)\"},\n        {\"signed-integer\", \"SELECT CAST('10 ' AS SIGNED INTEGER), CAST('10 ' AS UNSIGNED INTEGER)\"},\n        {\"nulls\", \"SELECT CAST(NULL AS SIGNED),CAST(NULL AS UNSIGNED),CAST(NULL AS INT),CAST(NULL AS FLOAT),CAST(NULL AS DOUBLE)\"},\n        {\"text-columns\", \"SELECT id,CAST(s AS SIGNED) AS a FROM t WHERE id=1\"},\n        {\"source-columns\", \"SELECT CAST(i AS SIGNED) AS a,CAST(u AS UNSIGNED) AS b,CAST(f AS SIGNED) AS c FROM t WHERE id=1\"},\n        {\"rounding\", \"SELECT CAST(2.5 AS SIGNED),CAST(-2.5 AS SIGNED),CAST(1.49 AS INT),CAST(-1.49 AS INT),CAST(2.5 AS UNSIGNED)\"},\n        {\"int-to-unsigned-negative\", \"SELECT CAST(-1 AS UNSIGNED)\"},\n        {\"text-to-unsigned-negative\", \"SELECT CAST('-1' AS UNSIGNED)\"},\n        {\"signed-max\", \"SELECT CAST('9223372036854775807' AS SIGNED)\"},\n        {\"unsigned-max\", \"SELECT CAST('18446744073709551615' AS UNSIGNED)\"},\n        {\"signed-overflow\", \"SELECT CAST('9223372036854775808' AS SIGNED)\"},\n        {\"unsigned-overflow\", \"SELECT CAST('18446744073709551616' AS UNSIGNED)\"},\n        {\"uint-to-signed-overflow\", \"SELECT CAST(18446744073709551615 AS SIGNED)\"},\n        {\"invalid-signed\", \"SELECT CAST('12x' AS SIGNED)\"},\n        {\"invalid-unsigned\", \"SELECT CAST('12x' AS UNSIGNED)\"},\n        {\"hex-text\", \"SELECT CAST('0x10' AS SIGNED),CAST('0xff' AS UNSIGNED)\"},\n        {\"float-text\", \"SELECT CAST('12.5' AS FLOAT),CAST('12.5' AS DOUBLE)\"},\n        {\"float-invalid\", \"SELECT CAST('12x' AS FLOAT),CAST('12x' AS DOUBLE),CAST(' 12 ' AS FLOAT)\"},\n        {\"float-range\", \"SELECT CAST('3.5e38' AS FLOAT)\"},\n        {\"float-to-int-range\", \"SELECT CAST(1e30 AS SIGNED)\"},\n        {\"tiny-overflow\", \"SELECT CAST(128 AS TINYINT)\"},\n        {\"int-overflow\", \"SELECT CAST(2147483648 AS INT)\"},\n        {\"float-narrow\", \"SELECT CAST(16777217 AS FLOAT),CAST(16777217 AS DOUBLE)\"},\n        {\"signed-prepared\", \"SELECT CAST('10' AS SIGNED),CAST('1.5' AS DOUBLE)\"}\n      };\n      for (String[] row : q) VectorMetricProbe.query(c, row[0], row[1], row[0].endsWith(\"prepared\"));\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+  "source_sha256": "3361aac2e1f13ab177bd1ed79ac834215f61d226762d861d5d59fe6bcc1ca9de",
+  "helper_sha256": {
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190"
+  },
+  "baseline_binary_sha256": "38c73a8bbeeb143c9b834975ff011f726f5d6fdae9b6620c9df981ff94ccfa08",
+  "candidate_binary_sha256": "0400bf41d18e9c32f0c52ae9b90eeae737ac46cea8a7af9e19578f06e98ef45e",
+  "steps": 29,
+  "reference": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE numeric_cast_fixture",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE numeric_cast_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT, s VARCHAR(64), i BIGINT, u BIGINT UNSIGNED, f DOUBLE)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'  +12  ',-12,18446744073709551615,2.5),(2,NULL,NULL,NULL,NULL),(3,'-1',-1,0,-2.5)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "aliases",
+      "sql": "SELECT CAST(123 AS SIGNED), CAST(123 AS UNSIGNED), CAST(123 AS INT), CAST(123 AS BIGINT), CAST(123 AS FLOAT), CAST(123 AS DOUBLE)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(123 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "cast(123 as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 32
+        },
+        {
+          "name": "cast(123 as int)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "cast(123 as bigint)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "cast(123 as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "cast(123 as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "123",
+          "123",
+          "123",
+          "123",
+          "123.0",
+          "123.0"
+        ]
+      ]
+    },
+    {
+      "label": "typed-width",
+      "sql": "SELECT CAST(127 AS TINYINT), CAST(32767 AS SMALLINT), CAST(2147483647 AS INT), CAST(4294967295 AS INT UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(127 as tinyint)",
+          "jdbc": -6,
+          "scale": 0,
+          "precision": 8,
+          "wire": 1,
+          "charset": 63,
+          "length": 8,
+          "flags": 0
+        },
+        {
+          "name": "cast(32767 as smallint)",
+          "jdbc": 5,
+          "scale": 0,
+          "precision": 16,
+          "wire": 2,
+          "charset": 63,
+          "length": 16,
+          "flags": 0
+        },
+        {
+          "name": "cast(2147483647 as int)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "cast(4294967295 as int unsigned)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 32
+        }
+      ],
+      "rows": [
+        [
+          "127",
+          "32767",
+          "2147483647",
+          "4294967295"
+        ]
+      ]
+    },
+    {
+      "label": "signed-integer",
+      "sql": "SELECT CAST('10 ' AS SIGNED INTEGER), CAST('10 ' AS UNSIGNED INTEGER)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(10  as integer)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "cast(10  as integer unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 32
+        }
+      ],
+      "rows": [
+        [
+          "10",
+          "10"
+        ]
+      ]
+    },
+    {
+      "label": "nulls",
+      "sql": "SELECT CAST(NULL AS SIGNED),CAST(NULL AS UNSIGNED),CAST(NULL AS INT),CAST(NULL AS FLOAT),CAST(NULL AS DOUBLE)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(null as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "cast(null as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 32
+        },
+        {
+          "name": "cast(null as int)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "cast(null as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "cast(null as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "text-columns",
+      "sql": "SELECT id,CAST(s AS SIGNED) AS a FROM t WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "a",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "12"
+        ]
+      ]
+    },
+    {
+      "label": "source-columns",
+      "sql": "SELECT CAST(i AS SIGNED) AS a,CAST(u AS UNSIGNED) AS b,CAST(f AS SIGNED) AS c FROM t WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "b",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 32
+        },
+        {
+          "name": "c",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-12",
+          "18446744073709551615",
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "rounding",
+      "sql": "SELECT CAST(2.5 AS SIGNED),CAST(-2.5 AS SIGNED),CAST(1.49 AS INT),CAST(-1.49 AS INT),CAST(2.5 AS UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(2.5 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "cast(-2.5 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "cast(1.49 as int)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "cast(-1.49 as int)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "cast(2.5 as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 32
+        }
+      ],
+      "rows": [
+        [
+          "3",
+          "-3",
+          "1",
+          "-1",
+          "3"
+        ]
+      ]
+    },
+    {
+      "label": "int-to-unsigned-negative",
+      "sql": "SELECT CAST(-1 AS UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(-1 as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 32
+        }
+      ],
+      "rows": [
+        [
+          "18446744073709551615"
+        ]
+      ]
+    },
+    {
+      "label": "text-to-unsigned-negative",
+      "sql": "SELECT CAST('-1' AS UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(-1 as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 32
+        }
+      ],
+      "rows": [
+        [
+          "18446744073709551615"
+        ]
+      ]
+    },
+    {
+      "label": "signed-max",
+      "sql": "SELECT CAST('9223372036854775807' AS SIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(9223372036854775807 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "9223372036854775807"
+        ]
+      ]
+    },
+    {
+      "label": "unsigned-max",
+      "sql": "SELECT CAST('18446744073709551615' AS UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(18446744073709551615 as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 32
+        }
+      ],
+      "rows": [
+        [
+          "18446744073709551615"
+        ]
+      ]
+    },
+    {
+      "label": "signed-overflow",
+      "sql": "SELECT CAST('9223372036854775808' AS SIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(9223372036854775808 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-9223372036854775808"
+        ]
+      ]
+    },
+    {
+      "label": "unsigned-overflow",
+      "sql": "SELECT CAST('18446744073709551616' AS UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(18446744073709551616 as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 32
+        }
+      ],
+      "rows": [
+        [
+          "18446744073709551615"
+        ]
+      ]
+    },
+    {
+      "label": "uint-to-signed-overflow",
+      "sql": "SELECT CAST(18446744073709551615 AS SIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(18446744073709551615 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "-1"
+        ]
+      ]
+    },
+    {
+      "label": "invalid-signed",
+      "sql": "SELECT CAST('12x' AS SIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(12x as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "12"
+        ]
+      ]
+    },
+    {
+      "label": "invalid-unsigned",
+      "sql": "SELECT CAST('12x' AS UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(12x as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 32
+        }
+      ],
+      "rows": [
+        [
+          "12"
+        ]
+      ]
+    },
+    {
+      "label": "hex-text",
+      "sql": "SELECT CAST('0x10' AS SIGNED),CAST('0xff' AS UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(0x10 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "cast(0xff as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 32
+        }
+      ],
+      "rows": [
+        [
+          "16",
+          "255"
+        ]
+      ]
+    },
+    {
+      "label": "float-text",
+      "sql": "SELECT CAST('12.5' AS FLOAT),CAST('12.5' AS DOUBLE)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(12.5 as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "cast(12.5 as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "12.5",
+          "12.5"
+        ]
+      ]
+    },
+    {
+      "label": "float-invalid",
+      "sql": "SELECT CAST('12x' AS FLOAT),CAST('12x' AS DOUBLE),CAST(' 12 ' AS FLOAT)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(12x as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "cast(12x as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cast( 12  as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "12.0",
+          "12.0",
+          "12.0"
+        ]
+      ]
+    },
+    {
+      "label": "float-range",
+      "sql": "SELECT CAST('3.5e38' AS FLOAT)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(3.5e38 as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "3.4028235E38"
+        ]
+      ]
+    },
+    {
+      "label": "float-to-int-range",
+      "sql": "SELECT CAST(1e30 AS SIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type int64, value '1e+30'"
+      }
+    },
+    {
+      "label": "tiny-overflow",
+      "sql": "SELECT CAST(128 AS TINYINT)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type int8, value '128'"
+      }
+    },
+    {
+      "label": "int-overflow",
+      "sql": "SELECT CAST(2147483648 AS INT)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type int32, value '2147483648'"
+      }
+    },
+    {
+      "label": "float-narrow",
+      "sql": "SELECT CAST(16777217 AS FLOAT),CAST(16777217 AS DOUBLE)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(16777217 as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "cast(16777217 as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.6777216E7",
+          "1.6777217E7"
+        ]
+      ]
+    },
+    {
+      "label": "signed-prepared",
+      "sql": "SELECT CAST('10' AS SIGNED),CAST('1.5' AS DOUBLE)",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "cast(10 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "cast(1.5 as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "10",
+          "1.5"
+        ]
+      ]
+    }
+  ],
+  "baseline": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE numeric_cast_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE numeric_cast_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT, s VARCHAR(64), i BIGINT, u BIGINT UNSIGNED, f DOUBLE)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'  +12  ',-12,18446744073709551615,2.5),(2,NULL,NULL,NULL,NULL),(3,'-1',-1,0,-2.5)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "aliases",
+      "sql": "SELECT CAST(123 AS SIGNED), CAST(123 AS UNSIGNED), CAST(123 AS INT), CAST(123 AS BIGINT), CAST(123 AS FLOAT), CAST(123 AS DOUBLE)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    },
+    {
+      "label": "typed-width",
+      "sql": "SELECT CAST(127 AS TINYINT), CAST(32767 AS SMALLINT), CAST(2147483647 AS INT), CAST(4294967295 AS INT UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type TINYINT is not implemented"
+      }
+    },
+    {
+      "label": "signed-integer",
+      "sql": "SELECT CAST('10 ' AS SIGNED INTEGER), CAST('10 ' AS UNSIGNED INTEGER)",
+      "prepared": false,
+      "error": {
+        "code": 1064,
+        "state": "42000",
+        "message": "sql parser error: Expected: ), found: INTEGER at Line: 1, Column: 29"
+      }
+    },
+    {
+      "label": "nulls",
+      "sql": "SELECT CAST(NULL AS SIGNED),CAST(NULL AS UNSIGNED),CAST(NULL AS INT),CAST(NULL AS FLOAT),CAST(NULL AS DOUBLE)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    },
+    {
+      "label": "text-columns",
+      "sql": "SELECT id,CAST(s AS SIGNED) AS a FROM t WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    },
+    {
+      "label": "source-columns",
+      "sql": "SELECT CAST(i AS SIGNED) AS a,CAST(u AS UNSIGNED) AS b,CAST(f AS SIGNED) AS c FROM t WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    },
+    {
+      "label": "rounding",
+      "sql": "SELECT CAST(2.5 AS SIGNED),CAST(-2.5 AS SIGNED),CAST(1.49 AS INT),CAST(-1.49 AS INT),CAST(2.5 AS UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    },
+    {
+      "label": "int-to-unsigned-negative",
+      "sql": "SELECT CAST(-1 AS UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type UNSIGNED is not implemented"
+      }
+    },
+    {
+      "label": "text-to-unsigned-negative",
+      "sql": "SELECT CAST('-1' AS UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type UNSIGNED is not implemented"
+      }
+    },
+    {
+      "label": "signed-max",
+      "sql": "SELECT CAST('9223372036854775807' AS SIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    },
+    {
+      "label": "unsigned-max",
+      "sql": "SELECT CAST('18446744073709551615' AS UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type UNSIGNED is not implemented"
+      }
+    },
+    {
+      "label": "signed-overflow",
+      "sql": "SELECT CAST('9223372036854775808' AS SIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    },
+    {
+      "label": "unsigned-overflow",
+      "sql": "SELECT CAST('18446744073709551616' AS UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type UNSIGNED is not implemented"
+      }
+    },
+    {
+      "label": "uint-to-signed-overflow",
+      "sql": "SELECT CAST(18446744073709551615 AS SIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    },
+    {
+      "label": "invalid-signed",
+      "sql": "SELECT CAST('12x' AS SIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    },
+    {
+      "label": "invalid-unsigned",
+      "sql": "SELECT CAST('12x' AS UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type UNSIGNED is not implemented"
+      }
+    },
+    {
+      "label": "hex-text",
+      "sql": "SELECT CAST('0x10' AS SIGNED),CAST('0xff' AS UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    },
+    {
+      "label": "float-text",
+      "sql": "SELECT CAST('12.5' AS FLOAT),CAST('12.5' AS DOUBLE)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type FLOAT is not implemented"
+      }
+    },
+    {
+      "label": "float-invalid",
+      "sql": "SELECT CAST('12x' AS FLOAT),CAST('12x' AS DOUBLE),CAST(' 12 ' AS FLOAT)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type FLOAT is not implemented"
+      }
+    },
+    {
+      "label": "float-range",
+      "sql": "SELECT CAST('3.5e38' AS FLOAT)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type FLOAT is not implemented"
+      }
+    },
+    {
+      "label": "float-to-int-range",
+      "sql": "SELECT CAST(1e30 AS SIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    },
+    {
+      "label": "tiny-overflow",
+      "sql": "SELECT CAST(128 AS TINYINT)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type TINYINT is not implemented"
+      }
+    },
+    {
+      "label": "int-overflow",
+      "sql": "SELECT CAST(2147483648 AS INT)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type INT is not implemented"
+      }
+    },
+    {
+      "label": "float-narrow",
+      "sql": "SELECT CAST(16777217 AS FLOAT),CAST(16777217 AS DOUBLE)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type FLOAT is not implemented"
+      }
+    },
+    {
+      "label": "signed-prepared",
+      "sql": "SELECT CAST('10' AS SIGNED),CAST('1.5' AS DOUBLE)",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "type SIGNED is not implemented"
+      }
+    }
+  ],
+  "candidate": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE numeric_cast_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE numeric_cast_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT, s VARCHAR(64), i BIGINT, u BIGINT UNSIGNED, f DOUBLE)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'  +12  ',-12,18446744073709551615,2.5),(2,NULL,NULL,NULL,NULL),(3,'-1',-1,0,-2.5)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "aliases",
+      "sql": "SELECT CAST(123 AS SIGNED), CAST(123 AS UNSIGNED), CAST(123 AS INT), CAST(123 AS BIGINT), CAST(123 AS FLOAT), CAST(123 AS DOUBLE)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(123 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "cast(123 as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32608
+        },
+        {
+          "name": "cast(123 as int)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "cast(123 as bigint)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "cast(123 as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "cast(123 as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "123",
+          "123",
+          "123",
+          "123",
+          "123.0",
+          "123.0"
+        ]
+      ]
+    },
+    {
+      "label": "typed-width",
+      "sql": "SELECT CAST(127 AS TINYINT), CAST(32767 AS SMALLINT), CAST(2147483647 AS INT), CAST(4294967295 AS INT UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(127 as tinyint)",
+          "jdbc": -6,
+          "scale": 0,
+          "precision": 8,
+          "wire": 1,
+          "charset": 63,
+          "length": 8,
+          "flags": -32640
+        },
+        {
+          "name": "cast(32767 as smallint)",
+          "jdbc": 5,
+          "scale": 0,
+          "precision": 16,
+          "wire": 2,
+          "charset": 63,
+          "length": 16,
+          "flags": -32640
+        },
+        {
+          "name": "cast(2147483647 as int)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "cast(4294967295 as int unsigned)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32608
+        }
+      ],
+      "rows": [
+        [
+          "127",
+          "32767",
+          "2147483647",
+          "4294967295"
+        ]
+      ]
+    },
+    {
+      "label": "signed-integer",
+      "sql": "SELECT CAST('10 ' AS SIGNED INTEGER), CAST('10 ' AS UNSIGNED INTEGER)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(10  as integer)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "cast(10  as integer unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32608
+        }
+      ],
+      "rows": [
+        [
+          "10",
+          "10"
+        ]
+      ]
+    },
+    {
+      "label": "nulls",
+      "sql": "SELECT CAST(NULL AS SIGNED),CAST(NULL AS UNSIGNED),CAST(NULL AS INT),CAST(NULL AS FLOAT),CAST(NULL AS DOUBLE)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(null as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "cast(null as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32608
+        },
+        {
+          "name": "cast(null as int)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "cast(null as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "cast(null as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "text-columns",
+      "sql": "SELECT id,CAST(s AS SIGNED) AS a FROM t WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "a",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "12"
+        ]
+      ]
+    },
+    {
+      "label": "source-columns",
+      "sql": "SELECT CAST(i AS SIGNED) AS a,CAST(u AS UNSIGNED) AS b,CAST(f AS SIGNED) AS c FROM t WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "b",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32608
+        },
+        {
+          "name": "c",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "-12",
+          "18446744073709551615",
+          "3"
+        ]
+      ]
+    },
+    {
+      "label": "rounding",
+      "sql": "SELECT CAST(2.5 AS SIGNED),CAST(-2.5 AS SIGNED),CAST(1.49 AS INT),CAST(-1.49 AS INT),CAST(2.5 AS UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(2.5 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "cast(-2.5 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "cast(1.49 as int)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "cast(-1.49 as int)",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "cast(2.5 as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32608
+        }
+      ],
+      "rows": [
+        [
+          "3",
+          "-3",
+          "1",
+          "-1",
+          "3"
+        ]
+      ]
+    },
+    {
+      "label": "int-to-unsigned-negative",
+      "sql": "SELECT CAST(-1 AS UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type uint64, value '-1'"
+      }
+    },
+    {
+      "label": "text-to-unsigned-negative",
+      "sql": "SELECT CAST('-1' AS UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to uint64, bad value -1"
+      }
+    },
+    {
+      "label": "signed-max",
+      "sql": "SELECT CAST('9223372036854775807' AS SIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(9223372036854775807 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "9223372036854775807"
+        ]
+      ]
+    },
+    {
+      "label": "unsigned-max",
+      "sql": "SELECT CAST('18446744073709551615' AS UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(18446744073709551615 as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32608
+        }
+      ],
+      "rows": [
+        [
+          "18446744073709551615"
+        ]
+      ]
+    },
+    {
+      "label": "signed-overflow",
+      "sql": "SELECT CAST('9223372036854775808' AS SIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type int64, value '9223372036854775808'"
+      }
+    },
+    {
+      "label": "unsigned-overflow",
+      "sql": "SELECT CAST('18446744073709551616' AS UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type uint64, value '18446744073709551616'"
+      }
+    },
+    {
+      "label": "uint-to-signed-overflow",
+      "sql": "SELECT CAST(18446744073709551615 AS SIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type int64, value '18446744073709551615'"
+      }
+    },
+    {
+      "label": "invalid-signed",
+      "sql": "SELECT CAST('12x' AS SIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value 12x"
+      }
+    },
+    {
+      "label": "invalid-unsigned",
+      "sql": "SELECT CAST('12x' AS UNSIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to uint64, bad value 12x"
+      }
+    },
+    {
+      "label": "hex-text",
+      "sql": "SELECT CAST('0x10' AS SIGNED),CAST('0xff' AS UNSIGNED)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(0x10 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "cast(0xff as unsigned)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32608
+        }
+      ],
+      "rows": [
+        [
+          "16",
+          "255"
+        ]
+      ]
+    },
+    {
+      "label": "float-text",
+      "sql": "SELECT CAST('12.5' AS FLOAT),CAST('12.5' AS DOUBLE)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(12.5 as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "cast(12.5 as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "12.5",
+          "12.5"
+        ]
+      ]
+    },
+    {
+      "label": "float-invalid",
+      "sql": "SELECT CAST('12x' AS FLOAT),CAST('12x' AS DOUBLE),CAST(' 12 ' AS FLOAT)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(12x as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "cast(12x as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "cast( 12  as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.0",
+          "0.0",
+          "0.0"
+        ]
+      ]
+    },
+    {
+      "label": "float-range",
+      "sql": "SELECT CAST('3.5e38' AS FLOAT)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(3.5e38 as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0.0"
+        ]
+      ]
+    },
+    {
+      "label": "float-to-int-range",
+      "sql": "SELECT CAST(1e30 AS SIGNED)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type int64, value '1000000000000000000000000000000'"
+      }
+    },
+    {
+      "label": "tiny-overflow",
+      "sql": "SELECT CAST(128 AS TINYINT)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type int8, value '128'"
+      }
+    },
+    {
+      "label": "int-overflow",
+      "sql": "SELECT CAST(2147483648 AS INT)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type int32, value '2147483648'"
+      }
+    },
+    {
+      "label": "float-narrow",
+      "sql": "SELECT CAST(16777217 AS FLOAT),CAST(16777217 AS DOUBLE)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "cast(16777217 as float)",
+          "jdbc": 7,
+          "scale": 0,
+          "precision": 24,
+          "wire": 4,
+          "charset": 63,
+          "length": 23,
+          "flags": 0
+        },
+        {
+          "name": "cast(16777217 as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.6777216E7",
+          "1.6777217E7"
+        ]
+      ]
+    },
+    {
+      "label": "signed-prepared",
+      "sql": "SELECT CAST('10' AS SIGNED),CAST('1.5' AS DOUBLE)",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "cast(10 as signed)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "cast(1.5 as double)",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "10",
+          "1.5"
+        ]
+      ]
+    }
+  ],
+  "baseline_differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "aliases",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(123 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(123 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          },
+          {
+            "name": "cast(123 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "cast(123 as bigint)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(123 as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          },
+          {
+            "name": "cast(123 as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "123",
+            "123",
+            "123",
+            "123",
+            "123.0",
+            "123.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "typed-width",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(127 as tinyint)",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": 0
+          },
+          {
+            "name": "cast(32767 as smallint)",
+            "jdbc": 5,
+            "scale": 0,
+            "precision": 16,
+            "wire": 2,
+            "charset": 63,
+            "length": 16,
+            "flags": 0
+          },
+          {
+            "name": "cast(2147483647 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "cast(4294967295 as int unsigned)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "127",
+            "32767",
+            "2147483647",
+            "4294967295"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type TINYINT is not implemented"
+        }
+      }
+    },
+    {
+      "label": "signed-integer",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(10  as integer)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(10  as integer unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "10",
+            "10"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1064,
+          "state": "42000",
+          "message": "sql parser error: Expected: ), found: INTEGER at Line: 1, Column: 29"
+        }
+      }
+    },
+    {
+      "label": "nulls",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(null as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(null as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          },
+          {
+            "name": "cast(null as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "cast(null as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          },
+          {
+            "name": "cast(null as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "text-columns",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "12"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "source-columns",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          },
+          {
+            "name": "c",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "-12",
+            "18446744073709551615",
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "rounding",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(2.5 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(-2.5 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(1.49 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "cast(-1.49 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "cast(2.5 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "3",
+            "-3",
+            "1",
+            "-1",
+            "3"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "int-to-unsigned-negative",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(-1 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "18446744073709551615"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type UNSIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "text-to-unsigned-negative",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(-1 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "18446744073709551615"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type UNSIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "signed-max",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(9223372036854775807 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "9223372036854775807"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "unsigned-max",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(18446744073709551615 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "18446744073709551615"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type UNSIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "signed-overflow",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(9223372036854775808 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "-9223372036854775808"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "unsigned-overflow",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(18446744073709551616 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "18446744073709551615"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type UNSIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "uint-to-signed-overflow",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(18446744073709551615 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "-1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "invalid-signed",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(12x as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "12"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "invalid-unsigned",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(12x as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "12"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type UNSIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "hex-text",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(0x10 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(0xff as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "16",
+            "255"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "float-text",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(12.5 as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          },
+          {
+            "name": "cast(12.5 as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "12.5",
+            "12.5"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type FLOAT is not implemented"
+        }
+      }
+    },
+    {
+      "label": "float-invalid",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(12x as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          },
+          {
+            "name": "cast(12x as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cast( 12  as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "12.0",
+            "12.0",
+            "12.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type FLOAT is not implemented"
+        }
+      }
+    },
+    {
+      "label": "float-range",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(3.5e38 as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3.4028235E38"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type FLOAT is not implemented"
+        }
+      }
+    },
+    {
+      "label": "float-to-int-range",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int64, value '1e+30'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "tiny-overflow",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int8, value '128'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type TINYINT is not implemented"
+        }
+      }
+    },
+    {
+      "label": "int-overflow",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int32, value '2147483648'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type INT is not implemented"
+        }
+      }
+    },
+    {
+      "label": "float-narrow",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(16777217 as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          },
+          {
+            "name": "cast(16777217 as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1.6777216E7",
+            "1.6777217E7"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type FLOAT is not implemented"
+        }
+      }
+    },
+    {
+      "label": "signed-prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "cast(10 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(1.5 as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "10",
+            "1.5"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    }
+  ],
+  "candidate_differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "aliases",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(123 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(123 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          },
+          {
+            "name": "cast(123 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "cast(123 as bigint)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(123 as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          },
+          {
+            "name": "cast(123 as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "123",
+            "123",
+            "123",
+            "123",
+            "123.0",
+            "123.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(123 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "cast(123 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32608
+          },
+          {
+            "name": "cast(123 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "cast(123 as bigint)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "cast(123 as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          },
+          {
+            "name": "cast(123 as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "123",
+            "123",
+            "123",
+            "123",
+            "123.0",
+            "123.0"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "typed-width",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(127 as tinyint)",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": 0
+          },
+          {
+            "name": "cast(32767 as smallint)",
+            "jdbc": 5,
+            "scale": 0,
+            "precision": 16,
+            "wire": 2,
+            "charset": 63,
+            "length": 16,
+            "flags": 0
+          },
+          {
+            "name": "cast(2147483647 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "cast(4294967295 as int unsigned)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "127",
+            "32767",
+            "2147483647",
+            "4294967295"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(127 as tinyint)",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": -32640
+          },
+          {
+            "name": "cast(32767 as smallint)",
+            "jdbc": 5,
+            "scale": 0,
+            "precision": 16,
+            "wire": 2,
+            "charset": 63,
+            "length": 16,
+            "flags": -32640
+          },
+          {
+            "name": "cast(2147483647 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "cast(4294967295 as int unsigned)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "127",
+            "32767",
+            "2147483647",
+            "4294967295"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "signed-integer",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(10  as integer)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(10  as integer unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "10",
+            "10"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(10  as integer)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "cast(10  as integer unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "10",
+            "10"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "nulls",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(null as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(null as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          },
+          {
+            "name": "cast(null as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "cast(null as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          },
+          {
+            "name": "cast(null as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(null as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "cast(null as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32608
+          },
+          {
+            "name": "cast(null as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "cast(null as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          },
+          {
+            "name": "cast(null as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "text-columns",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "12"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "12"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "source-columns",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          },
+          {
+            "name": "c",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "-12",
+            "18446744073709551615",
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32608
+          },
+          {
+            "name": "c",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "-12",
+            "18446744073709551615",
+            "3"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "rounding",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(2.5 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(-2.5 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(1.49 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "cast(-1.49 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "cast(2.5 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "3",
+            "-3",
+            "1",
+            "-1",
+            "3"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(2.5 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "cast(-2.5 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "cast(1.49 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "cast(-1.49 as int)",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "cast(2.5 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "3",
+            "-3",
+            "1",
+            "-1",
+            "3"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "int-to-unsigned-negative",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(-1 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "18446744073709551615"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type uint64, value '-1'"
+        }
+      }
+    },
+    {
+      "label": "text-to-unsigned-negative",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(-1 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "18446744073709551615"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to uint64, bad value -1"
+        }
+      }
+    },
+    {
+      "label": "signed-max",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(9223372036854775807 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "9223372036854775807"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(9223372036854775807 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "9223372036854775807"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "unsigned-max",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(18446744073709551615 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "18446744073709551615"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(18446744073709551615 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "18446744073709551615"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "signed-overflow",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(9223372036854775808 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "-9223372036854775808"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int64, value '9223372036854775808'"
+        }
+      }
+    },
+    {
+      "label": "unsigned-overflow",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(18446744073709551616 as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "18446744073709551615"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type uint64, value '18446744073709551616'"
+        }
+      }
+    },
+    {
+      "label": "uint-to-signed-overflow",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(18446744073709551615 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "-1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int64, value '18446744073709551615'"
+        }
+      }
+    },
+    {
+      "label": "invalid-signed",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(12x as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "12"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value 12x"
+        }
+      }
+    },
+    {
+      "label": "invalid-unsigned",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(12x as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "12"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to uint64, bad value 12x"
+        }
+      }
+    },
+    {
+      "label": "hex-text",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(0x10 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(0xff as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "16",
+            "255"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(0x10 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "cast(0xff as unsigned)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "16",
+            "255"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "float-invalid",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(12x as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          },
+          {
+            "name": "cast(12x as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cast( 12  as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "12.0",
+            "12.0",
+            "12.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(12x as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          },
+          {
+            "name": "cast(12x as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "cast( 12  as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0.0",
+            "0.0",
+            "0.0"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "float-range",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(3.5e38 as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3.4028235E38"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "cast(3.5e38 as float)",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0.0"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "float-to-int-range",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int64, value '1e+30'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int64, value '1000000000000000000000000000000'"
+        }
+      }
+    },
+    {
+      "label": "signed-prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "cast(10 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "cast(1.5 as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "10",
+            "1.5"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "cast(10 as signed)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "cast(1.5 as double)",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "10",
+            "1.5"
+          ]
+        ]
+      }
+    }
+  ]
+}

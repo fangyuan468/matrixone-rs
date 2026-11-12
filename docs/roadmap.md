@@ -62,6 +62,8 @@
 
 ## P2 — OLTP、系统语义与隔离
 
+整数及浮点目标的显式 `CAST` 已有[有限子集](adr/0116-numeric-cast.md)；完整来源、精度、浮点文本语法、持久视图以及错误和元数据仍须对齐，原 CAST 文件尚未通过。
+
 建表时声明的普通和唯一二级索引已有[有限基础](adr/0091-secondary-indexes.md)，事务性维护条目和唯一性；[SHOW INDEX](adr/0092-show-index.md)、[对已有行建索引](adr/0093-create-index.md)和[删除索引](adr/0094-drop-index.md)已有有限子集。ALTER INDEX、单项 INDEX 授权、优化器扫描及完整类型/约束仍是缺口。首次提交相关索引提升存储格式至 v58，不能据此认为迁移或回退已完成。
 
 已支持的库、表、视图及索引 DDL 可在显式事务中随其他写入提交或回滚，见 [ADR 0095](adr/0095-explicit-transaction-ddl.md)；单写者、多连接并发冲突、授权 DDL、savepoint 和完整 MO 事务语义仍是缺口。
