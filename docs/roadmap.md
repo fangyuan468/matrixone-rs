@@ -62,7 +62,7 @@
 
 ## P2 — OLTP、系统语义与隔离
 
-建表时声明的普通和唯一二级索引已有[有限基础](adr/0091-secondary-indexes.md)，事务性维护条目和唯一性；[SHOW INDEX](adr/0092-show-index.md) 和[对已有行建索引](adr/0093-create-index.md)已有有限子集。DROP/ALTER INDEX、单项 INDEX 授权、优化器扫描及完整类型/约束仍是缺口。首次提交相关索引提升存储格式至 v58，不能据此认为迁移或回退已完成。
+建表时声明的普通和唯一二级索引已有[有限基础](adr/0091-secondary-indexes.md)，事务性维护条目和唯一性；[SHOW INDEX](adr/0092-show-index.md)、[对已有行建索引](adr/0093-create-index.md)和[删除索引](adr/0094-drop-index.md)已有有限子集。ALTER INDEX、单项 INDEX 授权、优化器扫描及完整类型/约束仍是缺口。首次提交相关索引提升存储格式至 v58，不能据此认为迁移或回退已完成。
 
 JSON 列读写、SQL NULL 区分和有限客户端路径已有[子集](adr/0090-json-columns.md)；比较、排序、JSON 函数及完整转换仍缺失，原始 JSON 文件仍失败。首次有效持久化相关 schema 提升存储格式至 v57，旧程序拒读，不代表迁移回退已完成。
 

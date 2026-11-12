@@ -369,6 +369,43 @@ pub(crate) fn execute(
             crate::ownership::checkpoint("index_backfill_catalog_written")?;
             Ok(Reply::default())
         }
+        Command::DropIndex(object, name, if_exists) => {
+            let table = table_name(&object, database)?;
+            protect_system_table(&view, &table)?;
+            view.database_exists(table.split('.').next().unwrap())?;
+            let mut schema = view.schema(&table)?;
+            let Some(position) = schema.indexes.iter().position(|index| index.name == name) else {
+                return if if_exists {
+                    Ok(Reply::default())
+                } else {
+                    Err(Error::new(
+                        20101,
+                        "HY000",
+                        format!("internal error: not found index: {name}"),
+                    ))
+                };
+            };
+            let keys = crate::indexes::prepare_index_cleanup(
+                tx,
+                &view.key(&table),
+                &schema.indexes[position],
+                cancel,
+            )?;
+            schema.indexes.remove(position);
+            let data = serde_json::to_vec(&schema).map_err(storage)?;
+            check_cancel(cancel)?;
+            // Once mutation starts, storage errors discard the complete transaction.
+            crate::indexes::cleanup(tx, keys)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("index_drop_entries_written")?;
+            tx.open_table(CATALOG)
+                .map_err(storage)?
+                .insert(view.key(&table).as_str(), data.as_slice())
+                .map_err(storage)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("index_drop_catalog_written")?;
+            Ok(Reply::default())
+        }
         Command::AlterAddColumn(object, mut field, position) => {
             let name = table_name(&object, database)?;
             let hyphen = field.name.contains('-');

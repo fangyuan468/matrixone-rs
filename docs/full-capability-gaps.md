@@ -12,11 +12,13 @@
 
 ## 当前最大的执行阻塞
 
-**Confirmed（2026-11-12）：** 二级索引二进制的 72 领域全部 1009 份文件均有报告，领域口径为 19 通过、755 失败、7 上游忽略、227 异常、1 未执行；234 份含异常文件隔离复跑后的混合口径为 31/966/7/4/1，语句 39193/53901/1179/2029。此前 31 份通过项保持；23 份含异常语句、2 份清理写冲突与文件状态重叠。混合报告不是一次跨领域端到端运行；详见[全量回归](mo-regression.md#2026-11-12-二级索引子集及全量回归)。
+**Confirmed（2026-11-12）：** 对已有行创建索引后二进制的 72 领域 1009 份文件均有报告：领域口径 20 通过、754 失败、7 上游忽略、227 异常、1 未执行；234 份含异常文件隔离复跑后的混合口径为 32/965/7/4/1，语句 39470/53624/1179/2029。此前 31 份通过项保持；23 份含异常语句、2 份清理写冲突与文件状态重叠。混合报告不是一次跨领域端到端运行；详见[全量回归](mo-regression.md#2026-11-12-对已有行创建索引后二进制全量回归)。
 
-后续对已有行建索引的二进制只重跑 101 份相关及守护文件：32 通过、69 失败，908 份本阶段未运行；89 条异常另用原文件 dump 夹具补跑后进入比较。两条先前匹配因新建成功而 DROP INDEX 尚未实现变为不一致；详见[阶段回归](mo-regression.md#2026-11-12-对已有行创建索引阶段回归)。旧全量统计不代表新二进制的完整结果。
+删除索引阶段的新二进制仅重跑 81 份相关及守护文件，32 通过、49 失败，928 份本阶段未重跑；32 份历史通过项保持。上面的全量数字属于前一二进制，不能视为新二进制的全量结果；详见[阶段回归](mo-regression.md#2026-11-12-删除索引阶段回归)。
 
-上一版未实现错误聚类涉及函数 356 份、表达式 210 份、连接/别名/表函数 247 份；同一文件可重叠，且可能有前置或连锁错误。`SHOW` 的 `ShowVariable` AST 涉及 137 份，包含不同 SHOW 语句而非单一系统变量根因；外键 66 份，独立 `CREATE INDEX` 37 份；进一步分类见[机器证据](../compatibility/results/2026-11-12-secondary-index-full-suite-clusters-macos-arm64.json)。函数名是 SQL 共现而非已证实的失败函数；实施时须核实实际语义与依赖。建表时有限普通/唯一索引、有限 SHOW INDEX 和对已有行创建索引已落地；优化器、DROP/ALTER INDEX、单项 INDEX 权限和完整约束仍缺失，见 [ADR 0091](adr/0091-secondary-indexes.md)、[ADR 0092](adr/0092-show-index.md) 和 [ADR 0093](adr/0093-create-index.md)。
+此前对已有行建索引的阶段回归另有 101 份相关及守护文件：32 通过、69 失败；89 条异常另用原文件 dump 夹具补跑后进入比较。两条先前匹配因新建成功而 DROP INDEX 当时尚未实现变为不一致；详见[阶段回归](mo-regression.md#2026-11-12-对已有行创建索引阶段回归)。
+
+全量混合报告的未实现错误聚类涉及函数 356 份、表达式 210 份、连接/别名/表函数 247 份，外键 66 份；`SHOW` 的 `ShowVariable` AST 涉及 111 份，包含不同 SHOW 语句而非单一系统变量根因。同一文件可重叠，且可能有前置或连锁错误；进一步分类见[机器证据](../compatibility/results/2026-11-12-create-index-full-suite-clusters-macos-arm64.json)。函数名是 SQL 共现而非已证实的失败函数；实施时须核实实际语义与依赖。建表时有限普通/唯一索引、有限 SHOW INDEX 和对已有行创建索引已落地；优化器、ALTER INDEX、单项 INDEX 权限和完整约束仍缺失，见 [ADR 0091](adr/0091-secondary-indexes.md)、[ADR 0092](adr/0092-show-index.md)、[ADR 0093](adr/0093-create-index.md) 和 [ADR 0094](adr/0094-drop-index.md)。
 
 **Confirmed（2026-11-12）：** JSON 二进制的 72 领域全部 1009 份文件均有报告，领域口径为 19 通过、755 失败、7 上游忽略、227 异常、1 未执行；234 份含异常文件独立复跑后混合口径为 31/966/7/4/1，语句 37601/55493/1179/2029。此前 31 份通过项保持；23 份含异常语句、2 份有清理写事务冲突。另以不同的 root/dump 夹具补充回放 11 份，均仍失败，原先完全异常的 `clone_dup.sql` 已进入比较。混合结果不是一次跨领域端到端运行；异常不能等同独立 SQL 缺陷，详见[全量回归](mo-regression.md#2026-11-12-json-二进制全量与隔离复跑)。
 
@@ -65,7 +67,7 @@ CREATE/DROP/ALTER USER 和 CREATE/DROP/ALTER ROLE 的账号级授权已有普通
 | 用户、角色、权限 | 普通用户支持默认/public 角色登录、有限直接角色成员、建库授权、库级建表授权、表数据授权和所有权，批量用户创建/删除和角色 DDL 子集；完整用户选项、完整角色继承与切换、public 对象授权、其他通用权限、完整对象权限和管理语义缺失 | `tenant/privilege/role.test`、`tenant/privilege/owner.sql`、`tenant/privilege/alter_user_password.sql` | **前置**：按资源、会话与缓存统一验证授权，覆盖跨账号和撤销；R1/R2，有限实现取舍见 ADR 0025/0027/0028/0029/0030/0035/0039。 |
 | 协议与客户端 | MySQL 握手、二进制预处理、结果元数据和初始化只有子集；SQL `PREPARE`/用户变量已有会话子集，完整语句、能力协商/TLS 未完成 | `prepare/prepare.test`、`prepare/prepare_transaction.sql`、`dml/show/show.test` | 登录与结果正确性是**前置**；其他客户端能力可并行。认证评估 R2；SQL 子集复用现有解析与参数绑定，取舍见 [ADR 0018](adr/0018-session-sql-prepare.md)。 |
 | 类型、转换和 DDL | 字符/数值/时间/JSON/向量等只有部分类型，ALTER、默认值、排序规则等会影响建表和读取 | `dtype/char.test`、`dtype/decimal_256.test`、`ddl/alter_table_change_column.sql` | 类型和目录是查询/迁移**前置**，可分类型并行；R4 的列式类型可复用，但转换/错误须按 MO 验证。 |
-| DML、约束、索引 | 基础行写入、建表时及对已有行创建有限二级索引存在，复合主键、外键、DROP/ALTER INDEX、多表 DML 等缺口影响数据完整性和执行 | `dml/insert/on_duplicate_key_edge.sql`、`dml/update/update_index.test`、`ddl/desc_table_with_foreign_key.sql` | 完整约束、索引事务和恢复是**前置**；有限索引的事务和恢复证据见 [ADR 0091](adr/0091-secondary-indexes.md)、[ADR 0093](adr/0093-create-index.md)，存储以 R5 为基础，不照搬 MO 物理格式。 |
+| DML、约束、索引 | 基础行写入及有限二级索引的创建、删除存在，复合主键、外键、ALTER INDEX、多表 DML 等缺口影响数据完整性和执行 | `dml/insert/on_duplicate_key_edge.sql`、`dml/update/update_index.test`、`ddl/desc_table_with_foreign_key.sql` | 完整约束、索引事务和恢复是**前置**；有限索引的事务和恢复证据见 [ADR 0091](adr/0091-secondary-indexes.md)、[ADR 0093](adr/0093-create-index.md)、[ADR 0094](adr/0094-drop-index.md)，存储以 R5 为基础，不照搬 MO 物理格式。 |
 | 事务与隔离 | 当前单写者及事务子集无法保证 MO 所有并发、savepoint、DDL 和隔离语义 | `optimistic/isolation_1.sql`、`optimistic/isolation_2.sql`、`prepare/prepare_transaction.sql` | **前置**：事务历史、错误原子性、冲突、崩溃恢复；R5 只提供存储事务，不替代 MO 语义验证。 |
 | IN、连接、聚合、子查询、窗口、优化 | 标量及行值 IN 列表有有限子集；类型转换、IN 子查询、多表与分析查询、相关子查询和计划选择缺失 | `operator/row_constructor.sql`、`optimizer/in_domain.test`、`join/join.sql`、`subquery/subquery-with-in.sql`、`window/window.sql`、`optimizer/joinorder.test` | 可与账号开发**并行**，正式组合查询依赖类型/快照/授权；IN 取舍见 [ADR 0024](adr/0024-in-list.md)，连接/聚合仍须实验 R4 的 planner、内存和取消，避免重写成熟算子。 |
 | 向量、ANN、全文融合 | 当前是部分 f32/f64 精确距离，无索引、全文或事务一致的融合检索 | `vector/vector_ivf.sql`、`vector/vector_index.sql`、`fulltext/fulltext.sql`、`fulltext/fulltext_bm25.sql` | 可**并行**实验，交付依赖行版本、授权和恢复；R6 已有本地实验，R7 为全文候选。验证过滤召回、更新/删除/回滚和重建，不能只测搜索速度。 |

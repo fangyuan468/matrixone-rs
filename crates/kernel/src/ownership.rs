@@ -390,7 +390,7 @@ pub(crate) fn authorize(
             db_of(&table)
         }
         Command::Insert(insert, _) => table(&insert.table_name)?,
-        Command::CreateIndex(name, ..) => table(name)?,
+        Command::CreateIndex(name, ..) | Command::DropIndex(name, ..) => table(name)?,
         Command::Truncate(name) => table(name)?,
         Command::Update(Statement::Update { table: target, .. }, _) => table(relation(target)?)?,
         Command::Delete(delete, _) => {

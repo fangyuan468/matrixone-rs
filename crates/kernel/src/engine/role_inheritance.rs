@@ -647,7 +647,9 @@ pub(super) fn authorize(
                 return Ok(());
             }
         }
-        if let crate::sql::Command::CreateIndex(name, ..) = command {
+        if let crate::sql::Command::CreateIndex(name, ..)
+        | crate::sql::Command::DropIndex(name, ..) = command
+        {
             let table = crate::schema::table_name(name, database)?;
             if crate::table_privileges::allows_all(view, identity.tenant, &table, role, false)? {
                 return Ok(());

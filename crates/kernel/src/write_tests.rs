@@ -20,6 +20,7 @@ fn secondary_index_fault_child() {
     let statement = match std::env::var("MORS_TEST_INDEX_OPERATION").unwrap().as_str() {
         "create" => "CREATE TABLE t(id INT PRIMARY KEY, a INT UNIQUE, KEY ka(a))",
         "backfill" => "CREATE UNIQUE INDEX ua ON t(a)",
+        "drop" => "DROP INDEX ua ON t",
         "insert" => "INSERT INTO t VALUES(3,30)",
         "update" => "UPDATE t SET a=30 WHERE id=1",
         "delete" => "DELETE FROM t WHERE id=1",
@@ -37,7 +38,7 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
     use redb::{ReadableDatabase, TableDefinition};
 
     let executable = std::env::current_exe().unwrap();
-    for operation in ["create", "backfill", "insert", "update", "delete"] {
+    for operation in ["create", "backfill", "drop", "insert", "update", "delete"] {
         for transaction in [false, true] {
             let stages: &[&str] = match (operation, transaction) {
                 ("create", false) => &[
@@ -66,6 +67,13 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                     "index_backfill_entries_written",
                     "index_backfill_catalog_written",
                 ],
+                ("drop", false) => &[
+                    "index_drop_entries_written",
+                    "index_drop_catalog_written",
+                    "index_drop_before_commit",
+                    "index_drop_after_commit",
+                ],
+                ("drop", true) => &["index_drop_entries_written", "index_drop_catalog_written"],
                 (_, false) => &[
                     "index_rows_written",
                     "index_entries_written",
@@ -86,6 +94,8 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                     if operation != "create" {
                         let create = if operation == "backfill" {
                             "CREATE TABLE t(id INT PRIMARY KEY, a INT)"
+                        } else if operation == "drop" {
+                            "CREATE TABLE t(id INT PRIMARY KEY, a INT, UNIQUE KEY ua(a), KEY ka(a))"
                         } else {
                             "CREATE TABLE t(id INT PRIMARY KEY, a INT UNIQUE, KEY ka(a))"
                         };
@@ -208,6 +218,49 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                         session
                             .execute("INSERT INTO t VALUES(3,30)", &[], false)
                             .unwrap();
+                        drop((session, engine));
+                    } else if operation == "drop" {
+                        assert_eq!(
+                            session
+                                .execute("SELECT id,a FROM t ORDER BY id", &[], false)
+                                .unwrap()
+                                .rows,
+                            vec![
+                                vec![Cell::Int(1), Cell::Int(10)],
+                                vec![Cell::Int(2), Cell::Int(20)]
+                            ],
+                            "{transaction} {stage} {mode}"
+                        );
+                        let indexes = session
+                            .execute("SHOW INDEX FROM t", &[], false)
+                            .unwrap()
+                            .rows;
+                        assert_eq!(
+                            indexes.len(),
+                            if committed { 2 } else { 3 },
+                            "{transaction} {stage} {mode}"
+                        );
+                        let duplicate = session.execute("INSERT INTO t VALUES(3,10)", &[], false);
+                        if committed {
+                            duplicate.unwrap();
+                            session
+                                .execute("DELETE FROM t WHERE id=3", &[], false)
+                                .unwrap();
+                        } else {
+                            assert_eq!(duplicate.unwrap_err().code, 1062);
+                            session.execute("DROP INDEX ua ON t", &[], false).unwrap();
+                        }
+                        // Rebuilding checks that no orphaned entries survived a successful deletion.
+                        session
+                            .execute("CREATE UNIQUE INDEX ua ON t(a)", &[], false)
+                            .unwrap();
+                        assert_eq!(
+                            session
+                                .execute("INSERT INTO t VALUES(3,10)", &[], false)
+                                .unwrap_err()
+                                .code,
+                            1062
+                        );
                         drop((session, engine));
                     } else {
                         let rows = session

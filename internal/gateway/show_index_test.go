@@ -72,4 +72,19 @@ func TestShowIndexWireMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkResult(result)
+	drop, err := c.Prepare("DROP INDEX ix ON index_wire")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drop.Close()
+	if _, err := drop.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	result, err = c.Execute("SHOW INDEX FROM index_wire")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RowNumber() != 0 {
+		t.Fatalf("index still visible after prepared DROP INDEX: %d", result.RowNumber())
+	}
 }

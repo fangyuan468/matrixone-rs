@@ -23,6 +23,7 @@ pub(crate) enum Command {
     ShowIndex(ObjectName),
     Create(CreateTable),
     CreateIndex(ObjectName, String, Vec<String>, bool),
+    DropIndex(ObjectName, String, bool),
     AlterAddColumn(ObjectName, Field, Option<MySQLColumnPosition>),
     CreateView(ObjectName, Query),
     CreateDatabase(String, bool),
@@ -47,6 +48,7 @@ impl Command {
             self,
             Self::Create(_)
                 | Self::CreateIndex(..)
+                | Self::DropIndex(..)
                 | Self::AlterAddColumn(..)
                 | Self::CreateView(..)
                 | Self::CreateDatabase(..)
@@ -217,7 +219,18 @@ pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Comma
     if sql.len() > MAX_REQUEST {
         return Err(Error::resource("SQL exceeds 64 KiB"));
     }
-    let mut statement = parse(sql)?;
+    let mut statement = match parse(sql) {
+        Ok(statement) => statement,
+        Err(error) => {
+            if let Some(command) = drop_index(sql)? {
+                if !params.is_empty() {
+                    return Err(bad("parameter count mismatch"));
+                }
+                return Ok(command);
+            }
+            return Err(error);
+        }
+    };
     if matches!(&statement, Statement::ShowVariable { variable }
         if variable.first().is_some_and(|name| ["INDEX", "INDEXES", "KEYS"]
             .iter().any(|index| name.value.eq_ignore_ascii_case(index))))
@@ -326,28 +339,14 @@ fn show_index(sql: &str) -> Result<Option<ObjectName>> {
     if !(parser.parse_keyword(Keyword::FROM) || parser.parse_keyword(Keyword::IN)) {
         return Err(bad("expected FROM or IN after SHOW INDEX"));
     }
-    fn identifier(parser: &mut Parser<'_>) -> Result<Ident> {
-        if !matches!(parser.peek_token().token, Token::Word(word)
-            if word.quote_style == Some('`')
-                || (word.quote_style.is_none() && !MO_RESERVED_IDENTIFIERS.split_ascii_whitespace()
-                    .any(|reserved| word.value.eq_ignore_ascii_case(reserved))))
-        {
-            return Err(Error::unsupported(
-                "SHOW INDEX requires an identifier or quoted reserved word",
-            ));
-        }
-        parser
-            .parse_identifier(false)
-            .map_err(|error| bad(error.to_string()))
-    }
-    let first = identifier(&mut parser)?;
+    let first = index_identifier(&mut parser, "SHOW INDEX")?;
     let mut parts = if parser.consume_token(&Token::Period) {
-        vec![first, identifier(&mut parser)?]
+        vec![first, index_identifier(&mut parser, "SHOW INDEX")?]
     } else {
         vec![first]
     };
     if parser.parse_keyword(Keyword::FROM) || parser.parse_keyword(Keyword::IN) {
-        let database = identifier(&mut parser)?;
+        let database = index_identifier(&mut parser, "SHOW INDEX")?;
         let table = parts.pop().expect("table identifier exists");
         parts = vec![database, table];
     }
@@ -358,6 +357,59 @@ fn show_index(sql: &str) -> Result<Option<ObjectName>> {
         ));
     }
     Ok(Some(ObjectName(parts)))
+}
+
+fn index_identifier(parser: &mut Parser<'_>, command: &str) -> Result<Ident> {
+    if !matches!(parser.peek_token().token, Token::Word(word)
+        if word.quote_style == Some('`')
+            || (word.quote_style.is_none() && !MO_RESERVED_IDENTIFIERS.split_ascii_whitespace()
+                .any(|reserved| word.value.eq_ignore_ascii_case(reserved))))
+    {
+        return Err(Error::unsupported(format!(
+            "{command} requires an identifier or quoted reserved word"
+        )));
+    }
+    parser
+        .parse_identifier(false)
+        .map_err(|error| bad(error.to_string()))
+}
+
+// sqlparser's MySQL DROP INDEX grammar does not accept the required ON table.
+fn drop_index(sql: &str) -> Result<Option<Command>> {
+    let dialect = MySqlDialect {};
+    let mut parser = Parser::new(&dialect)
+        .try_with_sql(sql)
+        .map_err(|error| bad(error.to_string()))?;
+    if !parser.parse_keyword(Keyword::DROP) || !parser.parse_keyword(Keyword::INDEX) {
+        return Ok(None);
+    }
+    if Tokenizer::new(&dialect, sql)
+        .tokenize()
+        .map_err(|error| bad(error.to_string()))?
+        .iter()
+        .any(|token| matches!(token, Token::Whitespace(Whitespace::MultiLineComment(comment)) if comment.starts_with('!')))
+    {
+        return Err(Error::unsupported("executable comments are not implemented"));
+    }
+    let if_exists = parser.parse_keyword(Keyword::IF);
+    if if_exists && !parser.parse_keyword(Keyword::EXISTS) {
+        return Err(bad("expected EXISTS after IF"));
+    }
+    let name = ident(&index_identifier(&mut parser, "DROP INDEX")?.value)?;
+    if !parser.parse_keyword(Keyword::ON) {
+        return Err(bad("expected ON after index name"));
+    }
+    let first = index_identifier(&mut parser, "DROP INDEX")?;
+    let parts = if parser.consume_token(&Token::Period) {
+        vec![first, index_identifier(&mut parser, "DROP INDEX")?]
+    } else {
+        vec![first]
+    };
+    let _ = parser.consume_token(&Token::SemiColon);
+    if parser.peek_token().token != Token::EOF {
+        return Err(Error::unsupported("DROP INDEX clause is not implemented"));
+    }
+    Ok(Some(Command::DropIndex(ObjectName(parts), name, if_exists)))
 }
 
 fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Command> {

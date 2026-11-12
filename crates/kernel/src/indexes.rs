@@ -311,6 +311,20 @@ pub(crate) fn prepare_cleanup(
     Ok(keys)
 }
 
+pub(crate) fn prepare_index_cleanup(
+    tx: &WriteTransaction,
+    table: &str,
+    index: &Index,
+    cancel: &AtomicBool,
+) -> Result<Vec<String>> {
+    if version(tx)? < VERSION {
+        return Err(storage("index definition predates its storage format"));
+    }
+    let start = format!("{table}/{}/", index.name);
+    let end = format!("{start}\x7f");
+    prepare_cleanup(tx, &start, &end, cancel)
+}
+
 pub(crate) fn cleanup(tx: &WriteTransaction, keys: Vec<String>) -> Result<()> {
     if keys.is_empty() {
         return Ok(());

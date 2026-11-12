@@ -718,6 +718,8 @@ impl Session {
                         crate::sql::Command::Create(_) | crate::sql::Command::CreateIndex(..)
                     );
                     #[cfg(test)]
+                    let index_drop = matches!(command, crate::sql::Command::DropIndex(..));
+                    #[cfg(test)]
                     let index_dml = matches!(
                         command,
                         crate::sql::Command::Insert(..)
@@ -753,6 +755,10 @@ impl Session {
                     if index_create {
                         crate::ownership::checkpoint("index_create_before_commit")?;
                     }
+                    #[cfg(test)]
+                    if index_drop {
+                        crate::ownership::checkpoint("index_drop_before_commit")?;
+                    }
                     tx.commit()
                         .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
                     #[cfg(test)]
@@ -774,6 +780,10 @@ impl Session {
                     #[cfg(test)]
                     if index_create {
                         crate::ownership::checkpoint("index_create_after_commit")?;
+                    }
+                    #[cfg(test)]
+                    if index_drop {
+                        crate::ownership::checkpoint("index_drop_after_commit")?;
                     }
                     Ok(reply)
                 }
