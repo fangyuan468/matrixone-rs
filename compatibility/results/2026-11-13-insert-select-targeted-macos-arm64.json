@@ -1,0 +1,283 @@
+{
+  "description": "Three unchanged original case/result files in independent synthetic fixtures. Matched SQL multisets include expected errors and cleanup; they do not identify unique functionality.",
+  "orchestrator_source": "import collections\nimport hashlib\nimport json\nfrom pathlib import Path\nimport re\nimport sys\n\nroot = Path.cwd()\nsys.path.insert(0, str(root/'scripts'))\nfrom mo_regression_report import digest, slim, scope_digest\n\ncase_root = Path('/Users/fangyuan/code/matrixone/test/distributed/cases')\nartifacts = root/'target/mo-regression'\nresults=[]\nfor name in ('duplicate','null','subquery'):\n    pair=[]\n    for phase in ('baseline','smoke'):\n        label=f'cj-insert-select-{phase}-{name}-20261113'\n        record=json.loads((artifacts/label/'summary.json').read_text())\n        record['evidence']=label\n        _, input_digest=scope_digest(case_root,record['scope'])\n        if record['case_result_sha256']!=input_digest or not record['metadata_compared']:\n            raise ValueError('input digest or metadata mismatch')\n        if record['fixture_user']!='fixture' or record['fixture_password_source']!='synthetic':\n            raise ValueError('fixture mismatch')\n        text=(artifacts/label/'success.txt').read_text(errors='replace')\n        pattern=re.compile(r'(?ms)^\\[cases/(.*?)\\]:(.*?)(?=^\\[cases/|\\Z)')\n        counts=collections.Counter((f,s.rstrip()) for f,s in pattern.findall(text))\n        pair.append((record,counts))\n    before,after=pair\n    for field in ('scope','case_result_sha256','tester_classes_and_jars_sha256','tester_diff_sha256',\n                  'fixture_user','fixture_password_source','driver_timezone','socket_timeout_ms'):\n        if before[0][field]!=after[0][field]: raise ValueError('comparison mismatch: '+field)\n    if before[0]['binary_sha256'] != digest(artifacts/'cj-time-full-20261112/mors'):\n        raise ValueError('unexpected baseline binary')\n    if after[0]['binary_sha256'] != digest(artifacts/'cj-insert-select-full-20261113/mors'):\n        raise ValueError('unexpected candidate binary')\n    def details(counter):\n        return [{'file':f,'sql_sha256':hashlib.sha256(s.encode()).hexdigest(),'occurrences':n}\n                for (f,s),n in sorted(counter.items())]\n    results.append({'file':before[0]['scope'],'before':slim(before[0],artifacts),\n                    'after':slim(after[0],artifacts),\n                    'added_matches':details(after[1]-before[1]),'lost_matches':details(before[1]-after[1])})\nreport={'description':'Three unchanged original case/result files in independent synthetic fixtures. Matched SQL multisets include expected errors and cleanup; they do not identify unique functionality.',\n        'orchestrator_source':Path(__file__).read_text(), 'orchestrator_sha256':digest(Path(__file__)),\n        'results':results}\nout=root/'compatibility/results/2026-11-13-insert-select-targeted-macos-arm64.json'\nif out.exists(): raise ValueError('refusing to overwrite evidence')\nout.write_text(json.dumps(report,indent=2,ensure_ascii=False)+'\\n')\nprint('files',len(results),'new',sum(x['occurrences'] for r in results for x in r['added_matches']),\n      'lost',sum(x['occurrences'] for r in results for x in r['lost_matches']))\n",
+  "orchestrator_sha256": "3e2ff9edc25ad0203cc05834324d90820f7adbdc1f6bfca1de120d70f30d96e2",
+  "results": [
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "before": {
+        "scope": "dml/insert/insert_duplicate.sql",
+        "case_result_sha256": "7eaf181a4a2c64d25649c583596eceedfc044b9aec5c954e84ffdae3c0a46043",
+        "binary_sha256": "d02093e925092dc445bf63e5c6e84a350de408dd24ee711e249b8548ab98bc5c",
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "fixture_user": "fixture",
+        "fixture_password_source": "synthetic",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 4.105266375467181,
+        "status": "failed",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 570,
+          "success": 207,
+          "failed": 363,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "upstream_skipped_files": [],
+        "file_infrastructure_errors": {},
+        "global_infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "evidence": "cj-insert-select-baseline-duplicate-20261113",
+        "artifact_sha256": {
+          "summary.json": "f69acca3f805cef130c19ea73384163b2307327bbeb2236fdc94296bd84bdbef",
+          "report.txt": "8e3330dffa6e86ec94d77dd5af75a4cba20863a5675074272fc5cfc0e4362422",
+          "tester.log": "b2d64550bcb1ed06b5b24d1aa66c69df42d7c436997e3abac5e196764caecd03",
+          "error.txt": "699ef7c5ef3ab1ecfa730d27fe68e51215d54ed4a96f300f42b3f7135f0dae8a",
+          "success.txt": "632b525d69d3c4524667b146b0dfc77f509c0b649b3ac845adff10533eedbd30",
+          "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+          "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+        }
+      },
+      "after": {
+        "scope": "dml/insert/insert_duplicate.sql",
+        "case_result_sha256": "7eaf181a4a2c64d25649c583596eceedfc044b9aec5c954e84ffdae3c0a46043",
+        "binary_sha256": "0ad3f8d67f97743b8eb4c8afddf0b8b1c3753fd4ddc48624a557f12ed7fb6eae",
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "fixture_user": "fixture",
+        "fixture_password_source": "synthetic",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 3.5470190420746803,
+        "status": "failed",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 570,
+          "success": 207,
+          "failed": 363,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "upstream_skipped_files": [],
+        "file_infrastructure_errors": {},
+        "global_infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "evidence": "cj-insert-select-smoke-duplicate-20261113",
+        "artifact_sha256": {
+          "summary.json": "36afc5fdd19b26fe77f3cd29db234975f0a6f22c66772a1c4886f698cb0c2ce2",
+          "report.txt": "950f141ef01307854274e607c1b8a083b6b5c0aa604766187bfc31d3014f7810",
+          "tester.log": "54d6e6fdde5af8bec0de6c0f5e82061a5c28ae833b8f634f6a914cb8068536c3",
+          "error.txt": "a5d02c27572d0c504a6320f6aa64c8ca0f362acfb5f919e05897c6aeb92cec77",
+          "success.txt": "632b525d69d3c4524667b146b0dfc77f509c0b649b3ac845adff10533eedbd30",
+          "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+          "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+        }
+      },
+      "added_matches": [],
+      "lost_matches": []
+    },
+    {
+      "file": "dml/insert/not_null_check.sql",
+      "before": {
+        "scope": "dml/insert/not_null_check.sql",
+        "case_result_sha256": "7b6146b5af847a8a349284010d60661b78d975773fbd19f0d574cd50630a19d9",
+        "binary_sha256": "d02093e925092dc445bf63e5c6e84a350de408dd24ee711e249b8548ab98bc5c",
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "fixture_user": "fixture",
+        "fixture_password_source": "synthetic",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 1.5870880829170346,
+        "status": "failed",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 59,
+          "success": 30,
+          "failed": 29,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "upstream_skipped_files": [],
+        "file_infrastructure_errors": {},
+        "global_infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "evidence": "cj-insert-select-baseline-null-20261113",
+        "artifact_sha256": {
+          "summary.json": "fca0145acc75ed234bf9ef9671ab91d918f1455ac3157eea26026e203e071219",
+          "report.txt": "c5a60708eb07ca723d6281e2c231427ac4a46f480860118236f81423f3d2f36b",
+          "tester.log": "d0e421a2060d22e3c98e7f4203f4a8bff26e36d4ae38b7ba7fbee1431deed0b8",
+          "error.txt": "94f8e0e0e0ee2716e38a58627bd3999370e3cc382f325214809313f7fbf62bf6",
+          "success.txt": "04d56cf45ee147a62e274a208ab55eed542c926b72e089d7d603f5f6d87341a8",
+          "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+          "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+        }
+      },
+      "after": {
+        "scope": "dml/insert/not_null_check.sql",
+        "case_result_sha256": "7b6146b5af847a8a349284010d60661b78d975773fbd19f0d574cd50630a19d9",
+        "binary_sha256": "0ad3f8d67f97743b8eb4c8afddf0b8b1c3753fd4ddc48624a557f12ed7fb6eae",
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "fixture_user": "fixture",
+        "fixture_password_source": "synthetic",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 0.999230207875371,
+        "status": "failed",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 59,
+          "success": 33,
+          "failed": 26,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "upstream_skipped_files": [],
+        "file_infrastructure_errors": {},
+        "global_infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "evidence": "cj-insert-select-smoke-null-20261113",
+        "artifact_sha256": {
+          "summary.json": "ff867786a36406c049efc70f96f17baad2dd2849c58dc0c4456b4f4279794da6",
+          "report.txt": "62a73f3d6a965f8be95244a5dabb8e70ecb3df1c4c110af1bf65bdcaf17ddac3",
+          "tester.log": "512fa5c33dd7146bd62945174763edec4378f8b34e62b92d8fc7b4965d7d45c5",
+          "error.txt": "d7eaa6b2fd45835da1c0099f2288dc2caf6f14c07595dfcb495c1d4f380baec2",
+          "success.txt": "e4821b93990d6bfa6fa2868c4cb9ec00240b2afdf268a8b2dc09da1a9432dcb6",
+          "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+          "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+        }
+      },
+      "added_matches": [
+        {
+          "file": "dml/insert/not_null_check.sql",
+          "sql_sha256": "c42e3326f6802a6370bd7fd523ea745fb9278d943c8b8ef9ec23ec6d82de82a8",
+          "occurrences": 1
+        },
+        {
+          "file": "dml/insert/not_null_check.sql",
+          "sql_sha256": "19eece05bd9f71ef7fb0660101d6747c09ec4aacdd3fddbd090c0ee75f5e64a6",
+          "occurrences": 2
+        }
+      ],
+      "lost_matches": []
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "before": {
+        "scope": "subquery/subquery-with-in.sql",
+        "case_result_sha256": "56d558172242617d1c5ab880adbf5ecd6e497451d95fff3bf950a98006a1b686",
+        "binary_sha256": "d02093e925092dc445bf63e5c6e84a350de408dd24ee711e249b8548ab98bc5c",
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "fixture_user": "fixture",
+        "fixture_password_source": "synthetic",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 5.042176875285804,
+        "status": "failed",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 735,
+          "success": 550,
+          "failed": 164,
+          "ignored": 21,
+          "abnormal": 0
+        },
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "upstream_skipped_files": [],
+        "file_infrastructure_errors": {},
+        "global_infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "evidence": "cj-insert-select-baseline-subquery-20261113",
+        "artifact_sha256": {
+          "summary.json": "465a76caf531cdfaa1b3655df04d1fca2800096ee1b47f7498a0eccd0a1bb3c5",
+          "report.txt": "d34fd440471ea34fa7a0cf53659d764a17dec012e4f01bb5b478cc6ba1273665",
+          "tester.log": "30857c97e352996f895273fd60d1ed171e37e9a6870e7d854e2faae59fc39d7b",
+          "error.txt": "b6b66da55f63876233c5c0e209a6c0ff6d2e3e73097a9bd63eb822b6d2eee1d6",
+          "success.txt": "9b3018c0e8fe17e48b847739cf4f9faea0ddfe42bf519171f53e2b051e589737",
+          "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+          "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+        }
+      },
+      "after": {
+        "scope": "subquery/subquery-with-in.sql",
+        "case_result_sha256": "56d558172242617d1c5ab880adbf5ecd6e497451d95fff3bf950a98006a1b686",
+        "binary_sha256": "0ad3f8d67f97743b8eb4c8afddf0b8b1c3753fd4ddc48624a557f12ed7fb6eae",
+        "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+        "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+        "fixture_user": "fixture",
+        "fixture_password_source": "synthetic",
+        "timed_out": false,
+        "tester_exit_code": 1,
+        "seconds": 4.505902375094593,
+        "status": "failed",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 735,
+          "success": 553,
+          "failed": 161,
+          "ignored": 21,
+          "abnormal": 0
+        },
+        "metadata_compared": true,
+        "known_issue_blocks_ignored": true,
+        "unreported_files": [],
+        "unexecuted_files": [],
+        "upstream_skipped_files": [],
+        "file_infrastructure_errors": {},
+        "global_infrastructure_errors": [],
+        "result_parser_diagnostics": [],
+        "evidence": "cj-insert-select-smoke-subquery-20261113",
+        "artifact_sha256": {
+          "summary.json": "175d00044e06d1f7bb8aa4d1f4eb92b6c041cf0acee5afd7d036979aa3fa34a3",
+          "report.txt": "0de968fe5c6d773bd0fcc5bed37e527a25a71e36a36e6215d149936285a85c9a",
+          "tester.log": "1cedb1aa717c73cf2626d223d68115647fe0991e6f188a1a29f2e89e1a9ab974",
+          "error.txt": "12fa16a449675f7cbcce9f98b439a16d51125c4e84f18d9a05035e16f15d2521",
+          "success.txt": "04e9b00b63a57b5af0488a5e00fdc9c3bf5edd92ec16df99ee4ace51258aad28",
+          "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+          "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+        }
+      },
+      "added_matches": [
+        {
+          "file": "subquery/subquery-with-in.sql",
+          "sql_sha256": "4f46115ac7bc65c2fa17f4b0c26c9a9f0d8c87ce7d9d8154a04f311455ab7b82",
+          "occurrences": 1
+        },
+        {
+          "file": "subquery/subquery-with-in.sql",
+          "sql_sha256": "2d6d53bf3dc36cb17f5d977aa922b9010a75d8f9f39eb309a41a52178785857d",
+          "occurrences": 1
+        },
+        {
+          "file": "subquery/subquery-with-in.sql",
+          "sql_sha256": "c8996ae10d71974fee87b5d9720d2ed3634a15bd47cc86a2f670ec281b956d39",
+          "occurrences": 1
+        }
+      ],
+      "lost_matches": []
+    }
+  ]
+}

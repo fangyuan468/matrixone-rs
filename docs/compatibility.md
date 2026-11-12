@@ -40,7 +40,9 @@ MO 与 MySQL 并非所有行为一致，见
 
 数据库和表目录查询支持 `LIKE`、有限 `WHERE`，以及 `SHOW TABLES FROM/IN` 指定库；复用租户事务视图和指定库的权限检查。`SHOW FULL TABLES`、参数化过滤、快照和发布订阅等仍未实现，结果元数据与隔离 MO 参考仍不同；范围、参考及原始回归见 [ADR 0105](adr/0105-show-catalog-filters.md)。
 
-SELECT 中不引用外层列的 `EXISTS` / `NOT EXISTS` 和单列 `IN` / `NOT IN` 有有限实现，复用事务视图并在预处理及执行时检查底层对象权限。普通 `EXISTS` 跳过未使用的投影；含聚合和 HAVING 的表达式消除、数字序号排序等仍有已知求值差异。相关、行值和标量子查询、写入和持久视图、完整类型转换及资源溢写仍未完成；预算、参考和差异见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。
+SELECT 中不引用外层列的 `EXISTS` / `NOT EXISTS` 和单列 `IN` / `NOT IN` 有有限实现，复用事务视图并在预处理及执行时检查底层对象权限。普通 `EXISTS` 跳过未使用的投影；含聚合和 HAVING 的表达式消除、数字序号排序等仍有已知求值差异。相关、行值和标量子查询、UPDATE/DELETE 谓词及持久视图、完整类型转换及资源溢写仍未完成；预算、参考和差异见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。
+
+`INSERT ... SELECT` 有有限实现：复用既有查询能力，在写入前于同一事务视图物化来源，预处理和执行时检查目标与来源权限。自读、失败原子性、空结果列数和事务回滚有定向覆盖；大于 4 MiB 的来源结果拒绝，CTE、UNION、表函数、IGNORE、冲突更新和完整类型转换仍未实现。多次插入可使表超过既有扫描预算，导致后续扫描、删表和删库失败；单写者事务也与 MO 并发重试不同。NULL 与列数错误码、元数据同隔离 MO 参考有差异；范围和参考见 [ADR 0113](adr/0113-insert-select.md)。
 
 ## 能力与替代门禁
 

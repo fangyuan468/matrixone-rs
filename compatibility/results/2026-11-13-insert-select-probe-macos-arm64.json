@@ -1,0 +1,2342 @@
+{
+  "source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class InsertSelectProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      String[][] rows = {\n        {\"setup-db\",\"CREATE DATABASE insert_select_probe\"},\n        {\"setup-use\",\"USE insert_select_probe\"},\n        {\"setup-src\",\"CREATE TABLE src(id INT PRIMARY KEY, v INT)\"},\n        {\"setup-extra\",\"CREATE TABLE extra(id INT PRIMARY KEY)\"},\n        {\"setup-dst\",\"CREATE TABLE dst(id INT PRIMARY KEY, v INT NOT NULL DEFAULT 7)\"},\n        {\"setup-src-data\",\"INSERT INTO src VALUES(1,10),(2,20),(3,NULL)\"},\n        {\"setup-extra-data\",\"INSERT INTO extra VALUES(1),(2)\"},\n        {\"insert-filter\",\"INSERT INTO dst SELECT id,v FROM src WHERE id<3\"},\n        {\"insert-self\",\"INSERT INTO dst SELECT id+10,v FROM dst\"},\n        {\"initial-rows\",\"SELECT id,v FROM dst ORDER BY id\"},\n        {\"duplicate-failure\",\"INSERT INTO dst SELECT id,v FROM src WHERE id<3\"},\n        {\"null-failure\",\"INSERT INTO dst SELECT id+20,v FROM src\"},\n        {\"rows-after-failure\",\"SELECT id,v FROM dst ORDER BY id\"},\n        {\"empty\",\"INSERT INTO dst SELECT id,v FROM src WHERE id=0\"},\n        {\"empty-count-mismatch\",\"INSERT INTO dst SELECT id FROM src WHERE id=0\"},\n        {\"empty-required-default\",\"INSERT INTO dst(id) SELECT id+100 FROM src WHERE id=0\"},\n        {\"defaults\",\"INSERT INTO dst(id) SELECT id+100 FROM src WHERE id<3\"},\n        {\"join\",\"INSERT INTO dst SELECT s.id+200,s.v FROM src s JOIN extra e ON s.id=e.id\"},\n        {\"derived\",\"INSERT INTO dst SELECT s.id+300,s.v FROM (SELECT id,v FROM src WHERE id<3) s\"},\n        {\"setup-sums\",\"CREATE TABLE sums(v INT,n BIGINT)\"},\n        {\"aggregate\",\"INSERT INTO sums SELECT v,COUNT(*) FROM dst GROUP BY v\"},\n        {\"sum-rows\",\"SELECT v,n FROM sums ORDER BY v\"},\n        {\"constant\",\"INSERT INTO dst SELECT 401,42\"},\n        {\"begin\",\"BEGIN\"},\n        {\"txn-insert\",\"INSERT INTO dst SELECT id+500,v FROM src WHERE id<3\"},\n        {\"rollback\",\"ROLLBACK\"},\n        {\"after-rollback\",\"SELECT id,v FROM dst WHERE id>500 ORDER BY id\"},\n        {\"ignore\",\"INSERT IGNORE INTO dst SELECT id,v FROM src\"}\n      };\n      for (String[] row : rows) VectorMetricProbe.query(c,row[0],row[1]);\n      VectorMetricProbe.query(c,\"prepared-constant\",\"INSERT INTO dst SELECT 402,42\",true);\n      VectorMetricProbe.query(c,\"final-rows\",\"SELECT id,v FROM dst ORDER BY id\");\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+  "source_sha256": "d827945a365a30181477082f47e0bcd431871dd37808ca998c8e757d6d8dc572",
+  "runner_source": "import hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / 'scripts'))\nimport autocommit_probe as instances\n\nsource = root / 'target/cj-insert-select-probe/InsertSelectProbe.java'\njars = [root / 'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        root / 'target/mo-tester/lib/gson-2.8.5.jar']\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\ndef client(cp, port, user, password):\n    result = instances.java(cp, 'InsertSelectProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError('JDBC probe failed: ' + result.stderr[-1500:])\n    return json.loads(result.stdout)\nwith tempfile.TemporaryDirectory(prefix='mors-insert-select-classes-') as temporary:\n    cp = os.pathsep.join([temporary, *(str(jar) for jar in jars)])\n    subprocess.run(['javac', '-encoding', 'UTF-8', '-d', temporary, '-cp', cp,\n                    str(root/'scripts/VectorMetricProbe.java'), str(root/'scripts/CheckConnect.java'),\n                    str(source)], check=True)\n    reference = instances.run_reference('matrixorigin/matrixone:4.2.8',\n                                        Path('/Users/fangyuan/code/matrixone'), cp, client=client)\n    baseline = instances.run_mors(root/'target/mo-regression/cj-time-full-20261112/mors', cp, client=client)\nimage_id = subprocess.check_output(['docker','image','inspect','matrixorigin/matrixone:4.2.8',\n                                    '--format','{{.Id}}'], text=True).strip()\nresult = {'source': source.read_text(), 'source_sha256':digest(source),\n          'runner_source':Path(__file__).read_text(), 'runner_source_sha256':digest(Path(__file__)),\n          'helper_sha256':{str(p.relative_to(root)):digest(p) for p in\n              [root/'scripts/autocommit_probe.py',root/'scripts/VectorMetricProbe.java',root/'scripts/CheckConnect.java']},\n          'connector_sha256':digest(jars[0]), 'gson_sha256':digest(jars[1]),\n          'image':'matrixorigin/matrixone:4.2.8', 'image_id':image_id,\n          'image_source_version_equal':'Unverified',\n          'baseline_binary_sha256':digest(root/'target/mo-regression/cj-time-full-20261112/mors'),\n          'reference':reference, 'baseline':baseline, 'differences':instances.differences(reference,baseline)}\nout = root/'target/cj-insert-select-probe/reference.json'\nif out.exists(): raise ValueError('refusing to overwrite evidence')\nout.write_text(json.dumps(result,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps({'steps':len(reference),'baseline_differences':len(result['differences'])}))\n",
+  "runner_source_sha256": "6655cb0070f5b6e7a7509feaaf1e64cf4425d9779cd3e48d05c0e4800dacb381",
+  "helper_sha256": {
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393"
+  },
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "gson_sha256": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81",
+  "image": "matrixorigin/matrixone:4.2.8",
+  "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "image_source_version_equal": "Unverified",
+  "baseline_binary_sha256": "d02093e925092dc445bf63e5c6e84a350de408dd24ee711e249b8548ab98bc5c",
+  "reference": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE insert_select_probe",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE insert_select_probe",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-src",
+      "sql": "CREATE TABLE src(id INT PRIMARY KEY, v INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-extra",
+      "sql": "CREATE TABLE extra(id INT PRIMARY KEY)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-dst",
+      "sql": "CREATE TABLE dst(id INT PRIMARY KEY, v INT NOT NULL DEFAULT 7)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-src-data",
+      "sql": "INSERT INTO src VALUES(1,10),(2,20),(3,NULL)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "setup-extra-data",
+      "sql": "INSERT INTO extra VALUES(1),(2)",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "insert-filter",
+      "sql": "INSERT INTO dst SELECT id,v FROM src WHERE id<3",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "insert-self",
+      "sql": "INSERT INTO dst SELECT id+10,v FROM dst",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "initial-rows",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "10"
+        ],
+        [
+          "2",
+          "20"
+        ],
+        [
+          "11",
+          "10"
+        ],
+        [
+          "12",
+          "20"
+        ]
+      ]
+    },
+    {
+      "label": "duplicate-failure",
+      "sql": "INSERT INTO dst SELECT id,v FROM src WHERE id<3",
+      "prepared": false,
+      "error": {
+        "code": 1062,
+        "state": "23000",
+        "message": "Duplicate entry '1' for key 'id'"
+      }
+    },
+    {
+      "label": "null-failure",
+      "sql": "INSERT INTO dst SELECT id+20,v FROM src",
+      "prepared": false,
+      "error": {
+        "code": 3819,
+        "state": "HY000",
+        "message": "constraint violation: Column 'v' cannot be null"
+      }
+    },
+    {
+      "label": "rows-after-failure",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "10"
+        ],
+        [
+          "2",
+          "20"
+        ],
+        [
+          "11",
+          "10"
+        ],
+        [
+          "12",
+          "20"
+        ]
+      ]
+    },
+    {
+      "label": "empty",
+      "sql": "INSERT INTO dst SELECT id,v FROM src WHERE id=0",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "empty-count-mismatch",
+      "sql": "INSERT INTO dst SELECT id FROM src WHERE id=0",
+      "prepared": false,
+      "error": {
+        "code": 20301,
+        "state": "HY000",
+        "message": "invalid input: insert values does not match the number of columns"
+      }
+    },
+    {
+      "label": "empty-required-default",
+      "sql": "INSERT INTO dst(id) SELECT id+100 FROM src WHERE id=0",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "defaults",
+      "sql": "INSERT INTO dst(id) SELECT id+100 FROM src WHERE id<3",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "join",
+      "sql": "INSERT INTO dst SELECT s.id+200,s.v FROM src s JOIN extra e ON s.id=e.id",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "derived",
+      "sql": "INSERT INTO dst SELECT s.id+300,s.v FROM (SELECT id,v FROM src WHERE id<3) s",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "setup-sums",
+      "sql": "CREATE TABLE sums(v INT,n BIGINT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "aggregate",
+      "sql": "INSERT INTO sums SELECT v,COUNT(*) FROM dst GROUP BY v",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "sum-rows",
+      "sql": "SELECT v,n FROM sums ORDER BY v",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "n",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "7",
+          "2"
+        ],
+        [
+          "10",
+          "4"
+        ],
+        [
+          "20",
+          "4"
+        ]
+      ]
+    },
+    {
+      "label": "constant",
+      "sql": "INSERT INTO dst SELECT 401,42",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "txn-insert",
+      "sql": "INSERT INTO dst SELECT id+500,v FROM src WHERE id<3",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "rollback",
+      "sql": "ROLLBACK",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "after-rollback",
+      "sql": "SELECT id,v FROM dst WHERE id>500 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "ignore",
+      "sql": "INSERT IGNORE INTO dst SELECT id,v FROM src",
+      "prepared": false,
+      "error": {
+        "code": 3819,
+        "state": "HY000",
+        "message": "constraint violation: Column 'v' cannot be null"
+      }
+    },
+    {
+      "label": "prepared-constant",
+      "sql": "INSERT INTO dst SELECT 402,42",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "final-rows",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "10"
+        ],
+        [
+          "2",
+          "20"
+        ],
+        [
+          "11",
+          "10"
+        ],
+        [
+          "12",
+          "20"
+        ],
+        [
+          "101",
+          "7"
+        ],
+        [
+          "102",
+          "7"
+        ],
+        [
+          "201",
+          "10"
+        ],
+        [
+          "202",
+          "20"
+        ],
+        [
+          "301",
+          "10"
+        ],
+        [
+          "302",
+          "20"
+        ],
+        [
+          "401",
+          "42"
+        ],
+        [
+          "402",
+          "42"
+        ]
+      ]
+    }
+  ],
+  "baseline": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE insert_select_probe",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE insert_select_probe",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-src",
+      "sql": "CREATE TABLE src(id INT PRIMARY KEY, v INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-extra",
+      "sql": "CREATE TABLE extra(id INT PRIMARY KEY)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-dst",
+      "sql": "CREATE TABLE dst(id INT PRIMARY KEY, v INT NOT NULL DEFAULT 7)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-src-data",
+      "sql": "INSERT INTO src VALUES(1,10),(2,20),(3,NULL)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "setup-extra-data",
+      "sql": "INSERT INTO extra VALUES(1),(2)",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "insert-filter",
+      "sql": "INSERT INTO dst SELECT id,v FROM src WHERE id<3",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "insert-self",
+      "sql": "INSERT INTO dst SELECT id+10,v FROM dst",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "initial-rows",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "duplicate-failure",
+      "sql": "INSERT INTO dst SELECT id,v FROM src WHERE id<3",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "null-failure",
+      "sql": "INSERT INTO dst SELECT id+20,v FROM src",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "rows-after-failure",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "empty",
+      "sql": "INSERT INTO dst SELECT id,v FROM src WHERE id=0",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "empty-count-mismatch",
+      "sql": "INSERT INTO dst SELECT id FROM src WHERE id=0",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "empty-required-default",
+      "sql": "INSERT INTO dst(id) SELECT id+100 FROM src WHERE id=0",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "defaults",
+      "sql": "INSERT INTO dst(id) SELECT id+100 FROM src WHERE id<3",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "join",
+      "sql": "INSERT INTO dst SELECT s.id+200,s.v FROM src s JOIN extra e ON s.id=e.id",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "derived",
+      "sql": "INSERT INTO dst SELECT s.id+300,s.v FROM (SELECT id,v FROM src WHERE id<3) s",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "setup-sums",
+      "sql": "CREATE TABLE sums(v INT,n BIGINT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "aggregate",
+      "sql": "INSERT INTO sums SELECT v,COUNT(*) FROM dst GROUP BY v",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "sum-rows",
+      "sql": "SELECT v,n FROM sums ORDER BY v",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "n",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "constant",
+      "sql": "INSERT INTO dst SELECT 401,42",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "txn-insert",
+      "sql": "INSERT INTO dst SELECT id+500,v FROM src WHERE id<3",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "rollback",
+      "sql": "ROLLBACK",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "after-rollback",
+      "sql": "SELECT id,v FROM dst WHERE id>500 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "ignore",
+      "sql": "INSERT IGNORE INTO dst SELECT id,v FROM src",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "prepared-constant",
+      "sql": "INSERT INTO dst SELECT 402,42",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "only INSERT VALUES is implemented"
+      }
+    },
+    {
+      "label": "final-rows",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": []
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "insert-filter",
+      "reference": {
+        "prepared": false,
+        "affected": 2
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "insert-self",
+      "reference": {
+        "prepared": false,
+        "affected": 2
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "initial-rows",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "11",
+            "10"
+          ],
+          [
+            "12",
+            "20"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "duplicate-failure",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "state": "23000",
+          "message": "Duplicate entry '1' for key 'id'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "null-failure",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 3819,
+          "state": "HY000",
+          "message": "constraint violation: Column 'v' cannot be null"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "rows-after-failure",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "11",
+            "10"
+          ],
+          [
+            "12",
+            "20"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "empty",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "empty-count-mismatch",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20301,
+          "state": "HY000",
+          "message": "invalid input: insert values does not match the number of columns"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "empty-required-default",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "defaults",
+      "reference": {
+        "prepared": false,
+        "affected": 2
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "join",
+      "reference": {
+        "prepared": false,
+        "affected": 2
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "derived",
+      "reference": {
+        "prepared": false,
+        "affected": 2
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "aggregate",
+      "reference": {
+        "prepared": false,
+        "affected": 3
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "sum-rows",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "n",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "7",
+            "2"
+          ],
+          [
+            "10",
+            "4"
+          ],
+          [
+            "20",
+            "4"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "n",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "constant",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "txn-insert",
+      "reference": {
+        "prepared": false,
+        "affected": 2
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "after-rollback",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "ignore",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 3819,
+          "state": "HY000",
+          "message": "constraint violation: Column 'v' cannot be null"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "prepared-constant",
+      "reference": {
+        "prepared": true,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "only INSERT VALUES is implemented"
+        }
+      }
+    },
+    {
+      "label": "final-rows",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "11",
+            "10"
+          ],
+          [
+            "12",
+            "20"
+          ],
+          [
+            "101",
+            "7"
+          ],
+          [
+            "102",
+            "7"
+          ],
+          [
+            "201",
+            "10"
+          ],
+          [
+            "202",
+            "20"
+          ],
+          [
+            "301",
+            "10"
+          ],
+          [
+            "302",
+            "20"
+          ],
+          [
+            "401",
+            "42"
+          ],
+          [
+            "402",
+            "42"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": []
+      }
+    }
+  ],
+  "reference_runner_record_sha256": "1c7724c3a7e6ebfc7f9c94aea65917592c65499126131f4941cbebd609611c88",
+  "candidate_runner_source": "import hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root/'scripts'))\nimport autocommit_probe as instances\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\nprior_path = root/'target/cj-insert-select-probe/reference.json'\nprior = json.loads(prior_path.read_text())\nsource = root/'target/cj-insert-select-probe/InsertSelectProbe.java'\njars = [root/'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        root/'target/mo-tester/lib/gson-2.8.5.jar']\nif digest(source) != prior['source_sha256'] or digest(jars[0]) != prior['connector_sha256'] or digest(jars[1]) != prior['gson_sha256']:\n    raise ValueError('probe or driver differs')\nfor name, value in prior['helper_sha256'].items():\n    if digest(root/name) != value:\n        raise ValueError('probe helper differs: '+name)\ndef client(cp, port, user, password):\n    result = instances.java(cp, 'InsertSelectProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError('JDBC probe failed: '+result.stderr[-1500:])\n    return json.loads(result.stdout)\nwith tempfile.TemporaryDirectory(prefix='mors-insert-select-classes-') as temporary:\n    cp = os.pathsep.join([temporary, *(str(jar) for jar in jars)])\n    subprocess.run(['javac','-encoding','UTF-8','-d',temporary,'-cp',cp,\n                    str(root/'scripts/VectorMetricProbe.java'),str(root/'scripts/CheckConnect.java'),\n                    str(source)],check=True)\n    candidate = instances.run_mors(root/'bin/mors', cp, client=client)\nprior['reference_runner_record_sha256'] = digest(prior_path)\nprior['candidate_runner_source'] = Path(__file__).read_text()\nprior['candidate_binary_sha256'] = digest(root/'bin/mors')\nprior['candidate'] = candidate\nprior['candidate_differences'] = instances.differences(prior['reference'],candidate)\nout = root/'compatibility/results/2026-11-13-insert-select-probe-macos-arm64.json'\nif out.exists(): raise ValueError('refusing to overwrite evidence')\nout.write_text(json.dumps(prior,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps({'steps':len(candidate),'baseline_differences':len(prior['differences']),\n                  'candidate_differences':len(prior['candidate_differences']),\n                  'candidate_binary_sha256':prior['candidate_binary_sha256']}))\n",
+  "candidate_binary_sha256": "0ad3f8d67f97743b8eb4c8afddf0b8b1c3753fd4ddc48624a557f12ed7fb6eae",
+  "candidate": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE insert_select_probe",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE insert_select_probe",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-src",
+      "sql": "CREATE TABLE src(id INT PRIMARY KEY, v INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-extra",
+      "sql": "CREATE TABLE extra(id INT PRIMARY KEY)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-dst",
+      "sql": "CREATE TABLE dst(id INT PRIMARY KEY, v INT NOT NULL DEFAULT 7)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-src-data",
+      "sql": "INSERT INTO src VALUES(1,10),(2,20),(3,NULL)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "setup-extra-data",
+      "sql": "INSERT INTO extra VALUES(1),(2)",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "insert-filter",
+      "sql": "INSERT INTO dst SELECT id,v FROM src WHERE id<3",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "insert-self",
+      "sql": "INSERT INTO dst SELECT id+10,v FROM dst",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "initial-rows",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "10"
+        ],
+        [
+          "2",
+          "20"
+        ],
+        [
+          "11",
+          "10"
+        ],
+        [
+          "12",
+          "20"
+        ]
+      ]
+    },
+    {
+      "label": "duplicate-failure",
+      "sql": "INSERT INTO dst SELECT id,v FROM src WHERE id<3",
+      "prepared": false,
+      "error": {
+        "code": 1062,
+        "state": "23000",
+        "message": "Duplicate entry '1' for key 'id'"
+      }
+    },
+    {
+      "label": "null-failure",
+      "sql": "INSERT INTO dst SELECT id+20,v FROM src",
+      "prepared": false,
+      "error": {
+        "code": 1048,
+        "state": "23000",
+        "message": "column v cannot be NULL"
+      }
+    },
+    {
+      "label": "rows-after-failure",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "10"
+        ],
+        [
+          "2",
+          "20"
+        ],
+        [
+          "11",
+          "10"
+        ],
+        [
+          "12",
+          "20"
+        ]
+      ]
+    },
+    {
+      "label": "empty",
+      "sql": "INSERT INTO dst SELECT id,v FROM src WHERE id=0",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "empty-count-mismatch",
+      "sql": "INSERT INTO dst SELECT id FROM src WHERE id=0",
+      "prepared": false,
+      "error": {
+        "code": 1136,
+        "state": "21S01",
+        "message": "column count mismatch"
+      }
+    },
+    {
+      "label": "empty-required-default",
+      "sql": "INSERT INTO dst(id) SELECT id+100 FROM src WHERE id=0",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "defaults",
+      "sql": "INSERT INTO dst(id) SELECT id+100 FROM src WHERE id<3",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "join",
+      "sql": "INSERT INTO dst SELECT s.id+200,s.v FROM src s JOIN extra e ON s.id=e.id",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "derived",
+      "sql": "INSERT INTO dst SELECT s.id+300,s.v FROM (SELECT id,v FROM src WHERE id<3) s",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "setup-sums",
+      "sql": "CREATE TABLE sums(v INT,n BIGINT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "aggregate",
+      "sql": "INSERT INTO sums SELECT v,COUNT(*) FROM dst GROUP BY v",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "sum-rows",
+      "sql": "SELECT v,n FROM sums ORDER BY v",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "n",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "7",
+          "2"
+        ],
+        [
+          "10",
+          "4"
+        ],
+        [
+          "20",
+          "4"
+        ]
+      ]
+    },
+    {
+      "label": "constant",
+      "sql": "INSERT INTO dst SELECT 401,42",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "txn-insert",
+      "sql": "INSERT INTO dst SELECT id+500,v FROM src WHERE id<3",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "rollback",
+      "sql": "ROLLBACK",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "after-rollback",
+      "sql": "SELECT id,v FROM dst WHERE id>500 ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "ignore",
+      "sql": "INSERT IGNORE INTO dst SELECT id,v FROM src",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "statement contains unsupported clauses"
+      }
+    },
+    {
+      "label": "prepared-constant",
+      "sql": "INSERT INTO dst SELECT 402,42",
+      "prepared": true,
+      "affected": 1
+    },
+    {
+      "label": "final-rows",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "10"
+        ],
+        [
+          "2",
+          "20"
+        ],
+        [
+          "11",
+          "10"
+        ],
+        [
+          "12",
+          "20"
+        ],
+        [
+          "101",
+          "7"
+        ],
+        [
+          "102",
+          "7"
+        ],
+        [
+          "201",
+          "10"
+        ],
+        [
+          "202",
+          "20"
+        ],
+        [
+          "301",
+          "10"
+        ],
+        [
+          "302",
+          "20"
+        ],
+        [
+          "401",
+          "42"
+        ],
+        [
+          "402",
+          "42"
+        ]
+      ]
+    }
+  ],
+  "candidate_differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "initial-rows",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "11",
+            "10"
+          ],
+          [
+            "12",
+            "20"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "11",
+            "10"
+          ],
+          [
+            "12",
+            "20"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "null-failure",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 3819,
+          "state": "HY000",
+          "message": "constraint violation: Column 'v' cannot be null"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1048,
+          "state": "23000",
+          "message": "column v cannot be NULL"
+        }
+      }
+    },
+    {
+      "label": "rows-after-failure",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "11",
+            "10"
+          ],
+          [
+            "12",
+            "20"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "11",
+            "10"
+          ],
+          [
+            "12",
+            "20"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "empty-count-mismatch",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20301,
+          "state": "HY000",
+          "message": "invalid input: insert values does not match the number of columns"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1136,
+          "state": "21S01",
+          "message": "column count mismatch"
+        }
+      }
+    },
+    {
+      "label": "sum-rows",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "n",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "7",
+            "2"
+          ],
+          [
+            "10",
+            "4"
+          ],
+          [
+            "20",
+            "4"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "n",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "7",
+            "2"
+          ],
+          [
+            "10",
+            "4"
+          ],
+          [
+            "20",
+            "4"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "after-rollback",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "ignore",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 3819,
+          "state": "HY000",
+          "message": "constraint violation: Column 'v' cannot be null"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "statement contains unsupported clauses"
+        }
+      }
+    },
+    {
+      "label": "final-rows",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "11",
+            "10"
+          ],
+          [
+            "12",
+            "20"
+          ],
+          [
+            "101",
+            "7"
+          ],
+          [
+            "102",
+            "7"
+          ],
+          [
+            "201",
+            "10"
+          ],
+          [
+            "202",
+            "20"
+          ],
+          [
+            "301",
+            "10"
+          ],
+          [
+            "302",
+            "20"
+          ],
+          [
+            "401",
+            "42"
+          ],
+          [
+            "402",
+            "42"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "10"
+          ],
+          [
+            "2",
+            "20"
+          ],
+          [
+            "11",
+            "10"
+          ],
+          [
+            "12",
+            "20"
+          ],
+          [
+            "101",
+            "7"
+          ],
+          [
+            "102",
+            "7"
+          ],
+          [
+            "201",
+            "10"
+          ],
+          [
+            "202",
+            "20"
+          ],
+          [
+            "301",
+            "10"
+          ],
+          [
+            "302",
+            "20"
+          ],
+          [
+            "401",
+            "42"
+          ],
+          [
+            "402",
+            "42"
+          ]
+        ]
+      }
+    }
+  ]
+}

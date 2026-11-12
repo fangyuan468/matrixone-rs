@@ -1023,34 +1023,42 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             let source = insert
                 .source
                 .as_ref()
-                .ok_or_else(|| Error::unsupported("INSERT requires VALUES"))?;
-            let SetExpr::Values(values) = source.body.as_ref() else {
-                return Err(Error::unsupported("only INSERT VALUES is implemented"));
-            };
+                .ok_or_else(|| Error::unsupported("INSERT requires a source"))?;
             let cols = if insert.columns.is_empty() {
                 String::new()
             } else {
                 format!(" ({})", join(&insert.columns))
             };
+            let source_sql = match source.body.as_ref() {
+                SetExpr::Values(values) => {
+                    for value in values.rows.iter().flatten() {
+                        if !crate::schema::is_default(value) {
+                            validate_expr(value, None)?;
+                        }
+                    }
+                    format!(
+                        "VALUES {}",
+                        values
+                            .rows
+                            .iter()
+                            .map(|r| format!("({})", join(r)))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+                SetExpr::Select(_) => {
+                    match classify(Statement::Query(source.clone()), count, check_shape)? {
+                        Command::Select(..) => (),
+                        _ => return Err(Error::unsupported("INSERT source is not implemented")),
+                    }
+                    source.to_string()
+                }
+                _ => return Err(Error::unsupported("INSERT source is not implemented")),
+            };
             supported(
                 &statement,
-                format!(
-                    "INSERT INTO {}{} VALUES {}",
-                    insert.table_name,
-                    cols,
-                    values
-                        .rows
-                        .iter()
-                        .map(|r| format!("({})", join(r)))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
+                format!("INSERT INTO {}{} {source_sql}", insert.table_name, cols),
             )?;
-            for value in values.rows.iter().flatten() {
-                if !crate::schema::is_default(value) {
-                    validate_expr(value, None)?;
-                }
-            }
             Ok(Command::Insert(insert.clone(), count))
         }
         Statement::Update {

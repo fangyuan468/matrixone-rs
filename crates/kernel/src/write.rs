@@ -23,7 +23,7 @@ fn protect_system_database(view: &View<'_>, database: &str) -> Result<()> {
     Ok(())
 }
 
-fn protect_system_table(view: &View<'_>, name: &str) -> Result<()> {
+pub(crate) fn protect_system_table(view: &View<'_>, name: &str) -> Result<()> {
     protect_system_database(view, name.split('.').next().unwrap_or_default())
 }
 
@@ -92,6 +92,22 @@ fn assignment(
     eval(expr, schema, row, context)
 }
 
+pub(crate) fn insert_columns(insert: &Insert, schema: &Schema) -> Result<Vec<usize>> {
+    let indices = if insert.columns.is_empty() {
+        (0..schema.fields.len()).collect::<Vec<_>>()
+    } else {
+        insert
+            .columns
+            .iter()
+            .map(|i| field_index(schema, &i.value))
+            .collect::<Result<Vec<_>>>()?
+    };
+    if indices.iter().copied().collect::<HashSet<_>>().len() != indices.len() {
+        return Err(bad("duplicate INSERT column"));
+    }
+    Ok(indices)
+}
+
 fn primary_id(value: &Cell, field: &Field) -> Result<i64> {
     match value {
         Cell::Int(id) => Ok(*id),
@@ -152,7 +168,7 @@ fn require_hyphen_format(
 }
 
 pub(crate) fn execute(
-    command: Command,
+    (command, selected_rows): (Command, Option<Vec<Row>>),
     tx: &WriteTransaction,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
@@ -993,23 +1009,8 @@ pub(crate) fn execute(
             let mut requires_variable_vectors = false;
             match &command {
                 Command::Insert(insert, _) => {
-                    let SetExpr::Values(values) = insert.source.as_ref().unwrap().body.as_ref()
-                    else {
-                        unreachable!()
-                    };
-                    let indices = if insert.columns.is_empty() {
-                        (0..schema.fields.len()).collect::<Vec<_>>()
-                    } else {
-                        insert
-                            .columns
-                            .iter()
-                            .map(|i| field_index(&schema, &i.value))
-                            .collect::<Result<Vec<_>>>()?
-                    };
+                    let indices = insert_columns(insert, &schema)?;
                     let selected = indices.iter().copied().collect::<HashSet<_>>();
-                    if selected.len() != indices.len() {
-                        return Err(bad("duplicate INSERT column"));
-                    }
                     let mut hidden = if schema.primary.is_none() {
                         Some(next_row_id(tx, &view.key(&name))?)
                     } else {
@@ -1017,25 +1018,63 @@ pub(crate) fn execute(
                     };
                     let mut rows = Vec::new();
                     let mut input_bytes = 0;
-                    for values in &values.rows {
+                    enum InputRow<'a> {
+                        Values(&'a [Expr]),
+                        Selected(Row),
+                    }
+                    let input_rows: Box<dyn Iterator<Item = InputRow<'_>> + '_> =
+                        match insert.source.as_ref().unwrap().body.as_ref() {
+                            SetExpr::Values(values) => Box::new(
+                                values
+                                    .rows
+                                    .iter()
+                                    .map(|row| InputRow::Values(row.as_slice())),
+                            ),
+                            SetExpr::Select(_) => Box::new(
+                                selected_rows
+                                    .ok_or_else(|| {
+                                        storage("missing materialized INSERT SELECT source")
+                                    })?
+                                    .into_iter()
+                                    .map(InputRow::Selected),
+                            ),
+                            _ => return Err(storage("invalid INSERT source")),
+                        };
+                    for values in input_rows {
                         check_cancel(cancel)?;
-                        if values.len() != indices.len()
-                            && !(values.is_empty() && insert.columns.is_empty())
-                        {
+                        let count = match &values {
+                            InputRow::Values(values) => values.len(),
+                            InputRow::Selected(values) => values.len(),
+                        };
+                        if count != indices.len() && !(count == 0 && insert.columns.is_empty()) {
                             return Err(Error::new(1136, "21S01", "column count mismatch"));
                         }
                         let mut row = vec![Cell::Null; schema.fields.len()];
                         for (index, field) in schema.fields.iter().enumerate() {
-                            if values.is_empty() || !selected.contains(&index) {
+                            if count == 0 || !selected.contains(&index) {
                                 row[index] = default_assignment(field)?;
                             }
                         }
-                        for (expr, index) in values.iter().zip(&indices) {
-                            if !crate::schema::is_default(expr) {
-                                validate_expr(expr, None)?;
+                        match values {
+                            InputRow::Values(values) => {
+                                for (expr, index) in values.iter().zip(&indices) {
+                                    if !crate::schema::is_default(expr) {
+                                        validate_expr(expr, None)?;
+                                    }
+                                    row[*index] = assignment(
+                                        expr,
+                                        &schema.fields[*index],
+                                        None,
+                                        &[],
+                                        context,
+                                    )?;
+                                }
                             }
-                            row[*index] =
-                                assignment(expr, &schema.fields[*index], None, &[], context)?;
+                            InputRow::Selected(values) => {
+                                for (value, index) in values.into_iter().zip(&indices) {
+                                    row[*index] = value;
+                                }
+                            }
                         }
                         let row = row
                             .into_iter()

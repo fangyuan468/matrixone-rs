@@ -18,6 +18,7 @@ mod account_sql;
 mod accounts;
 mod bootstrap;
 mod derived_query;
+mod insert_select;
 mod login_control;
 mod password_history;
 mod password_policy;
@@ -682,6 +683,11 @@ impl Session {
                             )
                         })?;
                     }
+                    if insert_select::source(&command).is_some() {
+                        self.with_view(|view| {
+                            insert_select::materialize(self, &command, &view, context, true)
+                        })?;
+                    }
                     let command = crate::relation_bind::write(command)?;
                     return Ok(Reply {
                         parameters: command.parameters(),
@@ -708,8 +714,11 @@ impl Session {
                             &self.cancel,
                         )?;
                     }
+                    let view = View::Write(tx, self.tenant);
+                    let selected_rows =
+                        insert_select::materialize(self, &command, &view, context, false)?;
                     crate::write::execute(
-                        command,
+                        (command, selected_rows),
                         tx,
                         context,
                         &self.cancel,
@@ -738,6 +747,8 @@ impl Session {
                             &self.cancel,
                         )?;
                     }
+                    let selected_rows =
+                        insert_select::materialize(self, &command, &view, context, false)?;
                     #[cfg(test)]
                     let owned_ddl = self.principal.is_some()
                         && matches!(
@@ -773,7 +784,7 @@ impl Session {
                             | crate::sql::Command::Delete(..)
                     );
                     let reply = crate::write::execute(
-                        command,
+                        (command, selected_rows),
                         &tx,
                         context,
                         &self.cancel,

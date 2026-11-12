@@ -1,5 +1,24 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-13 INSERT SELECT 二进制全量与隔离复跑
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和候选二进制 SHA-256 `0ad3f8d67f97743b8eb4c8afddf0b8b1c3753fd4ddc48624a557f12ed7fb6eae`，不改原 case/result，开启元数据比较。72 个领域各用临时服务及 JVM，1009 份原文件均有报告；234 份含异常文件以同一二进制逐份隔离复跑，均有报告且无超时。混合口径用隔离结果替换领域报告，**不是一次跨领域端到端运行**。
+
+| 口径 | 文件通过 | 失败 | 上游忽略 | 异常 | 未执行 | 语句匹配 / 不一致 / 上游忽略 / 异常 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 领域执行 | 28 | 746 | 7 | 227 | 1 | 28455 / 37227 / 1179 / 29441 |
+| 混合隔离报告 | 41 | 956 | 7 | 4 | 1 | 42258 / 50836 / 1179 / 2029 |
+
+此前 41 份通过项全部保持。失败文件优先于异常分类；混合口径有 23 份含异常语句，9 份无有效比较：7 份上游忽略、`function/udf.sql` 只有注释、`git4data/clone/clone_dup.sql` 的系统身份连接失败。孤立的 `function/func_args_length.result` 没有对应 case。5 份基础设施错误与文件状态重叠：`function/func_mo.sql` 同步连接超时，`system_variable/system_variables_same_acc.sql` 和 `optimistic/ww_conflict.sql` 清理时写事务冲突，`optimistic/insert.test` 和 `pessimistic_transaction/insert.test` 清理删库超过扫描预算。`func_mo.sql` 另行隔离复跑无连接错误，仍为 24 匹配、19 不一致；原领域错误仍予保留。领域和隔离编排因不一致或清理错误返回 1。
+
+此前直接拒绝 INSERT 查询来源的 205 份文件中，153 份按相同范围、夹具及输入比较成功 SQL 多重集：新增 **258** 次匹配、丢失 **4** 次；另 52 份因范围/夹具不一致、缺产物或基础设施错误不可比。匹配包含预期错误和清理，不等于新增能力数。同夹具单文件补充对照：`dml/insert/not_null_check.sql` 从 30/29 到 33/26，`subquery/subquery-with-in.sql` 从 550/164/21/0 到 553/161/21/0，`dml/insert/insert_duplicate.sql` 保持 207/363；三份均仍失败。
+
+4 次匹配丢失分别来自两份仍失败的文件。`optimistic/isolation_2.sql` 中同一 `select * from dis_table_01` 成功多重集减少两次；原文件涉及跨会话 TRUNCATE 和预期事务重试，本版 TRUNCATE 报另一写事务活跃，而随后的 `insert ... select 9999` 成功并改变后续读取。相同 SQL 重复出现，日志多重集不能单独识别每次丢失的行号。`window/window.sql` 的自读插入先成功放大表，从第 1129 行起扫描超预算；第 1147 行 `DROP TABLE td` 与第 1667 行 `DROP DATABASE test` 随之失败，旧版均匹配。这是扫描和删除预算、事务并发语义的实际限制，不能以整文件守护通过掩盖。
+
+本次运行前后的原 case/result 树均为 2023 个文件、SHA-256 `f82d51a91ee97526ebb61f9699769abd2f3aa3081d946179664ec19cdfe12b46`，资源树为 296 个文件、SHA-256 `97bd42624d9a99ed0861ea0bef5d2eb454dcc6bbfe430b525bdca5515397721b`。[逐文件证据](../compatibility/results/2026-11-13-insert-select-full-suite-macos-arm64.json)、[错误聚类与比较源码](../compatibility/results/2026-11-13-insert-select-full-clusters-macos-arm64.json)及[三份定向对照](../compatibility/results/2026-11-13-insert-select-targeted-macos-arm64.json)保留摘要和口径；本机原日志在 `target/mo-regression/cj-insert-select-*`。
+
+混合报告中，函数未实现涉及 331 份文件、通用 SQL 未实现 209 份；`generate_series` 文本与表函数拒绝共现 377 条、101 份。类别可重叠，也可能是前置或连锁失败，不能据此推算收益。72 次领域运行的 tester 计时合计 472.3 秒、234 次隔离复跑合计 668.8 秒，分别为并发任务时长之和，**不是墙钟耗时**；隔离复跑是可证实的重复执行成本，但不能用它推断每次启动的具体耗时或跳过必要守护。
+
 ## 2026-11-13 TIME 二进制全量与隔离复跑
 
 冻结 `9eee1dc` 阶段所验二进制 SHA-256 `d02093e925092dc445bf63e5c6e84a350de408dd24ee711e249b8548ab98bc5c`，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，不改原 case/result，开启元数据比较。72 个领域各用临时服务与 JVM，1009 份原文件均有报告；234 份含异常文件用同一冻结二进制逐份隔离复跑，均有报告，无超时及待复跑项。混合口径用隔离结果替换领域报告，**不是一次跨领域端到端运行**。

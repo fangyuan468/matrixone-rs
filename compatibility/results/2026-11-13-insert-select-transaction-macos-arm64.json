@@ -1,0 +1,411 @@
+{
+  "source": "import java.sql.*;\nimport com.google.gson.Gson;\npublic class InsertSelectTxnProbe {\n  public static void main(String[] args) throws Exception {\n    String url=\"jdbc:mysql://127.0.0.1:\"+args[0]+\"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c=DriverManager.getConnection(url,args[1],System.getenv(\"PROBE_PASSWORD\"))) {\n      String[][] steps={\n        {\"setup-db\",\"CREATE DATABASE insert_select_txn\"},\n        {\"setup-use\",\"USE insert_select_txn\"},\n        {\"setup-src\",\"CREATE TABLE src(id INT PRIMARY KEY, v INT)\"},\n        {\"setup-dst\",\"CREATE TABLE dst(id INT PRIMARY KEY, v INT NOT NULL UNIQUE)\"},\n        {\"setup-data\",\"INSERT INTO src VALUES(1,10),(2,20),(3,10)\"},\n        {\"begin\",\"BEGIN\"},\n        {\"staged\",\"INSERT INTO dst VALUES(9,90)\"},\n        {\"duplicate\",\"INSERT INTO dst SELECT id,v FROM src\"},\n        {\"still-staged\",\"SELECT id,v FROM dst ORDER BY id\"},\n        {\"commit\",\"COMMIT\"},\n        {\"after-commit\",\"SELECT id,v FROM dst ORDER BY id\"}\n      };\n      for (String[] step:steps) VectorMetricProbe.query(c,step[0],step[1]);\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+  "source_sha256": "b6691647d17c5f0e9648bd35c4efdcc6d6adda9e4c1e5b133ff3a9ad9cae663e",
+  "runner_source": "import hashlib,json,os,subprocess,sys,tempfile\nfrom pathlib import Path\nroot=Path.cwd()\nsys.path.insert(0,str(root/'scripts'))\nimport autocommit_probe as instances\nsource=root/'target/cj-insert-select-probe/InsertSelectTxnProbe.java'\njars=[root/'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',root/'target/mo-tester/lib/gson-2.8.5.jar']\ndef digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()\ndef client(cp,port,user,password):\n    r=instances.java(cp,'InsertSelectTxnProbe',[str(port),user],password)\n    if r.returncode: raise RuntimeError('JDBC probe failed: '+r.stderr[-1000:])\n    return json.loads(r.stdout)\nwith tempfile.TemporaryDirectory(prefix='mors-insert-txn-') as tmp:\n    cp=os.pathsep.join([tmp,*(str(p) for p in jars)])\n    subprocess.run(['javac','-d',tmp,'-cp',cp,str(root/'scripts/VectorMetricProbe.java'),\n                    str(root/'scripts/CheckConnect.java'),str(source)],check=True)\n    reference=instances.run_reference('matrixorigin/matrixone:4.2.8',Path('/Users/fangyuan/code/matrixone'),cp,client=client)\n    candidate=instances.run_mors(root/'target/mo-regression/cj-insert-select-full-20261113/mors',cp,client=client)\nfor records in (reference,candidate):\n    by={item['label']:item for item in records}\n    if 'error' not in by['duplicate'] or by['still-staged'].get('rows')!=[['9','90']] or by['after-commit'].get('rows')!=[['9','90']]:\n        raise ValueError('failed statement mutated staged transaction')\nresult={'source':source.read_text(),'source_sha256':digest(source),'runner_source':Path(__file__).read_text(),\n        'connector_sha256':digest(jars[0]),'gson_sha256':digest(jars[1]),\n        'image':'matrixorigin/matrixone:4.2.8','image_source_version_equal':'Unverified',\n        'candidate_binary_sha256':digest(root/'target/mo-regression/cj-insert-select-full-20261113/mors'),\n        'reference':reference,'candidate':candidate,'differences':instances.differences(reference,candidate)}\nout=root/'compatibility/results/2026-11-13-insert-select-transaction-macos-arm64.json'\nif out.exists():raise ValueError('evidence already exists')\nout.write_text(json.dumps(result,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps({'steps':len(candidate),'differences':len(result['differences']),'atomicity':'passed'}))\n",
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "gson_sha256": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81",
+  "image": "matrixorigin/matrixone:4.2.8",
+  "image_source_version_equal": "Unverified",
+  "candidate_binary_sha256": "0ad3f8d67f97743b8eb4c8afddf0b8b1c3753fd4ddc48624a557f12ed7fb6eae",
+  "reference": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE insert_select_txn",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE insert_select_txn",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-src",
+      "sql": "CREATE TABLE src(id INT PRIMARY KEY, v INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-dst",
+      "sql": "CREATE TABLE dst(id INT PRIMARY KEY, v INT NOT NULL UNIQUE)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO src VALUES(1,10),(2,20),(3,10)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "staged",
+      "sql": "INSERT INTO dst VALUES(9,90)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "duplicate",
+      "sql": "INSERT INTO dst SELECT id,v FROM src",
+      "prepared": false,
+      "error": {
+        "code": 1062,
+        "state": "23000",
+        "message": "Duplicate entry '10' for key 'v'"
+      }
+    },
+    {
+      "label": "still-staged",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "9",
+          "90"
+        ]
+      ]
+    },
+    {
+      "label": "commit",
+      "sql": "COMMIT",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "after-commit",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "9",
+          "90"
+        ]
+      ]
+    }
+  ],
+  "candidate": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE insert_select_txn",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE insert_select_txn",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-src",
+      "sql": "CREATE TABLE src(id INT PRIMARY KEY, v INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-dst",
+      "sql": "CREATE TABLE dst(id INT PRIMARY KEY, v INT NOT NULL UNIQUE)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO src VALUES(1,10),(2,20),(3,10)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "staged",
+      "sql": "INSERT INTO dst VALUES(9,90)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "duplicate",
+      "sql": "INSERT INTO dst SELECT id,v FROM src",
+      "prepared": false,
+      "error": {
+        "code": 1062,
+        "state": "23000",
+        "message": "Duplicate entry '10' for key 'v'"
+      }
+    },
+    {
+      "label": "still-staged",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "9",
+          "90"
+        ]
+      ]
+    },
+    {
+      "label": "commit",
+      "sql": "COMMIT",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "after-commit",
+      "sql": "SELECT id,v FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "9",
+          "90"
+        ]
+      ]
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "still-staged",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "9",
+            "90"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "9",
+            "90"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "after-commit",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "9",
+            "90"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "9",
+            "90"
+          ]
+        ]
+      }
+    }
+  ],
+  "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "helper_sha256": {
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393"
+  }
+}

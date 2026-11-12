@@ -1,0 +1,6132 @@
+{
+  "description": "Candidate mixed full-suite error clusters and successful SQL multisets on previous INSERT source rejection target files with equal scope, fixture and inputs. Counts include expected errors and cleanup; results may include cascading differences, categories overlap.",
+  "full_report": "compatibility/results/2026-11-13-insert-select-full-suite-macos-arm64.json",
+  "full_report_sha256": "09924eb99a012ee0c4606c995158579130cf83462f68c8d4c56deef49c80830b",
+  "baseline_report": "compatibility/results/2026-11-13-time-full-suite-macos-arm64.json",
+  "baseline_report_sha256": "9c8aa4da23831359d89d2159ffff33f93eb9ca2dc59a6e775cee7faf7dcb40d3",
+  "orchestrator_source": "import collections,hashlib,json,pathlib,re,sys\nroot=pathlib.Path.cwd()\nsys.path.insert(0,str(root/'scripts'))\nfrom mo_regression import case_name\nfrom mo_regression_report import ERROR_BLOCK,digest\n\nsrc=pathlib.Path('/Users/fangyuan/code/matrixone/test/distributed')\nbase_path=root/'compatibility/results/2026-11-13-time-full-suite-macos-arm64.json'\nbase=json.loads(base_path.read_text())\ncurrent=json.loads((root/'target/cj-insert-select-full-report.json').read_text())\ntargets=json.loads((root/'compatibility/results/2026-11-13-time-full-clusters-macos-arm64.json').read_text())['insert_source_rejection']['files_list']\nif current['pending_isolated_reruns']: raise ValueError('isolated reruns pending')\ndef tree(path):\n    h=hashlib.sha256();n=0\n    for p in sorted(path.rglob('*')):\n        if p.is_symlink(): raise ValueError('symlink in input')\n        if p.is_file():\n            name=str(p.relative_to(path)).encode(); body=p.read_bytes()\n            h.update(len(name).to_bytes(8,'big')+name+len(body).to_bytes(8,'big')+body);n+=1\n    return {'files':n,'sha256':h.hexdigest()}\nafter={k:tree(src/k) for k in ('cases','resources')}\nbefore=base['official_input_trees_after']\nif before!=after:raise ValueError('official input trees changed')\nbase_inventory=[(x['file'],x['case_sha256'],x['result_sha256']) for x in base['files']]\nnew_inventory=[(x['file'],x['case_sha256'],x['result_sha256']) for x in current['files']]\nif base_inventory!=new_inventory: raise ValueError('case/result inventory changed')\nif base['revisions']!=current['revisions']: raise ValueError('tester or source changed')\nprior_pass={x['file'] for x in base['files'] if x['mixed']['status']=='passed'}\nnow_pass={x['file'] for x in current['files'] if x['mixed']['status']=='passed'}\ncurrent['official_input_trees_before']=before\ncurrent['official_input_trees_after']=after\ncurrent['previous_passed_not_passed']=sorted(prior_pass-now_pass)\nout=root/'compatibility/results/2026-11-13-insert-select-full-suite-macos-arm64.json'\nif out.exists():raise ValueError('refusing overwrite')\nout.write_text(json.dumps(current,indent=2,ensure_ascii=False)+'\\n')\ndef success_by_evidence(report):\n    by=collections.defaultdict(set)\n    for item in report['files']:\n        outcome=item['mixed']\n        if 'evidence' in outcome:by[outcome['evidence']].add(item['file'])\n    result={}\n    for evidence,names in by.items():\n        p=root/'target/mo-regression'/evidence/'success.txt'\n        if not p.is_file():continue\n        parsed=collections.defaultdict(collections.Counter)\n        pattern=re.compile(r'(?ms)^\\[cases/(.*?)\\]:(.*?)(?=^\\[cases/|\\Z)')\n        for file,sql in pattern.findall(p.read_text(errors='replace')):\n            file=case_name(file)\n            if file in names:parsed[file][sql.rstrip()]+=1\n        summary=json.loads((p.parent/'summary.json').read_text())\n        for name in names:\n            result[name]=(summary,parsed[name])\n    return result\na,b=success_by_evidence(base),success_by_evidence(current)\npairs=[]; unavailable=[]\nfor name in targets:\n    if name not in a or name not in b:\n        unavailable.append({'file':name,'reason':'missing success artifact'});continue\n    old,x=a[name];new,y=b[name]\n    keys=('scope','case_result_sha256','tester_classes_and_jars_sha256','tester_diff_sha256',\n          'fixture_user','fixture_password_source','driver_timezone','socket_timeout_ms')\n    if any(old.get(k)!=new.get(k) for k in keys):\n        unavailable.append({'file':name,'reason':'fixture or scope differs'});continue\n    if any(t.get('timed_out') or t.get('infrastructure_errors') or t.get('unreported_files') or t.get('result_parser_diagnostics') for t in (old,new)):\n        unavailable.append({'file':name,'reason':'timeout, missing output, or infrastructure error'});continue\n    def differences(c):\n        return [{'sql_sha256':hashlib.sha256(sql.encode()).hexdigest(),'occurrences':v} for sql,v in sorted(c.items())]\n    pairs.append({'file':name,'before_scope':old['scope'],'after_scope':new['scope'],\n                  'added':differences(y-x),'lost':differences(x-y)})\nclusters=json.loads((root/'target/cj-insert-select-full-clusters.json').read_text())\nalter=json.loads((root/'target/cj-insert-select-full-clusters.json.alter.json').read_text())\nfor group in clusters+alter:\n    group.pop('examples',None)\nby=collections.defaultdict(set)\nfor f in current['files']:\n    if 'evidence' in f['mixed']:by[f['mixed']['evidence']].add(f['file'])\nseries=collections.defaultdict(lambda:{'count':0,'files':set()})\nfor evidence,names in by.items():\n    path=root/'target/mo-regression'/evidence/'error.txt'\n    if not path.exists():continue\n    for block in path.read_text(errors='replace').split('[ERROR]\\n'):\n        m=ERROR_BLOCK.search(block)\n        if m and case_name(m[1]) in names and re.search(r'\\bgenerate_series\\s*\\(',m[2],re.I):\n            message=m[3].strip().split('\\n',1)[0]; series[message]['count']+=1;series[message]['files'].add(case_name(m[1]))\nseries_report=[{'message':k,'statements':v['count'],'files':len(v['files'])} for k,v in series.items()]\nseries_report.sort(key=lambda x:(-x['statements'],-x['files']))\nevidence={'description':'Candidate mixed full-suite error clusters and successful SQL multisets on previous INSERT source rejection target files with equal scope, fixture and inputs. Counts include expected errors and cleanup; results may include cascading differences, categories overlap.',\n          'full_report':str(out.relative_to(root)),'full_report_sha256':digest(out),\n          'baseline_report':str(base_path.relative_to(root)),'baseline_report_sha256':digest(base_path),\n          'orchestrator_source':pathlib.Path(__file__).read_text(),\n          'cluster_source':(root/'target/cj-primary-cluster-full.py').read_text(),\n          'previous_target_files':len(targets),'comparable_pairs':len(pairs),'uncomparable_pairs':unavailable,\n          'added_matches':sum(t['occurrences'] for p in pairs for t in p['added']),\n          'lost_matches':sum(t['occurrences'] for p in pairs for t in p['lost']),\n          'pairs':pairs,'series_error_text_cooccurrence':series_report,\n          'error_groups':clusters,'alter_operations':alter}\ndest=root/'compatibility/results/2026-11-13-insert-select-full-clusters-macos-arm64.json'\nif dest.exists():raise ValueError('refusing overwrite')\ndest.write_text(json.dumps(evidence,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps({'summary':current['mixed_summary'],'guards_not_passed':current['previous_passed_not_passed'],\n  'comparable':len(pairs),'uncomparable':len(unavailable),'added':evidence['added_matches'],\n  'lost':evidence['lost_matches'],'series':series_report[:3]},ensure_ascii=False))\n",
+  "cluster_source": "import collections\nimport json\nimport re\nimport sys\nfrom pathlib import Path\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / \"scripts\"))\nfrom mo_regression import case_name\nfrom mo_regression_report import ERROR_BLOCK\n\nreport = json.loads(Path(sys.argv[1]).read_text())\nby_evidence = collections.defaultdict(set)\nfor case in report[\"files\"]:\n    result = case[\"mixed\"]\n    if \"evidence\" in result:\n        by_evidence[result[\"evidence\"]].add(case[\"file\"])\ngroups = collections.defaultdict(lambda: {\"count\": 0, \"files\": set(), \"sql_kinds\": collections.Counter(), \"examples\": []})\nalter = collections.defaultdict(lambda: {\"count\": 0, \"files\": set(), \"examples\": []})\nfor evidence, names in by_evidence.items():\n    path = root / \"target/mo-regression\" / evidence / \"error.txt\"\n    if not path.is_file():\n        continue\n    for block in path.read_text(errors=\"replace\").split(\"[ERROR]\\n\"):\n        match = ERROR_BLOCK.search(block)\n        if not match:\n            continue\n        file, sql, actual = match.groups()\n        file = case_name(file)\n        if file not in names:\n            continue\n        message = actual.strip().split(\"\\n\", 1)[0]\n        if not any(s in message.lower() for s in (\"not implemented\", \"not supported\", \"unsupported\")):\n            continue\n        kind = re.match(r\"\\s*([\\w]+)(?:\\s+([\\w]+))?\", sql)\n        key = message\n        group = groups[key]\n        group[\"count\"] += 1\n        group[\"files\"].add(file)\n        group[\"sql_kinds\"][\" \".join(kind.groups(default=\"\")).upper().strip() if kind else \"?\"] += 1\n        if len(group[\"examples\"]) < 3:\n            group[\"examples\"].append({\"file\": file, \"sql\": sql.strip()[:500]})\n        if message == \"ALTER TABLE operation is not implemented\":\n            hit = re.search(r\"\\b(ADD|DROP|MODIFY|CHANGE|RENAME|ALTER|CONVERT|ORDER|LOCK|ALGORITHM)\\b\",\n                            re.sub(r\"^\\s*ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?\\S+\", \"\", sql, flags=re.I), re.I)\n            operation = hit.group(1).upper() if hit else \"OTHER\"\n            entry = alter[operation]\n            entry[\"count\"] += 1\n            entry[\"files\"].add(file)\n            if len(entry[\"examples\"]) < 3:\n                entry[\"examples\"].append({\"file\": file, \"sql\": sql.strip()[:500]})\nresult = [{\"message\": key, \"statements\": value[\"count\"], \"files\": len(value[\"files\"]),\n           \"sql_kinds\": value[\"sql_kinds\"].most_common(8), \"examples\": value[\"examples\"]}\n          for key, value in groups.items()]\nresult.sort(key=lambda item: (-item[\"files\"], -item[\"statements\"], item[\"message\"]))\nPath(sys.argv[2]).write_text(json.dumps(result, indent=2, ensure_ascii=False) + \"\\n\")\nalter_result = [{\"operation\": key, \"statements\": value[\"count\"], \"files\": len(value[\"files\"]),\n                 \"examples\": value[\"examples\"]} for key, value in alter.items()]\nalter_result.sort(key=lambda item: (-item[\"files\"], -item[\"statements\"]))\nPath(sys.argv[2] + \".alter.json\").write_text(json.dumps(alter_result, indent=2, ensure_ascii=False) + \"\\n\")\nprint(json.dumps(result[:20], indent=2, ensure_ascii=False))\n",
+  "previous_target_files": 205,
+  "comparable_pairs": 153,
+  "uncomparable_pairs": [
+    {
+      "file": "function/builtin.sql",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_count.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_max.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_min.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_sum.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_bitmap.sql",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_coalesce.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_date.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_date_add.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_dayofyear.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_extract.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_month.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_now.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_utc_timestamp.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_weekday.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_year.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_hll.sql",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_if.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_json_unquote.sql",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_abs.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_ceil.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_exp.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_floor.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_ln.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_log.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_log10.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_log2.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_pi.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_power.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_round.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_sinh.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_math_trig.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_mo.sql",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_percent_rank.sql",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_string_bin.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_string_char_length.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_string_findinset.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_string_length.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_string_lpad_rpad.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_string_oct.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_string_repeat.sql",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_string_reverse.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_string_rtrim_ltrim.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_string_space.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/table_func_generate_series.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/table_func_metadata_scan.sql",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/table_func_metadata_scan_idx_tb.sql",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "function/table_func_table_stats.sql",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "optimistic/insert.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    },
+    {
+      "file": "pessimistic_transaction/insert.test",
+      "reason": "timeout, missing output, or infrastructure error"
+    }
+  ],
+  "added_matches": 258,
+  "lost_matches": 4,
+  "pairs": [
+    {
+      "file": "array/array_index.sql",
+      "before_scope": "array",
+      "after_scope": "array",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "array/array_index_1.sql",
+      "before_scope": "array",
+      "after_scope": "array",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpcds/01_issue_24208.sql",
+      "before_scope": "benchmark",
+      "after_scope": "benchmark",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpcds/02_issue_24219.sql",
+      "before_scope": "benchmark",
+      "after_scope": "benchmark",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "ddl/alter.sql",
+      "before_scope": "ddl",
+      "after_scope": "ddl",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "ddl/alter_table_AddDrop_column.sql",
+      "before_scope": "ddl",
+      "after_scope": "ddl",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "ddl/alter_table_add_drop_primary_key.sql",
+      "before_scope": "ddl",
+      "after_scope": "ddl",
+      "added": [
+        {
+          "sql_sha256": "dcf0d19f9a469e05a5994fd2df55b99e319a534ebd9f5835998d4bbda4a268aa",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/alter_table_modify_column.sql",
+      "before_scope": "ddl",
+      "after_scope": "ddl",
+      "added": [
+        {
+          "sql_sha256": "6511964982f173a8213b8477f2b87315c437749509ed6165c77dc95969a31402",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/comprimary_key.sql",
+      "before_scope": "ddl",
+      "after_scope": "ddl",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "ddl/delete.sql",
+      "before_scope": "ddl/delete.sql",
+      "after_scope": "ddl/delete.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "ddl/drop_if_exists.sql",
+      "before_scope": "ddl/drop_if_exists.sql",
+      "after_scope": "ddl/drop_if_exists.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "ddl/generated_column.sql",
+      "before_scope": "ddl/generated_column.sql",
+      "after_scope": "ddl/generated_column.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "ddl/json_type.sql",
+      "before_scope": "ddl/json_type.sql",
+      "after_scope": "ddl/json_type.sql",
+      "added": [
+        {
+          "sql_sha256": "6b9054a42d63960c710cd5fd85913331258180da16960329668026ce1be482ce",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/lowercase.test",
+      "before_scope": "ddl/lowercase.test",
+      "after_scope": "ddl/lowercase.test",
+      "added": [
+        {
+          "sql_sha256": "8201939373fe9d62cfe0f28632a3a386c46d0c5d278c36a559d7130fba4f37fc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "924274b3d94df152cd06edd39743078db4db7662ad5e8904eb6d8af31c86cef2",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/secondary_index_insert.sql",
+      "before_scope": "ddl/secondary_index_insert.sql",
+      "after_scope": "ddl/secondary_index_insert.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "ddl/secondary_index_master.sql",
+      "before_scope": "ddl/secondary_index_master.sql",
+      "after_scope": "ddl/secondary_index_master.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "before_scope": "distinct",
+      "after_scope": "distinct",
+      "added": [
+        {
+          "sql_sha256": "37e0f76ff1da0267fd90896ff7d87657174c8cbd2b02b68d9b6db45b2f20119d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "59a159042e54a0f3dd399c857fd9bcbe5b5bc7e6e6661c48f6a9aca8c5ce1b04",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e5450025fbda5fd125d19f3921cfe0836a83489c019ca51823fe26014fb28038",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "28f064eabf36ba4f433b35a0caca32b668240321559140052d3ad17411503847",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b452f2e4f8495419217acb111e59196fbeee58ee19859a895908655d2ac29d7c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e26ca2edb070db3891471ce37a70e2c2ae6e5c4ea318fb517a69d930706ac192",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b05e07cffe639d77430afdc66f928658a415cca92e9164fc58d9b7d45ed3abba",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3841ce0ed95b3dba719156bf77538f48d2104da16032ba7f2058c187b732b409",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ab8fc2346a79b9c0da754c705f8b47f204dd456232f8d1d00da7b904f6a06294",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7f509e6a055ae361d4b4b314b74b33a4c27bca213b32b8b319a0a2aac779fa38",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "41df6ab9a0c7a4f9d3342d308239316ce82c0326fdd968f12959efb22627ce04",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6e07da82aeb4925d1fd9493ed84f89479c076685bb5c616a91d610ef89db54ca",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c7c03670d4900257e32c1113885e48f36c292d40630a4be98ab75054ab7c0327",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "disttae/disttae_filters/ranges_filters/ranges_filters.sql",
+      "before_scope": "disttae",
+      "after_scope": "disttae",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/between_filter.sql",
+      "before_scope": "disttae",
+      "after_scope": "disttae",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_or_composite_pk.sql",
+      "before_scope": "disttae",
+      "after_scope": "disttae",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_or_no_pk.sql",
+      "before_scope": "disttae",
+      "after_scope": "disttae",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_or_single_pk.sql",
+      "before_scope": "disttae",
+      "after_scope": "disttae",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_reader_filter.sql",
+      "before_scope": "disttae",
+      "after_scope": "disttae",
+      "added": [
+        {
+          "sql_sha256": "f5b7fd74d186f7086238b642746df6a2b7d49b10de3930c48c8b9d1bddd82ac0",
+          "occurrences": 13
+        },
+        {
+          "sql_sha256": "d75e77c0282f34bd4f3519d5aea8d2d430b51ffea5e2f9f403b5daf168333612",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/partition_reader/partition_state_primary_key_index_filter.sql",
+      "before_scope": "disttae",
+      "after_scope": "disttae",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "disttae/mo_table_stats/mo_table_stats1.sql",
+      "before_scope": "disttae",
+      "after_scope": "disttae",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "disttae/mo_table_stats/mo_table_stats2.sql",
+      "before_scope": "disttae",
+      "after_scope": "disttae",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "disttae/mo_table_stats/mo_table_stats3.sql",
+      "before_scope": "disttae",
+      "after_scope": "disttae",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/delete/delete.test",
+      "before_scope": "dml",
+      "after_scope": "dml",
+      "added": [
+        {
+          "sql_sha256": "eec32b0db5e33d3fec0fa3d2059320a3af3ce0a2a22b5f7c0d934d3bfc367ec3",
+          "occurrences": 14
+        },
+        {
+          "sql_sha256": "7684cdc5cf6f67105a8c8592ef6775057d8b0ced2ff1e00154ebd5e4e9e1f20d",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "614a4e941e6fe60880f8ffc165bea9949334f51d575cd2ba44e1166aaa7a93fd",
+          "occurrences": 14
+        },
+        {
+          "sql_sha256": "c54a7b4f9cef54090b0c00f2f4fc5cf52366ecd461438092834d50c907ab9eb0",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/delete/delete_workspace.sql",
+      "before_scope": "dml",
+      "after_scope": "dml",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "before_scope": "dml",
+      "after_scope": "dml",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_ignore.sql",
+      "before_scope": "dml",
+      "after_scope": "dml",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_with_function.sql",
+      "before_scope": "dml",
+      "after_scope": "dml",
+      "added": [
+        {
+          "sql_sha256": "7e27980d2788abd27e5a59f0123da95e5755a206d7323c4e3eadc49c2f934495",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/not_null_check.sql",
+      "before_scope": "dml",
+      "after_scope": "dml",
+      "added": [
+        {
+          "sql_sha256": "c42e3326f6802a6370bd7fd523ea745fb9278d943c8b8ef9ec23ec6d82de82a8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "19eece05bd9f71ef7fb0660101d6747c09ec4aacdd3fddbd090c0ee75f5e64a6",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "before_scope": "dml",
+      "after_scope": "dml",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/replace/replace_workspace.sql",
+      "before_scope": "dml",
+      "after_scope": "dml",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/limit.sql",
+      "before_scope": "dml",
+      "after_scope": "dml",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/select.test",
+      "before_scope": "dml",
+      "after_scope": "dml",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/update/update_workspace.sql",
+      "before_scope": "dml",
+      "after_scope": "dml",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/TimeToInt.sql",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/bigint.test",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/binary.test",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [
+        {
+          "sql_sha256": "40e166d2f961c3ec92477e0c7876168c51f6b05e662cc8965cf136e956484f3a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "87a99ff98e98a75b6a11ff09015def9e37648407458e76eb443a1d7330eb88b6",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dtype/decimal.test",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [
+        {
+          "sql_sha256": "eef33260071eb9af58e00f3154a5a2ee01c2c516040e328a1ed7dab08af37746",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "15a902aa342fb42424ffe8ab2e03ba841ea814e31756ee9b4a587e1c836ce16a",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dtype/double.test",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/enum.sql",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/enum_1.test",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/float.test",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/int.test",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [
+        {
+          "sql_sha256": "8c49e269926b568d0b70d4457e149c882544a802606b7768a799aa853a3ed2dc",
+          "occurrences": 7
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dtype/smallint.test",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [
+        {
+          "sql_sha256": "e8b3c19a0a75b5ff848acd226ab622014de61d149da6329e589f26cbb9ca4f65",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8c49e269926b568d0b70d4457e149c882544a802606b7768a799aa853a3ed2dc",
+          "occurrences": 11
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dtype/text_blob.sql",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [
+        {
+          "sql_sha256": "40e166d2f961c3ec92477e0c7876168c51f6b05e662cc8965cf136e956484f3a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "87a99ff98e98a75b6a11ff09015def9e37648407458e76eb443a1d7330eb88b6",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dtype/time.test",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [
+        {
+          "sql_sha256": "cdef15dadef4f540a612e0a506c011ae4712246ddd48c9c1e08cefa9b6dbe724",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d922399b928dc423a103bb3f53e54672f012053c9d49795d9ed16e7231bb9981",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "19eece05bd9f71ef7fb0660101d6747c09ec4aacdd3fddbd090c0ee75f5e64a6",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dtype/tinyint.test",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [
+        {
+          "sql_sha256": "8c49e269926b568d0b70d4457e149c882544a802606b7768a799aa853a3ed2dc",
+          "occurrences": 17
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dtype/year.sql",
+      "before_scope": "dtype",
+      "after_scope": "dtype",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "expression/cte.sql",
+      "before_scope": "expression",
+      "after_scope": "expression",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "expression/temporal_interval.sql",
+      "before_scope": "expression",
+      "after_scope": "expression",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "fulltext/fulltext.sql",
+      "before_scope": "fulltext",
+      "after_scope": "fulltext",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "fulltext/fulltext1.sql",
+      "before_scope": "fulltext",
+      "after_scope": "fulltext",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "fulltext/fulltext_bm25.sql",
+      "before_scope": "fulltext",
+      "after_scope": "fulltext",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "fulltext/gojieba.sql",
+      "before_scope": "fulltext",
+      "after_scope": "fulltext",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/diff/diff_10.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/diff/diff_12.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/diff/diff_13.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/diff/diff_2.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/diff/diff_5.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/diff/diff_9.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/merge/merge_2.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/merge/merge_8.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/pick/pick_1.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/pick/pick_2.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/pick/pick_3.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/pick/pick_5.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/branch/pick/pick_6.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/clone/clone_appendable_obj.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/clone/clone_autoincrement_col.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/clone/clone_can_rollback.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/clone/clone_db_table_to_new_db_table.sql",
+      "before_scope": "git4data",
+      "after_scope": "git4data",
+      "added": [
+        {
+          "sql_sha256": "40e166d2f961c3ec92477e0c7876168c51f6b05e662cc8965cf136e956484f3a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "87a99ff98e98a75b6a11ff09015def9e37648407458e76eb443a1d7330eb88b6",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "git4data/clone/database_clone.sql",
+      "before_scope": "git4data/clone/database_clone.sql",
+      "after_scope": "git4data/clone/database_clone.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "git4data/clone/table_clone.sql",
+      "before_scope": "git4data/clone/table_clone.sql",
+      "after_scope": "git4data/clone/table_clone.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "hint/hint.sql",
+      "before_scope": "hint",
+      "after_scope": "hint",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "join/fulljoin.sql",
+      "before_scope": "join",
+      "after_scope": "join",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "join/fullouterjoin.sql",
+      "before_scope": "join/fullouterjoin.sql",
+      "after_scope": "join/fullouterjoin.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "join/join.sql",
+      "before_scope": "join/join.sql",
+      "after_scope": "join/join.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "join/leftjoin.sql",
+      "before_scope": "join/leftjoin.sql",
+      "after_scope": "join/leftjoin.sql",
+      "added": [
+        {
+          "sql_sha256": "7e44a10c094b65dd1b35f1373bbe85d649d6c1653031dd4c763bf0aaed9907f1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f126a6df2a474a75fc03f9206a166f6054adcfb74dcb2c27a26aa3b2748af666",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "join/spill.sql",
+      "before_scope": "join/spill.sql",
+      "after_scope": "join/spill.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "log/query_tcp.sql",
+      "before_scope": "log",
+      "after_scope": "log",
+      "added": [
+        {
+          "sql_sha256": "c2be90140b85d7504a19c9e231d8b538c51820fb167e29ba1ddc37d10151e335",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4a6862442b92cd9770ff500f207cb7be31fbfd776da1a429a0ade24612f1a927",
+          "occurrences": 9
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "operator/in_range_operator.sql",
+      "before_scope": "operator",
+      "after_scope": "operator",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimistic/atomicity_1.sql",
+      "before_scope": "optimistic/atomicity_1.sql",
+      "after_scope": "optimistic/atomicity_1.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimistic/conflict_transation.sql",
+      "before_scope": "optimistic/conflict_transation.sql",
+      "after_scope": "optimistic/conflict_transation.sql",
+      "added": [
+        {
+          "sql_sha256": "54f13ba91b40f6f21dfd71922d98c58f6dd870d7befd07fda464194fc388a8c5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2b1f8d6ebcad989955e12a2929e7409f670fbeaccf0cafc7e74597fd928bff3d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bc86a9651b4e2d54fe88cece13f7cb3b699953da80266f7df18f1deb2582dd9a",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimistic/drop_table_truncate.sql",
+      "before_scope": "optimistic/drop_table_truncate.sql",
+      "after_scope": "optimistic/drop_table_truncate.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimistic/isolation_2.sql",
+      "before_scope": "optimistic/isolation_2.sql",
+      "after_scope": "optimistic/isolation_2.sql",
+      "added": [
+        {
+          "sql_sha256": "c9d23e57492fdb0f63d379763c322933bf21cf7284602702eb2d7e8fb4ac1f45",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3f16150e6afaf93c09b437e7ab64bbe618d8aab794f01936da368d8e7e9d7a8d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d241528f409bc064001f511ed759b3c1c4f2716789672fbea4953e4726790c14",
+          "occurrences": 1
+        }
+      ],
+      "lost": [
+        {
+          "sql_sha256": "e9a6d429833c37a9644cb7a5a5000aff8c7dfe2d19a8fd877971e2328b9378b5",
+          "occurrences": 2
+        }
+      ]
+    },
+    {
+      "file": "optimistic/special.sql",
+      "before_scope": "optimistic/special.sql",
+      "after_scope": "optimistic/special.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "before_scope": "optimistic/unique_secondary_index.sql",
+      "after_scope": "optimistic/unique_secondary_index.sql",
+      "added": [
+        {
+          "sql_sha256": "e3a355ffb784c4bddcd35245f335f3b8dd305ec537b1521a2394d56a1692498a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c31b28664bbad7e92c356ff9430a6bf95c8450fc26a1e2bb9d34f7299f709370",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e445df3ae619ec8709b9bb26632b100c0bb05a679e5d233e89540200e4bb7c9f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "521fb706fa9c6b6a91285211a6be850647bcce019ccbb188bed1f0ad723a93d6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bb5ceb2ddeaf54d03ff43d2d337b1aa59ab17009049e6e74fab9469132b146f2",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "ac8941262162fcc0a4841eed53f48d459e77db922058bc796d87f45062b6c9d1",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "2e13c57912254f08b9826a5c902d402a759bf35c42296b76185001bdf378852e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "725de9a750a3eb2d99ed25e04c59cc371193f6e098c1b43b73005f10d48a708d",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "96965f8d82e25d70b6863233b9146eba08785fa066e3aa9fd28fe9b72d74e7fc",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "9b9cbbae11cd4e30a3948d40e513f3a6784b09519d2d522319a5c28fd834ffa8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c2d55b1682e6023ef8e413bec4116caf26f03671bcc2eb85da81585bd58dcb4c",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "155757835ca6c5f932d6c632ca22e74a5f1be8e62cd96ec355527de2ec3249a0",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "8e641c57d82782fa87a24f4c81614db57493982e3867a28d9c62365a9a1a4000",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "d0b50fa15f36f1465ac2d2f6c03a0f39ff8639188f2821f2c49a488dc5cedf11",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/blockfilter.test",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/explain_check.sql",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [
+        {
+          "sql_sha256": "7e44a10c094b65dd1b35f1373bbe85d649d6c1653031dd4c763bf0aaed9907f1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f126a6df2a474a75fc03f9206a166f6054adcfb74dcb2c27a26aa3b2748af666",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b1ab703e26a4486176915439921f2956292bb9f734b15da1f0d6f1ab6017cd99",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/explain_index.sql",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/group.test",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/in_domain.test",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/index.test",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/joinorder.test",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/like.test",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/pushdown.test",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [
+        {
+          "sql_sha256": "7e44a10c094b65dd1b35f1373bbe85d649d6c1653031dd4c763bf0aaed9907f1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f126a6df2a474a75fc03f9206a166f6054adcfb74dcb2c27a26aa3b2748af666",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b1ab703e26a4486176915439921f2956292bb9f734b15da1f0d6f1ab6017cd99",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/rightjoin.test",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/runtimefilter.test",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/secondary_index_range.sql",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/shuffle.test",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/top.test",
+      "before_scope": "optimizer",
+      "after_scope": "optimizer",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/atomicity.sql",
+      "before_scope": "pessimistic_transaction/atomicity.sql",
+      "after_scope": "pessimistic_transaction/atomicity.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone.sql",
+      "before_scope": "pessimistic_transaction",
+      "after_scope": "pessimistic_transaction",
+      "added": [
+        {
+          "sql_sha256": "40e166d2f961c3ec92477e0c7876168c51f6b05e662cc8965cf136e956484f3a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "87a99ff98e98a75b6a11ff09015def9e37648407458e76eb443a1d7330eb88b6",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "before_scope": "pessimistic_transaction",
+      "after_scope": "pessimistic_transaction",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/conflict_transaction.sql",
+      "before_scope": "pessimistic_transaction/conflict_transaction.sql",
+      "after_scope": "pessimistic_transaction/conflict_transaction.sql",
+      "added": [
+        {
+          "sql_sha256": "54f13ba91b40f6f21dfd71922d98c58f6dd870d7befd07fda464194fc388a8c5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2b1f8d6ebcad989955e12a2929e7409f670fbeaccf0cafc7e74597fd928bff3d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bc86a9651b4e2d54fe88cece13f7cb3b699953da80266f7df18f1deb2582dd9a",
+          "occurrences": 4
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/dedupjoin.test",
+      "before_scope": "pessimistic_transaction/dedupjoin.test",
+      "after_scope": "pessimistic_transaction/dedupjoin.test",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/drop_table.sql",
+      "before_scope": "pessimistic_transaction/drop_table.sql",
+      "after_scope": "pessimistic_transaction/drop_table.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/drop_table_truncate.sql",
+      "before_scope": "pessimistic_transaction/drop_table_truncate.sql",
+      "after_scope": "pessimistic_transaction/drop_table_truncate.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/fulltext.sql",
+      "before_scope": "pessimistic_transaction/fulltext.sql",
+      "after_scope": "pessimistic_transaction/fulltext.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/isolation_2.sql",
+      "before_scope": "pessimistic_transaction/isolation_2.sql",
+      "after_scope": "pessimistic_transaction/isolation_2.sql",
+      "added": [
+        {
+          "sql_sha256": "c9d23e57492fdb0f63d379763c322933bf21cf7284602702eb2d7e8fb4ac1f45",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3f16150e6afaf93c09b437e7ab64bbe618d8aab794f01936da368d8e7e9d7a8d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e9a6d429833c37a9644cb7a5a5000aff8c7dfe2d19a8fd877971e2328b9378b5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d241528f409bc064001f511ed759b3c1c4f2716789672fbea4953e4726790c14",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/special.sql",
+      "before_scope": "pessimistic_transaction/special.sql",
+      "after_scope": "pessimistic_transaction/special.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "before_scope": "pessimistic_transaction/unique_secondary_index.sql",
+      "after_scope": "pessimistic_transaction/unique_secondary_index.sql",
+      "added": [
+        {
+          "sql_sha256": "e3a355ffb784c4bddcd35245f335f3b8dd305ec537b1521a2394d56a1692498a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c31b28664bbad7e92c356ff9430a6bf95c8450fc26a1e2bb9d34f7299f709370",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e445df3ae619ec8709b9bb26632b100c0bb05a679e5d233e89540200e4bb7c9f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "521fb706fa9c6b6a91285211a6be850647bcce019ccbb188bed1f0ad723a93d6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bb5ceb2ddeaf54d03ff43d2d337b1aa59ab17009049e6e74fab9469132b146f2",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "ac8941262162fcc0a4841eed53f48d459e77db922058bc796d87f45062b6c9d1",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "2e13c57912254f08b9826a5c902d402a759bf35c42296b76185001bdf378852e",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "725de9a750a3eb2d99ed25e04c59cc371193f6e098c1b43b73005f10d48a708d",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "96965f8d82e25d70b6863233b9146eba08785fa066e3aa9fd28fe9b72d74e7fc",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "9b9cbbae11cd4e30a3948d40e513f3a6784b09519d2d522319a5c28fd834ffa8",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "25ff910d44d24250ce40b0cd8bca62052b7bace84c8aa573bb752ce75e758dab",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "c2d55b1682e6023ef8e413bec4116caf26f03671bcc2eb85da81585bd58dcb4c",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "155757835ca6c5f932d6c632ca22e74a5f1be8e62cd96ec355527de2ec3249a0",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "8e641c57d82782fa87a24f4c81614db57493982e3867a28d9c62365a9a1a4000",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "d0b50fa15f36f1465ac2d2f6c03a0f39ff8639188f2821f2c49a488dc5cedf11",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector.sql",
+      "before_scope": "pessimistic_transaction/vector/vector.sql",
+      "after_scope": "pessimistic_transaction/vector/vector.sql",
+      "added": [
+        {
+          "sql_sha256": "82bb9353fc61bb81cd2c1aafd26efa7d03c4a2f017014a01359b8b712c96e6f9",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pitr/pitr.sql",
+      "before_scope": "pitr",
+      "after_scope": "pitr",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "plugin/plugin.sql",
+      "before_scope": "plugin",
+      "after_scope": "plugin",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "prepare/prepare.test",
+      "before_scope": "prepare",
+      "after_scope": "prepare",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "publication_subscription/pub_sub.sql",
+      "before_scope": "publication_subscription",
+      "after_scope": "publication_subscription",
+      "added": [
+        {
+          "sql_sha256": "abba9d82447e2c45a4fdab7e577a1f5969d658c52885edcad8ad6ffaf2127bcd",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "qexec/group.sql",
+      "before_scope": "qexec",
+      "after_scope": "qexec",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "qexec/sort_spill.sql",
+      "before_scope": "qexec",
+      "after_scope": "qexec",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "recursive_cte/recursive_cte.sql",
+      "before_scope": "recursive_cte",
+      "after_scope": "recursive_cte",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "recursive_cte/recursive_cte1.sql",
+      "before_scope": "recursive_cte",
+      "after_scope": "recursive_cte",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "sequence/create_sequence.sql",
+      "before_scope": "sequence",
+      "after_scope": "sequence",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "sequence/seq_func2.sql",
+      "before_scope": "sequence",
+      "after_scope": "sequence",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "snapshot/cluster/restore_simple_read.sql",
+      "before_scope": "snapshot/cluster/restore_simple_read.sql",
+      "after_scope": "snapshot/cluster/restore_simple_read.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_to_nonsys_account.sql",
+      "before_scope": "snapshot/cluster_level_snapshot_restore_to_nonsys_account.sql",
+      "after_scope": "snapshot/cluster_level_snapshot_restore_to_nonsys_account.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_to_sys_account.sql",
+      "before_scope": "snapshot/cluster_level_snapshot_restore_to_sys_account.sql",
+      "after_scope": "snapshot/cluster_level_snapshot_restore_to_sys_account.sql",
+      "added": [
+        {
+          "sql_sha256": "b3cb68df7ed05a93d7d260ffad94525bbbef8213da29819ef33e49c3ee40f97e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "590efbdcea8569371f6d32a7f1d32be378ed76ae5dfba0b48822b4e65ae32c57",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "d75e77c0282f34bd4f3519d5aea8d2d430b51ffea5e2f9f403b5daf168333612",
+          "occurrences": 3
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "snapshot/nonsys_create_snapshot_without_account.sql",
+      "before_scope": "snapshot/nonsys_create_snapshot_without_account.sql",
+      "after_scope": "snapshot/nonsys_create_snapshot_without_account.sql",
+      "added": [
+        {
+          "sql_sha256": "b3cb68df7ed05a93d7d260ffad94525bbbef8213da29819ef33e49c3ee40f97e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "590efbdcea8569371f6d32a7f1d32be378ed76ae5dfba0b48822b4e65ae32c57",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "d75e77c0282f34bd4f3519d5aea8d2d430b51ffea5e2f9f403b5daf168333612",
+          "occurrences": 3
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "snapshot/nonsys_restore_to_nonsys_account.sql",
+      "before_scope": "snapshot/nonsys_restore_to_nonsys_account.sql",
+      "after_scope": "snapshot/nonsys_restore_to_nonsys_account.sql",
+      "added": [
+        {
+          "sql_sha256": "b3cb68df7ed05a93d7d260ffad94525bbbef8213da29819ef33e49c3ee40f97e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "590efbdcea8569371f6d32a7f1d32be378ed76ae5dfba0b48822b4e65ae32c57",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "d75e77c0282f34bd4f3519d5aea8d2d430b51ffea5e2f9f403b5daf168333612",
+          "occurrences": 3
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "snapshot/snapshot_restore_table_level.sql",
+      "before_scope": "snapshot/snapshot_restore_table_level.sql",
+      "after_scope": "snapshot/snapshot_restore_table_level.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "snapshot/sys_restore_to_newnonsys_account.sql",
+      "before_scope": "snapshot/sys_restore_to_newnonsys_account.sql",
+      "after_scope": "snapshot/sys_restore_to_newnonsys_account.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "snapshot/sys_restore_to_nonsys_account.sql",
+      "before_scope": "snapshot/sys_restore_to_nonsys_account.sql",
+      "after_scope": "snapshot/sys_restore_to_nonsys_account.sql",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "snapshot/sys_restore_to_sys_account.sql",
+      "before_scope": "snapshot/sys_restore_to_sys_account.sql",
+      "after_scope": "snapshot/sys_restore_to_sys_account.sql",
+      "added": [
+        {
+          "sql_sha256": "b3cb68df7ed05a93d7d260ffad94525bbbef8213da29819ef33e49c3ee40f97e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "590efbdcea8569371f6d32a7f1d32be378ed76ae5dfba0b48822b4e65ae32c57",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "d75e77c0282f34bd4f3519d5aea8d2d430b51ffea5e2f9f403b5daf168333612",
+          "occurrences": 3
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "before_scope": "subquery",
+      "after_scope": "subquery",
+      "added": [
+        {
+          "sql_sha256": "4f46115ac7bc65c2fa17f4b0c26c9a9f0d8c87ce7d9d8154a04f311455ab7b82",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2d6d53bf3dc36cb17f5d977aa922b9010a75d8f9f39eb309a41a52178785857d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c8996ae10d71974fee87b5d9720d2ed3634a15bd47cc86a2f670ec281b956d39",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "system/system.sql",
+      "before_scope": "system",
+      "after_scope": "system",
+      "added": [
+        {
+          "sql_sha256": "d9057c0c1f9b30d00210d2472f4b059d4225b8612afc266ed1a803aff3c9890e",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "table/create_table.test",
+      "before_scope": "table",
+      "after_scope": "table",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/external_table.sql",
+      "before_scope": "table",
+      "after_scope": "table",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/temporary_table/simple_test.sql",
+      "before_scope": "table",
+      "after_scope": "table",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/truncate_table_2.sql",
+      "before_scope": "table",
+      "after_scope": "table",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "temporary/temporary_table_advanced.sql",
+      "before_scope": "temporary",
+      "after_scope": "temporary",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "temporary/temporary_table_operations.sql",
+      "before_scope": "temporary",
+      "after_scope": "temporary",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenant/privilege/create_user_default_role.sql",
+      "before_scope": "tenant/privilege/create_user_default_role.sql",
+      "after_scope": "tenant/privilege/create_user_default_role.sql",
+      "added": [
+        {
+          "sql_sha256": "cf4e1642b3b0046fb0e97b74bf1a4d7361f9521039c315122a45d2ce9f3f19a0",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "tenant/privilege/database.test",
+      "before_scope": "tenant/privilege/database.test",
+      "after_scope": "tenant/privilege/database.test",
+      "added": [
+        {
+          "sql_sha256": "28f6ef3e1df588326e21aa98fca6ec1fcd40caab46bdb2712f38808d4027e5d4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "08e32892dfbb1c9c19145552e2a100cfb15128b4c547c3e90a55b5c8be594d15",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "vector/vector_ivfflat_committed_search.sql",
+      "before_scope": "vector",
+      "after_scope": "vector",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "vector/vector_ivfflat_entries_panic_repro.sql",
+      "before_scope": "vector",
+      "after_scope": "vector",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "vector/vector_ivfflat_inmem_search.sql",
+      "before_scope": "vector",
+      "after_scope": "vector",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "vector/vector_ivfflat_null_entry_panic_minimal.sql",
+      "before_scope": "vector",
+      "after_scope": "vector",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "view/view_all.sql",
+      "before_scope": "view",
+      "after_scope": "view",
+      "added": [
+        {
+          "sql_sha256": "3ca3fae1b0ae29e8daceddf88fdbf289b04ef966e24915d7dfef936e85ce85c4",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "window/window.sql",
+      "before_scope": "window",
+      "after_scope": "window",
+      "added": [
+        {
+          "sql_sha256": "e701b8c9252241a4e60430f426e5270c36e3af566037d54d3eb7399a6aabe7d8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "634119fbd56db0cb7b953706b2123871ab9aba727de0820d33ebd476388590c4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e98690fc3d862c506816c65b80d5ca74c710c46d97356d8b2565ff41af1ce5ec",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bb1584540794eb188eff9bcc29d6e3a06b1b6607f7933d7cd795b739f40c0d5b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "eecb5f93d58ec7880a4e4dc36e33792ebc04f429a5d15b817375cbf9d9df8646",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e1e304abc5857e01861efb74db9bf50a38a0964795e52edaf26a188756a5a1ff",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "de03bb7a6cc414213e552e56abe2a5df3bdcdea2e279413c32899142ae7f3c56",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5aab3808f32fcc8cc36c543c959ad9753229baa8112f3978999759308c9dea71",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "51d6ff6a3c3713d0496e0c9f0d7ba02165e9eab52d25df8709fb64216783aea5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "db143ae876ddf95c7c586df9686506354406c42734eb25b43a969215a78e22ec",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2d844dbc02f108a5b7d9a845deca01da59624c3647feff9812f0783d41fc2b82",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "76f08f7c42126fd828bda3a02569efa86e61be12623af44ce69722f87ef90a37",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "acf9c4b9ee4d0e1759fea755c5b12b3dad37cc404564e93d73ab3a83e77c9a46",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e7bc8c31ba9b88cd74841472c519f3134a807a814d6776cf8f23af6ae734a878",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "78a322a833f5eecb4efe178c34b64fab9296478a9a31abaf7954ad195ce3e52c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "87703a1e9b5f8e5f7d1507214e727a7f9f01334af00ea82ed4c72c8bf4542899",
+          "occurrences": 1
+        }
+      ],
+      "lost": [
+        {
+          "sql_sha256": "bb0d51e496e8e5a53573a945c722bc1cd2671861a370728fb284f6cddc4d0f79",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "384920963e8b03b0b004ce5daa56de0b33e70abb96c0dd17d410941cd0d2cf75",
+          "occurrences": 1
+        }
+      ]
+    },
+    {
+      "file": "zz_accesscontrol/create_role.sql",
+      "before_scope": "zz_accesscontrol/create_role.sql",
+      "after_scope": "zz_accesscontrol/create_role.sql",
+      "added": [],
+      "lost": []
+    }
+  ],
+  "series_error_text_cooccurrence": [
+    {
+      "message": "joins, table aliases and table functions are not implemented",
+      "statements": 377,
+      "files": 101
+    },
+    {
+      "message": "INSERT source is not implemented",
+      "statements": 3,
+      "files": 3
+    },
+    {
+      "message": "The mo-tester can not get valid connection to mo",
+      "statements": 3,
+      "files": 3
+    },
+    {
+      "message": "SQL statement is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "missing table",
+      "statements": 1,
+      "files": 1
+    }
+  ],
+  "error_groups": [
+    {
+      "message": "function is not implemented",
+      "statements": 6192,
+      "files": 331,
+      "sql_kinds": [
+        [
+          "SELECT",
+          253
+        ],
+        [
+          "INSERT INTO",
+          251
+        ],
+        [
+          "SELECT IN_RANGE",
+          144
+        ],
+        [
+          "SELECT ST_ASTEXT",
+          127
+        ],
+        [
+          "SELECT NEXTVAL",
+          116
+        ],
+        [
+          "SELECT HEX",
+          104
+        ],
+        [
+          "SELECT UNHEX",
+          97
+        ],
+        [
+          "SELECT FIELD",
+          96
+        ]
+      ]
+    },
+    {
+      "message": "SQL statement is not implemented",
+      "statements": 2318,
+      "files": 209,
+      "sql_kinds": [
+        [
+          "DROP STAGE",
+          274
+        ],
+        [
+          "SHOW SUBSCRIPTIONS",
+          251
+        ],
+        [
+          "SHOW SNAPSHOTS",
+          243
+        ],
+        [
+          "EXPLAIN SELECT",
+          214
+        ],
+        [
+          "SHOW PUBLICATIONS",
+          203
+        ],
+        [
+          "DROP PROCEDURE",
+          114
+        ],
+        [
+          "SHOW VARIABLES",
+          105
+        ],
+        [
+          "SHOW CREATE",
+          83
+        ]
+      ]
+    },
+    {
+      "message": "statement contains unsupported clauses",
+      "statements": 1045,
+      "files": 181,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          255
+        ],
+        [
+          "CREATE TEMPORARY",
+          171
+        ],
+        [
+          "INSERT INTO",
+          162
+        ],
+        [
+          "SELECT",
+          124
+        ],
+        [
+          "REPLACE INTO",
+          73
+        ],
+        [
+          "WITH QN",
+          45
+        ],
+        [
+          "WITH RECURSIVE",
+          34
+        ],
+        [
+          "?",
+          29
+        ]
+      ]
+    },
+    {
+      "message": "expression is not implemented",
+      "statements": 1603,
+      "files": 149,
+      "sql_kinds": [
+        [
+          "SELECT",
+          619
+        ],
+        [
+          "SELECT A",
+          155
+        ],
+        [
+          "INSERT INTO",
+          146
+        ],
+        [
+          "SELECT DATE_ADD",
+          99
+        ],
+        [
+          "SET",
+          75
+        ],
+        [
+          "SELECT DATE_SUB",
+          52
+        ],
+        [
+          "SELECT ID",
+          45
+        ],
+        [
+          "SELECT CAST",
+          32
+        ]
+      ]
+    },
+    {
+      "message": "joins, table aliases and table functions are not implemented",
+      "statements": 794,
+      "files": 138,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          332
+        ],
+        [
+          "SELECT",
+          294
+        ],
+        [
+          "SELECT COUNT",
+          42
+        ],
+        [
+          "SELECT DISTINCT",
+          15
+        ],
+        [
+          "SELECT TABLE_NAME",
+          15
+        ],
+        [
+          "SELECT ID",
+          11
+        ],
+        [
+          "DELETE T1",
+          9
+        ],
+        [
+          "SELECT F",
+          7
+        ]
+      ]
+    },
+    {
+      "message": "system variable assignment is not implemented",
+      "statements": 348,
+      "files": 83,
+      "sql_kinds": [
+        [
+          "SET SQL_MODE",
+          59
+        ],
+        [
+          "SET SAVE_QUERY_RESULT",
+          37
+        ],
+        [
+          "SET MO_TABLE_STATS",
+          26
+        ],
+        [
+          "SET FOREIGN_KEY_CHECKS",
+          26
+        ],
+        [
+          "SET",
+          25
+        ],
+        [
+          "SET PROBE_LIMIT",
+          16
+        ],
+        [
+          "SET FT_RELEVANCY_ALGORITHM",
+          14
+        ],
+        [
+          "SET ENABLE_REMAP_HINT",
+          14
+        ]
+      ]
+    },
+    {
+      "message": "table constraint is not implemented",
+      "statements": 363,
+      "files": 77,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          363
+        ]
+      ]
+    },
+    {
+      "message": "ALTER TABLE operation is not implemented",
+      "statements": 446,
+      "files": 62,
+      "sql_kinds": [
+        [
+          "ALTER TABLE",
+          440
+        ],
+        [
+          "PREPARE S1",
+          3
+        ],
+        [
+          "PREPARE S2",
+          2
+        ],
+        [
+          "PREPARE STMT3",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "column option is not implemented",
+      "statements": 123,
+      "files": 58,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          122
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "expression operator is not implemented",
+      "statements": 165,
+      "files": 34,
+      "sql_kinds": [
+        [
+          "SELECT",
+          19
+        ],
+        [
+          "SELECT 1",
+          16
+        ],
+        [
+          "SELECT 10",
+          13
+        ],
+        [
+          "SELECT A",
+          10
+        ],
+        [
+          "SELECT MAKE_SET",
+          9
+        ],
+        [
+          "INSERT INTO",
+          9
+        ],
+        [
+          "SELECT NULL",
+          9
+        ],
+        [
+          "SELECT MAX",
+          6
+        ]
+      ]
+    },
+    {
+      "message": "not supported: command FLUSH not supported",
+      "statements": 111,
+      "files": 33,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          111
+        ]
+      ]
+    },
+    {
+      "message": "type BLOB is not implemented",
+      "statements": 61,
+      "files": 31,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          52
+        ],
+        [
+          "SELECT CAST",
+          3
+        ],
+        [
+          "ALTER TABLE",
+          2
+        ],
+        [
+          "PREPARE STMT2",
+          1
+        ],
+        [
+          "SET",
+          1
+        ],
+        [
+          "SELECT COALESCE",
+          1
+        ],
+        [
+          "SELECT OCTET_LENGTH",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "view query is not implemented",
+      "statements": 144,
+      "files": 25,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          144
+        ]
+      ]
+    },
+    {
+      "message": "column default expression is not implemented",
+      "statements": 70,
+      "files": 25,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          70
+        ]
+      ]
+    },
+    {
+      "message": "scalar division is not implemented",
+      "statements": 86,
+      "files": 21,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          19
+        ],
+        [
+          "SELECT 10",
+          8
+        ],
+        [
+          "SELECT",
+          6
+        ],
+        [
+          "SELECT STD",
+          6
+        ],
+        [
+          "SELECT CASE",
+          3
+        ],
+        [
+          "PREPARE P_INS1",
+          3
+        ],
+        [
+          "SELECT NUMERATOR",
+          2
+        ],
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY is not implemented",
+      "statements": 64,
+      "files": 21,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          31
+        ],
+        [
+          "SELECT CAST",
+          25
+        ],
+        [
+          "ALTER TABLE",
+          6
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT ELT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "JOIN operator or constraint is not implemented",
+      "statements": 44,
+      "files": 21,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          11
+        ],
+        [
+          "SELECT ID",
+          10
+        ],
+        [
+          "SELECT",
+          4
+        ],
+        [
+          "SELECT COUNT",
+          3
+        ],
+        [
+          "WITH CTE1",
+          3
+        ],
+        [
+          "SELECT SS_TICKET_NUMBER",
+          2
+        ],
+        [
+          "SELECT T1",
+          2
+        ],
+        [
+          "?",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "function modifiers are not implemented",
+      "statements": 396,
+      "files": 19,
+      "sql_kinds": [
+        [
+          "SELECT ID",
+          94
+        ],
+        [
+          "SELECT VAL",
+          77
+        ],
+        [
+          "SELECT A",
+          74
+        ],
+        [
+          "SELECT SEX",
+          22
+        ],
+        [
+          "SELECT",
+          21
+        ],
+        [
+          "SELECT EMPLOYEE",
+          17
+        ],
+        [
+          "SELECT DENSE_RANK",
+          12
+        ],
+        [
+          "SELECT GROUP_CONCAT",
+          10
+        ]
+      ]
+    },
+    {
+      "message": "scalar abs and sqrt are not implemented",
+      "statements": 49,
+      "files": 19,
+      "sql_kinds": [
+        [
+          "SELECT ABS",
+          18
+        ],
+        [
+          "SELECT",
+          6
+        ],
+        [
+          "SELECT DISTINCT",
+          4
+        ],
+        [
+          "SELECT A",
+          2
+        ],
+        [
+          "INSERT INTO",
+          2
+        ],
+        [
+          "SELECT EXP",
+          2
+        ],
+        [
+          "SELECT LEFT",
+          2
+        ],
+        [
+          "SELECT T",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "JSON operation is not implemented",
+      "statements": 193,
+      "files": 18,
+      "sql_kinds": [
+        [
+          "SELECT DOC",
+          46
+        ],
+        [
+          "SELECT JSON_EXTRACT",
+          28
+        ],
+        [
+          "UPDATE USERS",
+          21
+        ],
+        [
+          "SELECT ID",
+          19
+        ],
+        [
+          "SELECT A",
+          15
+        ],
+        [
+          "SELECT",
+          10
+        ],
+        [
+          "UPDATE STUDENT",
+          8
+        ],
+        [
+          "SELECT SUM",
+          7
+        ]
+      ]
+    },
+    {
+      "message": "type UNSIGNED is not implemented",
+      "statements": 33,
+      "files": 17,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          23
+        ],
+        [
+          "SET",
+          2
+        ],
+        [
+          "SELECT MAKETIME",
+          1
+        ],
+        [
+          "SELECT PERIOD_ADD",
+          1
+        ],
+        [
+          "SELECT PERIOD_DIFF",
+          1
+        ],
+        [
+          "SELECT SEC_TO_TIME",
+          1
+        ],
+        [
+          "SELECT HEX",
+          1
+        ],
+        [
+          "SELECT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "subqueries are not implemented",
+      "statements": 275,
+      "files": 15,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          243
+        ],
+        [
+          "DELETE FROM",
+          8
+        ],
+        [
+          "UPDATE CLUSTER_TABLE_3",
+          4
+        ],
+        [
+          "UPDATE A",
+          3
+        ],
+        [
+          "UPDATE DIS_TABLE_04",
+          2
+        ],
+        [
+          "UPDATE T2",
+          2
+        ],
+        [
+          "UPDATE CLUSTER_TABLE_1",
+          2
+        ],
+        [
+          "UPDATE CLUSTER_TABLE_2",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "comparison between different types is not implemented",
+      "statements": 24,
+      "files": 15,
+      "sql_kinds": [
+        [
+          "SELECT",
+          14
+        ],
+        [
+          "SELECT COUNT",
+          3
+        ],
+        [
+          "UPDATE TBL",
+          2
+        ],
+        [
+          "DELETE FROM",
+          2
+        ],
+        [
+          "SELECT A",
+          1
+        ],
+        [
+          "SELECT ID",
+          1
+        ],
+        [
+          "SELECT COALESCE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(10) is not implemented",
+      "statements": 40,
+      "files": 13,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          27
+        ],
+        [
+          "SELECT CAST",
+          7
+        ],
+        [
+          "INSERT INTO",
+          3
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_OBJECT",
+          1
+        ],
+        [
+          "SELECT JSON_TYPE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type INT is not implemented",
+      "statements": 36,
+      "files": 13,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          24
+        ],
+        [
+          "SELECT A",
+          5
+        ],
+        [
+          "SELECT SUBVECTOR",
+          2
+        ],
+        [
+          "SELECT SIGN",
+          1
+        ],
+        [
+          "SELECT INET_NTOA",
+          1
+        ],
+        [
+          "SELECT CHAR",
+          1
+        ],
+        [
+          "SELECT ELT",
+          1
+        ],
+        [
+          "SELECT MAKE_SET",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "role or privilege statement is not implemented",
+      "statements": 68,
+      "files": 12,
+      "sql_kinds": [
+        [
+          "REVOKE IF",
+          16
+        ],
+        [
+          "GRANT CREATE",
+          11
+        ],
+        [
+          "REVOKE INDEX",
+          10
+        ],
+        [
+          "REVOKE EXECUTE",
+          10
+        ],
+        [
+          "GRANT INDEX",
+          5
+        ],
+        [
+          "GRANT EXECUTE",
+          5
+        ],
+        [
+          "REVOKE REFERENCE",
+          5
+        ],
+        [
+          "GRANT SHOW",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "mixed account privilege is not implemented",
+      "statements": 22,
+      "files": 12,
+      "sql_kinds": [
+        [
+          "GRANT CREATE",
+          15
+        ],
+        [
+          "GRANT SHOW",
+          3
+        ],
+        [
+          "REVOKE SHOW",
+          2
+        ],
+        [
+          "REVOKE CREATE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('1', '2', '3', '4') is not implemented",
+      "statements": 12,
+      "files": 12,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          12
+        ]
+      ]
+    },
+    {
+      "message": "CREATE ACCOUNT option is not implemented",
+      "statements": 23,
+      "files": 11,
+      "sql_kinds": [
+        [
+          "CREATE ACCOUNT",
+          23
+        ]
+      ]
+    },
+    {
+      "message": "type UUID is not implemented",
+      "statements": 18,
+      "files": 11,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          15
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_OBJECT",
+          1
+        ],
+        [
+          "SET",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type datalink is not implemented",
+      "statements": 67,
+      "files": 10,
+      "sql_kinds": [
+        [
+          "SELECT LOAD_FILE",
+          29
+        ],
+        [
+          "CREATE TABLE",
+          18
+        ],
+        [
+          "SELECT SAVE_FILE",
+          9
+        ],
+        [
+          "SELECT CAST",
+          8
+        ],
+        [
+          "INSERT INTO",
+          3
+        ]
+      ]
+    },
+    {
+      "message": "conditional result type conversion is not implemented",
+      "statements": 47,
+      "files": 10,
+      "sql_kinds": [
+        [
+          "SELECT COALESCE",
+          16
+        ],
+        [
+          "SELECT",
+          10
+        ],
+        [
+          "SELECT CAST",
+          10
+        ],
+        [
+          "SELECT ID",
+          2
+        ],
+        [
+          "SELECT ROUND",
+          2
+        ],
+        [
+          "SELECT MIN",
+          1
+        ],
+        [
+          "SELECT DISTINCT",
+          1
+        ],
+        [
+          "SELECT CONCAT_WS",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type unsigned is not implemented",
+      "statements": 22,
+      "files": 10,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          10
+        ],
+        [
+          "SELECT ROUND",
+          4
+        ],
+        [
+          "SELECT OFFICECODE",
+          3
+        ],
+        [
+          "SELECT IF",
+          3
+        ],
+        [
+          "SELECT ABS",
+          1
+        ],
+        [
+          "SELECT CEILING",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "DECIMAL arithmetic is not implemented",
+      "statements": 69,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "SELECT A",
+          30
+        ],
+        [
+          "SELECT 4589",
+          6
+        ],
+        [
+          "SELECT COL1",
+          5
+        ],
+        [
+          "SELECT 1E8",
+          4
+        ],
+        [
+          "SELECT C2",
+          4
+        ],
+        [
+          "SELECT MIN",
+          3
+        ],
+        [
+          "SELECT ID",
+          2
+        ],
+        [
+          "SELECT COL2",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "primary-key/auto-increment updates or duplicate assignments are not implemented",
+      "statements": 20,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "UPDATE T1",
+          4
+        ],
+        [
+          "UPDATE FK_01",
+          3
+        ],
+        [
+          "UPDATE ACC_TEST03",
+          3
+        ],
+        [
+          "UPDATE T3",
+          2
+        ],
+        [
+          "UPDATE T4",
+          2
+        ],
+        [
+          "UPDATE DIS_TABLE_02",
+          2
+        ],
+        [
+          "EXECUTE STMT2",
+          2
+        ],
+        [
+          "UPDATE AUTO_INCREMENT11",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DOUBLE is not implemented",
+      "statements": 20,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          10
+        ],
+        [
+          "SELECT BIT_COUNT",
+          6
+        ],
+        [
+          "SELECT BIT_XOR",
+          2
+        ],
+        [
+          "SELECT SIGN",
+          1
+        ],
+        [
+          "SELECT TRUNCATE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "writes through views are not implemented",
+      "statements": 19,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          15
+        ],
+        [
+          "UPDATE T1",
+          2
+        ],
+        [
+          "UPDATE VIEW_T6",
+          1
+        ],
+        [
+          "DELETE FROM",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "BETWEEN comparison between these types is not implemented",
+      "statements": 16,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "SELECT",
+          12
+        ],
+        [
+          "SELECT A",
+          1
+        ],
+        [
+          "SELECT F1",
+          1
+        ],
+        [
+          "SELECT 2",
+          1
+        ],
+        [
+          "SELECT T1",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "stored grouped/aggregate views are not implemented",
+      "statements": 16,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          16
+        ]
+      ]
+    },
+    {
+      "message": "type BIGINT is not implemented",
+      "statements": 16,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          10
+        ],
+        [
+          "SELECT BIT_COUNT",
+          2
+        ],
+        [
+          "SELECT SIGN",
+          1
+        ],
+        [
+          "SELECT CHAR",
+          1
+        ],
+        [
+          "SELECT MAKE_SET",
+          1
+        ],
+        [
+          "SELECT ST_SRID",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "SHOW CREATE TABLE for views is not implemented",
+      "statements": 12,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "SHOW CREATE",
+          12
+        ]
+      ]
+    },
+    {
+      "message": "type REAL is not implemented",
+      "statements": 10,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          9
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "multi-table DELETE is not implemented",
+      "statements": 30,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "DELETE T1",
+          17
+        ],
+        [
+          "DELETE FROM",
+          3
+        ],
+        [
+          "DELETE T2",
+          3
+        ],
+        [
+          "DELETE A",
+          3
+        ],
+        [
+          "DELETE E",
+          3
+        ],
+        [
+          "DELETE EMPLOYEES",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type geometry is not implemented",
+      "statements": 29,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          15
+        ],
+        [
+          "SELECT ST_ASTEXT",
+          12
+        ],
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type signed is not implemented",
+      "statements": 26,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          26
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('a', 'b', 'c') is not implemented",
+      "statements": 10,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          10
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('red', 'blue', 'green') is not implemented",
+      "statements": 10,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          10
+        ]
+      ]
+    },
+    {
+      "message": "type TIMESTAMP is not implemented",
+      "statements": 10,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          5
+        ],
+        [
+          "SET",
+          2
+        ],
+        [
+          "INSERT INTO",
+          2
+        ],
+        [
+          "SELECT HOUR",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(10,2) is not implemented",
+      "statements": 28,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          20
+        ],
+        [
+          "INSERT INTO",
+          2
+        ],
+        [
+          "PREPARE P_DEC",
+          2
+        ],
+        [
+          "PREPARE P_DEC_IGN",
+          1
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_OBJECT",
+          1
+        ],
+        [
+          "SELECT JSON_TYPE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type FLOAT is not implemented",
+      "statements": 18,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          8
+        ],
+        [
+          "SELECT BIT_COUNT",
+          3
+        ],
+        [
+          "SELECT BIT_AND",
+          2
+        ],
+        [
+          "SELECT BIT_XOR",
+          2
+        ],
+        [
+          "SELECT BIT_OR",
+          1
+        ],
+        [
+          "SELECT SIGN",
+          1
+        ],
+        [
+          "SELECT TRUNCATE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "mixed-type arithmetic is not implemented",
+      "statements": 15,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "SELECT EMPLOYEENUMBER",
+          3
+        ],
+        [
+          "SELECT A",
+          3
+        ],
+        [
+          "SELECT 10",
+          3
+        ],
+        [
+          "SELECT 10E",
+          2
+        ],
+        [
+          "SELECT B",
+          2
+        ],
+        [
+          "SELECT LEFT",
+          1
+        ],
+        [
+          "SELECT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "unsigned integer arithmetic is not implemented",
+      "statements": 15,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "SELECT MIN",
+          4
+        ],
+        [
+          "INSERT INTO",
+          3
+        ],
+        [
+          "EXECUTE S",
+          3
+        ],
+        [
+          "SELECT 18446744073709551615",
+          2
+        ],
+        [
+          "SELECT",
+          1
+        ],
+        [
+          "SELECT 9223372036854775808",
+          1
+        ],
+        [
+          "SELECT CHAR_LENGTH",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "IN comparison between these types is not implemented",
+      "statements": 14,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "SELECT",
+          12
+        ],
+        [
+          "SELECT A",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "SHOW modifier is not implemented",
+      "statements": 14,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "SHOW FULL",
+          14
+        ]
+      ]
+    },
+    {
+      "message": "string function conversion for this type is not implemented",
+      "statements": 14,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "SELECT LEFT",
+          5
+        ],
+        [
+          "SELECT LENGTH",
+          2
+        ],
+        [
+          "SELECT REVERSE",
+          2
+        ],
+        [
+          "SELECT CHAR_LENGTH",
+          1
+        ],
+        [
+          "SELECT CONCAT_WS",
+          1
+        ],
+        [
+          "SELECT B",
+          1
+        ],
+        [
+          "SELECT RTRIM",
+          1
+        ],
+        [
+          "SELECT LTRIM",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type LONGTEXT is not implemented",
+      "statements": 10,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          8
+        ],
+        [
+          "ALTER TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type MEDIUMTEXT is not implemented",
+      "statements": 9,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          9
+        ]
+      ]
+    },
+    {
+      "message": "type TINYTEXT is not implemented",
+      "statements": 7,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          7
+        ]
+      ]
+    },
+    {
+      "message": "role name is not supported",
+      "statements": 19,
+      "files": 6,
+      "sql_kinds": [
+        [
+          "CREATE ROLE",
+          17
+        ],
+        [
+          "REVOKE SHOW",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(20) is not implemented",
+      "statements": 18,
+      "files": 6,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          13
+        ],
+        [
+          "SELECT CAST",
+          5
+        ]
+      ]
+    },
+    {
+      "message": "type CHAR is not implemented",
+      "statements": 15,
+      "files": 6,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          11
+        ],
+        [
+          "SELECT BIT_COUNT",
+          2
+        ],
+        [
+          "SELECT 38",
+          1
+        ],
+        [
+          "SET",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type TEXT is not implemented",
+      "statements": 12,
+      "files": 6,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          9
+        ],
+        [
+          "SET",
+          1
+        ],
+        [
+          "SELECT COALESCE",
+          1
+        ],
+        [
+          "SELECT OCTET_LENGTH",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type BIT(10) is not implemented",
+      "statements": 8,
+      "files": 6,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          7
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY is not implemented",
+      "statements": 23,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          16
+        ],
+        [
+          "SELECT BIN_TO_UUID",
+          3
+        ],
+        [
+          "CREATE TABLE",
+          1
+        ],
+        [
+          "SELECT HLL_CARDINALITY",
+          1
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_ROW",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "joining views or system tables is not implemented",
+      "statements": 22,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT RELNAME",
+          10
+        ],
+        [
+          "SELECT ROLE_NAME",
+          5
+        ],
+        [
+          "SELECT",
+          4
+        ],
+        [
+          "?",
+          2
+        ],
+        [
+          "SELECT MO_CATALOG",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(38,0) is not implemented",
+      "statements": 22,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT BIT_COUNT",
+          7
+        ],
+        [
+          "SELECT",
+          5
+        ],
+        [
+          "SELECT CAST",
+          3
+        ],
+        [
+          "SELECT CASE",
+          2
+        ],
+        [
+          "SELECT IFF",
+          2
+        ],
+        [
+          "SELECT COALESCE",
+          2
+        ],
+        [
+          "SELECT SUM",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL is not implemented",
+      "statements": 18,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          12
+        ],
+        [
+          "SELECT 10",
+          2
+        ],
+        [
+          "SELECT ROUND",
+          1
+        ],
+        [
+          "SELECT AVG",
+          1
+        ],
+        [
+          "SELECT",
+          1
+        ],
+        [
+          "SET",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARCHAR is not implemented",
+      "statements": 13,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          11
+        ],
+        [
+          "SET",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type TINYINT is not implemented",
+      "statements": 12,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          9
+        ],
+        [
+          "SELECT BIT_COUNT",
+          2
+        ],
+        [
+          "SELECT ELT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type JSON is not implemented",
+      "statements": 11,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          4
+        ],
+        [
+          "SELECT JSON_VALUE",
+          3
+        ],
+        [
+          "SELECT CAST",
+          2
+        ],
+        [
+          "SELECT COALESCE",
+          1
+        ],
+        [
+          "SET",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type SMALLINT is not implemented",
+      "statements": 11,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          10
+        ],
+        [
+          "SELECT ELT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "not supported: command CHECKPOINT not supported",
+      "statements": 7,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          7
+        ]
+      ]
+    },
+    {
+      "message": "type year is not implemented",
+      "statements": 95,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          52
+        ],
+        [
+          "SELECT CAST",
+          39
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ],
+        [
+          "SELECT ABS",
+          1
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_OBJECT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "role or user name is not supported",
+      "statements": 35,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "REVOKE PUBLIC",
+          9
+        ],
+        [
+          "GRANT PUBLIC",
+          6
+        ],
+        [
+          "REVOKE ACCOUNTADMIN",
+          6
+        ],
+        [
+          "REVOKE MOADMIN",
+          5
+        ],
+        [
+          "GRANT ACCOUNTADMIN",
+          5
+        ],
+        [
+          "GRANT MOADMIN",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "not supported: command DISKCLEANER not supported",
+      "statements": 20,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          20
+        ]
+      ]
+    },
+    {
+      "message": "user statement is not implemented",
+      "statements": 17,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "CREATE USER",
+          17
+        ]
+      ]
+    },
+    {
+      "message": "user or role name is not supported",
+      "statements": 16,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "DROP ROLE",
+          16
+        ]
+      ]
+    },
+    {
+      "message": "type BIGINT UNSIGNED is not implemented",
+      "statements": 10,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          8
+        ],
+        [
+          "SELECT BIT_COUNT",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "stored views using conditional expressions are not implemented",
+      "statements": 8,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          8
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('low', 'medium', 'high', 'critical') is not implemented",
+      "statements": 4,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "DATETIME arithmetic is not implemented",
+      "statements": 24,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT COL1",
+          11
+        ],
+        [
+          "SELECT T",
+          4
+        ],
+        [
+          "SELECT CAST",
+          3
+        ],
+        [
+          "UPDATE T1",
+          3
+        ],
+        [
+          "SELECT COL2",
+          1
+        ],
+        [
+          "SELECT MIN",
+          1
+        ],
+        [
+          "SELECT NULL",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "complete system table metadata is not implemented",
+      "statements": 21,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SHOW COLUMNS",
+          10
+        ],
+        [
+          "DESC MO_CATALOG",
+          9
+        ],
+        [
+          "SHOW CREATE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "DATE arithmetic is not implemented",
+      "statements": 15,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT COL1",
+          5
+        ],
+        [
+          "SELECT CAST",
+          4
+        ],
+        [
+          "UPDATE T1",
+          3
+        ],
+        [
+          "SELECT COL2",
+          2
+        ],
+        [
+          "SELECT MIN",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "mixed signed and unsigned conditional results are not implemented",
+      "statements": 12,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          6
+        ],
+        [
+          "SELECT T1",
+          2
+        ],
+        [
+          "SELECT",
+          2
+        ],
+        [
+          "SELECT CAST",
+          1
+        ],
+        [
+          "SELECT IF",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "not supported: command GLOBALCHECKPOINT not supported",
+      "statements": 11,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          11
+        ]
+      ]
+    },
+    {
+      "message": "not supported: command INSPECT not supported",
+      "statements": 11,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          11
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(100) is not implemented",
+      "statements": 11,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          9
+        ],
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "SET ROLE for administrators is not implemented",
+      "statements": 9,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SET ROLE",
+          9
+        ]
+      ]
+    },
+    {
+      "message": "type TINYINT UNSIGNED is not implemented",
+      "statements": 7,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          6
+        ],
+        [
+          "SELECT BIT_COUNT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type geometry32 is not implemented",
+      "statements": 6,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          5
+        ],
+        [
+          "SELECT ST_ASTEXT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(2) is not implemented",
+      "statements": 5,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(4) is not implemented",
+      "statements": 4,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(4) is not implemented",
+      "statements": 4,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "INSERT source is not implemented",
+      "statements": 3,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          3
+        ]
+      ]
+    },
+    {
+      "message": "type BIT(8) is not implemented",
+      "statements": 3,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('1', '2', '3', '4', '5') is not implemented",
+      "statements": 3,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('a', 'b') is not implemented",
+      "statements": 3,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('active', 'inactive') is not implemented",
+      "statements": 3,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ]
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(6) is not implemented",
+      "statements": 3,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ],
+        [
+          "SELECT CAST",
+          1
+        ],
+        [
+          "PREPARE S1",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "row-valued subqueries are not implemented",
+      "statements": 79,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT",
+          34
+        ],
+        [
+          "SELECT CASE",
+          23
+        ],
+        [
+          "SELECT OREF",
+          8
+        ],
+        [
+          "SELECT SUBCASE",
+          7
+        ],
+        [
+          "SELECT A",
+          5
+        ],
+        [
+          "SELECT I1",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "TIMESTAMP arithmetic is not implemented",
+      "statements": 15,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT COL1",
+          6
+        ],
+        [
+          "SELECT T",
+          4
+        ],
+        [
+          "UPDATE T1",
+          3
+        ],
+        [
+          "SELECT COL2",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "not supported: command MOTABLESTATS not supported",
+      "statements": 13,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          13
+        ]
+      ]
+    },
+    {
+      "message": "TIME arithmetic is not implemented",
+      "statements": 12,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT COL1",
+          6
+        ],
+        [
+          "SELECT T",
+          4
+        ],
+        [
+          "SELECT COL2",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "role DDL options, transactions and prepare are not implemented",
+      "statements": 10,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE ROLE",
+          2
+        ],
+        [
+          "GRANT CREATE",
+          2
+        ],
+        [
+          "DROP ROLE",
+          2
+        ],
+        [
+          "GRANT ROLE1",
+          1
+        ],
+        [
+          "CREATE USER",
+          1
+        ],
+        [
+          "REVOKE TEST_ROLE",
+          1
+        ],
+        [
+          "DROP USER",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type point is not implemented",
+      "statements": 10,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          9
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "DECIMAL comparison with scientific numeric literals is not implemented",
+      "statements": 9,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT",
+          3
+        ],
+        [
+          "EXECUTE S1",
+          1
+        ],
+        [
+          "EXECUTE S2",
+          1
+        ],
+        [
+          "EXECUTE S3",
+          1
+        ],
+        [
+          "EXECUTE S4",
+          1
+        ],
+        [
+          "EXECUTE S5",
+          1
+        ],
+        [
+          "EXECUTE S6",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('T', 'E') is not implemented",
+      "statements": 9,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          9
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(10) is not implemented",
+      "statements": 9,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          6
+        ],
+        [
+          "CREATE TABLE",
+          2
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "wildcard aggregate projection is not implemented",
+      "statements": 9,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT",
+          5
+        ],
+        [
+          "SELECT ROW_NUMBER01",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(0) is not implemented",
+      "statements": 8,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          4
+        ],
+        [
+          "SELECT CAST",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "not supported: command ADDFAULTPOINT not supported",
+      "statements": 6,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          6
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(3,2) is not implemented",
+      "statements": 6,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          4
+        ],
+        [
+          "SELECT 1E18",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type INT UNSIGNED is not implemented",
+      "statements": 6,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          6
+        ]
+      ]
+    },
+    {
+      "message": "type SMALLINT UNSIGNED is not implemented",
+      "statements": 6,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          6
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(5,2) is not implemented",
+      "statements": 5,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          5
+        ]
+      ]
+    },
+    {
+      "message": "view privilege is not implemented",
+      "statements": 5,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "GRANT ALL",
+          2
+        ],
+        [
+          "REVOKE ALL",
+          1
+        ],
+        [
+          "GRANT SELECT",
+          1
+        ],
+        [
+          "REVOKE UPDATE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "function arguments are not implemented",
+      "statements": 3,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ],
+        [
+          "SELECT LOCALTIME",
+          1
+        ],
+        [
+          "SELECT LOCALTIMESTAMP",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(10,5) is not implemented",
+      "statements": 3,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ],
+        [
+          "SELECT COALESCE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "vector grouping, DISTINCT and extrema are not implemented",
+      "statements": 3,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT DISTINCT",
+          2
+        ],
+        [
+          "SELECT VECF32_3",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "account DDL in a transaction is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE ACCOUNT",
+          1
+        ],
+        [
+          "DROP ACCOUNT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "not supported: JSON column 'col3' cannot be in index",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "not supported: TEXT column 'col3' cannot be in index",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "qualified index names are not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE UNIQUE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "stored views using BETWEEN or LIKE are not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(255) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type BIT is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_OBJECT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,15) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(22,2) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(6) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('4', '3', '2', '1') is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('A', 'B', 'C') is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "ALTER TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('Pending', 'Processing', 'Completed', 'Cancelled') is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('apple', 'banana', 'orange') is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type FLOAT(23) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type SIGNED is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ],
+        [
+          "SELECT INET_NTOA",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(1) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(2) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(3) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(3) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "aggregate modifier is not implemented",
+      "statements": 40,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT MAX",
+          10
+        ],
+        [
+          "SELECT MIN",
+          6
+        ],
+        [
+          "SELECT K",
+          6
+        ],
+        [
+          "SELECT SUM",
+          5
+        ],
+        [
+          "SELECT SEX",
+          5
+        ],
+        [
+          "SELECT A",
+          4
+        ],
+        [
+          "SELECT AVG",
+          3
+        ],
+        [
+          "SELECT COUNT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "ALTER ROLE option is not implemented",
+      "statements": 21,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "ALTER ROLE",
+          21
+        ]
+      ]
+    },
+    {
+      "message": "ORDER BY modifier is not implemented",
+      "statements": 12,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT",
+          11
+        ],
+        [
+          "SELECT ID",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(23,2) is not implemented",
+      "statements": 9,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT COALESCE",
+          4
+        ],
+        [
+          "SELECT 7",
+          2
+        ],
+        [
+          "SELECT CASE",
+          1
+        ],
+        [
+          "SELECT IFF",
+          1
+        ],
+        [
+          "INSERT INTO",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "not supported: command MERGEOBJECTS not supported",
+      "statements": 8,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          8
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(1) is not implemented",
+      "statements": 8,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          8
+        ]
+      ]
+    },
+    {
+      "message": "CASE comparison type is not implemented",
+      "statements": 6,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CASE",
+          6
+        ]
+      ]
+    },
+    {
+      "message": "DATETIME comparison is not implemented for this type",
+      "statements": 6,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT",
+          3
+        ],
+        [
+          "SELECT ID",
+          2
+        ],
+        [
+          "DELETE FROM",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('egwjqebwq', 'qwewqewqeqewq', 'weueiwqeowqehwgqjhenw') is not implemented",
+      "statements": 6,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          6
+        ]
+      ]
+    },
+    {
+      "message": "DECIMAL assignment type is not implemented",
+      "statements": 5,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          5
+        ]
+      ]
+    },
+    {
+      "message": "TIMESTAMP comparison is not implemented for this type",
+      "statements": 5,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT ID",
+          2
+        ],
+        [
+          "SELECT",
+          2
+        ],
+        [
+          "DELETE FROM",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(20) is not implemented",
+      "statements": 5,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ],
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "AUTO_INCREMENT with a default is not implemented",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "not supported: command PREFETCH-ON-SUBSCRIBED not supported",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,18) is not implemented",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(38,1) is not implemented",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT BIT_COUNT",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('male', 'female') is not implemented",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "type SET('red', 'green', 'blue') is not implemented",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          4
+        ]
+      ]
+    },
+    {
+      "message": "JSON grouping, DISTINCT and extrema are not implemented",
+      "statements": 3,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT MAX",
+          2
+        ],
+        [
+          "SELECT MIN",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(10,1) is not implemented",
+      "statements": 3,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT BIT_COUNT",
+          3
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,10) is not implemented",
+      "statements": 3,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          3
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(5,0) is not implemented",
+      "statements": 3,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          3
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(65,30) is not implemented",
+      "statements": 3,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ],
+        [
+          "INSERT INTO",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type FLOAT(3) is not implemented",
+      "statements": 3,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ]
+      ]
+    },
+    {
+      "message": "ALTER USER option is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "ALTER USER",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "DROP ACCOUNT option is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "DROP ACCOUNT",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "column collation is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(1) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(100) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(30) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(18,0) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(19,0) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(19,2) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,5) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(38) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(38,10) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(5,3) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(65,0) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT BIT_COUNT",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(65,1) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT BIT_COUNT",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('abc', 'def') is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('数据库', '数据库管理', '数据库管理软件') is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('数据库', '数据库系统', '数据库管理系统') is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(30) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(65535) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ],
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type linestring is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ]
+    },
+    {
+      "message": "DATE comparison is not implemented for this type",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "DROP INDEX clause is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "DROP INDEX",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "JSON ordering is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT J1",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "SET GLOBAL time_zone is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SET GLOBAL",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "mixing comma sources and JOIN is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "preparing DROP ACCOUNT is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "PREPARE S1",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "stored views using string functions are not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "table privilege is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "GRANT TRUNCATE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "table privilege statement is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "GRANT SELECT",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(0) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(16) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(200) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type BINARY(3) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type CHAR(1) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type CHAR(10) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT OCTET_LENGTH",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type CHAR(20) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type CHAR(32) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(20) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,3) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,6) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(26) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(65,4) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT ABS",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type DECIMAL(7,2) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('  云原生数据库  ', '存储引擎 TAE', 'database system') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('123214', '*&*(234', 'database数据库') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('2133212312hsay899323--__', 'euijn2fde324', 'e32rew') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('38921384', 'abc', '', 'MOMOMO', '矩阵起源') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('Pending', 'Shipped', 'Delivered', 'Cancelled') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('Y', 'N') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "ALTER TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('abc', 'def', 'database') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('active', 'disabled') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('active', 'inactive', '活动', '非活动') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('database', 'database management', 'database management system') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('ejwuijfew', 'ewrwrewretr', 'werwre') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('hfjsa', '123214321', '&**())_') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('qy4iujd3wi4fu4h3f', '323242r34df432432', '32e3ewfdewrew') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type ENUM('x-small', 'small', 'medium', 'large', 'x-large') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type FLOAT(20) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type FLOAT(34) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type Int32 is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT MAKE_SET",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type MEDIUMINT is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type NUMERIC(10,3) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type NUMERIC(5,2) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type SET('a', 'b') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type SET('a', 'b', 'c') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type SET('option1', 'option2', '选项1', '选项2') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type SET('x', 'y') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(4) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(5) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(16) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(2) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(200) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(255) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(6) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARBINARY(65536) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARCHAR(1) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARCHAR(10) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT OCTET_LENGTH",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type VARCHAR(100) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type fulltext is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type geography is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type geometrycollection is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type multilinestring is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    },
+    {
+      "message": "type year(4) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ]
+    }
+  ],
+  "alter_operations": [
+    {
+      "operation": "ADD",
+      "statements": 109,
+      "files": 37
+    },
+    {
+      "operation": "MODIFY",
+      "statements": 151,
+      "files": 28
+    },
+    {
+      "operation": "DROP",
+      "statements": 26,
+      "files": 14
+    },
+    {
+      "operation": "CHANGE",
+      "statements": 116,
+      "files": 10
+    },
+    {
+      "operation": "ALTER",
+      "statements": 16,
+      "files": 8
+    },
+    {
+      "operation": "RENAME",
+      "statements": 28,
+      "files": 6
+    }
+  ]
+}

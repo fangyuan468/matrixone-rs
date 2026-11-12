@@ -1,0 +1,216 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::Cell;
+
+#[test]
+fn insert_select_materializes_sources_and_uses_transaction_view() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE src(id INT PRIMARY KEY, v INT)",
+        "CREATE TABLE dst(id INT PRIMARY KEY, v INT, n INT DEFAULT 7)",
+        "INSERT INTO src VALUES(1,10),(2,20)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let statement = "INSERT INTO dst(id,v) SELECT id,v FROM src WHERE id>?";
+    assert_eq!(session.execute(statement, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        session
+            .execute(statement, &[Cell::Int(0)], false)
+            .unwrap()
+            .affected,
+        2
+    );
+    assert_eq!(
+        sql(&mut session, "INSERT INTO dst SELECT id+10,v,n FROM dst").affected,
+        2
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id,v,n FROM dst ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10), Cell::Int(7)],
+            vec![Cell::Int(2), Cell::Int(20), Cell::Int(7)],
+            vec![Cell::Int(11), Cell::Int(10), Cell::Int(7)],
+            vec![Cell::Int(12), Cell::Int(20), Cell::Int(7)],
+        ]
+    );
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO src VALUES(3,30)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO dst(id,v) SELECT id,v FROM src WHERE id=3"
+        )
+        .affected,
+        1
+    );
+    sql(&mut session, "ROLLBACK");
+    assert!(
+        sql(&mut session, "SELECT id FROM dst WHERE id=3")
+            .rows
+            .is_empty()
+    );
+    assert!(
+        sql(&mut session, "SELECT id FROM src WHERE id=3")
+            .rows
+            .is_empty()
+    );
+
+    sql(&mut session, "CREATE TABLE sums(v INT, n BIGINT)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO sums SELECT v,COUNT(*) FROM dst GROUP BY v"
+        )
+        .affected,
+        2
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v,n FROM sums ORDER BY v").rows,
+        vec![
+            vec![Cell::Int(10), Cell::Int(2)],
+            vec![Cell::Int(20), Cell::Int(2)]
+        ]
+    );
+    sql(&mut session, "CREATE TABLE time_src(t TIME(3))");
+    sql(&mut session, "CREATE TABLE time_dst(t TIME(3))");
+    sql(&mut session, "INSERT INTO time_src VALUES('-12:34:56.125')");
+    sql(
+        &mut session,
+        "INSERT INTO time_dst SELECT x.t FROM (SELECT t FROM time_src) x",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT t FROM time_dst").rows,
+        vec![vec![Cell::Time(-45_296_125_000)]]
+    );
+}
+
+#[test]
+fn insert_select_validates_empty_input_and_fails_atomically() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE src(id INT, v INT)",
+        "CREATE TABLE dst(id INT PRIMARY KEY, v INT NOT NULL UNIQUE)",
+        "INSERT INTO src VALUES(1,10),(2,NULL),(3,10)",
+        "INSERT INTO dst VALUES(9,90)",
+    ] {
+        sql(&mut session, statement);
+    }
+    for query in [
+        "INSERT INTO dst SELECT id FROM src WHERE id=0",
+        "INSERT INTO dst SELECT id,v FROM src WHERE id<3",
+        "INSERT INTO dst SELECT id,v FROM src WHERE id<>2",
+        "INSERT INTO dst(id,id) SELECT id,v FROM src",
+        "INSERT IGNORE INTO dst SELECT id,v FROM src",
+    ] {
+        assert!(session.execute(query, &[], false).is_err(), "{query}");
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM dst").rows,
+        vec![vec![Cell::Int(9), Cell::Int(90)]]
+    );
+    assert!(
+        session
+            .execute("INSERT INTO dst SELECT id FROM src WHERE id=0", &[], true)
+            .is_err()
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO dst SELECT id,v FROM src WHERE id=0"
+        )
+        .affected,
+        0
+    );
+}
+
+#[test]
+fn insert_select_rechecks_source_and_destination_privileges() {
+    let fixture = Fixture::new();
+    let mut admin = fixture.session();
+    for statement in [
+        "CREATE DATABASE d",
+        "CREATE TABLE d.src(id INT)",
+        "CREATE TABLE d.extra(id INT)",
+        "CREATE TABLE d.dst(id INT)",
+        "INSERT INTO d.src VALUES(1)",
+        "INSERT INTO d.extra VALUES(1)",
+        "CREATE ROLE writer",
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE writer",
+        "GRANT INSERT ON TABLE d.dst TO writer",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = fixture
+        .engine
+        .as_ref()
+        .unwrap()
+        .internal_account_user("sys", "u", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = fixture
+        .engine
+        .as_ref()
+        .unwrap()
+        .session_for_user(identity)
+        .unwrap();
+    let query = "INSERT INTO d.dst SELECT id FROM d.src WHERE id>?";
+    assert!(user.execute(query, &[], true).is_err());
+    assert!(user.execute(query, &[Cell::Int(0)], false).is_err());
+    sql(&mut admin, "GRANT SELECT ON TABLE d.src TO writer");
+    assert_eq!(user.execute(query, &[], true).unwrap().parameters, 1);
+    let join = "INSERT INTO d.dst SELECT s.id FROM d.src s JOIN d.extra e ON s.id=e.id";
+    assert!(user.execute(join, &[], true).is_err());
+    assert!(user.execute(join, &[], false).is_err());
+    assert_eq!(
+        user.execute(query, &[Cell::Int(0)], false)
+            .unwrap()
+            .affected,
+        1
+    );
+    sql(&mut admin, "REVOKE SELECT ON TABLE d.src FROM writer");
+    assert!(user.execute(query, &[], true).is_err());
+    assert!(user.execute(query, &[Cell::Int(0)], false).is_err());
+    sql(&mut admin, "GRANT SELECT ON TABLE d.src TO writer");
+    sql(&mut admin, "REVOKE INSERT ON TABLE d.dst FROM writer");
+    assert!(user.execute(query, &[Cell::Int(0)], false).is_err());
+    assert_eq!(
+        sql(&mut admin, "SELECT id FROM d.dst").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn insert_select_exceeding_result_budget_does_not_write_partial_rows() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE src(v VARCHAR(30000))");
+    sql(&mut session, "CREATE TABLE dst(v VARCHAR(30000))");
+    sql(&mut session, "BEGIN");
+    let value = Cell::Text("x".repeat(30000));
+    for _ in 0..145 {
+        session
+            .execute(
+                "INSERT INTO src VALUES(?)",
+                std::slice::from_ref(&value),
+                false,
+            )
+            .unwrap();
+    }
+    sql(&mut session, "COMMIT");
+    assert_eq!(
+        session
+            .execute("INSERT INTO dst SELECT v FROM src", &[], false)
+            .unwrap_err()
+            .code,
+        1037
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM dst").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
