@@ -1,0 +1,3037 @@
+{
+  "source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class StringTransformProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      String[][] q = {\n        {\"setup-db\", \"CREATE DATABASE string_transform_fixture\"},\n        {\"setup-use\", \"USE string_transform_fixture\"},\n        {\"setup-table\", \"CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(32))\"},\n        {\"setup-data\", \"INSERT INTO t VALUES(1,'  AbC  '),(2,'你好é'),(3,NULL),(4,'  x')\"},\n        {\"ascii\", \"SELECT ltrim('  AbC  '),rtrim('  AbC  '),reverse('AbC'),upper('aBc'),lower('aBc')\"},\n        {\"unicode\", \"SELECT reverse('你好é😀'),upper('straße'),lower('İΣẞ'),upper('ᾀ')\"},\n        {\"spaces\", \"SELECT ltrim('   '),rtrim('   '),ltrim('  \\t x'),rtrim('x\\t  '),ltrim('　x')\"},\n        {\"null\", \"SELECT ltrim(NULL),rtrim(NULL),reverse(NULL),upper(NULL),lower(NULL)\"},\n        {\"empty\", \"SELECT ltrim(''),rtrim(''),reverse(''),upper(''),lower('')\"},\n        {\"aliases\", \"SELECT to_upper('ab'),ucase('ab'),to_lower('CD'),lcase('CD')\"},\n        {\"numbers\", \"SELECT ltrim(123),rtrim(-42),reverse(123),upper(10),lower(TRUE)\"},\n        {\"nested\", \"SELECT upper(reverse(ltrim(rtrim('  Abé  '))))\"},\n        {\"columns\", \"SELECT id,upper(s),ltrim(s),rtrim(s),reverse(s) FROM t ORDER BY id\"},\n        {\"filter\", \"SELECT id FROM t WHERE upper(ltrim(s))='ABC  ' ORDER BY id\"},\n        {\"group\", \"SELECT lower(s),COUNT(*) FROM t GROUP BY lower(s) ORDER BY lower(s)\"},\n        {\"update\", \"UPDATE t SET s=reverse(ltrim(s)) WHERE id=1\"},\n        {\"after-update\", \"SELECT s FROM t WHERE id=1\"},\n        {\"zero-args\", \"SELECT reverse()\"},\n        {\"many-args\", \"SELECT ltrim('a','b')\"},\n        {\"decimal\", \"SELECT reverse(123.5)\"},\n        {\"date\", \"SELECT upper(CAST('2020-01-02' AS DATE))\"}\n      };\n      for (String[] row : q) VectorMetricProbe.query(c, row[0], row[1]);\n      VectorMetricProbe.query(c, \"prepared\", \"SELECT upper('hello'),reverse('你好')\", true);\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+  "source_sha256": "9970e6e2babcac05581878f1db6dfe5da7e451c3f7bf01a9600b7b8d5f11f363",
+  "runner_source": "import hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / 'scripts'))\nimport autocommit_probe as instances\n\nsource = root / 'target/cj-subquery-probe/StringTransformProbe.java'\njars = [root / 'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        root / 'target/mo-tester/lib/gson-2.8.5.jar']\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\ndef client(cp, port, user, password):\n    result = instances.java(cp, 'StringTransformProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError('JDBC probe failed: ' + result.stderr[-1500:])\n    return json.loads(result.stdout)\n\nprevious_path = root / 'target/cj-subquery-probe/string-transform-baseline.json'\nprevious = json.loads(previous_path.read_text())\nassert digest(source) == previous['source_sha256']\nassert [digest(jar) for jar in jars] == [previous['connector_sha256'], previous['gson_sha256']]\nfor name, expected in previous['helper_sha256'].items():\n    assert digest(root / name) == expected\nimage_id = subprocess.check_output(['docker', 'image', 'inspect', 'matrixorigin/matrixone:4.2.8',\n                                    '--format', '{{.Id}}'], text=True).strip()\nassert image_id == previous['image_id']\nwith tempfile.TemporaryDirectory(prefix='mors-string-transform-classes-') as temporary:\n    cp = os.pathsep.join([temporary, *(str(jar) for jar in jars)])\n    subprocess.run(['javac', '-encoding', 'UTF-8', '-d', temporary, '-cp', cp,\n                    str(root / 'scripts/VectorMetricProbe.java'), str(root / 'scripts/CheckConnect.java'),\n                    str(source)], check=True)\n    candidate = instances.run_mors(root / 'bin/mors', cp, client=client)\n\nresult = {'source': source.read_text(), 'source_sha256': digest(source),\n          'runner_source': Path(__file__).read_text(), 'runner_source_sha256': digest(Path(__file__)),\n          'baseline_runner_source': previous['runner_source'],\n          'baseline_runner_sha256': previous['runner_source_sha256'],\n          'helper_sha256': previous['helper_sha256'], 'connector_sha256': digest(jars[0]),\n          'gson_sha256': digest(jars[1]), 'image': previous['image'], 'image_id': image_id,\n          'image_source_version_equal': 'Unverified',\n          'previous_binary_sha256': previous['binary_sha256'], 'binary_sha256': digest(root / 'bin/mors'),\n          'reference': previous['reference'], 'baseline': previous['baseline'], 'candidate': candidate,\n          'previous_differences': previous['differences'],\n          'differences': instances.differences(previous['reference'], candidate)}\nout = root / 'compatibility/results/2026-11-12-string-transform-probe-macos-arm64.json'\nif out.exists():\n    raise ValueError('refusing to overwrite existing result')\nout.write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\\n')\nprint(json.dumps({'steps': len(result['reference']), 'previous_differences': len(result['previous_differences']),\n                  'differences': len(result['differences']), 'binary_sha256': result['binary_sha256']}))\n",
+  "runner_source_sha256": "c9804635e8912422f3c25bd60f3b39a8e63fa9819c535740e4c010767ca91587",
+  "baseline_runner_source": "import hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / 'scripts'))\nimport autocommit_probe as instances\n\nsource = root / 'target/cj-subquery-probe/StringTransformProbe.java'\njars = [root / 'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        root / 'target/mo-tester/lib/gson-2.8.5.jar']\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\ndef client(cp, port, user, password):\n    result = instances.java(cp, 'StringTransformProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError('JDBC probe failed: ' + result.stderr[-1500:])\n    return json.loads(result.stdout)\n\nwith tempfile.TemporaryDirectory(prefix='mors-string-transform-classes-') as temporary:\n    cp = os.pathsep.join([temporary, *(str(jar) for jar in jars)])\n    subprocess.run(['javac', '-encoding', 'UTF-8', '-d', temporary, '-cp', cp,\n                    str(root / 'scripts/VectorMetricProbe.java'), str(root / 'scripts/CheckConnect.java'),\n                    str(source)], check=True)\n    reference = instances.run_reference('matrixorigin/matrixone:4.2.8',\n                                        Path('/Users/fangyuan/code/matrixone'), cp, client=client)\n    baseline = instances.run_mors(root / 'bin/mors', cp, client=client)\n\nimage_id = subprocess.check_output(['docker', 'image', 'inspect', 'matrixorigin/matrixone:4.2.8',\n                                    '--format', '{{.Id}}'], text=True).strip()\nresult = {'source': source.read_text(), 'source_sha256': digest(source),\n          'runner_source': Path(__file__).read_text(), 'runner_source_sha256': digest(Path(__file__)),\n          'helper_sha256': {str(p.relative_to(root)): digest(p) for p in\n                            [root / 'scripts/autocommit_probe.py', root / 'scripts/VectorMetricProbe.java',\n                             root / 'scripts/CheckConnect.java']},\n          'connector_sha256': digest(jars[0]), 'gson_sha256': digest(jars[1]),\n          'image': 'matrixorigin/matrixone:4.2.8', 'image_id': image_id,\n          'image_source_version_equal': 'Unverified', 'binary_sha256': digest(root / 'bin/mors'),\n          'reference': reference, 'baseline': baseline,\n          'differences': instances.differences(reference, baseline)}\nout = root / 'target/cj-subquery-probe/string-transform-baseline.json'\nif out.exists():\n    raise ValueError('refusing to overwrite existing result')\nout.write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\\n')\nprint(json.dumps({'steps': len(reference), 'differences': len(result['differences']),\n                  'binary_sha256': result['binary_sha256']}))\n",
+  "baseline_runner_sha256": "56734afee34856c340204351d5f612618fd4812d2e9a567997133aa106274d77",
+  "helper_sha256": {
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393"
+  },
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "gson_sha256": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81",
+  "image": "matrixorigin/matrixone:4.2.8",
+  "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "image_source_version_equal": "Unverified",
+  "previous_binary_sha256": "e96a2ee82144f23c1cf1f2f59319f5cdc098819608a06cfcf0eeae9088c11761",
+  "binary_sha256": "763f070edcc54843ea5b5382a92754df37ca884f37d06d7195c45adda796601f",
+  "reference": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE string_transform_fixture",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE string_transform_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(32))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'  AbC  '),(2,'你好é'),(3,NULL),(4,'  x')",
+      "prepared": false,
+      "affected": 4
+    },
+    {
+      "label": "ascii",
+      "sql": "SELECT ltrim('  AbC  '),rtrim('  AbC  '),reverse('AbC'),upper('aBc'),lower('aBc')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "ltrim(  AbC  )",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(  AbC  )",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse(AbC)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(aBc)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lower(aBc)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "AbC  ",
+          "  AbC",
+          "CbA",
+          "ABC",
+          "abc"
+        ]
+      ]
+    },
+    {
+      "label": "unicode",
+      "sql": "SELECT reverse('你好é😀'),upper('straße'),lower('İΣẞ'),upper('ᾀ')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "reverse(你好é😀)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(straße)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lower(İΣẞ)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(ᾀ)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "😀é好你",
+          "STRAßE",
+          "iσß",
+          "ᾈ"
+        ]
+      ]
+    },
+    {
+      "label": "spaces",
+      "sql": "SELECT ltrim('   '),rtrim('   '),ltrim('  \t x'),rtrim('x\t  '),ltrim('　x')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "ltrim(   )",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(   )",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "ltrim(  \t x)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(x\t  )",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "ltrim(　x)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "\t x",
+          "x\t",
+          "　x"
+        ]
+      ]
+    },
+    {
+      "label": "null",
+      "sql": "SELECT ltrim(NULL),rtrim(NULL),reverse(NULL),upper(NULL),lower(NULL)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "ltrim(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lower(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "empty",
+      "sql": "SELECT ltrim(''),rtrim(''),reverse(''),upper(''),lower('')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "ltrim()",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim()",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse()",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper()",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lower()",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "aliases",
+      "sql": "SELECT to_upper('ab'),ucase('ab'),to_lower('CD'),lcase('CD')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "to_upper(ab)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "ucase(ab)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "to_lower(CD)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lcase(CD)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "AB",
+          "AB",
+          "cd",
+          "cd"
+        ]
+      ]
+    },
+    {
+      "label": "numbers",
+      "sql": "SELECT ltrim(123),rtrim(-42),reverse(123),upper(10),lower(TRUE)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "ltrim(123)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(-42)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse(123)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(10)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lower(true)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "123",
+          "-42",
+          "321",
+          "10",
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT upper(reverse(ltrim(rtrim('  Abé  '))))",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "upper(reverse(ltrim(rtrim(  Abé  ))))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "ÉBA"
+        ]
+      ]
+    },
+    {
+      "label": "columns",
+      "sql": "SELECT id,upper(s),ltrim(s),rtrim(s),reverse(s) FROM t ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "upper(s)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "ltrim(s)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(s)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse(s)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "  ABC  ",
+          "AbC  ",
+          "  AbC",
+          "  CbA  "
+        ],
+        [
+          "2",
+          "你好É",
+          "你好é",
+          "你好é",
+          "é好你"
+        ],
+        [
+          "3",
+          null,
+          null,
+          null,
+          null
+        ],
+        [
+          "4",
+          "  X",
+          "x",
+          "  x",
+          "x  "
+        ]
+      ]
+    },
+    {
+      "label": "filter",
+      "sql": "SELECT id FROM t WHERE upper(ltrim(s))='ABC  ' ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "group",
+      "sql": "SELECT lower(s),COUNT(*) FROM t GROUP BY lower(s) ORDER BY lower(s)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "lower(s)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "COUNT(*)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          "1"
+        ],
+        [
+          "  abc  ",
+          "1"
+        ],
+        [
+          "  x",
+          "1"
+        ],
+        [
+          "你好é",
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "update",
+      "sql": "UPDATE t SET s=reverse(ltrim(s)) WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "after-update",
+      "sql": "SELECT s FROM t WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "  CbA"
+        ]
+      ]
+    },
+    {
+      "label": "zero-args",
+      "sql": "SELECT reverse()",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function reverse, bad value []"
+      }
+    },
+    {
+      "label": "many-args",
+      "sql": "SELECT ltrim('a','b')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function ltrim, bad value [VARCHAR VARCHAR]"
+      }
+    },
+    {
+      "label": "decimal",
+      "sql": "SELECT reverse(123.5)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "reverse(123.5)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "5.321"
+        ]
+      ]
+    },
+    {
+      "label": "date",
+      "sql": "SELECT upper(CAST('2020-01-02' AS DATE))",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "upper(cast(2020-01-02 as date))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "2020-01-02"
+        ]
+      ]
+    },
+    {
+      "label": "prepared",
+      "sql": "SELECT upper('hello'),reverse('你好')",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "upper(hello)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse(你好)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "HELLO",
+          "好你"
+        ]
+      ]
+    }
+  ],
+  "baseline": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE string_transform_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE string_transform_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(32))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'  AbC  '),(2,'你好é'),(3,NULL),(4,'  x')",
+      "prepared": false,
+      "affected": 4
+    },
+    {
+      "label": "ascii",
+      "sql": "SELECT ltrim('  AbC  '),rtrim('  AbC  '),reverse('AbC'),upper('aBc'),lower('aBc')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "unicode",
+      "sql": "SELECT reverse('你好é😀'),upper('straße'),lower('İΣẞ'),upper('ᾀ')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "spaces",
+      "sql": "SELECT ltrim('   '),rtrim('   '),ltrim('  \t x'),rtrim('x\t  '),ltrim('　x')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "null",
+      "sql": "SELECT ltrim(NULL),rtrim(NULL),reverse(NULL),upper(NULL),lower(NULL)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "empty",
+      "sql": "SELECT ltrim(''),rtrim(''),reverse(''),upper(''),lower('')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "aliases",
+      "sql": "SELECT to_upper('ab'),ucase('ab'),to_lower('CD'),lcase('CD')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "numbers",
+      "sql": "SELECT ltrim(123),rtrim(-42),reverse(123),upper(10),lower(TRUE)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT upper(reverse(ltrim(rtrim('  Abé  '))))",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "columns",
+      "sql": "SELECT id,upper(s),ltrim(s),rtrim(s),reverse(s) FROM t ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "filter",
+      "sql": "SELECT id FROM t WHERE upper(ltrim(s))='ABC  ' ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "group",
+      "sql": "SELECT lower(s),COUNT(*) FROM t GROUP BY lower(s) ORDER BY lower(s)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "update",
+      "sql": "UPDATE t SET s=reverse(ltrim(s)) WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "after-update",
+      "sql": "SELECT s FROM t WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "  AbC  "
+        ]
+      ]
+    },
+    {
+      "label": "zero-args",
+      "sql": "SELECT reverse()",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "many-args",
+      "sql": "SELECT ltrim('a','b')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "decimal",
+      "sql": "SELECT reverse(123.5)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "date",
+      "sql": "SELECT upper(CAST('2020-01-02' AS DATE))",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "prepared",
+      "sql": "SELECT upper('hello'),reverse('你好')",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    }
+  ],
+  "candidate": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE string_transform_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE string_transform_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(32))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'  AbC  '),(2,'你好é'),(3,NULL),(4,'  x')",
+      "prepared": false,
+      "affected": 4
+    },
+    {
+      "label": "ascii",
+      "sql": "SELECT ltrim('  AbC  '),rtrim('  AbC  '),reverse('AbC'),upper('aBc'),lower('aBc')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "ltrim(  AbC  )",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(  AbC  )",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse(AbC)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(aBc)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lower(aBc)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "AbC  ",
+          "  AbC",
+          "CbA",
+          "ABC",
+          "abc"
+        ]
+      ]
+    },
+    {
+      "label": "unicode",
+      "sql": "SELECT reverse('你好é😀'),upper('straße'),lower('İΣẞ'),upper('ᾀ')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "reverse(你好é😀)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(straße)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lower(İΣẞ)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(ᾀ)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "😀é好你",
+          "STRAßE",
+          "iσß",
+          "ᾈ"
+        ]
+      ]
+    },
+    {
+      "label": "spaces",
+      "sql": "SELECT ltrim('   '),rtrim('   '),ltrim('  \t x'),rtrim('x\t  '),ltrim('　x')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "ltrim(   )",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(   )",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "ltrim(  \t x)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(x\t  )",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "ltrim(　x)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "\t x",
+          "x\t",
+          "　x"
+        ]
+      ]
+    },
+    {
+      "label": "null",
+      "sql": "SELECT ltrim(NULL),rtrim(NULL),reverse(NULL),upper(NULL),lower(NULL)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "ltrim(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lower(null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "empty",
+      "sql": "SELECT ltrim(''),rtrim(''),reverse(''),upper(''),lower('')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "ltrim()",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim()",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse()",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper()",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lower()",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "aliases",
+      "sql": "SELECT to_upper('ab'),ucase('ab'),to_lower('CD'),lcase('CD')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "to_upper(ab)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "ucase(ab)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "to_lower(CD)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lcase(CD)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "AB",
+          "AB",
+          "cd",
+          "cd"
+        ]
+      ]
+    },
+    {
+      "label": "numbers",
+      "sql": "SELECT ltrim(123),rtrim(-42),reverse(123),upper(10),lower(TRUE)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "ltrim(123)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(-42)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse(123)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(10)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "lower(true)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "123",
+          "-42",
+          "321",
+          "10",
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT upper(reverse(ltrim(rtrim('  Abé  '))))",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "upper(reverse(ltrim(rtrim(  Abé  ))))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "ÉBA"
+        ]
+      ]
+    },
+    {
+      "label": "columns",
+      "sql": "SELECT id,upper(s),ltrim(s),rtrim(s),reverse(s) FROM t ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "upper(s)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "ltrim(s)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "rtrim(s)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse(s)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "  ABC  ",
+          "AbC  ",
+          "  AbC",
+          "  CbA  "
+        ],
+        [
+          "2",
+          "你好É",
+          "你好é",
+          "你好é",
+          "é好你"
+        ],
+        [
+          "3",
+          null,
+          null,
+          null,
+          null
+        ],
+        [
+          "4",
+          "  X",
+          "x",
+          "  x",
+          "x  "
+        ]
+      ]
+    },
+    {
+      "label": "filter",
+      "sql": "SELECT id FROM t WHERE upper(ltrim(s))='ABC  ' ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "group",
+      "sql": "SELECT lower(s),COUNT(*) FROM t GROUP BY lower(s) ORDER BY lower(s)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "lower(s)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "COUNT(*)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null,
+          "1"
+        ],
+        [
+          "  abc  ",
+          "1"
+        ],
+        [
+          "  x",
+          "1"
+        ],
+        [
+          "你好é",
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "update",
+      "sql": "UPDATE t SET s=reverse(ltrim(s)) WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "after-update",
+      "sql": "SELECT s FROM t WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "  CbA"
+        ]
+      ]
+    },
+    {
+      "label": "zero-args",
+      "sql": "SELECT reverse()",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function reverse, bad value []"
+      }
+    },
+    {
+      "label": "many-args",
+      "sql": "SELECT ltrim('a','b')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function ltrim, bad value [VARCHAR VARCHAR]"
+      }
+    },
+    {
+      "label": "decimal",
+      "sql": "SELECT reverse(123.5)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "string function conversion for this type is not implemented"
+      }
+    },
+    {
+      "label": "date",
+      "sql": "SELECT upper(CAST('2020-01-02' AS DATE))",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "upper(cast(2020-01-02 as date))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "2020-01-02"
+        ]
+      ]
+    },
+    {
+      "label": "prepared",
+      "sql": "SELECT upper('hello'),reverse('你好')",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "upper(hello)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "reverse(你好)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "HELLO",
+          "好你"
+        ]
+      ]
+    }
+  ],
+  "previous_differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "ascii",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "ltrim(  AbC  )",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "rtrim(  AbC  )",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "reverse(AbC)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "upper(aBc)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "lower(aBc)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "AbC  ",
+            "  AbC",
+            "CbA",
+            "ABC",
+            "abc"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "unicode",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "reverse(你好é😀)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "upper(straße)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "lower(İΣẞ)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "upper(ᾀ)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "😀é好你",
+            "STRAßE",
+            "iσß",
+            "ᾈ"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "spaces",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "ltrim(   )",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "rtrim(   )",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "ltrim(  \t x)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "rtrim(x\t  )",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "ltrim(　x)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "",
+            "",
+            "\t x",
+            "x\t",
+            "　x"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "ltrim(null)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "rtrim(null)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "reverse(null)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "upper(null)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "lower(null)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "empty",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "ltrim()",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "rtrim()",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "reverse()",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "upper()",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "lower()",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "",
+            "",
+            "",
+            "",
+            ""
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "aliases",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "to_upper(ab)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "ucase(ab)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "to_lower(CD)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "lcase(CD)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "AB",
+            "AB",
+            "cd",
+            "cd"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "numbers",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "ltrim(123)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "rtrim(-42)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "reverse(123)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "upper(10)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "lower(true)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "123",
+            "-42",
+            "321",
+            "10",
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "nested",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "upper(reverse(ltrim(rtrim(  Abé  ))))",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "ÉBA"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "columns",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "upper(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "ltrim(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "rtrim(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "reverse(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "  ABC  ",
+            "AbC  ",
+            "  AbC",
+            "  CbA  "
+          ],
+          [
+            "2",
+            "你好É",
+            "你好é",
+            "你好é",
+            "é好你"
+          ],
+          [
+            "3",
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            "4",
+            "  X",
+            "x",
+            "  x",
+            "x  "
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "filter",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "group",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "lower(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "COUNT(*)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            "1"
+          ],
+          [
+            "  abc  ",
+            "1"
+          ],
+          [
+            "  x",
+            "1"
+          ],
+          [
+            "你好é",
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "update",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "after-update",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "  CbA"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "  AbC  "
+          ]
+        ]
+      }
+    },
+    {
+      "label": "zero-args",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function reverse, bad value []"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "many-args",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function ltrim, bad value [VARCHAR VARCHAR]"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "decimal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "reverse(123.5)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "5.321"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "date",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "upper(cast(2020-01-02 as date))",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2020-01-02"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "upper(hello)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "reverse(你好)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "HELLO",
+            "好你"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "columns",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "upper(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "ltrim(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "rtrim(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "reverse(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "  ABC  ",
+            "AbC  ",
+            "  AbC",
+            "  CbA  "
+          ],
+          [
+            "2",
+            "你好É",
+            "你好é",
+            "你好é",
+            "é好你"
+          ],
+          [
+            "3",
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            "4",
+            "  X",
+            "x",
+            "  x",
+            "x  "
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "upper(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "ltrim(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "rtrim(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "reverse(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "  ABC  ",
+            "AbC  ",
+            "  AbC",
+            "  CbA  "
+          ],
+          [
+            "2",
+            "你好É",
+            "你好é",
+            "你好é",
+            "é好你"
+          ],
+          [
+            "3",
+            null,
+            null,
+            null,
+            null
+          ],
+          [
+            "4",
+            "  X",
+            "x",
+            "  x",
+            "x  "
+          ]
+        ]
+      }
+    },
+    {
+      "label": "filter",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "group",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "lower(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "COUNT(*)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            "1"
+          ],
+          [
+            "  abc  ",
+            "1"
+          ],
+          [
+            "  x",
+            "1"
+          ],
+          [
+            "你好é",
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "lower(s)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "COUNT(*)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null,
+            "1"
+          ],
+          [
+            "  abc  ",
+            "1"
+          ],
+          [
+            "  x",
+            "1"
+          ],
+          [
+            "你好é",
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "decimal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "reverse(123.5)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "5.321"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "string function conversion for this type is not implemented"
+        }
+      }
+    }
+  ]
+}

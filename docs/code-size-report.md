@@ -18,7 +18,7 @@
 | [crates/kernel/src/bin/account_open_lab.rs](../crates/kernel/src/bin/account_open_lab.rs) | 72 |
 | [crates/kernel/src/bin/storage_lab.rs](../crates/kernel/src/bin/storage_lab.rs) | 299 |
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
-| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 591 |
+| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 592 |
 | [crates/kernel/src/boolean.rs](../crates/kernel/src/boolean.rs) | 46 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 366 |
 | [crates/kernel/src/conditional.rs](../crates/kernel/src/conditional.rs) | 391 |
@@ -51,7 +51,7 @@
 | [crates/kernel/src/engine/system_catalog.rs](../crates/kernel/src/engine/system_catalog.rs) | 252 |
 | [crates/kernel/src/engine/user_locks.rs](../crates/kernel/src/engine/user_locks.rs) | 159 |
 | [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 642 |
-| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 722 |
+| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 723 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 425 |
 | [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 507 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 173 |
@@ -66,7 +66,7 @@
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 336 |
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 1181 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 369 |
-| [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 146 |
+| [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 220 |
 | [crates/kernel/src/table_privileges.rs](../crates/kernel/src/table_privileges.rs) | 727 |
 | [crates/kernel/src/time_zone.rs](../crates/kernel/src/time_zone.rs) | 109 |
 | [crates/kernel/src/timestamp.rs](../crates/kernel/src/timestamp.rs) | 71 |
@@ -139,7 +139,7 @@
 | [crates/kernel/tests/show_catalog_filter.rs](../crates/kernel/tests/show_catalog_filter.rs) | 139 |
 | [crates/kernel/tests/show_index.rs](../crates/kernel/tests/show_index.rs) | 204 |
 | [crates/kernel/tests/sql_prepare.rs](../crates/kernel/tests/sql_prepare.rs) | 240 |
-| [crates/kernel/tests/string_functions.rs](../crates/kernel/tests/string_functions.rs) | 128 |
+| [crates/kernel/tests/string_functions.rs](../crates/kernel/tests/string_functions.rs) | 246 |
 | [crates/kernel/tests/system_roles.rs](../crates/kernel/tests/system_roles.rs) | 177 |
 | [crates/kernel/tests/table_all.rs](../crates/kernel/tests/table_all.rs) | 271 |
 | [crates/kernel/tests/table_grant_options.rs](../crates/kernel/tests/table_grant_options.rs) | 267 |
@@ -321,6 +321,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 314 个代码文件，66574 行。
+合计 314 个代码文件，66768 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

@@ -6,13 +6,28 @@ use std::ops::ControlFlow;
 pub(crate) fn is_string_function(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "length" | "octet_length" | "char_length" | "lengthutf8" | "concat" | "concat_ws"
+        "length"
+            | "octet_length"
+            | "char_length"
+            | "lengthutf8"
+            | "concat"
+            | "concat_ws"
+            | "ltrim"
+            | "rtrim"
+            | "reverse"
+            | "upper"
+            | "to_upper"
+            | "ucase"
+            | "lower"
+            | "to_lower"
+            | "lcase"
     )
 }
 
 fn valid_arity(name: &str, count: usize) -> bool {
     match name {
-        "length" | "octet_length" | "char_length" | "lengthutf8" => count == 1,
+        "length" | "octet_length" | "char_length" | "lengthutf8" | "ltrim" | "rtrim"
+        | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" => count == 1,
         "concat" | "concat_ws" => count >= 2,
         _ => false,
     }
@@ -95,6 +110,27 @@ fn append(result: &mut String, value: &str) -> Result<()> {
     Ok(())
 }
 
+// The pinned Unicode 15 data also contains full mappings. Go's unicode.ToUpper
+// uses a simple, one-codepoint mapping; some Greek characters have a simple
+// uppercase in the titlecase slot even when their full uppercase expands.
+fn simple_upper(c: char) -> char {
+    let upper = unicode_case_mapping::to_uppercase(c);
+    let mapped = if upper[0] == 0 {
+        0
+    } else if upper[1] == 0 {
+        upper[0]
+    } else {
+        let title = unicode_case_mapping::to_titlecase(c);
+        if title[1] == 0 { title[0] } else { 0 }
+    };
+    char::from_u32(mapped).filter(|c| *c != '\0').unwrap_or(c)
+}
+
+fn simple_lower(c: char) -> char {
+    let lower = unicode_case_mapping::to_lowercase(c)[0];
+    char::from_u32(lower).filter(|c| *c != '\0').unwrap_or(c)
+}
+
 pub(crate) fn evaluate<'a, F>(name: &str, values: &[&'a Expr], mut eval: F) -> Result<Cell>
 where
     F: FnMut(&'a Expr) -> Result<Cell>,
@@ -114,6 +150,44 @@ where
         } else {
             Cell::UInt(value.chars().count() as u64)
         });
+    }
+    if matches!(
+        name,
+        "ltrim"
+            | "rtrim"
+            | "reverse"
+            | "upper"
+            | "to_upper"
+            | "ucase"
+            | "lower"
+            | "to_lower"
+            | "lcase"
+    ) {
+        let Some(value) = text(eval(values[0])?)? else {
+            return Ok(Cell::Null);
+        };
+        let mut result = String::new();
+        match name {
+            "ltrim" => append(&mut result, value.trim_start_matches(' '))?,
+            "rtrim" => append(&mut result, value.trim_end_matches(' '))?,
+            "reverse" => {
+                for c in value.chars().rev() {
+                    append(&mut result, c.encode_utf8(&mut [0; 4]))?;
+                }
+            }
+            _ => {
+                let upper = matches!(name, "upper" | "to_upper" | "ucase");
+                for c in value.chars() {
+                    let mapped = if upper {
+                        simple_upper(c)
+                    } else {
+                        simple_lower(c)
+                    };
+                    append(&mut result, mapped.encode_utf8(&mut [0; 4]))?;
+                }
+            }
+        }
+        return Ok(Cell::Text(result));
     }
     let (separator, inputs) = if name == "concat_ws" {
         let Some(separator) = text(eval(values[0])?)? else {

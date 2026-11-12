@@ -523,8 +523,9 @@ fn validate_expr_with(
                 name @ ("if" | "ifnull" | "nullif" | "coalesce") => {
                     crate::conditional::validate_function(name, &values, &kinds)
                 }
-                name @ ("length" | "octet_length" | "char_length" | "lengthutf8" | "concat"
-                | "concat_ws") => crate::string_functions::validate(name, &values, &kinds),
+                name if crate::string_functions::is_string_function(name) => {
+                    crate::string_functions::validate(name, &values, &kinds)
+                }
                 "subvector" if (2..=3).contains(&values.len()) => {
                     let kind = validate_expr(values[0], schema)?;
                     for value in &values[1..] {
