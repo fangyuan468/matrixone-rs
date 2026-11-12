@@ -486,43 +486,37 @@ impl Session {
                 }
                 Ok(Reply::default())
             }
-            crate::sql::Command::Show(databases) => {
+            crate::sql::Command::Show(databases, database, filter) => {
+                let target_database = database.as_deref().unwrap_or(&self.database);
                 let names = self.with_view(|v| {
                     if let Some(principal) = &self.principal {
                         roles::authorize(
                             &v,
                             principal,
-                            &crate::sql::Command::Show(databases),
-                            &self.database,
+                            &crate::sql::Command::Show(databases, None, None),
+                            target_database,
                             self.secondary_roles,
                             &self.cancel,
                         )?;
                     }
-                    if !databases && self.database.is_empty() {
+                    if !databases && target_database.is_empty() {
                         return Err(Error::new(1046, "3D000", "No database selected"));
                     }
                     if databases {
                         v.databases()
                     } else {
-                        v.tables(&self.database)
+                        if database.is_some() {
+                            v.database_exists(target_database)?;
+                        }
+                        v.tables(target_database)
                     }
                 })?;
-                Ok(Reply {
-                    columns: vec![Column::new(
-                        if databases {
-                            "Database".into()
-                        } else {
-                            format!("Tables_in_{}", self.database)
-                        },
-                        &Kind::Text,
-                    )],
-                    rows: if prepare {
-                        vec![]
-                    } else {
-                        names.into_iter().map(|s| vec![Cell::Text(s)]).collect()
-                    },
-                    ..Default::default()
-                })
+                let label = if databases {
+                    "Database".into()
+                } else {
+                    format!("Tables_in_{target_database}")
+                };
+                crate::catalog_query::show_names(names, label, filter, context, prepare)
             }
             crate::sql::Command::ExplainTable(name) => {
                 if self.principal.is_some() {

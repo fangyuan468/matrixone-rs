@@ -16,7 +16,7 @@ pub(crate) enum Command {
     Rollback,
     SetAutocommit(bool),
     Use(String),
-    Show(bool),
+    Show(bool, Option<String>, Option<ShowStatementFilter>),
     ExplainTable(ObjectName),
     Describe(ObjectName, bool),
     ShowCreate(ObjectName),
@@ -403,6 +403,32 @@ fn compile_with_legacy_strings(
         }
         return Ok(Command::ShowIndex(name));
     }
+    if matches!(
+        statement,
+        Statement::ShowDatabases { .. } | Statement::ShowTables { .. }
+    ) {
+        // sqlparser can consume modifiers that do not survive in its SHOW AST.
+        // Accept only the two explicit prefixes before interpreting the options.
+        let tokens = tokenize(sql, legacy)?;
+        if tokens.iter().any(|token| {
+            matches!(&token.token,
+            Token::Whitespace(Whitespace::MultiLineComment(comment)) if comment.starts_with('!'))
+        }) {
+            return Err(Error::unsupported(
+                "executable comments are not implemented",
+            ));
+        }
+        let dialect = MySqlDialect {};
+        let mut parser = Parser::new(&dialect).with_tokens_with_locations(tokens);
+        let keyword = if matches!(statement, Statement::ShowDatabases { .. }) {
+            Keyword::DATABASES
+        } else {
+            Keyword::TABLES
+        };
+        if !parser.parse_keyword(Keyword::SHOW) || !parser.parse_keyword(keyword) {
+            return Err(Error::unsupported("SHOW modifier is not implemented"));
+        }
+    }
     // Binding replaces parameters with values. A bare grouping/sort parameter
     // must not become a positional column reference after that replacement.
     struct AggregateParameters(bool);
@@ -569,6 +595,38 @@ fn index_identifier(parser: &mut Parser<'_>, command: &str) -> Result<Ident> {
     parser
         .parse_identifier(false)
         .map_err(|error| bad(error.to_string()))
+}
+
+fn show_options(
+    options: &ShowStatementOptions,
+    databases: bool,
+) -> Result<(Option<String>, Option<ShowStatementFilter>)> {
+    if options.starts_with.is_some() || options.limit.is_some() || options.limit_from.is_some() {
+        return Err(Error::unsupported("SHOW modifier is not implemented"));
+    }
+    let database = match &options.show_in {
+        None => None,
+        Some(scope) if !databases && scope.parent_type.is_none() => {
+            let Some(ObjectName(parts)) = &scope.parent_name else {
+                return Err(bad("SHOW TABLES requires a database"));
+            };
+            let [name] = parts.as_slice() else {
+                return Err(Error::unsupported(
+                    "SHOW TABLES database is not implemented",
+                ));
+            };
+            Some(ident(&name.value)?)
+        }
+        _ => return Err(Error::unsupported("SHOW scope is not implemented")),
+    };
+    let filter = match &options.filter_position {
+        None => None,
+        Some(ShowStatementFilterPosition::Suffix(
+            filter @ (ShowStatementFilter::Like(_) | ShowStatementFilter::Where(_)),
+        )) => Some(filter.clone()),
+        _ => return Err(Error::unsupported("SHOW filter is not implemented")),
+    };
+    Ok((database, filter))
 }
 
 // sqlparser's MySQL DROP INDEX grammar does not accept the required ON table.
@@ -1056,10 +1114,25 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             supported(&statement, canonical)?;
             Ok(Command::Select(*query.clone(), count))
         }
-        _ if statement.to_string().eq_ignore_ascii_case("SHOW DATABASES") => {
-            Ok(Command::Show(true))
+        Statement::ShowDatabases {
+            terse: false,
+            history: false,
+            show_options: options,
+        } if count == 0 => {
+            let (database, filter) = show_options(options, true)?;
+            Ok(Command::Show(true, database, filter))
         }
-        _ if statement.to_string().eq_ignore_ascii_case("SHOW TABLES") => Ok(Command::Show(false)),
+        Statement::ShowTables {
+            terse: false,
+            history: false,
+            extended: false,
+            full: false,
+            external: false,
+            show_options: options,
+        } if count == 0 => {
+            let (database, filter) = show_options(options, false)?;
+            Ok(Command::Show(false, database, filter))
+        }
         _ => Err(Error::unsupported("SQL statement is not implemented")),
     }
 }

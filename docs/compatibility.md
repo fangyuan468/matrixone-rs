@@ -38,6 +38,8 @@ MO 与 MySQL 并非所有行为一致，见
 
 密码历史次数与时间间隔已有[租户级子集](adr/0069-password-history.md)，敏感历史摘要不向 SQL 投影；MO 对应目录查询、现代抗离线猜测哈希和完整密码管理仍是缺口。首次设置历史变量或保存非默认 host 升级至 v39，旧版拒读，升级前需要一致备份。
 
+数据库和表目录查询支持 `LIKE`、有限 `WHERE`，以及 `SHOW TABLES FROM/IN` 指定库；复用租户事务视图和指定库的权限检查。`SHOW FULL TABLES`、参数化过滤、快照和发布订阅等仍未实现，结果元数据与隔离 MO 参考仍不同；范围、参考及原始回归见 [ADR 0105](adr/0105-show-catalog-filters.md)。
+
 ## 能力与替代门禁
 
 下表源码路径均相对 MO 参考提交；测试目录相对 `test/distributed/cases/`。

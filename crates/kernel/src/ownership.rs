@@ -373,7 +373,7 @@ pub(crate) fn authorize(
         // MO checks CONNECT separately; database ownership alone does not authorize USE.
         Command::Use(_) => return Err(denied()),
         Command::DropDatabase(name, _) => name.clone(),
-        Command::Show(false) => database.to_owned(),
+        Command::Show(false, ..) => database.to_owned(),
         Command::Create(create) => db_of(&table(&create.name)?),
         Command::AlterAddColumn(name, ..) => db_of(&table(name)?),
         Command::CreateView(name, _) => db_of(&table(name)?),

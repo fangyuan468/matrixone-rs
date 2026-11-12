@@ -604,8 +604,10 @@ pub(super) fn authorize(
                 ))
             }
             crate::sql::Command::Use(_) => Some((Privilege::Connect, String::new())),
-            crate::sql::Command::Show(true) => Some((Privilege::ShowDatabases, String::new())),
-            crate::sql::Command::Show(false) => Some((Privilege::ShowTables, database.to_owned())),
+            crate::sql::Command::Show(true, ..) => Some((Privilege::ShowDatabases, String::new())),
+            crate::sql::Command::Show(false, ..) => {
+                Some((Privilege::ShowTables, database.to_owned()))
+            }
             _ => None,
         };
         if let Some((privilege, scope)) = privilege

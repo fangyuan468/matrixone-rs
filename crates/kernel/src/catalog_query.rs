@@ -2,7 +2,63 @@
 use crate::schema::table_name;
 use crate::storage::View;
 use crate::types::*;
-use sqlparser::ast::ObjectName;
+use sqlparser::ast::{Expr, Ident, ObjectName, ShowStatementFilter, Value};
+
+pub(crate) fn show_names(
+    names: Vec<String>,
+    label: String,
+    filter: Option<ShowStatementFilter>,
+    context: crate::context::EvalContext<'_>,
+    prepare: bool,
+) -> Result<Reply> {
+    let schema = Schema {
+        fields: vec![Field {
+            name: label.clone(),
+            kind: Kind::Text,
+            nullable: false,
+            auto_increment: false,
+            default: None,
+        }],
+        primary: None,
+        indexes: vec![],
+        sequence: None,
+        view: false,
+    };
+    let selection = match filter {
+        None => None,
+        Some(ShowStatementFilter::Like(pattern)) => Some(Expr::Like {
+            negated: false,
+            any: false,
+            expr: Box::new(Expr::Identifier(Ident::new(&label))),
+            pattern: Box::new(Expr::Value(Value::SingleQuotedString(pattern))),
+            escape_char: None,
+        }),
+        Some(ShowStatementFilter::Where(expr)) => Some(expr),
+        _ => return Err(Error::unsupported("SHOW filter is not implemented")),
+    };
+    if let Some(expr) = &selection {
+        crate::bind::validate_predicate(expr, Some(&schema))?;
+    }
+    let mut rows = Vec::new();
+    if !prepare {
+        for name in names {
+            check_cancel(context.cancel)?;
+            let row = vec![Cell::Text(name)];
+            if let Some(expr) = &selection
+                && crate::expr::truth(crate::expr::eval(expr, Some(&schema), &row, context)?)?
+                    != Some(true)
+            {
+                continue;
+            }
+            rows.push(row);
+        }
+    }
+    Ok(Reply {
+        columns: vec![Column::new(label, &Kind::Text)],
+        rows,
+        ..Default::default()
+    })
+}
 
 fn resolve(view: &View<'_>, name: &ObjectName, database: &str) -> Result<(String, Schema)> {
     let qualified = table_name(name, database)?;

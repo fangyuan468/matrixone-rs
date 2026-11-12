@@ -1,0 +1,2146 @@
+{
+  "source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class ShowProbe {\n    public static void main(String[] args) throws Exception {\n        String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n                + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n        try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n            String[][] queries = {\n                {\"create-alpha\", \"CREATE DATABASE mors_show_alpha\"},\n                {\"create-beta\", \"CREATE DATABASE mors_show_beta\"},\n                {\"create-table-one\", \"CREATE TABLE mors_show_alpha.t_one (a INT)\"},\n                {\"create-table-two\", \"CREATE TABLE mors_show_alpha.t_two (a INT)\"},\n                {\"create-view\", \"CREATE VIEW mors_show_alpha.v_one AS SELECT a FROM mors_show_alpha.t_one\"},\n                {\"databases-like\", \"SHOW DATABASES LIKE 'mors_show_%'\"},\n                {\"databases-exact\", \"SHOW DATABASES LIKE 'mors_show_alpha'\"},\n                {\"databases-none\", \"SHOW DATABASES LIKE 'mors_show_missing%'\"},\n                {\"databases-where\", \"SHOW DATABASES WHERE `Database` LIKE 'mors_show_%'\"},\n                {\"databases-unknown\", \"SHOW DATABASES WHERE missing = 'x'\"},\n                {\"tables-no-current\", \"SHOW TABLES\"},\n                {\"tables-in\", \"SHOW TABLES FROM mors_show_alpha\"},\n                {\"tables-in-like\", \"SHOW TABLES FROM mors_show_alpha LIKE 't_%'\"},\n                {\"tables-in-where\", \"SHOW TABLES FROM mors_show_alpha WHERE `Tables_in_mors_show_alpha` = 't_one'\"},\n                {\"tables-full\", \"SHOW FULL TABLES FROM mors_show_alpha LIKE '%'\"},\n                {\"tables-missing\", \"SHOW TABLES FROM mors_show_missing\"},\n                {\"use-beta\", \"USE mors_show_beta\"},\n                {\"tables-empty\", \"SHOW TABLES\"},\n                {\"tables-other\", \"SHOW TABLES IN mors_show_alpha LIKE 'v_%'\"},\n                {\"use-alpha\", \"USE mors_show_alpha\"},\n                {\"tables-current\", \"SHOW TABLES LIKE 't_%'\"},\n                {\"tables-where\", \"SHOW TABLES WHERE `Tables_in_mors_show_alpha` = 'v_one'\"},\n            };\n            for (String[] q : queries) VectorMetricProbe.query(c, q[0], q[1]);\n            VectorMetricProbe.query(c, \"tables-prepare\", \"SHOW TABLES LIKE 't_%'\", true);\n        }\n        System.out.println(new Gson().toJson(VectorMetricProbe.output));\n    }\n}\n",
+  "source_sha256": "9734ec7589a5d62467548cb1a8c4a185208974854f1078d41bd4589bfedd20a6",
+  "runner_source": "import hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / \"scripts\"))\nimport autocommit_probe as instances\n\nsource = root / \"target/cj-show-probe/ShowProbe.java\"\njars = [root / \"target/mo-tester/lib/mysql-connector-java-8.0.15.jar\",\n        root / \"target/mo-tester/lib/gson-2.8.5.jar\"]\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\ndef client(cp, port, user, password):\n    result = instances.java(cp, \"ShowProbe\", [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError(\"JDBC probe failed: \" + result.stderr[-1500:])\n    return json.loads(result.stdout)\n\nwith tempfile.TemporaryDirectory(prefix=\"mors-show-classes-\") as temp:\n    cp = os.pathsep.join([temp, *(str(jar) for jar in jars)])\n    subprocess.run([\"javac\", \"-d\", temp, \"-cp\", cp, str(root / \"scripts/VectorMetricProbe.java\"),\n                    str(root / \"scripts/CheckConnect.java\"), str(source)], check=True)\n    baseline = instances.run_mors(root / \"bin/mors\", cp, client=client)\n    reference = instances.run_reference(\"matrixorigin/matrixone:4.2.8\", Path(\"/Users/fangyuan/code/matrixone\"),\n                                        cp, client=client)\n\nimage_id = subprocess.check_output([\"docker\", \"image\", \"inspect\", \"matrixorigin/matrixone:4.2.8\",\n                                    \"--format\", \"{{.Id}}\"], text=True).strip()\nresult = {\"source\": source.read_text(), \"source_sha256\": digest(source),\n          \"runner_source\": Path(__file__).read_text(), \"runner_source_sha256\": digest(Path(__file__)),\n          \"helper_sha256\": {str(p.relative_to(root)): digest(p) for p in\n                            [root / \"scripts/autocommit_probe.py\", root / \"scripts/VectorMetricProbe.java\",\n                             root / \"scripts/CheckConnect.java\"]},\n          \"connector_sha256\": digest(jars[0]), \"image\": \"matrixorigin/matrixone:4.2.8\",\n          \"image_id\": image_id, \"image_source_version_equal\": \"Unverified\",\n          \"binary_sha256\": digest(root / \"bin/mors\"), \"reference\": reference, \"baseline\": baseline,\n          \"differences\": instances.differences(reference, baseline)}\n(root / \"target/cj-show-probe/baseline.json\").write_text(json.dumps(result, indent=2, ensure_ascii=False) + \"\\n\")\nprint(json.dumps({\"steps\": len(reference), \"differences\": len(result[\"differences\"]),\n                  \"binary_sha256\": result[\"binary_sha256\"], \"image_id\": image_id}))\n",
+  "runner_source_sha256": "b37f516e71406c2c480333ac8068e64251b80019f3e27a541ab3ae9257c272a4",
+  "helper_sha256": {
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393"
+  },
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "image": "matrixorigin/matrixone:4.2.8",
+  "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "image_source_version_equal": "Unverified",
+  "binary_sha256": "8d1df216266e161b9ffee3174b2a50b4053a6e63fa29b794a5f59e3282c48ad2",
+  "reference": [
+    {
+      "label": "create-alpha",
+      "sql": "CREATE DATABASE mors_show_alpha",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "create-beta",
+      "sql": "CREATE DATABASE mors_show_beta",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "create-table-one",
+      "sql": "CREATE TABLE mors_show_alpha.t_one (a INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-table-two",
+      "sql": "CREATE TABLE mors_show_alpha.t_two (a INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-view",
+      "sql": "CREATE VIEW mors_show_alpha.v_one AS SELECT a FROM mors_show_alpha.t_one",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "databases-like",
+      "sql": "SHOW DATABASES LIKE 'mors_show_%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Database",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "mors_show_alpha"
+        ],
+        [
+          "mors_show_beta"
+        ]
+      ]
+    },
+    {
+      "label": "databases-exact",
+      "sql": "SHOW DATABASES LIKE 'mors_show_alpha'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Database",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "mors_show_alpha"
+        ]
+      ]
+    },
+    {
+      "label": "databases-none",
+      "sql": "SHOW DATABASES LIKE 'mors_show_missing%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Database",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "databases-where",
+      "sql": "SHOW DATABASES WHERE `Database` LIKE 'mors_show_%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Database",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "mors_show_alpha"
+        ],
+        [
+          "mors_show_beta"
+        ]
+      ]
+    },
+    {
+      "label": "databases-unknown",
+      "sql": "SHOW DATABASES WHERE missing = 'x'",
+      "prepared": false,
+      "error": {
+        "code": 20301,
+        "state": "HY000",
+        "message": "invalid input: column missing does not exist"
+      }
+    },
+    {
+      "label": "tables-no-current",
+      "sql": "SHOW TABLES",
+      "prepared": false,
+      "error": {
+        "code": 1046,
+        "state": "3D000",
+        "message": "No database selected"
+      }
+    },
+    {
+      "label": "tables-in",
+      "sql": "SHOW TABLES FROM mors_show_alpha",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "t_one"
+        ],
+        [
+          "t_two"
+        ],
+        [
+          "v_one"
+        ]
+      ]
+    },
+    {
+      "label": "tables-in-like",
+      "sql": "SHOW TABLES FROM mors_show_alpha LIKE 't_%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "t_one"
+        ],
+        [
+          "t_two"
+        ]
+      ]
+    },
+    {
+      "label": "tables-in-where",
+      "sql": "SHOW TABLES FROM mors_show_alpha WHERE `Tables_in_mors_show_alpha` = 't_one'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "t_one"
+        ]
+      ]
+    },
+    {
+      "label": "tables-full",
+      "sql": "SHOW FULL TABLES FROM mors_show_alpha LIKE '%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Table_type",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "t_one",
+          "BASE TABLE"
+        ],
+        [
+          "t_two",
+          "BASE TABLE"
+        ],
+        [
+          "v_one",
+          "VIEW"
+        ]
+      ]
+    },
+    {
+      "label": "tables-missing",
+      "sql": "SHOW TABLES FROM mors_show_missing",
+      "prepared": false,
+      "error": {
+        "code": 1049,
+        "state": "42000",
+        "message": "Unknown database mors_show_missing"
+      }
+    },
+    {
+      "label": "use-beta",
+      "sql": "USE mors_show_beta",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "tables-empty",
+      "sql": "SHOW TABLES",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_beta",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "tables-other",
+      "sql": "SHOW TABLES IN mors_show_alpha LIKE 'v_%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "v_one"
+        ]
+      ]
+    },
+    {
+      "label": "use-alpha",
+      "sql": "USE mors_show_alpha",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "tables-current",
+      "sql": "SHOW TABLES LIKE 't_%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "t_one"
+        ],
+        [
+          "t_two"
+        ]
+      ]
+    },
+    {
+      "label": "tables-where",
+      "sql": "SHOW TABLES WHERE `Tables_in_mors_show_alpha` = 'v_one'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "v_one"
+        ]
+      ]
+    },
+    {
+      "label": "tables-prepare",
+      "sql": "SHOW TABLES LIKE 't_%'",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "t_one"
+        ],
+        [
+          "t_two"
+        ]
+      ]
+    }
+  ],
+  "baseline": [
+    {
+      "label": "create-alpha",
+      "sql": "CREATE DATABASE mors_show_alpha",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-beta",
+      "sql": "CREATE DATABASE mors_show_beta",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-table-one",
+      "sql": "CREATE TABLE mors_show_alpha.t_one (a INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-table-two",
+      "sql": "CREATE TABLE mors_show_alpha.t_two (a INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-view",
+      "sql": "CREATE VIEW mors_show_alpha.v_one AS SELECT a FROM mors_show_alpha.t_one",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "databases-like",
+      "sql": "SHOW DATABASES LIKE 'mors_show_%'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "databases-exact",
+      "sql": "SHOW DATABASES LIKE 'mors_show_alpha'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "databases-none",
+      "sql": "SHOW DATABASES LIKE 'mors_show_missing%'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "databases-where",
+      "sql": "SHOW DATABASES WHERE `Database` LIKE 'mors_show_%'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "databases-unknown",
+      "sql": "SHOW DATABASES WHERE missing = 'x'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "tables-no-current",
+      "sql": "SHOW TABLES",
+      "prepared": false,
+      "error": {
+        "code": 1046,
+        "state": "3D000",
+        "message": "No database selected"
+      }
+    },
+    {
+      "label": "tables-in",
+      "sql": "SHOW TABLES FROM mors_show_alpha",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "tables-in-like",
+      "sql": "SHOW TABLES FROM mors_show_alpha LIKE 't_%'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "tables-in-where",
+      "sql": "SHOW TABLES FROM mors_show_alpha WHERE `Tables_in_mors_show_alpha` = 't_one'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "tables-full",
+      "sql": "SHOW FULL TABLES FROM mors_show_alpha LIKE '%'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "tables-missing",
+      "sql": "SHOW TABLES FROM mors_show_missing",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "use-beta",
+      "sql": "USE mors_show_beta",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "tables-empty",
+      "sql": "SHOW TABLES",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_beta",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "tables-other",
+      "sql": "SHOW TABLES IN mors_show_alpha LIKE 'v_%'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "use-alpha",
+      "sql": "USE mors_show_alpha",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "tables-current",
+      "sql": "SHOW TABLES LIKE 't_%'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "tables-where",
+      "sql": "SHOW TABLES WHERE `Tables_in_mors_show_alpha` = 'v_one'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    },
+    {
+      "label": "tables-prepare",
+      "sql": "SHOW TABLES LIKE 't_%'",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SQL statement is not implemented"
+      }
+    }
+  ],
+  "differences": [
+    {
+      "label": "create-alpha",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "create-beta",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "databases-like",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "mors_show_alpha"
+          ],
+          [
+            "mors_show_beta"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "databases-exact",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "mors_show_alpha"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "databases-none",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "databases-where",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "mors_show_alpha"
+          ],
+          [
+            "mors_show_beta"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "databases-unknown",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20301,
+          "state": "HY000",
+          "message": "invalid input: column missing does not exist"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "tables-in",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ],
+          [
+            "v_one"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "tables-in-like",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "tables-in-where",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "tables-full",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Table_type",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one",
+            "BASE TABLE"
+          ],
+          [
+            "t_two",
+            "BASE TABLE"
+          ],
+          [
+            "v_one",
+            "VIEW"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "tables-missing",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1049,
+          "state": "42000",
+          "message": "Unknown database mors_show_missing"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "tables-empty",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_beta",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_beta",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "tables-other",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "v_one"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "tables-current",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "tables-where",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "v_one"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    },
+    {
+      "label": "tables-prepare",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SQL statement is not implemented"
+        }
+      }
+    }
+  ],
+  "candidate_sha256": "d962f910a599b99cd20e78ba5ab1358c36f26818a8921cb7f2848e03e47bd4a1",
+  "candidate": [
+    {
+      "label": "create-alpha",
+      "sql": "CREATE DATABASE mors_show_alpha",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-beta",
+      "sql": "CREATE DATABASE mors_show_beta",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-table-one",
+      "sql": "CREATE TABLE mors_show_alpha.t_one (a INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-table-two",
+      "sql": "CREATE TABLE mors_show_alpha.t_two (a INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "create-view",
+      "sql": "CREATE VIEW mors_show_alpha.v_one AS SELECT a FROM mors_show_alpha.t_one",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "databases-like",
+      "sql": "SHOW DATABASES LIKE 'mors_show_%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Database",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "mors_show_alpha"
+        ],
+        [
+          "mors_show_beta"
+        ]
+      ]
+    },
+    {
+      "label": "databases-exact",
+      "sql": "SHOW DATABASES LIKE 'mors_show_alpha'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Database",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "mors_show_alpha"
+        ]
+      ]
+    },
+    {
+      "label": "databases-none",
+      "sql": "SHOW DATABASES LIKE 'mors_show_missing%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Database",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "databases-where",
+      "sql": "SHOW DATABASES WHERE `Database` LIKE 'mors_show_%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Database",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "mors_show_alpha"
+        ],
+        [
+          "mors_show_beta"
+        ]
+      ]
+    },
+    {
+      "label": "databases-unknown",
+      "sql": "SHOW DATABASES WHERE missing = 'x'",
+      "prepared": false,
+      "error": {
+        "code": 1054,
+        "state": "42S22",
+        "message": "unknown column missing"
+      }
+    },
+    {
+      "label": "tables-no-current",
+      "sql": "SHOW TABLES",
+      "prepared": false,
+      "error": {
+        "code": 1046,
+        "state": "3D000",
+        "message": "No database selected"
+      }
+    },
+    {
+      "label": "tables-in",
+      "sql": "SHOW TABLES FROM mors_show_alpha",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "t_one"
+        ],
+        [
+          "t_two"
+        ],
+        [
+          "v_one"
+        ]
+      ]
+    },
+    {
+      "label": "tables-in-like",
+      "sql": "SHOW TABLES FROM mors_show_alpha LIKE 't_%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "t_one"
+        ],
+        [
+          "t_two"
+        ]
+      ]
+    },
+    {
+      "label": "tables-in-where",
+      "sql": "SHOW TABLES FROM mors_show_alpha WHERE `Tables_in_mors_show_alpha` = 't_one'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "t_one"
+        ]
+      ]
+    },
+    {
+      "label": "tables-full",
+      "sql": "SHOW FULL TABLES FROM mors_show_alpha LIKE '%'",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "SHOW modifier is not implemented"
+      }
+    },
+    {
+      "label": "tables-missing",
+      "sql": "SHOW TABLES FROM mors_show_missing",
+      "prepared": false,
+      "error": {
+        "code": 1049,
+        "state": "42000",
+        "message": "unknown database mors_show_missing"
+      }
+    },
+    {
+      "label": "use-beta",
+      "sql": "USE mors_show_beta",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "tables-empty",
+      "sql": "SHOW TABLES",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_beta",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "tables-other",
+      "sql": "SHOW TABLES IN mors_show_alpha LIKE 'v_%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "v_one"
+        ]
+      ]
+    },
+    {
+      "label": "use-alpha",
+      "sql": "USE mors_show_alpha",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "tables-current",
+      "sql": "SHOW TABLES LIKE 't_%'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "t_one"
+        ],
+        [
+          "t_two"
+        ]
+      ]
+    },
+    {
+      "label": "tables-where",
+      "sql": "SHOW TABLES WHERE `Tables_in_mors_show_alpha` = 'v_one'",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "v_one"
+        ]
+      ]
+    },
+    {
+      "label": "tables-prepare",
+      "sql": "SHOW TABLES LIKE 't_%'",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "Tables_in_mors_show_alpha",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "t_one"
+        ],
+        [
+          "t_two"
+        ]
+      ]
+    }
+  ],
+  "candidate_differences": [
+    {
+      "label": "create-alpha",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "create-beta",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "databases-like",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "mors_show_alpha"
+          ],
+          [
+            "mors_show_beta"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "mors_show_alpha"
+          ],
+          [
+            "mors_show_beta"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "databases-exact",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "mors_show_alpha"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "mors_show_alpha"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "databases-none",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "databases-where",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "mors_show_alpha"
+          ],
+          [
+            "mors_show_beta"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Database",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "mors_show_alpha"
+          ],
+          [
+            "mors_show_beta"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "databases-unknown",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20301,
+          "state": "HY000",
+          "message": "invalid input: column missing does not exist"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1054,
+          "state": "42S22",
+          "message": "unknown column missing"
+        }
+      }
+    },
+    {
+      "label": "tables-in",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ],
+          [
+            "v_one"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ],
+          [
+            "v_one"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "tables-in-like",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "tables-in-where",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "tables-full",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Table_type",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one",
+            "BASE TABLE"
+          ],
+          [
+            "t_two",
+            "BASE TABLE"
+          ],
+          [
+            "v_one",
+            "VIEW"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "SHOW modifier is not implemented"
+        }
+      }
+    },
+    {
+      "label": "tables-missing",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1049,
+          "state": "42000",
+          "message": "Unknown database mors_show_missing"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1049,
+          "state": "42000",
+          "message": "unknown database mors_show_missing"
+        }
+      }
+    },
+    {
+      "label": "tables-empty",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_beta",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_beta",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "tables-other",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "v_one"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "v_one"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "tables-current",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "tables-where",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "v_one"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "v_one"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "tables-prepare",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "Tables_in_mors_show_alpha",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "t_one"
+          ],
+          [
+            "t_two"
+          ]
+        ]
+      }
+    }
+  ],
+  "row_difference_labels": [
+    "tables-full"
+  ],
+  "candidate_runner_source": "import json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / \"scripts\"))\nimport autocommit_probe as instances\nfrom mo_regression_report import digest\n\nsource = root / \"target/cj-show-probe/ShowProbe.java\"\nbaseline = json.loads((root / \"target/cj-show-probe/baseline.json\").read_text())\nif digest(source) != baseline[\"source_sha256\"]:\n    raise ValueError(\"probe source changed\")\nfor name, recorded in baseline[\"helper_sha256\"].items():\n    if digest(root / name) != recorded:\n        raise ValueError(\"probe helper changed\")\njars = [root / \"target/mo-tester/lib/mysql-connector-java-8.0.15.jar\",\n        root / \"target/mo-tester/lib/gson-2.8.5.jar\"]\nif digest(jars[0]) != baseline[\"connector_sha256\"]:\n    raise ValueError(\"Connector/J changed\")\n\ndef client(cp, port, user, password):\n    result = instances.java(cp, \"ShowProbe\", [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError(\"JDBC probe failed: \" + result.stderr[-1500:])\n    return json.loads(result.stdout)\n\nwith tempfile.TemporaryDirectory(prefix=\"mors-show-classes-\") as temp:\n    cp = os.pathsep.join([temp, *(str(jar) for jar in jars)])\n    subprocess.run([\"javac\", \"-d\", temp, \"-cp\", cp, str(root / \"scripts/VectorMetricProbe.java\"),\n                    str(root / \"scripts/CheckConnect.java\"), str(source)], check=True)\n    candidate = instances.run_mors(root / \"bin/mors\", cp, client=client)\n\nreference = baseline[\"reference\"]\nbaseline[\"candidate_sha256\"] = digest(root / \"bin/mors\")\nbaseline[\"candidate\"] = candidate\nbaseline[\"candidate_differences\"] = instances.differences(reference, candidate)\nbaseline[\"row_difference_labels\"] = [a[\"label\"] for a, b in zip(reference, candidate, strict=True)\n                                     if a.get(\"rows\") != b.get(\"rows\")]\nbaseline[\"candidate_runner_source\"] = Path(__file__).read_text()\nbaseline[\"candidate_runner_source_sha256\"] = digest(Path(__file__))\nout = root / \"compatibility/results/2026-11-12-show-catalog-probe-macos-arm64.json\"\nif out.exists():\n    raise ValueError(\"refusing to overwrite existing result\")\nout.write_text(json.dumps(baseline, indent=2, ensure_ascii=False) + \"\\n\")\nprint(json.dumps({\"steps\": len(candidate), \"candidate_sha256\": baseline[\"candidate_sha256\"],\n                  \"different\": len(baseline[\"candidate_differences\"]),\n                  \"row_difference_labels\": baseline[\"row_difference_labels\"]}))\n",
+  "candidate_runner_source_sha256": "89050903f64479d085f7b18d17b6cbe0a1332b54f157bd0c7943a0a8642fd415"
+}
