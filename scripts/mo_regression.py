@@ -9,6 +9,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -128,6 +129,29 @@ def wait_for_server(process, log_path, timeout=15):
     raise RuntimeError("mors startup failed: " + log_path.read_text().strip())
 
 
+def copy_fixture_tree(source, destination):
+    """Copy test inputs privately; use macOS copy-on-write where available."""
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"fixture destination already exists: {destination}")
+    if sys.platform == "darwin":
+        # cp -c clones on supported filesystems and copies otherwise. Never use
+        # hard links: the tester may remove or modify files in its workspace.
+        try:
+            result = subprocess.run(["/bin/cp", "-RcpL", str(source), str(destination)],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            result = None
+        if result is not None and result.returncode == 0:
+            return
+        # Both destinations are created inside our fresh temporary workspace.
+        # Remove only a partial copy before reverting to the portable path.
+        if destination.is_symlink():
+            destination.unlink()
+        elif destination.exists():
+            shutil.rmtree(destination)
+    shutil.copytree(source, destination)
+
+
 def session_fixture_password(selection, fixture_user):
     """Use one explicit built-in session credential only for a single-file rerun."""
     if not selection.is_file() or fixture_user not in {"root", "dump"}:
@@ -214,8 +238,8 @@ def run(args):
     # otherwise traverse a case directory while this runner is deleting it.
     with tempfile.TemporaryDirectory(prefix="mors-cases-") as temporary:
         workspace = Path(temporary)
-        shutil.copytree(case_root, workspace / "cases")
-        shutil.copytree(source / "test/distributed/resources", workspace / "resources")
+        copy_fixture_tree(case_root, workspace / "cases")
+        copy_fixture_tree(source / "test/distributed/resources", workspace / "resources")
         (workspace / "log").mkdir()
         server_log = (output / "server.log").open("w")
         server = subprocess.Popen([str(binary), "serve", "--data", str(workspace / "data"),

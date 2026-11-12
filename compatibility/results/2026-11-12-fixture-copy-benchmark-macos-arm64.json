@@ -1,0 +1,97 @@
+{
+  "description": "Interleaved fixture tree copy-only benchmark and same-input official tester comparisons; no end-to-end speed claim.",
+  "cpu": "Apple M5",
+  "benchmark": {
+    "source": "/Users/fangyuan/code/matrixone/test/distributed",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "inputs": {
+      "cases": {
+        "sha256": "f82d51a91ee97526ebb61f9699769abd2f3aa3081d946179664ec19cdfe12b46",
+        "files": 2023,
+        "bytes": 19783181
+      },
+      "resources": {
+        "sha256": "97bd42624d9a99ed0861ea0bef5d2eb454dcc6bbfe430b525bdca5515397721b",
+        "files": 296,
+        "bytes": 12664331
+      }
+    },
+    "seconds": {
+      "copytree": [
+        0.533277,
+        0.357926,
+        0.493331,
+        0.35597,
+        0.437863
+      ],
+      "mac_cp_clone": [
+        0.305627,
+        0.337635,
+        0.310981,
+        0.286225,
+        0.322016
+      ]
+    },
+    "description": "Interleaved copy-only timings; destination verified by path/content digests, mutation did not affect source. Does not measure tester wall time."
+  },
+  "median_seconds": {
+    "copytree": 0.437863,
+    "mac_cp_clone": 0.310981
+  },
+  "benchmark_source_sha256": "c030c3592ec686de84f7af1d2823ae080aa9fdf123107c43163daa8a9c5218ef",
+  "benchmark_source": "import hashlib,json,platform,shutil,subprocess,tempfile,time\nfrom pathlib import Path\nsource = Path(\"/Users/fangyuan/code/matrixone/test/distributed\")\ndef tree(root):\n    h=hashlib.sha256(); count=size=0\n    for p in sorted(root.rglob(\"*\")):\n        if p.is_symlink(): raise ValueError(\"symlink in fixture\")\n        if p.is_file():\n            name=str(p.relative_to(root)).encode(); data=p.read_bytes()\n            h.update(len(name).to_bytes(8,\"big\")+name+len(data).to_bytes(8,\"big\")+data)\n            count+=1; size+=len(data)\n    return {\"sha256\":h.hexdigest(),\"files\":count,\"bytes\":size}\nexpected={name:tree(source/name) for name in (\"cases\",\"resources\")}\nmeasure={\"copytree\":[],\"mac_cp_clone\":[]}\nwith tempfile.TemporaryDirectory(prefix=\"mors-copy-bench-\") as d:\n    base=Path(d)\n    for i in range(5):\n        for kind in ((\"copytree\",\"mac_cp_clone\") if i%2==0 else (\"mac_cp_clone\",\"copytree\")):\n            dst=base/(str(i)+kind); dst.mkdir()\n            start=time.perf_counter()\n            for name in (\"cases\",\"resources\"):\n                if kind==\"copytree\": shutil.copytree(source/name,dst/name)\n                else: subprocess.run([\"/bin/cp\",\"-RcpL\",str(source/name),str(dst/name)],check=True)\n            elapsed=time.perf_counter()-start\n            if {name:tree(dst/name) for name in expected} != expected: raise ValueError(\"copy mismatch\")\n            case=dst/\"cases/operator/between_and_operator.sql\"\n            case.write_bytes(case.read_bytes()+b\"\\n-- synthetic copy isolation check\\n\")\n            if tree(source/\"cases\") != expected[\"cases\"]: raise ValueError(\"source changed\")\n            measure[kind].append(round(elapsed,6))\n            shutil.rmtree(dst)\nresult={\"source\":str(source),\"platform\":platform.platform(),\"inputs\":expected,\"seconds\":measure,\"description\":\"Interleaved copy-only timings; destination verified by path/content digests, mutation did not affect source. Does not measure tester wall time.\"}\nPath(\"target/cj-copy-benchmark.json\").write_text(json.dumps(result,indent=2)+\"\\n\")\nprint(json.dumps(result,indent=2))\n",
+  "official_result_pairs": [
+    {
+      "scope": "expression/case_when.sql",
+      "prior_evidence": "cj-conditional-selected-20261112-040",
+      "current_evidence": "cj-fixture-copy-case-20261112",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 120,
+        "success": 69,
+        "failed": 51,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "tester_exit_code": 1,
+      "case_result_sha256": "562ac9e88d84b36fe945d8233a8096fbd08d88877f68702ec08271f05c454f85",
+      "binary_sha256": "c41b1e5e291cb7c64546da898e3301a486f42a638cb039737378f67a38c846b8",
+      "equal_artifact_sha256": {
+        "success.txt": "4a2aca6fff84636b636a384a535b5ab6e49a268559dbe8bb3389af75ff232e33",
+        "error.txt": "4c0e5b0f72b4094afb7a3296c2f82e76de94c14802364c6ffffda779993d4d9a"
+      }
+    },
+    {
+      "scope": "prepare/prepare_like.sql",
+      "prior_evidence": "cj-conditional-selected-20261112-068",
+      "current_evidence": "cj-fixture-copy-like-20261112",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 51,
+        "success": 51,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "tester_exit_code": 0,
+      "case_result_sha256": "200b53293a9a497e6ab802a8a7070b167fdc8a1318ef09f11154a31094fa112c",
+      "binary_sha256": "c41b1e5e291cb7c64546da898e3301a486f42a638cb039737378f67a38c846b8",
+      "equal_artifact_sha256": {
+        "success.txt": "c388255b9106ce21cd690e6806bf2070d80f9e3617ed19db37fd8dde9cb2d1c6",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    }
+  ],
+  "input_tree_after": {
+    "cases": {
+      "sha256": "f82d51a91ee97526ebb61f9699769abd2f3aa3081d946179664ec19cdfe12b46",
+      "files": 2023,
+      "bytes": 19783181
+    },
+    "resources": {
+      "sha256": "97bd42624d9a99ed0861ea0bef5d2eb454dcc6bbfe430b525bdca5515397721b",
+      "files": 296,
+      "bytes": 12664331
+    }
+  }
+}

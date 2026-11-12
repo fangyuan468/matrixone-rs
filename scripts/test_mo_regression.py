@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from mo_regression import (assess, first_mismatches, infrastructure_errors, parse_report,
+from mo_regression import (assess, copy_fixture_tree, first_mismatches, infrastructure_errors, parse_report,
                            session_fixture_password, tester_events, wait_for_server)
 from mo_regression_suite import file_outcomes, inventory
 from mo_regression_report import ddl_clusters, merge, scope_digest, summarize
@@ -15,6 +15,40 @@ import mo_regression_isolate
 
 
 class ReportTests(unittest.TestCase):
+    def test_fixture_copy_is_private_and_rejects_existing_destination(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "input.sql").write_text("SELECT 1;\n")
+            copy = root / "copy"
+            copy_fixture_tree(source, copy)
+            (copy / "input.sql").write_text("changed\n")
+            self.assertEqual((source / "input.sql").read_text(), "SELECT 1;\n")
+            with self.assertRaises(FileExistsError):
+                copy_fixture_tree(source, copy)
+            self.assertEqual((copy / "input.sql").read_text(), "changed\n")
+
+    def test_fixture_copy_falls_back_after_partial_clone(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "input.sql").write_text("SELECT 1;\n")
+            destination = root / "copy"
+
+            def failed_copy(*args, **kwargs):
+                destination.mkdir()
+                (destination / "partial").write_text("partial")
+                return Mock(returncode=1)
+
+            with patch("mo_regression.sys.platform", "darwin"), \
+                 patch("mo_regression.subprocess.run", side_effect=failed_copy):
+                copy_fixture_tree(source, destination)
+            self.assertEqual((destination / "input.sql").read_text(), "SELECT 1;\n")
+            self.assertFalse((destination / "partial").exists())
+            self.assertEqual((source / "input.sql").read_text(), "SELECT 1;\n")
+
     def test_session_fixture_is_explicit_single_identity_and_unambiguous(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
