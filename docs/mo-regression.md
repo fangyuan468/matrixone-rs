@@ -1,5 +1,20 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-13 日期时间字段提取二进制全量与隔离复跑
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和最终二进制 SHA-256 `ba70c2b64c0a5c920eed0dc477c560d24cc52fc157b4795b77e1314497bef04d`，不修改原 case/result，开启元数据比较。72 个领域分别使用临时服务和 JVM，1009 份原文件均有领域报告；234 份含异常文件使用同一二进制逐份隔离复跑，均有报告，无超时或待复跑项。混合口径用隔离结果替换领域结果，**不是一次跨领域端到端运行**。
+
+| 口径 | 文件通过 | 失败 | 上游忽略 | 异常 | 未执行 | 语句匹配 / 不一致 / 上游忽略 / 异常 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 领域执行 | 32 | 742 | 7 | 227 | 1 | 29244 / 36438 / 1179 / 29441 |
+| 混合隔离报告 | 45 | 952 | 7 | 4 | 1 | 43081 / 50013 / 1179 / 2029 |
+
+此前 42 份通过项按原范围保持；三个阶段目标通过项在 `function` 领域中也通过。文件失败优先于异常分类，混合口径仍有 23 份含异常语句，9 份无有效比较：7 份上游忽略、`function/udf.sql` 仅有注释、`git4data/clone/clone_dup.sql` 的系统身份连接失败。4 份文件以异常分类，分别为 `git4data/clone/clone_dup.sql`、`optimistic/transaction_enhance.sql`、`security/password.sql` 和 `snapshot/snapshot_restore_keyword.sql`。孤立的 `function/func_args_length.result` 没有对应 case。`system_variable/system_variables_same_acc.sql` 和 `optimistic/ww_conflict.sql` 清理时发生写事务冲突，基础设施错误与失败状态重叠；领域及隔离编排分别返回 1，不将异常、未执行及基础设施错误计为通过。
+
+从同一二进制、范围及夹具且经输入、tester、Java、元数据设置和产物摘要核验的报告复用 15 个领域和 13 个单文件；28 次 tester 计时之和 165.75 秒是任务时间，不是墙钟节省。原 case/result 清单及资源树前后核对一致；运行后的完整 case 树 SHA-256 为 `7cf7cff80a125e9017f283bd395fc4163d667d05ae79062d7af1aecaf8685975`。[逐文件、复用来源和编排源码](../compatibility/results/2026-11-13-temporal-components-full-suite-macos-arm64.json)。
+
+实际错误聚类中，函数未实现 **5902 条/324 份**、通用 SQL 未实现 **2318/209**、表达式未实现 **1615/149**、子句不支持 **1063/185**、ALTER TABLE 操作未实现 **446/62**、表约束未实现 **363/77**；类别和连锁错误可能重叠。[逐类聚合及源码](../compatibility/results/2026-11-13-temporal-components-full-clusters-macos-arm64.json)。函数未实现的 SQL 与 `ST_GeomFromText` 共现 **819 条/22 份**，其中 766 条还含其他空间函数，相关原用例也需要几何类型和持久化；与 `LPAD`、`RPAD`、`REPEAT`、`SPACE` 任一名称共现 **252 条/34 份**。这些是去除字面量和注释后的文本共现，不证明具体根因或预计收益；选择后者作为共用字符串转换和有界结果的下一组候选，几何等完整能力仍保留。[范围、例子和统计源码](../compatibility/results/2026-11-13-string-expansion-selection-macos-arm64.json)。
+
 ## 2026-11-13 日期时间字段提取阶段回归
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和最终二进制 SHA-256 `ba70c2b64c0a5c920eed0dc477c560d24cc52fc157b4795b77e1314497bef04d`，不修改原 case/result，开启元数据比较。依据上一版全量报告中函数未实现错误与日期时间函数名的文本共现，选取 33 份目标文件；共现可能包含嵌套或连锁失败，并非收益预测。目标逐份隔离运行，42 份已通过文件保留原先的 28 个单文件或领域上下文。
