@@ -171,7 +171,7 @@ pub(crate) fn added_column_schemas(
             .strip_prefix(&prefix)
             .ok_or_else(|| storage("invalid view tenant"))?;
         let definition: Definition = serde_json::from_slice(value.value()).map_err(storage)?;
-        let command = crate::sql::compile(&definition.sql, &[], false)
+        let command = crate::sql::compile_stored(&definition.sql, false)
             .map_err(|_| storage("invalid stored view query"))?;
         let crate::sql::Command::Select(query, 0) = command else {
             return Err(storage("invalid stored view query"));
@@ -257,6 +257,17 @@ pub(crate) fn added_column_schemas(
     Ok(result)
 }
 
+pub(crate) fn ensure_legacy_readable(query: &Query) -> Result<()> {
+    if !matches!(crate::sql::parse_legacy(&query.to_string()),
+        Ok(sqlparser::ast::Statement::Query(parsed)) if parsed.as_ref() == query)
+    {
+        return Err(Error::unsupported(
+            "view definition cannot be read by older versions",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn schema(
     query: &Query,
     view: &View<'_>,
@@ -267,7 +278,10 @@ pub(crate) fn schema(
     impl Visitor for Between {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Between { .. }) {
+            if matches!(
+                expr,
+                Expr::Between { .. } | Expr::Like { .. } | Expr::ILike { .. }
+            ) {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
@@ -277,7 +291,7 @@ pub(crate) fn schema(
     // An older reader cannot execute BETWEEN in a persisted SQL definition.
     if query.visit(&mut Between).is_break() {
         return Err(Error::unsupported(
-            "stored views using BETWEEN are not implemented",
+            "stored views using BETWEEN or LIKE are not implemented",
         ));
     }
     if crate::sql::is_multi(query) {
@@ -629,7 +643,7 @@ pub(crate) fn validate_catalog(
             || (!definition.database.is_empty()
                 && !ident(&definition.database).is_ok_and(|v| v == definition.database))
             || !matches!(
-                crate::sql::compile(&definition.sql, &[], false),
+                crate::sql::compile_stored(&definition.sql, false),
                 Ok(crate::sql::Command::Select(ref query, 0)) if !crate::sql::is_multi(query)
             )
             || !valid_role

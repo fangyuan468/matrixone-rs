@@ -222,6 +222,30 @@ pub(crate) fn eval(
         }
         Expr::IsNull(e) => Ok(Cell::Int(i64::from(recurse(e)? == Cell::Null))),
         Expr::IsNotNull(e) => Ok(Cell::Int(i64::from(recurse(e)? != Cell::Null))),
+        Expr::Like {
+            expr: value_expr,
+            pattern,
+            negated,
+            ..
+        }
+        | Expr::ILike {
+            expr: value_expr,
+            pattern,
+            negated,
+            ..
+        } => match (recurse(value_expr)?, recurse(pattern)?) {
+            (Cell::Null, _) | (_, Cell::Null) => Ok(Cell::Null),
+            (Cell::Text(value), Cell::Text(pattern)) => Ok(Cell::Int(i64::from(
+                crate::like::matches(
+                    &value,
+                    &pattern,
+                    matches!(expr, Expr::ILike { .. }),
+                    context.cancel,
+                    context.like_patterns,
+                )? ^ negated,
+            ))),
+            _ => Err(Error::unsupported("LIKE requires text operands")),
+        },
         Expr::Between {
             expr,
             low,

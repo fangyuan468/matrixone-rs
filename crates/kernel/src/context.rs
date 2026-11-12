@@ -12,4 +12,6 @@ pub(crate) struct EvalContext<'a> {
     pub view_security_invoker: bool,
     pub time_zone: &'a crate::time_zone::TimeZone,
     pub password_policy: crate::password_policy::Policy,
+    pub cancel: &'a std::sync::atomic::AtomicBool,
+    pub like_patterns: &'a crate::like::Patterns,
 }

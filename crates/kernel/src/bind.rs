@@ -234,6 +234,31 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
             validate_expr(e, schema)?;
             Ok(Kind::Int)
         }
+        Expr::Like {
+            expr,
+            pattern,
+            any,
+            escape_char,
+            ..
+        }
+        | Expr::ILike {
+            expr,
+            pattern,
+            any,
+            escape_char,
+            ..
+        } => {
+            if *any || escape_char.is_some() {
+                return Err(Error::unsupported("LIKE modifier is not implemented"));
+            }
+            for value in [expr, pattern] {
+                let kind = validate_expr(value, schema)?;
+                if !matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_)) {
+                    return Err(Error::unsupported("LIKE requires text operands"));
+                }
+            }
+            Ok(Kind::Bool)
+        }
         Expr::Between {
             expr, low, high, ..
         } => {

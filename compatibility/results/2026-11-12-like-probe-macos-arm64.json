@@ -1,0 +1,3277 @@
+{
+  "description": "Supplementary Connector/J probe on isolated synthetic data; not an official case. Full comparison includes metadata, error and affected-row differences.",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "reference_image_source_version_equal": "Unverified",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "baseline_binary_sha256": "ad54556cf2c42422b794366961216da2f749acfb7d966642db4b79a89c1052f1",
+  "candidate_binary_sha256": "ea8fe5ad6a9a6bc06255428d4eb19d612da2103df5e20f15527b0c5d4b48df45",
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "steps": 37,
+  "probe_source_sha256": "522204a382ea292409b1813aabc7779718b0197ed748371e4cf0e78ef74c2c8e",
+  "probe_source": "import java.sql.*;\nimport com.google.gson.*;\n\npublic class LikeProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n        + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      String[][] queries = {\n        {\"wildcard\", \"SELECT 'abc' LIKE 'a_c' AS p\"},\n        {\"case\", \"SELECT 'Abc' LIKE 'a%' AS p\"},\n        {\"escape-underscore\", \"SELECT 'a_c' LIKE 'a\\\\_c' AS p\"},\n        {\"escape-underscore-no\", \"SELECT 'abc' LIKE 'a\\\\_c' AS p\"},\n        {\"escape-percent\", \"SELECT 'a%c' LIKE 'a\\\\%c' AS p\"},\n        {\"string-underscore\", \"SELECT 'a\\\\_b' AS p\"},\n        {\"string-percent\", \"SELECT 'a\\\\%b' AS p\"},\n        {\"string-pair\", \"SELECT 'a\\\\\\\\_b' AS p\"},\n        {\"string-triple\", \"SELECT 'a\\\\\\\\\\\\_b' AS p\"},\n        {\"string-quotes\", \"SELECT 'a''b\\\\_c' AS p\"},\n        {\"string-double-quotes\", \"SELECT \\\"a\\\\_b\\\" AS p\"},\n        {\"escape-other\", \"SELECT 'abc' LIKE 'a\\\\bc' AS p\"},\n        {\"trailing-slash\", \"SELECT 'a\\\\\\\\' LIKE 'a\\\\\\\\' AS p\"},\n        {\"unicode\", \"SELECT '汉🙂字' LIKE '汉_字' AS p\"},\n        {\"newline\", \"SELECT 'a\\\\nb' LIKE 'a_b' AS p\"},\n        {\"null-value\", \"SELECT NULL LIKE '%' AS p\"},\n        {\"null-pattern\", \"SELECT 'a' LIKE NULL AS p\"},\n        {\"not-null\", \"SELECT 'a' NOT LIKE NULL AS p\"},\n        {\"explicit-escape\", \"SELECT 'a_c' LIKE 'a#_c' ESCAPE '#' AS p\"},\n        {\"number\", \"SELECT 123 LIKE '1%' AS p\"},\n        {\"ilike-ascii\", \"SELECT 'AbC' ILIKE 'a_c' AS p\"},\n        {\"ilike-unicode\", \"SELECT 'Ä' ILIKE 'ä' AS p\"},\n        {\"bare-label\", \"SELECT 'AbC' LIKE 'a_c'\"},\n        {\"bare-escape-label\", \"SELECT 'a+b' LIKE 'a\\\\\\\\+b'\"},\n        {\"bare-wildcard-label\", \"SELECT 'a_b' LIKE 'a\\\\_b'\"},\n        {\"bare-trailing-label\", \"SELECT 'a\\\\\\\\' LIKE '%\\\\\\\\'\"},\n        {\"setup-db\", \"CREATE DATABASE mors_like_probe\"},\n        {\"setup-use\", \"USE mors_like_probe\"},\n        {\"setup-table\", \"CREATE TABLE t(id INT PRIMARY KEY, s VARCHAR(20))\"},\n        {\"setup-data\", \"INSERT INTO t VALUES (1,'abc'),(2,'a_c'),(3,NULL)\"},\n        {\"filter\", \"SELECT id FROM t WHERE s LIKE 'a\\\\_c' ORDER BY id\"},\n        {\"prepare-sql\", \"PREPARE st FROM 'SELECT id FROM t WHERE s LIKE ? ORDER BY id'\"},\n        {\"variable\", \"SET @p='a\\\\_c'\"},\n        {\"execute-sql\", \"EXECUTE st USING @p\"},\n        {\"deallocate\", \"DEALLOCATE PREPARE st\"}\n      };\n      for (String[] q : queries) VectorMetricProbe.query(c, q[0], q[1]);\n      VectorMetricProbe.query(c, \"server-prepared-constant\", \"SELECT 'a_c' LIKE 'a\\\\_c' AS p\", true);\n      JsonObject param = new JsonObject();\n      param.addProperty(\"label\", \"server-prepared-parameter\");\n      param.addProperty(\"sql\", \"SELECT id FROM t WHERE s LIKE ? ORDER BY id\");\n      try (PreparedStatement st = c.prepareStatement(\"SELECT id FROM t WHERE s LIKE ? ORDER BY id\")) {\n        st.setString(1, \"a\\\\_c\");\n        try (ResultSet rs = st.executeQuery()) {\n          JsonArray rows = new JsonArray();\n          while (rs.next()) rows.add(rs.getString(1));\n          param.add(\"rows\", rows);\n        }\n      } catch (SQLException e) {\n        JsonObject error = new JsonObject();\n        error.addProperty(\"code\", e.getErrorCode()); error.addProperty(\"state\", e.getSQLState());\n        error.addProperty(\"message\", e.getMessage()); param.add(\"error\", error);\n      }\n      VectorMetricProbe.output.add(param);\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+  "runner_sha256": "de4d173905e782a0ab650b99bcc9f491e105d3e3c12dd49da34499abf3aacf39",
+  "runner_source": "import hashlib, json, os, subprocess, sys, tempfile\nfrom pathlib import Path\n\nROOT = Path.cwd()\nsys.path.insert(0, str(ROOT / 'scripts'))\nimport autocommit_probe as instances\n\nnew = ROOT / 'bin/mors'\nold = ROOT / 'target/mo-regression/cj-between-full-20261112/mors'\nout = ROOT / 'target/mo-regression/cj-like-probe-final-20261112'\nout.mkdir(exist_ok=False)\njars = [ROOT / 'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        ROOT / 'target/mo-tester/lib/gson-2.8.5.jar']\n\ndef client(cp, port, user, password):\n    result = instances.java(cp, 'LikeProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError(f'probe exited {result.returncode}: {result.stderr[-4000:]}')\n    return json.loads(result.stdout)\n\nwith tempfile.TemporaryDirectory(prefix='mors-like-probe-classes-') as tmp:\n    cp = os.pathsep.join([tmp, *(str(p) for p in jars)])\n    subprocess.run(['javac', '-d', tmp, '-cp', cp, str(ROOT/'scripts/VectorMetricProbe.java'),\n                    str(ROOT/'scripts/CheckConnect.java'), str(ROOT/'target/LikeProbe.java')], check=True)\n    records = {'baseline': instances.run_mors(old, cp, client=client),\n               'candidate': instances.run_mors(new, cp, client=client),\n               'reference': instances.run_reference('matrixorigin/matrixone:4.2.8',\n                           Path('/Users/fangyuan/code/matrixone'), cp, client=client)}\n\nfor name, value in records.items():\n    (out / f'{name}.json').write_text(json.dumps(value, indent=2, ensure_ascii=False)+'\\n')\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\nsummary = {'old_sha256': digest(old), 'new_sha256': digest(new), 'steps': len(records['candidate']),\n           'reference_image': 'matrixorigin/matrixone:4.2.8',\n           'reference_candidate_differences': instances.differences(records['reference'], records['candidate']),\n           'reference_baseline_differences': instances.differences(records['reference'], records['baseline']),\n           'source': (ROOT/'target/LikeProbe.java').read_text(),\n           'connector_sha256': digest(jars[0]), 'runner_sha256': digest(ROOT/'target/run-like-probe.py')}\n(out/'summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False)+'\\n')\nprint(json.dumps({'steps': summary['steps'],\n                  'candidate_differences': len(summary['reference_candidate_differences']),\n                  'baseline_differences': len(summary['reference_baseline_differences']),\n                  'candidate_difference_labels': [r['label'] for r in summary['reference_candidate_differences']]},\n                 ensure_ascii=False))\n",
+  "tracked_helper_sha256": {
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190"
+  },
+  "records": {
+    "baseline": [
+      {
+        "label": "wildcard",
+        "sql": "SELECT 'abc' LIKE 'a_c' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "case",
+        "sql": "SELECT 'Abc' LIKE 'a%' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "escape-underscore",
+        "sql": "SELECT 'a_c' LIKE 'a\\_c' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "escape-underscore-no",
+        "sql": "SELECT 'abc' LIKE 'a\\_c' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "escape-percent",
+        "sql": "SELECT 'a%c' LIKE 'a\\%c' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "string-underscore",
+        "sql": "SELECT 'a\\_b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a_b"
+          ]
+        ]
+      },
+      {
+        "label": "string-percent",
+        "sql": "SELECT 'a\\%b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a%b"
+          ]
+        ]
+      },
+      {
+        "label": "string-pair",
+        "sql": "SELECT 'a\\\\_b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      {
+        "label": "string-triple",
+        "sql": "SELECT 'a\\\\\\_b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      {
+        "label": "string-quotes",
+        "sql": "SELECT 'a''b\\_c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a'b_c"
+          ]
+        ]
+      },
+      {
+        "label": "string-double-quotes",
+        "sql": "SELECT \"a\\_b\" AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a_b"
+          ]
+        ]
+      },
+      {
+        "label": "escape-other",
+        "sql": "SELECT 'abc' LIKE 'a\\bc' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "trailing-slash",
+        "sql": "SELECT 'a\\\\' LIKE 'a\\\\' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "unicode",
+        "sql": "SELECT '汉🙂字' LIKE '汉_字' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "newline",
+        "sql": "SELECT 'a\\nb' LIKE 'a_b' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "null-value",
+        "sql": "SELECT NULL LIKE '%' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "null-pattern",
+        "sql": "SELECT 'a' LIKE NULL AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "not-null",
+        "sql": "SELECT 'a' NOT LIKE NULL AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "explicit-escape",
+        "sql": "SELECT 'a_c' LIKE 'a#_c' ESCAPE '#' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "number",
+        "sql": "SELECT 123 LIKE '1%' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "ilike-ascii",
+        "sql": "SELECT 'AbC' ILIKE 'a_c' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "ilike-unicode",
+        "sql": "SELECT 'Ä' ILIKE 'ä' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "bare-label",
+        "sql": "SELECT 'AbC' LIKE 'a_c'",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "bare-escape-label",
+        "sql": "SELECT 'a+b' LIKE 'a\\\\+b'",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "bare-wildcard-label",
+        "sql": "SELECT 'a_b' LIKE 'a\\_b'",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "bare-trailing-label",
+        "sql": "SELECT 'a\\\\' LIKE '%\\\\'",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "setup-db",
+        "sql": "CREATE DATABASE mors_like_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-use",
+        "sql": "USE mors_like_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-table",
+        "sql": "CREATE TABLE t(id INT PRIMARY KEY, s VARCHAR(20))",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-data",
+        "sql": "INSERT INTO t VALUES (1,'abc'),(2,'a_c'),(3,NULL)",
+        "prepared": false,
+        "affected": 3
+      },
+      {
+        "label": "filter",
+        "sql": "SELECT id FROM t WHERE s LIKE 'a\\_c' ORDER BY id",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "prepare-sql",
+        "sql": "PREPARE st FROM 'SELECT id FROM t WHERE s LIKE ? ORDER BY id'",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "variable",
+        "sql": "SET @p='a\\_c'",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "execute-sql",
+        "sql": "EXECUTE st USING @p",
+        "prepared": false,
+        "error": {
+          "code": 1105,
+          "state": "HY000",
+          "message": "invalid state prepared statement 'st' does not exist"
+        }
+      },
+      {
+        "label": "deallocate",
+        "sql": "DEALLOCATE PREPARE st",
+        "prepared": false,
+        "error": {
+          "code": 1105,
+          "state": "HY000",
+          "message": "invalid state prepared statement 'st' does not exist"
+        }
+      },
+      {
+        "label": "server-prepared-constant",
+        "sql": "SELECT 'a_c' LIKE 'a\\_c' AS p",
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "server-prepared-parameter",
+        "sql": "SELECT id FROM t WHERE s LIKE ? ORDER BY id",
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    ],
+    "candidate": [
+      {
+        "label": "wildcard",
+        "sql": "SELECT 'abc' LIKE 'a_c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "case",
+        "sql": "SELECT 'Abc' LIKE 'a%' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "escape-underscore",
+        "sql": "SELECT 'a_c' LIKE 'a\\_c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "escape-underscore-no",
+        "sql": "SELECT 'abc' LIKE 'a\\_c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "escape-percent",
+        "sql": "SELECT 'a%c' LIKE 'a\\%c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "string-underscore",
+        "sql": "SELECT 'a\\_b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      {
+        "label": "string-percent",
+        "sql": "SELECT 'a\\%b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\%b"
+          ]
+        ]
+      },
+      {
+        "label": "string-pair",
+        "sql": "SELECT 'a\\\\_b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      {
+        "label": "string-triple",
+        "sql": "SELECT 'a\\\\\\_b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\\\_b"
+          ]
+        ]
+      },
+      {
+        "label": "string-quotes",
+        "sql": "SELECT 'a''b\\_c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a'b\\_c"
+          ]
+        ]
+      },
+      {
+        "label": "string-double-quotes",
+        "sql": "SELECT \"a\\_b\" AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      {
+        "label": "escape-other",
+        "sql": "SELECT 'abc' LIKE 'a\\bc' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "trailing-slash",
+        "sql": "SELECT 'a\\\\' LIKE 'a\\\\' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "unicode",
+        "sql": "SELECT '汉🙂字' LIKE '汉_字' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "newline",
+        "sql": "SELECT 'a\\nb' LIKE 'a_b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "null-value",
+        "sql": "SELECT NULL LIKE '%' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "null-pattern",
+        "sql": "SELECT 'a' LIKE NULL AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "not-null",
+        "sql": "SELECT 'a' NOT LIKE NULL AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "explicit-escape",
+        "sql": "SELECT 'a_c' LIKE 'a#_c' ESCAPE '#' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "LIKE modifier is not implemented"
+        }
+      },
+      {
+        "label": "number",
+        "sql": "SELECT 123 LIKE '1%' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "LIKE requires text operands"
+        }
+      },
+      {
+        "label": "ilike-ascii",
+        "sql": "SELECT 'AbC' ILIKE 'a_c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "ilike-unicode",
+        "sql": "SELECT 'Ä' ILIKE 'ä' AS p",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "non-ASCII ILIKE is not implemented"
+        }
+      },
+      {
+        "label": "bare-label",
+        "sql": "SELECT 'AbC' LIKE 'a_c'",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "AbC like a_c",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "bare-escape-label",
+        "sql": "SELECT 'a+b' LIKE 'a\\\\+b'",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a+b like a\\\\+b",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "bare-wildcard-label",
+        "sql": "SELECT 'a_b' LIKE 'a\\_b'",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a_b like a\\_b",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "bare-trailing-label",
+        "sql": "SELECT 'a\\\\' LIKE '%\\\\'",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a\\\\ like %\\\\",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "setup-db",
+        "sql": "CREATE DATABASE mors_like_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-use",
+        "sql": "USE mors_like_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-table",
+        "sql": "CREATE TABLE t(id INT PRIMARY KEY, s VARCHAR(20))",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-data",
+        "sql": "INSERT INTO t VALUES (1,'abc'),(2,'a_c'),(3,NULL)",
+        "prepared": false,
+        "affected": 3
+      },
+      {
+        "label": "filter",
+        "sql": "SELECT id FROM t WHERE s LIKE 'a\\_c' ORDER BY id",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "prepare-sql",
+        "sql": "PREPARE st FROM 'SELECT id FROM t WHERE s LIKE ? ORDER BY id'",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "variable",
+        "sql": "SET @p='a\\_c'",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "execute-sql",
+        "sql": "EXECUTE st USING @p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "deallocate",
+        "sql": "DEALLOCATE PREPARE st",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "server-prepared-constant",
+        "sql": "SELECT 'a_c' LIKE 'a\\_c' AS p",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "server-prepared-parameter",
+        "sql": "SELECT id FROM t WHERE s LIKE ? ORDER BY id",
+        "rows": [
+          "2"
+        ]
+      }
+    ],
+    "reference": [
+      {
+        "label": "wildcard",
+        "sql": "SELECT 'abc' LIKE 'a_c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "case",
+        "sql": "SELECT 'Abc' LIKE 'a%' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "escape-underscore",
+        "sql": "SELECT 'a_c' LIKE 'a\\_c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "escape-underscore-no",
+        "sql": "SELECT 'abc' LIKE 'a\\_c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "escape-percent",
+        "sql": "SELECT 'a%c' LIKE 'a\\%c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "string-underscore",
+        "sql": "SELECT 'a\\_b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      {
+        "label": "string-percent",
+        "sql": "SELECT 'a\\%b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\%b"
+          ]
+        ]
+      },
+      {
+        "label": "string-pair",
+        "sql": "SELECT 'a\\\\_b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      {
+        "label": "string-triple",
+        "sql": "SELECT 'a\\\\\\_b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\\\_b"
+          ]
+        ]
+      },
+      {
+        "label": "string-quotes",
+        "sql": "SELECT 'a''b\\_c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a'b\\_c"
+          ]
+        ]
+      },
+      {
+        "label": "string-double-quotes",
+        "sql": "SELECT \"a\\_b\" AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      {
+        "label": "escape-other",
+        "sql": "SELECT 'abc' LIKE 'a\\bc' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "trailing-slash",
+        "sql": "SELECT 'a\\\\' LIKE 'a\\\\' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "unicode",
+        "sql": "SELECT '汉🙂字' LIKE '汉_字' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "newline",
+        "sql": "SELECT 'a\\nb' LIKE 'a_b' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "null-value",
+        "sql": "SELECT NULL LIKE '%' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "null-pattern",
+        "sql": "SELECT 'a' LIKE NULL AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "not-null",
+        "sql": "SELECT 'a' NOT LIKE NULL AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "explicit-escape",
+        "sql": "SELECT 'a_c' LIKE 'a#_c' ESCAPE '#' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "number",
+        "sql": "SELECT 123 LIKE '1%' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "ilike-ascii",
+        "sql": "SELECT 'AbC' ILIKE 'a_c' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "ilike-unicode",
+        "sql": "SELECT 'Ä' ILIKE 'ä' AS p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "bare-label",
+        "sql": "SELECT 'AbC' LIKE 'a_c'",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "AbC like a_c",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "bare-escape-label",
+        "sql": "SELECT 'a+b' LIKE 'a\\\\+b'",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a+b like a\\\\+b",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "bare-wildcard-label",
+        "sql": "SELECT 'a_b' LIKE 'a\\_b'",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a_b like a\\_b",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "bare-trailing-label",
+        "sql": "SELECT 'a\\\\' LIKE '%\\\\'",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a\\\\ like %\\\\",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "setup-db",
+        "sql": "CREATE DATABASE mors_like_probe",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "setup-use",
+        "sql": "USE mors_like_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-table",
+        "sql": "CREATE TABLE t(id INT PRIMARY KEY, s VARCHAR(20))",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-data",
+        "sql": "INSERT INTO t VALUES (1,'abc'),(2,'a_c'),(3,NULL)",
+        "prepared": false,
+        "affected": 3
+      },
+      {
+        "label": "filter",
+        "sql": "SELECT id FROM t WHERE s LIKE 'a\\_c' ORDER BY id",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "prepare-sql",
+        "sql": "PREPARE st FROM 'SELECT id FROM t WHERE s LIKE ? ORDER BY id'",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "variable",
+        "sql": "SET @p='a\\_c'",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "execute-sql",
+        "sql": "EXECUTE st USING @p",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "deallocate",
+        "sql": "DEALLOCATE PREPARE st",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "server-prepared-constant",
+        "sql": "SELECT 'a_c' LIKE 'a\\_c' AS p",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "server-prepared-parameter",
+        "sql": "SELECT id FROM t WHERE s LIKE ? ORDER BY id",
+        "rows": [
+          "2"
+        ]
+      }
+    ]
+  },
+  "reference_candidate_differences": [
+    {
+      "label": "string-underscore",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "string-percent",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\%b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\%b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "string-pair",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "string-triple",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\\\_b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\\\_b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "string-quotes",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a'b\\_c"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a'b\\_c"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "string-double-quotes",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "explicit-escape",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "LIKE modifier is not implemented"
+        }
+      }
+    },
+    {
+      "label": "number",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "LIKE requires text operands"
+        }
+      }
+    },
+    {
+      "label": "ilike-unicode",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "non-ASCII ILIKE is not implemented"
+        }
+      }
+    },
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "filter",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "execute-sql",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      }
+    }
+  ],
+  "reference_baseline_differences": [
+    {
+      "label": "wildcard",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "case",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "escape-underscore",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "escape-underscore-no",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "escape-percent",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "string-underscore",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a_b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "string-percent",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\%b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a%b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "string-pair",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "string-triple",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\\\_b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "string-quotes",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a'b\\_c"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a'b_c"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "string-double-quotes",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a\\_b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a_b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "escape-other",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "trailing-slash",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "unicode",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "newline",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "null-value",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "null-pattern",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "not-null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "explicit-escape",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "number",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "ilike-ascii",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "ilike-unicode",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "bare-label",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "AbC like a_c",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "bare-escape-label",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a+b like a\\\\+b",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "bare-wildcard-label",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a_b like a\\_b",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "bare-trailing-label",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a\\\\ like %\\\\",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "filter",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "prepare-sql",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "execute-sql",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1105,
+          "state": "HY000",
+          "message": "invalid state prepared statement 'st' does not exist"
+        }
+      }
+    },
+    {
+      "label": "deallocate",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1105,
+          "state": "HY000",
+          "message": "invalid state prepared statement 'st' does not exist"
+        }
+      }
+    },
+    {
+      "label": "server-prepared-constant",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "p",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "server-prepared-parameter",
+      "reference": {
+        "rows": [
+          "2"
+        ]
+      },
+      "mors": {
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    }
+  ],
+  "legacy_view_reader": {
+    "old_sha256": "ad54556cf2c42422b794366961216da2f749acfb7d966642db4b79a89c1052f1",
+    "new_sha256": "ea8fe5ad6a9a6bc06255428d4eb19d612da2103df5e20f15527b0c5d4b48df45",
+    "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "source": "import java.sql.*;\n\npublic class LikeViewProbe {\n  static void expect(Statement s, String sql, String expected) throws Exception {\n    try (ResultSet r = s.executeQuery(sql)) {\n      if (!r.next() || !expected.equals(r.getString(1)) || r.next())\n        throw new IllegalStateException(\"wrong result: \" + sql);\n      System.out.println(sql + \" => \" + expected);\n    }\n  }\n  static void reject(Statement s, String sql) throws Exception {\n    try { s.execute(sql); throw new IllegalStateException(\"view unexpectedly accepted: \" + sql); }\n    catch (SQLException e) {\n      if (e.getErrorCode() != 1235) throw e;\n      System.out.println(\"rejected \" + sql + \" => \" + e.getErrorCode() + \" \" + e.getSQLState());\n    }\n  }\n  public static void main(String[] a) throws Exception {\n    try (Connection c = DriverManager.getConnection(\"jdbc:mysql://127.0.0.1:\"+a[0]\n        +\"/?useSSL=false&serverTimezone=UTC\", a[1], System.getenv(\"PROBE_PASSWORD\"));\n        Statement s = c.createStatement()) {\n      if (a[2].equals(\"old-create\")) {\n        s.execute(\"CREATE DATABASE likecompat\"); s.execute(\"USE likecompat\");\n        s.execute(\"CREATE VIEW v_old AS SELECT 'a\\\\_b' AS s\");\n        s.execute(\"CREATE VIEW v_old_pair AS SELECT 'a\\\\\\\\_b' AS s\");\n        s.execute(\"CREATE VIEW v_old_four AS SELECT 'a\\\\\\\\\\\\\\\\_b' AS s\");\n        s.execute(\"CREATE VIEW v_old_pct AS SELECT 'a\\\\\\\\%b' AS s\");\n        expect(s, \"SELECT s FROM v_old\", \"a_b\");\n        expect(s, \"SELECT s FROM v_old_pair\", \"a_b\");\n        expect(s, \"SELECT s FROM v_old_four\", \"a\\\\_b\");\n        expect(s, \"SELECT s FROM v_old_pct\", \"a%b\");\n      } else if (a[2].equals(\"new-read-create\")) {\n        s.execute(\"USE likecompat\"); expect(s, \"SELECT s FROM v_old\", \"a_b\");\n        expect(s, \"SELECT s FROM v_old_pair\", \"a_b\");\n        expect(s, \"SELECT s FROM v_old_four\", \"a\\\\_b\");\n        expect(s, \"SELECT s FROM v_old_pct\", \"a%b\");\n        reject(s, \"CREATE VIEW v_escape AS SELECT 'a\\\\_b' AS s\");\n        reject(s, \"CREATE VIEW v_like AS SELECT 'abc' LIKE 'a%' AS s\");\n        s.execute(\"CREATE VIEW v_new AS SELECT 'a_b' AS s\");\n        expect(s, \"SELECT s FROM v_new\", \"a_b\");\n      } else if (a[2].equals(\"old-read\")) {\n        s.execute(\"USE likecompat\"); expect(s, \"SELECT s FROM v_old\", \"a_b\");\n        expect(s, \"SELECT s FROM v_old_pair\", \"a_b\");\n        expect(s, \"SELECT s FROM v_old_four\", \"a\\\\_b\");\n        expect(s, \"SELECT s FROM v_old_pct\", \"a%b\");\n        expect(s, \"SELECT s FROM v_new\", \"a_b\");\n      } else throw new IllegalArgumentException(\"unknown phase\");\n    }\n  }\n}\n",
+    "phases": {
+      "old-create": "SELECT s FROM v_old => a_b\nSELECT s FROM v_old_pair => a_b\nSELECT s FROM v_old_four => a\\_b\nSELECT s FROM v_old_pct => a%b\n",
+      "new-read-create": "SELECT s FROM v_old => a_b\nSELECT s FROM v_old_pair => a_b\nSELECT s FROM v_old_four => a\\_b\nSELECT s FROM v_old_pct => a%b\nrejected CREATE VIEW v_escape AS SELECT 'a\\_b' AS s => 1235 0A000\nrejected CREATE VIEW v_like AS SELECT 'abc' LIKE 'a%' AS s => 1235 0A000\nSELECT s FROM v_new => a_b\n",
+      "old-read": "SELECT s FROM v_old => a_b\nSELECT s FROM v_old_pair => a_b\nSELECT s FROM v_old_four => a\\_b\nSELECT s FROM v_old_pct => a%b\nSELECT s FROM v_new => a_b\n"
+    },
+    "source_sha256": "fb8f8520b4ae79daa1d723499edc7ef9d2f22f6e65ea4e24f078e1854496fede"
+  }
+}

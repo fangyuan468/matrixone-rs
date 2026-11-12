@@ -2,8 +2,7 @@ use super::{Cell, EvalContext, MAX_REQUEST, Reply, Result, Session};
 use crate::types::{Error, bad};
 use sqlparser::{
     ast::{BinaryOperator, Expr, Ident, ObjectName, OneOrManyWithParens, Statement},
-    dialect::MySqlDialect,
-    tokenizer::{Location, Token, Tokenizer},
+    tokenizer::{Location, Token},
 };
 use std::collections::BTreeMap;
 
@@ -22,9 +21,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
         .next()
         .unwrap_or("");
     if first.eq_ignore_ascii_case("prepare") {
-        let tokens: Vec<_> = Tokenizer::new(&MySqlDialect {}, sql)
-            .tokenize_with_location()
-            .map_err(|e| bad(e.to_string()))?
+        let tokens: Vec<_> = crate::sql::tokenize(sql, false)?
             .into_iter()
             .filter(|token| !matches!(token.token, Token::Whitespace(_)))
             .collect();
@@ -171,6 +168,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                 }
             }
             let mut staged = session.user_variables.clone();
+            let like_patterns = crate::like::Patterns::default();
             for (name, value) in assignments {
                 let cell = match value {
                     Expr::Identifier(other) if other.value.starts_with('@') => staged
@@ -202,6 +200,8 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                             time_zone: &session.time_zone,
                             password_policy: session
                                 .with_view(|view| super::password_policy::read(&view))?,
+                            cancel: &session.cancel,
+                            like_patterns: &like_patterns,
                         },
                     )?,
                 };

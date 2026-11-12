@@ -123,12 +123,12 @@ fn execute(
             if stack.len() >= 32 || !stack.insert(name.clone()) {
                 return Err(Error::unsupported("cyclic or excessively nested view"));
             }
-            let command = crate::sql::compile(&definition.sql, &[], false)
+            let command = crate::sql::compile_stored(&definition.sql, false)
                 .map_err(|_| storage("invalid stored view query"))?;
             if prepare {
                 // Validate stored SQL normally first so corruption stays fatal;
                 // then check whether its expressions support preparation.
-                crate::sql::compile(&definition.sql, &[], true)?;
+                crate::sql::compile_stored(&definition.sql, true)?;
             }
             let crate::sql::Command::Select(inner, 0) = command else {
                 return Err(storage("invalid stored view query"));

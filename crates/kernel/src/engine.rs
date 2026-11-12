@@ -414,6 +414,7 @@ impl Session {
         } else {
             crate::password_policy::Policy::default()
         };
+        let like_patterns = crate::like::Patterns::default();
         let context = EvalContext {
             database: &self.database,
             current_role: self.principal.as_ref().map_or(
@@ -432,6 +433,8 @@ impl Session {
             view_security_invoker: self.view_security_invoker,
             time_zone: &self.time_zone,
             password_policy,
+            cancel: &self.cancel,
+            like_patterns: &like_patterns,
         };
         let drops_current = !prepare
             && matches!(&command, crate::sql::Command::DropDatabase(name, _) if name == &self.database);

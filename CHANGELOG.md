@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-12 — 有界 LIKE 与字符串转义
+
+- Added：`LIKE` / `NOT LIKE` 的有限文本匹配、NULL、过滤、连接、写入谓词及预处理参数，ASCII `ILIKE`，并修正普通 SQL 字符串中 `\_` 和 `\%` 的解码。复用现有 SQL 绑定和鉴权路径，以固定 `regex 1.13.1` 提供有界编译和语句内模式缓存；资源上限、参考与尚未支持的语义见 [ADR 0101](docs/adr/0101-like-and-string-escapes.md)。
+- Changed：旧视图按旧字符串解析语义读取；为兼容旧读取器，暂拒绝持久化 LIKE 定义及旧读取器无法无损解码的视图定义。未改变 ABI 或存储格式，交叉读取验证见[探针](compatibility/results/2026-11-12-like-probe-macos-arm64.json)。
+- 官方阶段回归：96 份相关或守护原文件为 **38 通过、58 失败**，语句匹配/不一致/上游忽略/异常为 **4429/2058/86/0**；其余 913 份本阶段未重跑，此前 37 份通过项保持。27 份目标同夹具新增 167 次匹配、丢失 0 次，匹配含预期错误和清理；具体结果见[回归记录](docs/mo-regression.md#2026-11-12-like-阶段回归)。
+- 验证：最终 `make check`、`make inventory` 与 `git diff --check` 通过；Rust 307 项通过、40 项按条件忽略，Python 16 项、Go race/vet、真实客户端及恢复检查通过。首次 `make check` 因新增依赖环失败，第二次在发现旧视图读取回退后主动中止，修复后最终检查通过。隔离 MO 4.2.8 / Connector-J 的 37 步中 25 步完整一致，镜像与固定源码是否同版 Unverified；完整差异见[探针](compatibility/results/2026-11-12-like-probe-macos-arm64.json)。构建与回归二进制 SHA-256 均为 `ea8fe5ad6a9a6bc06255428d4eb19d612da2103df5e20f15527b0c5d4b48df45`；[303 个代码文件物理行数](docs/code-size-report.md)。
+
 ### 2026-11-12 — BETWEEN 二进制全量回归记录
 
 - Changed：冻结 `bd92374` 的二进制，72 领域执行 1009 份官方原文件，并隔离复跑 234 份含异常文件；混合口径 **37 通过、960 失败、7 上游忽略、4 异常、1 未执行**，另两份有清理写冲突。此前 37 份通过项保持；混合口径不是一次跨领域端到端运行。领域和隔离命令均返回 1，原 case/result 和资源目录摘要前后一致；逐文件、错误聚类和未执行原因见[回归记录](docs/mo-regression.md#2026-11-12-between-二进制全量与隔离复跑)。

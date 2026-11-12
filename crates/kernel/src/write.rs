@@ -553,6 +553,7 @@ pub(crate) fn execute(
                 ));
             }
             let query = crate::relation_bind::query(&query, true)?;
+            crate::views::ensure_legacy_readable(&query)?;
             let schema = crate::views::schema(&query, &view, context, cancel)?;
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             let definition = crate::views::Definition {

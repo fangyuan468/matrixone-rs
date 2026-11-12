@@ -124,6 +124,7 @@ where
                             _ => None,
                         })
                         .or_else(|| between_label(e))
+                        .or_else(|| like_label(e))
                         .or_else(|| string_function_label(e))
                         .or_else(|| metric_label(e))
                         .or_else(|| unary_vector_label(e))
@@ -278,6 +279,59 @@ fn between_label(expr: &Expr) -> Option<String> {
         if *negated { "not " } else { "" },
         operand(low)?,
         operand(high)?
+    ))
+}
+
+fn like_label(expr: &Expr) -> Option<String> {
+    let (value, pattern, negated, operator) = match expr {
+        Expr::Like {
+            expr,
+            pattern,
+            negated,
+            ..
+        } => (expr, pattern, negated, "like"),
+        Expr::ILike {
+            expr,
+            pattern,
+            negated,
+            ..
+        } => (expr, pattern, negated, "ilike"),
+        _ => return None,
+    };
+    let operand = |value: &Expr| match value {
+        Expr::Value(Value::SingleQuotedString(v) | Value::DoubleQuotedString(v)) => {
+            // MO formats backslashes in string expressions for column labels,
+            // but preserves the escapes that are significant to LIKE.
+            if !v.contains('\\') {
+                return Some(v.clone());
+            }
+            let mut result = String::new();
+            let mut chars = v.chars().peekable();
+            while let Some(ch) = chars.next() {
+                match ch {
+                    '\\' if matches!(chars.peek(), Some('_' | '%')) => result.push('\\'),
+                    '\\' => result.push_str(r"\\"),
+                    '\n' => result.push_str(r"\n"),
+                    '\0' => result.push_str(r"\0"),
+                    '\r' => result.push_str(r"\r"),
+                    '\u{8}' => result.push_str(r"\b"),
+                    '\u{1a}' => result.push_str(r"\Z"),
+                    '\t' => result.push_str(r"\t"),
+                    _ => result.push(ch),
+                }
+            }
+            Some(result)
+        }
+        Expr::Value(Value::Null) => Some("null".into()),
+        Expr::Identifier(v) => Some(v.value.clone()),
+        _ => None,
+    };
+    Some(format!(
+        "{} {}{} {}",
+        operand(value)?,
+        if *negated { "not " } else { "" },
+        operator,
+        operand(pattern)?
     ))
 }
 

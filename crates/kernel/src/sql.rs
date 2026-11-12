@@ -6,7 +6,7 @@ use sqlparser::{
     dialect::MySqlDialect,
     keywords::Keyword,
     parser::Parser,
-    tokenizer::{Token, Tokenizer, Whitespace},
+    tokenizer::{Token, TokenWithSpan, Tokenizer, Whitespace},
 };
 use std::ops::ControlFlow;
 
@@ -46,16 +46,86 @@ impl Command {
 }
 
 pub(crate) fn parse(sql: &str) -> Result<Statement> {
-    let mut statements = Parser::new(&MySqlDialect {})
+    parse_with_legacy_strings(sql, false)
+}
+
+// Definitions written by older versions were serialized with sqlparser's old
+// unescaping. Continue interpreting those definitions exactly as before.
+pub(crate) fn parse_legacy(sql: &str) -> Result<Statement> {
+    parse_with_legacy_strings(sql, true)
+}
+
+fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
+    let dialect = MySqlDialect {};
+    let tokens = tokenize(sql, legacy)?;
+    let mut statements = Parser::new(&dialect)
         .with_recursion_limit(24)
-        .try_with_sql(sql)
-        .map_err(|e| bad(e.to_string()))?
+        .with_tokens_with_locations(tokens)
         .parse_statements()
         .map_err(|e| bad(e.to_string()))?;
     if statements.len() != 1 {
         return Err(Error::unsupported("exactly one SQL statement is required"));
     }
     Ok(statements.remove(0))
+}
+
+pub(crate) fn tokenize(sql: &str, legacy: bool) -> Result<Vec<TokenWithSpan>> {
+    let dialect = MySqlDialect {};
+    let mut tokens = Tokenizer::new(&dialect, sql)
+        .tokenize_with_location()
+        .map_err(|e| bad(e.to_string()))?;
+    if !legacy && (sql.contains(r"\_") || sql.contains(r"\%")) {
+        let raw = Tokenizer::new(&dialect, sql)
+            .with_unescape(false)
+            .tokenize_with_location()
+            .map_err(|e| bad(e.to_string()))?;
+        if raw.len() != tokens.len() {
+            return Err(bad("inconsistent SQL tokenization"));
+        }
+        for (token, raw) in tokens.iter_mut().zip(raw) {
+            if token.span != raw.span {
+                return Err(bad("inconsistent SQL token positions"));
+            }
+            let (value, quote) = match (&mut token.token, raw.token) {
+                (Token::SingleQuotedString(value), Token::SingleQuotedString(raw)) => {
+                    ((value, raw), '\'')
+                }
+                (Token::DoubleQuotedString(value), Token::DoubleQuotedString(raw)) => {
+                    ((value, raw), '"')
+                }
+                _ => continue,
+            };
+            let (value, raw) = value;
+            let mut chars = raw.chars();
+            let mut adjusted = String::with_capacity(raw.len());
+            let mut changed = false;
+            while let Some(ch) = chars.next() {
+                adjusted.push(ch);
+                if ch == '\\'
+                    && let Some(next) = chars.next()
+                {
+                    if next == '_' || next == '%' {
+                        adjusted.push('\\');
+                        changed = true;
+                    }
+                    adjusted.push(next);
+                }
+            }
+            if changed {
+                // Delegate all other quote and backslash decoding to the same
+                // tokenizer; only the two MySQL wildcard escapes differ.
+                let quoted = format!("{quote}{adjusted}{quote}");
+                let decoded = Tokenizer::new(&dialect, &quoted)
+                    .tokenize()
+                    .map_err(|e| bad(e.to_string()))?;
+                *value = match decoded.as_slice() {
+                    [Token::SingleQuotedString(v)] | [Token::DoubleQuotedString(v)] => v.clone(),
+                    _ => return Err(bad("invalid SQL string token")),
+                };
+            }
+        }
+    }
+    Ok(tokens)
 }
 // Compare a reconstructed supported AST, so additional clauses cannot be ignored.
 fn supported(statement: &Statement, canonical: String) -> Result<()> {
@@ -278,10 +348,23 @@ fn vector_parameter(value: String, name: &str, size: usize) -> Expr {
 }
 
 pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Command> {
+    compile_with_legacy_strings(sql, params, prepare, false)
+}
+
+pub(crate) fn compile_stored(sql: &str, prepare: bool) -> Result<Command> {
+    compile_with_legacy_strings(sql, &[], prepare, true)
+}
+
+fn compile_with_legacy_strings(
+    sql: &str,
+    params: &[Cell],
+    prepare: bool,
+    legacy: bool,
+) -> Result<Command> {
     if sql.len() > MAX_REQUEST {
         return Err(Error::resource("SQL exceeds 64 KiB"));
     }
-    let mut statement = match parse(sql) {
+    let mut statement = match parse_with_legacy_strings(sql, legacy) {
         Ok(statement) => statement,
         Err(error) => {
             if let Some(command) = drop_index(sql)? {

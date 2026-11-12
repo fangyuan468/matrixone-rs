@@ -509,7 +509,7 @@ fn view_base_owner_or_all(
             return Ok(crate::ownership::owns_table(view, tenant, &source, role)?
                 || crate::table_privileges::allows_all(view, tenant, &source, role, false)?);
         };
-        let command = crate::sql::compile(&definition.sql, &[], false)
+        let command = crate::sql::compile_stored(&definition.sql, false)
             .map_err(|_| storage("invalid stored view query"))?;
         let crate::sql::Command::Select(query, _) = &command else {
             return Ok(false);

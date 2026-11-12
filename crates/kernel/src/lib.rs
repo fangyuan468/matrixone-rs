@@ -15,6 +15,7 @@ mod expr;
 mod indexes;
 mod join;
 mod json;
+mod like;
 mod ownership;
 mod password_policy;
 mod query;

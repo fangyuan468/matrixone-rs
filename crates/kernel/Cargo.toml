@@ -13,6 +13,7 @@ chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
 fhex = "=2.0.2"
 redb = "=4.5.0"
+regex = "=1.13.1"
 rusqlite = { version = "=0.41.1", features = ["bundled"], optional = true }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serde = { version = "1", features = ["derive"] }
