@@ -106,7 +106,19 @@ fn autocommit_value(expr: &Expr) -> Result<bool> {
 }
 pub(crate) fn relation(table: &TableWithJoins) -> Result<&ObjectName> {
     match &table.relation {
-        TableFactor::Table { name, .. } if table.to_string() == name.to_string() => Ok(name),
+        TableFactor::Table { name, alias, .. }
+            if alias.as_ref().is_none_or(|alias| alias.columns.is_empty())
+                && table.to_string()
+                    == format!(
+                        "{name}{}",
+                        alias
+                            .as_ref()
+                            .map(|alias| format!(" AS {alias}"))
+                            .unwrap_or_default()
+                    ) =>
+        {
+            Ok(name)
+        }
         _ => Err(Error::unsupported(
             "joins, table aliases and table functions are not implemented",
         )),
@@ -740,11 +752,11 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             selection,
             ..
         } => {
-            let name = relation(table)?;
+            relation(table)?;
             supported(
                 &statement,
                 format!(
-                    "UPDATE {name} SET {}{}",
+                    "UPDATE {table} SET {}{}",
                     join(assignments),
                     where_clause(selection)
                 ),
@@ -758,10 +770,14 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             if tables.len() != 1 {
                 return Err(Error::unsupported("multi-table DELETE is not implemented"));
             }
-            let name = relation(&tables[0])?;
+            relation(&tables[0])?;
             supported(
                 &statement,
-                format!("DELETE FROM {name}{}", where_clause(&delete.selection)),
+                format!(
+                    "DELETE FROM {}{}",
+                    tables[0],
+                    where_clause(&delete.selection)
+                ),
             )?;
             Ok(Command::Delete(delete.clone(), count))
         }
@@ -776,7 +792,8 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                         "multiple FROM tables are not implemented",
                     ));
                 }
-                canonical += &format!(" FROM {}", relation(&select.from[0])?);
+                relation(&select.from[0])?;
+                canonical += &format!(" FROM {}", select.from[0]);
             }
             canonical += &where_clause(&select.selection);
             match &select.group_by {

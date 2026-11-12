@@ -17,6 +17,7 @@ mod json;
 mod ownership;
 mod password_policy;
 mod query;
+mod relation_bind;
 mod schema;
 mod sequences;
 mod sql;

@@ -1,0 +1,233 @@
+//! Bind qualified columns to the one supported source before evaluating rows.
+use crate::sql::{Command, relation};
+use crate::types::{Error, Result};
+use sqlparser::ast::*;
+use std::ops::ControlFlow;
+
+struct Source {
+    name: Option<String>,
+}
+
+impl Source {
+    fn new(table: Option<&TableWithJoins>) -> Result<Self> {
+        let name = if let Some(table) = table {
+            let name = relation(table)?;
+            let TableFactor::Table { alias, .. } = &table.relation else {
+                unreachable!()
+            };
+            Some(
+                alias
+                    .as_ref()
+                    .map(|alias| &alias.name)
+                    .or_else(|| name.0.last())
+                    .ok_or_else(|| Error::unsupported("empty relation name"))?
+                    .value
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        Ok(Self { name })
+    }
+
+    fn matches(&self, name: &Ident) -> bool {
+        self.name
+            .as_ref()
+            .is_some_and(|source| source.eq_ignore_ascii_case(&name.value))
+    }
+
+    fn column(&self, parts: &[Ident]) -> Result<Ident> {
+        let [.., table, column] = parts else {
+            return Err(Error::unsupported("qualified column is not implemented"));
+        };
+        if parts.len() > 3 {
+            return Err(Error::unsupported("qualified column is not implemented"));
+        }
+        if !self.matches(table) {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                format!(
+                    "invalid input: missing FROM-clause entry for table '{}'",
+                    table.value
+                ),
+            ));
+        }
+        Ok(column.clone())
+    }
+
+    fn expression(&self, expression: &mut Expr) -> Result<bool> {
+        struct Binder<'a> {
+            source: &'a Source,
+            changed: bool,
+        }
+        impl VisitorMut for Binder<'_> {
+            type Break = Error;
+
+            fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
+                ControlFlow::Break(Error::unsupported("subqueries are not implemented"))
+            }
+
+            fn pre_visit_expr(&mut self, expression: &mut Expr) -> ControlFlow<Error> {
+                if let Expr::CompoundIdentifier(parts) = expression
+                    && !parts.first().is_some_and(|part| {
+                        part.quote_style.is_none() && part.value.starts_with('@')
+                    })
+                {
+                    match self.source.column(parts) {
+                        Ok(column) => {
+                            *expression = Expr::Identifier(column);
+                            self.changed = true;
+                        }
+                        Err(error) => return ControlFlow::Break(error),
+                    }
+                }
+                ControlFlow::Continue(())
+            }
+        }
+        let mut binder = Binder {
+            source: self,
+            changed: false,
+        };
+        if let ControlFlow::Break(error) = expression.visit(&mut binder) {
+            return Err(error);
+        }
+        Ok(binder.changed)
+    }
+
+    fn wildcard(&self, qualifier: &ObjectName) -> Result<()> {
+        let parts = &qualifier.0;
+        if !(1..=2).contains(&parts.len()) {
+            return Err(Error::unsupported("qualified wildcard is not implemented"));
+        }
+        let table = parts.last().unwrap();
+        if !self.matches(table) {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                format!(
+                    "invalid input: missing FROM-clause entry for table '{}'",
+                    table.value
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// For stored views, remove the alias after binding so older readers can parse
+/// the persisted definition without needing a new storage format.
+pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
+    let mut query = original.clone();
+    let SetExpr::Select(select) = query.body.as_mut() else {
+        return Err(Error::unsupported("only SELECT is implemented"));
+    };
+    let source = Source::new(select.from.first())?;
+    for projection in &mut select.projection {
+        match projection {
+            SelectItem::QualifiedWildcard(name, options) => {
+                source.wildcard(name)?;
+                *projection = SelectItem::Wildcard(options.clone());
+            }
+            SelectItem::UnnamedExpr(expr) => {
+                let original = expr.clone();
+                if source.expression(expr)? && !matches!(original, Expr::CompoundIdentifier(_)) {
+                    *projection = SelectItem::ExprWithAlias {
+                        expr: expr.clone(),
+                        alias: Ident::with_quote('`', original.to_string()),
+                    };
+                }
+            }
+            SelectItem::ExprWithAlias { expr, .. } => {
+                source.expression(expr)?;
+            }
+            _ => (),
+        }
+    }
+    if let Some(expr) = &mut select.selection {
+        source.expression(expr)?;
+    }
+    if let GroupByExpr::Expressions(keys, _) = &mut select.group_by {
+        for expr in keys {
+            source.expression(expr)?;
+        }
+    }
+    if let Some(expr) = &mut select.having {
+        source.expression(expr)?;
+    }
+    if let Some(order) = &mut query.order_by {
+        for item in &mut order.exprs {
+            let qualified_column = matches!(&item.expr, Expr::CompoundIdentifier(_));
+            if source.expression(&mut item.expr)? && qualified_column {
+                // ORDER BY x.a must refer to the source even if the projection
+                // also defines an output alias named a.
+                item.expr = Expr::Nested(Box::new(item.expr.clone()));
+            }
+        }
+    }
+    if let Some(expr) = &mut query.limit {
+        source.expression(expr)?;
+    }
+    if remove_alias
+        && let Some(TableWithJoins {
+            relation: TableFactor::Table { alias, .. },
+            ..
+        }) = select.from.first_mut()
+    {
+        *alias = None;
+    }
+    Ok(query)
+}
+
+pub(crate) fn write(mut command: Command) -> Result<Command> {
+    match &mut command {
+        Command::Update(
+            Statement::Update {
+                table,
+                assignments,
+                selection,
+                ..
+            },
+            _,
+        ) => {
+            let source = Source::new(Some(table))?;
+            for assignment in assignments {
+                if let AssignmentTarget::ColumnName(name) = &mut assignment.target
+                    && name.0.len() > 1
+                {
+                    let [.., table, column] = name.0.as_slice() else {
+                        unreachable!()
+                    };
+                    if name.0.len() > 3 {
+                        return Err(Error::unsupported(
+                            "qualified assignment is not implemented",
+                        ));
+                    }
+                    if !source.matches(table) {
+                        return Err(Error::new(
+                            1146,
+                            "42S02",
+                            format!("no such table .{}", table.value),
+                        ));
+                    }
+                    name.0 = vec![column.clone()];
+                }
+                source.expression(&mut assignment.value)?;
+            }
+            if let Some(selection) = selection {
+                source.expression(selection)?;
+            }
+        }
+        Command::Delete(delete, _) => {
+            let FromTable::WithFromKeyword(from) = &delete.from else {
+                return Err(Error::unsupported("DELETE requires FROM"));
+            };
+            let source = Source::new(from.first())?;
+            if let Some(selection) = &mut delete.selection {
+                source.expression(selection)?;
+            }
+        }
+        _ => (),
+    }
+    Ok(command)
+}

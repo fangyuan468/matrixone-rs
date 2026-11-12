@@ -637,6 +637,7 @@ impl Session {
                             )
                         })?;
                     }
+                    let command = crate::relation_bind::write(command)?;
                     return Ok(Reply {
                         parameters: command.parameters(),
                         in_transaction: self.transaction.is_some(),

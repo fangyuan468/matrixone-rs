@@ -19,6 +19,8 @@ pub(crate) fn select<F>(
 where
     F: FnOnce(&str) -> Result<Option<Vec<(String, Row)>>>,
 {
+    let bound = crate::relation_bind::query(query, false)?;
+    let query = &bound;
     let SetExpr::Select(select) = query.body.as_ref() else {
         unreachable!()
     };

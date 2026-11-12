@@ -1,0 +1,262 @@
+{
+  "scope": "Synthetic Connector/J probe of single-relation binding; not official cases.",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "image_source_version_match": "Unverified",
+  "binary_sha256": "81bce272c9831be7bf1f54dc00666df325f9ed84b1abbb41be7ea4f15981cb65",
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "source_sha256": "6ece0f502be57c597199dd999a6387701477c8e7a21b776d778aafd2d9d29f62",
+  "source": "import java.sql.*;\n\npublic class AliasProbe {\n  static void run(Connection c, String label, String sql, boolean prepared) {\n    System.out.print(label + \" | \");\n    NarrowIntegerProbe.run(c, sql, prepared);\n  }\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0] + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      run(c,\"db\",\"CREATE DATABASE alias_probe\",false);\n      run(c,\"use\",\"USE alias_probe\",false);\n      run(c,\"table\",\"CREATE TABLE items(id INT PRIMARY KEY, a INT, b INT)\",false);\n      run(c,\"rows\",\"INSERT INTO items VALUES(1,10,5),(2,20,5),(3,NULL,7)\",false);\n      String[] queries = {\n        \"SELECT items.id FROM items ORDER BY items.id\",\n        \"SELECT alias_probe.items.id FROM items ORDER BY id\",\n        \"SELECT items.* FROM items ORDER BY items.id\",\n        \"SELECT alias_probe.items.* FROM items ORDER BY id\",\n        \"SELECT x.id, x.a FROM items AS x WHERE x.id=1\",\n        \"SELECT X.ID FROM items AS x WHERE x.id=1\",\n        \"SELECT x.* FROM items x WHERE x.id=1\",\n        \"SELECT x.a + x.b FROM items x WHERE x.id=1\",\n        \"SELECT COUNT(x.a) FROM items x\",\n        \"SELECT x.b, COUNT(x.a) AS n FROM items x GROUP BY x.b HAVING COUNT(x.a)>0 ORDER BY x.b\",\n        \"SELECT items.id FROM items x WHERE x.id=1\",\n        \"SELECT alias_probe.items.id FROM items x WHERE x.id=1\",\n        \"SELECT alias_probe.x.id FROM items x WHERE x.id=1\",\n        \"SELECT wrong.id FROM items WHERE id=1\",\n        \"SELECT wrong.* FROM items WHERE id=1\",\n        \"SELECT x.* FROM items WHERE id=1\",\n        \"SELECT x.missing FROM items x\",\n        \"SELECT `my-alias`.id FROM items AS `my-alias` WHERE `my-alias`.id=1\",\n        \"SELECT @@session.autocommit, x.id FROM items x WHERE x.id=1\",\n        \"SELECT alias_probe.items.id FROM alias_probe.items WHERE id=1\",\n        \"SELECT other.items.id FROM alias_probe.items WHERE id=1\",\n        \"SELECT items.a AS value FROM items ORDER BY items.a\",\n        \"SELECT x.a AS value FROM items x ORDER BY x.a\",\n        \"SELECT x.a AS value FROM items x ORDER BY value\",\n        \"SELECT x.a FROM items x WHERE x.id=?\",\n        \"SELECT x.* FROM items x WHERE x.id=?\"\n      };\n      for (int i=0; i<queries.length; i++) run(c,\"q\"+i,queries[i],i>=24);\n      String[] writes = {\n        \"UPDATE items x SET x.a=x.a+1 WHERE x.id=1\",\n        \"SELECT a FROM items WHERE id=1\",\n        \"UPDATE items x SET a=30 WHERE x.id=2\",\n        \"UPDATE items x SET items.a=40 WHERE x.id=2\",\n        \"UPDATE items SET items.a=50 WHERE items.id=2\",\n        \"DELETE FROM items AS x WHERE x.id=3\",\n        \"SELECT id FROM items ORDER BY id\",\n        \"CREATE VIEW av AS SELECT x.* FROM items x\",\n        \"SELECT av.id FROM av ORDER BY av.id\",\n        \"ALTER TABLE items ADD c INT\",\n        \"SELECT * FROM av ORDER BY id\"\n      };\n      for (int i=0; i<writes.length; i++) run(c,\"w\"+i,writes[i],false);\n    }\n  }\n}\n",
+  "different_steps": 2,
+  "identical_steps": 39,
+  "steps": [
+    {
+      "label": "db",
+      "reference": "db | text CREATE DATABASE alias_probe\tok",
+      "mors": "db | text CREATE DATABASE alias_probe\tok",
+      "identical": true
+    },
+    {
+      "label": "use",
+      "reference": "use | text USE alias_probe\tok",
+      "mors": "use | text USE alias_probe\tok",
+      "identical": true
+    },
+    {
+      "label": "table",
+      "reference": "table | text CREATE TABLE items(id INT PRIMARY KEY, a INT, b INT)\tok",
+      "mors": "table | text CREATE TABLE items(id INT PRIMARY KEY, a INT, b INT)\tok",
+      "identical": true
+    },
+    {
+      "label": "rows",
+      "reference": "rows | text INSERT INTO items VALUES(1,10,5),(2,20,5),(3,NULL,7)\tok",
+      "mors": "rows | text INSERT INTO items VALUES(1,10,5),(2,20,5),(3,NULL,7)\tok",
+      "identical": true
+    },
+    {
+      "label": "q0",
+      "reference": "q0 | text SELECT items.id FROM items ORDER BY items.id\t[id,4,32,true]{1}{2}{3}",
+      "mors": "q0 | text SELECT items.id FROM items ORDER BY items.id\t[id,4,32,true]{1}{2}{3}",
+      "identical": true
+    },
+    {
+      "label": "q1",
+      "reference": "q1 | text SELECT alias_probe.items.id FROM items ORDER BY id\t[id,4,32,true]{1}{2}{3}",
+      "mors": "q1 | text SELECT alias_probe.items.id FROM items ORDER BY id\t[id,4,32,true]{1}{2}{3}",
+      "identical": true
+    },
+    {
+      "label": "q2",
+      "reference": "q2 | text SELECT items.* FROM items ORDER BY items.id\t[id,4,32,true][a,4,32,true][b,4,32,true]{1,10,5}{2,20,5}{3,null,7}",
+      "mors": "q2 | text SELECT items.* FROM items ORDER BY items.id\t[id,4,32,true][a,4,32,true][b,4,32,true]{1,10,5}{2,20,5}{3,null,7}",
+      "identical": true
+    },
+    {
+      "label": "q3",
+      "reference": "q3 | text SELECT alias_probe.items.* FROM items ORDER BY id\t[id,4,32,true][a,4,32,true][b,4,32,true]{1,10,5}{2,20,5}{3,null,7}",
+      "mors": "q3 | text SELECT alias_probe.items.* FROM items ORDER BY id\t[id,4,32,true][a,4,32,true][b,4,32,true]{1,10,5}{2,20,5}{3,null,7}",
+      "identical": true
+    },
+    {
+      "label": "q4",
+      "reference": "q4 | text SELECT x.id, x.a FROM items AS x WHERE x.id=1\t[id,4,32,true][a,4,32,true]{1,10}",
+      "mors": "q4 | text SELECT x.id, x.a FROM items AS x WHERE x.id=1\t[id,4,32,true][a,4,32,true]{1,10}",
+      "identical": true
+    },
+    {
+      "label": "q5",
+      "reference": "q5 | text SELECT X.ID FROM items AS x WHERE x.id=1\t[ID,4,32,true]{1}",
+      "mors": "q5 | text SELECT X.ID FROM items AS x WHERE x.id=1\t[ID,4,32,true]{1}",
+      "identical": true
+    },
+    {
+      "label": "q6",
+      "reference": "q6 | text SELECT x.* FROM items x WHERE x.id=1\t[id,4,32,true][a,4,32,true][b,4,32,true]{1,10,5}",
+      "mors": "q6 | text SELECT x.* FROM items x WHERE x.id=1\t[id,4,32,true][a,4,32,true][b,4,32,true]{1,10,5}",
+      "identical": true
+    },
+    {
+      "label": "q7",
+      "reference": "q7 | text SELECT x.a + x.b FROM items x WHERE x.id=1\t[x.a + x.b,4,32,true]{15}",
+      "mors": "q7 | text SELECT x.a + x.b FROM items x WHERE x.id=1\t[x.a + x.b,-5,64,true]{15}",
+      "identical": false
+    },
+    {
+      "label": "q8",
+      "reference": "q8 | text SELECT COUNT(x.a) FROM items x\t[COUNT(x.a),-5,64,true]{2}",
+      "mors": "q8 | text SELECT COUNT(x.a) FROM items x\t[COUNT(x.a),-5,64,true]{2}",
+      "identical": true
+    },
+    {
+      "label": "q9",
+      "reference": "q9 | text SELECT x.b, COUNT(x.a) AS n FROM items x GROUP BY x.b HAVING COUNT(x.a)>0 ORDER BY x.b\t[b,4,32,true][n,-5,64,true]{5,2}",
+      "mors": "q9 | text SELECT x.b, COUNT(x.a) AS n FROM items x GROUP BY x.b HAVING COUNT(x.a)>0 ORDER BY x.b\t[b,4,32,true][n,-5,64,true]{5,2}",
+      "identical": true
+    },
+    {
+      "label": "q10",
+      "reference": "q10 | ERR 20301 HY000 invalid input: missing FROM-clause entry for table 'items'",
+      "mors": "q10 | ERR 20301 HY000 invalid input: missing FROM-clause entry for table 'items'",
+      "identical": true
+    },
+    {
+      "label": "q11",
+      "reference": "q11 | ERR 20301 HY000 invalid input: missing FROM-clause entry for table 'items'",
+      "mors": "q11 | ERR 20301 HY000 invalid input: missing FROM-clause entry for table 'items'",
+      "identical": true
+    },
+    {
+      "label": "q12",
+      "reference": "q12 | text SELECT alias_probe.x.id FROM items x WHERE x.id=1\t[id,4,32,true]{1}",
+      "mors": "q12 | text SELECT alias_probe.x.id FROM items x WHERE x.id=1\t[id,4,32,true]{1}",
+      "identical": true
+    },
+    {
+      "label": "q13",
+      "reference": "q13 | ERR 20301 HY000 invalid input: missing FROM-clause entry for table 'wrong'",
+      "mors": "q13 | ERR 20301 HY000 invalid input: missing FROM-clause entry for table 'wrong'",
+      "identical": true
+    },
+    {
+      "label": "q14",
+      "reference": "q14 | ERR 20301 HY000 invalid input: missing FROM-clause entry for table 'wrong'",
+      "mors": "q14 | ERR 20301 HY000 invalid input: missing FROM-clause entry for table 'wrong'",
+      "identical": true
+    },
+    {
+      "label": "q15",
+      "reference": "q15 | ERR 20301 HY000 invalid input: missing FROM-clause entry for table 'x'",
+      "mors": "q15 | ERR 20301 HY000 invalid input: missing FROM-clause entry for table 'x'",
+      "identical": true
+    },
+    {
+      "label": "q16",
+      "reference": "q16 | ERR 20301 HY000 invalid input: column 'x.missing' does not exist",
+      "mors": "q16 | ERR 1054 42S22 unknown column missing",
+      "identical": false
+    },
+    {
+      "label": "q17",
+      "reference": "q17 | text SELECT `my-alias`.id FROM items AS `my-alias` WHERE `my-alias`.id=1\t[id,4,32,true]{1}",
+      "mors": "q17 | text SELECT `my-alias`.id FROM items AS `my-alias` WHERE `my-alias`.id=1\t[id,4,32,true]{1}",
+      "identical": true
+    },
+    {
+      "label": "q18",
+      "reference": "q18 | text SELECT @@session.autocommit, x.id FROM items x WHERE x.id=1\t[@@autocommit,12,0,false][id,4,32,true]{1,1}",
+      "mors": "q18 | text SELECT @@session.autocommit, x.id FROM items x WHERE x.id=1\t[@@autocommit,12,0,false][id,4,32,true]{1,1}",
+      "identical": true
+    },
+    {
+      "label": "q19",
+      "reference": "q19 | text SELECT alias_probe.items.id FROM alias_probe.items WHERE id=1\t[id,4,32,true]{1}",
+      "mors": "q19 | text SELECT alias_probe.items.id FROM alias_probe.items WHERE id=1\t[id,4,32,true]{1}",
+      "identical": true
+    },
+    {
+      "label": "q20",
+      "reference": "q20 | text SELECT other.items.id FROM alias_probe.items WHERE id=1\t[id,4,32,true]{1}",
+      "mors": "q20 | text SELECT other.items.id FROM alias_probe.items WHERE id=1\t[id,4,32,true]{1}",
+      "identical": true
+    },
+    {
+      "label": "q21",
+      "reference": "q21 | text SELECT items.a AS value FROM items ORDER BY items.a\t[value,4,32,true]{null}{10}{20}",
+      "mors": "q21 | text SELECT items.a AS value FROM items ORDER BY items.a\t[value,4,32,true]{null}{10}{20}",
+      "identical": true
+    },
+    {
+      "label": "q22",
+      "reference": "q22 | text SELECT x.a AS value FROM items x ORDER BY x.a\t[value,4,32,true]{null}{10}{20}",
+      "mors": "q22 | text SELECT x.a AS value FROM items x ORDER BY x.a\t[value,4,32,true]{null}{10}{20}",
+      "identical": true
+    },
+    {
+      "label": "q23",
+      "reference": "q23 | text SELECT x.a AS value FROM items x ORDER BY value\t[value,4,32,true]{null}{10}{20}",
+      "mors": "q23 | text SELECT x.a AS value FROM items x ORDER BY value\t[value,4,32,true]{null}{10}{20}",
+      "identical": true
+    },
+    {
+      "label": "q24",
+      "reference": "q24 | prepared SELECT x.a FROM items x WHERE x.id=?\t[a,4,32,true]{10}",
+      "mors": "q24 | prepared SELECT x.a FROM items x WHERE x.id=?\t[a,4,32,true]{10}",
+      "identical": true
+    },
+    {
+      "label": "q25",
+      "reference": "q25 | prepared SELECT x.* FROM items x WHERE x.id=?\t[id,4,32,true][a,4,32,true][b,4,32,true]{1,10,5}",
+      "mors": "q25 | prepared SELECT x.* FROM items x WHERE x.id=?\t[id,4,32,true][a,4,32,true][b,4,32,true]{1,10,5}",
+      "identical": true
+    },
+    {
+      "label": "w0",
+      "reference": "w0 | text UPDATE items x SET x.a=x.a+1 WHERE x.id=1\tok",
+      "mors": "w0 | text UPDATE items x SET x.a=x.a+1 WHERE x.id=1\tok",
+      "identical": true
+    },
+    {
+      "label": "w1",
+      "reference": "w1 | text SELECT a FROM items WHERE id=1\t[a,4,32,true]{11}",
+      "mors": "w1 | text SELECT a FROM items WHERE id=1\t[a,4,32,true]{11}",
+      "identical": true
+    },
+    {
+      "label": "w2",
+      "reference": "w2 | text UPDATE items x SET a=30 WHERE x.id=2\tok",
+      "mors": "w2 | text UPDATE items x SET a=30 WHERE x.id=2\tok",
+      "identical": true
+    },
+    {
+      "label": "w3",
+      "reference": "w3 | ERR 1146 42S02 no such table .items",
+      "mors": "w3 | ERR 1146 42S02 no such table .items",
+      "identical": true
+    },
+    {
+      "label": "w4",
+      "reference": "w4 | text UPDATE items SET items.a=50 WHERE items.id=2\tok",
+      "mors": "w4 | text UPDATE items SET items.a=50 WHERE items.id=2\tok",
+      "identical": true
+    },
+    {
+      "label": "w5",
+      "reference": "w5 | text DELETE FROM items AS x WHERE x.id=3\tok",
+      "mors": "w5 | text DELETE FROM items AS x WHERE x.id=3\tok",
+      "identical": true
+    },
+    {
+      "label": "w6",
+      "reference": "w6 | text SELECT id FROM items ORDER BY id\t[id,4,32,true]{1}{2}",
+      "mors": "w6 | text SELECT id FROM items ORDER BY id\t[id,4,32,true]{1}{2}",
+      "identical": true
+    },
+    {
+      "label": "w7",
+      "reference": "w7 | text CREATE VIEW av AS SELECT x.* FROM items x\tok",
+      "mors": "w7 | text CREATE VIEW av AS SELECT x.* FROM items x\tok",
+      "identical": true
+    },
+    {
+      "label": "w8",
+      "reference": "w8 | text SELECT av.id FROM av ORDER BY av.id\t[id,4,32,true]{1}{2}",
+      "mors": "w8 | text SELECT av.id FROM av ORDER BY av.id\t[id,4,32,true]{1}{2}",
+      "identical": true
+    },
+    {
+      "label": "w9",
+      "reference": "w9 | text ALTER TABLE items ADD c INT\tok",
+      "mors": "w9 | text ALTER TABLE items ADD c INT\tok",
+      "identical": true
+    },
+    {
+      "label": "w10",
+      "reference": "w10 | text SELECT * FROM av ORDER BY id\t[id,4,32,true][a,4,32,true][b,4,32,true][c,4,32,true]{1,11,5,null}{2,50,5,null}",
+      "mors": "w10 | text SELECT * FROM av ORDER BY id\t[id,4,32,true][a,4,32,true][b,4,32,true][c,4,32,true]{1,11,5,null}{2,50,5,null}",
+      "identical": true
+    }
+  ]
+}

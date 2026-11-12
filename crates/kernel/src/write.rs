@@ -552,6 +552,7 @@ pub(crate) fn execute(
                     format!("table {} already exists", name.rsplit('.').next().unwrap()),
                 ));
             }
+            let query = crate::relation_bind::query(&query, true)?;
             let schema = crate::views::schema(&query, &view, context, cancel)?;
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             let definition = crate::views::Definition {
@@ -697,6 +698,7 @@ pub(crate) fn execute(
             Ok(Reply::default())
         }
         command => {
+            let command = crate::relation_bind::write(command)?;
             let (name, selection) = match &command {
                 Command::Insert(insert, _) => (table_name(&insert.table_name, database)?, None),
                 Command::Update(
