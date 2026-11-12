@@ -109,6 +109,37 @@ func TestAutocommitWireStatusAndDisconnect(t *testing.T) {
 	if rows := query(b, "SELECT * FROM t", mysql.SERVER_STATUS_AUTOCOMMIT).RowNumber(); rows != 1 {
 		t.Fatalf("committed rows: %d", rows)
 	}
+	const explicit = mysql.SERVER_STATUS_AUTOCOMMIT | mysql.SERVER_STATUS_IN_TRANS
+	query(a, "BEGIN", explicit)
+	ddl, err := a.Prepare("CREATE TABLE pending(id INT PRIMARY KEY)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ddlResult, err := ddl.Execute()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ddlResult.Status & explicit; got != explicit {
+		t.Fatalf("prepared DDL status: got %d, want %d", got, explicit)
+	}
+	if err := ddl.Close(); err != nil {
+		t.Fatal(err)
+	}
+	query(a, "INSERT INTO pending VALUES(7)", explicit)
+	if _, err := b.Execute("SELECT id FROM pending"); err == nil {
+		t.Fatal("uncommitted table was visible to another connection")
+	}
+	query(a, "ROLLBACK", mysql.SERVER_STATUS_AUTOCOMMIT)
+	if _, err := b.Execute("SELECT id FROM pending"); err == nil {
+		t.Fatal("rolled back table remained visible")
+	}
+	query(a, "BEGIN", explicit)
+	query(a, "CREATE TABLE pending(id INT PRIMARY KEY)", explicit)
+	query(a, "INSERT INTO pending VALUES(7)", explicit)
+	query(a, "COMMIT", mysql.SERVER_STATUS_AUTOCOMMIT)
+	if rows := query(b, "SELECT id FROM pending", mysql.SERVER_STATUS_AUTOCOMMIT).RowNumber(); rows != 1 {
+		t.Fatalf("committed DDL rows: %d", rows)
+	}
 	query(a, "SET autocommit=0", 0)
 	query(a, "INSERT INTO t VALUES(2)", mysql.SERVER_STATUS_IN_TRANS)
 	if err := a.Close(); err != nil {

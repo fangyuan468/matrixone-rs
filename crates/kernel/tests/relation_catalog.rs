@@ -80,11 +80,8 @@ fn projections_follow_objects_tenants_and_transaction_snapshots() {
     );
 
     sql(&mut a, "BEGIN");
-    assert!(
-        a.execute("CREATE TABLE d.uncommitted(id INT)", &[], false)
-            .is_err()
-    );
-    assert_eq!(sql(&mut a, query).rows.len(), 2);
+    sql(&mut a, "CREATE TABLE d.uncommitted(id INT)");
+    assert_eq!(sql(&mut a, query).rows.len(), 3);
     assert_eq!(sql(&mut sys, query).rows.len(), 4);
     sql(&mut a, "ROLLBACK");
     assert_eq!(sql(&mut a, query).rows.len(), 2);

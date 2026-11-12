@@ -289,8 +289,10 @@ fn database_drop_removes_catalog_and_rows_durably() {
     sql(&mut s, "INSERT INTO kept.items VALUES(2)");
     sql(&mut s, "USE gone");
     sql(&mut s, "BEGIN");
-    assert!(s.execute("DROP DATABASE gone", &[], false).is_err());
+    sql(&mut s, "DROP DATABASE gone");
+    assert!(s.execute("USE gone", &[], false).is_err());
     sql(&mut s, "ROLLBACK");
+    sql(&mut s, "USE gone");
     assert_eq!(
         sql(&mut s, "SELECT id FROM items").rows,
         vec![vec![Cell::Int(1)]]

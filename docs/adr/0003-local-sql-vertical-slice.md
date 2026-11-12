@@ -6,7 +6,7 @@
 
 自增能力对事务/格式/ABI 的后续调整见 [ADR 0004](0004-local-auto-increment.md)：最低读取 v3、独立序号文件及 ABI 1.3。下文 v1/v2 与 ABI 1.2 说明该轮向量增量，不代表当前版本上限。
 VARCHAR 的后续调整见 [ADR 0005](0005-varchar-and-reader-gates.md)：最低读取 v4、无自增目录不要求序号文件。目录元数据将 ABI 提升至 1.5，见 [ADR 0006](0006-catalog-metadata-and-duplicate-keys.md)。
-事务自动提交、隐式事务内 DDL 与 `DATABASE()` 的后续调整见 [ADR 0007](0007-session-autocommit.md)；下文相关限制为本 ADR 初始实现时的历史描述。
+事务自动提交、隐式事务内 DDL 与 `DATABASE()` 的后续调整见 [ADR 0007](0007-session-autocommit.md)，显式事务内有限 DDL 的后续调整见 [ADR 0095](0095-explicit-transaction-ddl.md)；下文相关限制为本 ADR 初始实现时的历史描述。
 
 2026-11-10 目录查询增量：在 Rust 使用当前会话的事务视图读取已持久的 schema，提供
 `DESC`/`DESCRIBE`/`EXPLAIN table`、无过滤的 `SHOW [FULL] COLUMNS` 与 `SHOW CREATE TABLE`

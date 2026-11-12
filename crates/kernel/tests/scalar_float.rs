@@ -170,11 +170,12 @@ fn float32_format_upgrade_is_transactional_and_monotonic() {
     let mut s = f.session();
     sql(&mut s, "CREATE TABLE legacy(id INT PRIMARY KEY)");
     sql(&mut s, "BEGIN");
+    sql(&mut s, "CREATE TABLE temporary_float(x FLOAT)");
+    sql(&mut s, "ROLLBACK");
     assert!(
-        s.execute("CREATE TABLE temporary_float(x FLOAT)", &[], false)
+        s.execute("SELECT * FROM temporary_float", &[], false)
             .is_err()
     );
-    sql(&mut s, "ROLLBACK");
     assert!(
         s.execute("CREATE TABLE legacy(x FLOAT)", &[], false)
             .is_err()

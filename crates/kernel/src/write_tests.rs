@@ -14,8 +14,14 @@ fn secondary_index_fault_child() {
     };
     let engine = Engine::open(Path::new(&path)).unwrap();
     let mut session = engine.session();
-    if std::env::var_os("MORS_TEST_INDEX_TRANSACTION").is_some() {
-        session.execute("SET autocommit=0", &[], false).unwrap();
+    match std::env::var("MORS_TEST_INDEX_TRANSACTION").as_deref() {
+        Ok("implicit") => {
+            session.execute("SET autocommit=0", &[], false).unwrap();
+        }
+        Ok("explicit") => {
+            session.execute("BEGIN", &[], false).unwrap();
+        }
+        _ => {}
     }
     let statement = match std::env::var("MORS_TEST_INDEX_OPERATION").unwrap().as_str() {
         "create" => "CREATE TABLE t(id INT PRIMARY KEY, a INT UNIQUE, KEY ka(a))",
@@ -26,7 +32,15 @@ fn secondary_index_fault_child() {
         "delete" => "DELETE FROM t WHERE id=1",
         _ => panic!("unknown operation"),
     };
-    let error = session.execute(statement, &[], false).unwrap_err();
+    let stage = std::env::var("MORS_TEST_OWNERSHIP_FAIL")
+        .or_else(|_| std::env::var("MORS_TEST_OWNERSHIP_CRASH"))
+        .unwrap();
+    let error = if stage.starts_with("transaction_") {
+        session.execute(statement, &[], false).unwrap();
+        session.execute("COMMIT", &[], false).unwrap_err()
+    } else {
+        session.execute(statement, &[], false).unwrap_err()
+    };
     assert!(
         error.message.contains("injected ownership failure"),
         "{error:?}"
@@ -39,50 +53,54 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
 
     let executable = std::env::current_exe().unwrap();
     for operation in ["create", "backfill", "drop", "insert", "update", "delete"] {
-        for transaction in [false, true] {
-            let stages: &[&str] = match (operation, transaction) {
-                ("create", false) => &[
-                    "index_table_created",
-                    "index_format_written",
-                    "index_catalog_written",
-                    "index_create_before_commit",
-                    "index_create_after_commit",
-                ],
+        for transaction in ["auto", "implicit", "explicit"] {
+            let stages: &[&str] = match (operation, transaction == "auto") {
                 ("create", true) => &[
                     "index_table_created",
                     "index_format_written",
                     "index_catalog_written",
-                ],
-                ("backfill", false) => &[
-                    "index_table_created",
-                    "index_format_written",
-                    "index_backfill_entries_written",
-                    "index_backfill_catalog_written",
                     "index_create_before_commit",
                     "index_create_after_commit",
+                ],
+                ("create", false) => &[
+                    "index_table_created",
+                    "index_format_written",
+                    "index_catalog_written",
                 ],
                 ("backfill", true) => &[
                     "index_table_created",
                     "index_format_written",
                     "index_backfill_entries_written",
                     "index_backfill_catalog_written",
+                    "index_create_before_commit",
+                    "index_create_after_commit",
                 ],
-                ("drop", false) => &[
+                ("backfill", false) => &[
+                    "index_table_created",
+                    "index_format_written",
+                    "index_backfill_entries_written",
+                    "index_backfill_catalog_written",
+                ],
+                ("drop", true) => &[
                     "index_drop_entries_written",
                     "index_drop_catalog_written",
                     "index_drop_before_commit",
                     "index_drop_after_commit",
                 ],
-                ("drop", true) => &["index_drop_entries_written", "index_drop_catalog_written"],
-                (_, false) => &[
+                ("drop", false) => &["index_drop_entries_written", "index_drop_catalog_written"],
+                (_, true) => &[
                     "index_rows_written",
                     "index_entries_written",
                     "index_before_commit",
                     "index_after_commit",
                 ],
-                (_, true) => &["index_rows_written", "index_entries_written"],
+                (_, false) => &["index_rows_written", "index_entries_written"],
             };
-            for &stage in stages {
+            let mut stages = stages.to_vec();
+            if transaction != "auto" {
+                stages.extend(["transaction_before_commit", "transaction_after_commit"]);
+            }
+            for stage in stages {
                 for mode in ["fail", "crash"] {
                     let path = std::env::temp_dir().join(format!(
                         "mors-index-{}-{operation}-{transaction}-{stage}-{mode}",
@@ -124,8 +142,8 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                             stage,
                         )
                         .stdout(Stdio::from(fs::File::create(&log_path).unwrap()));
-                    if transaction {
-                        command.env("MORS_TEST_INDEX_TRANSACTION", "1");
+                    if transaction != "auto" {
+                        command.env("MORS_TEST_INDEX_TRANSACTION", transaction);
                     }
                     let mut child = command.spawn().unwrap();
                     let deadline = Instant::now() + Duration::from_secs(15);

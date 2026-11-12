@@ -43,20 +43,6 @@ impl Command {
             _ => 0,
         }
     }
-    pub(crate) fn is_ddl(&self) -> bool {
-        matches!(
-            self,
-            Self::Create(_)
-                | Self::CreateIndex(..)
-                | Self::DropIndex(..)
-                | Self::AlterAddColumn(..)
-                | Self::CreateView(..)
-                | Self::CreateDatabase(..)
-                | Self::DropDatabase(..)
-                | Self::Drop(..)
-                | Self::DropView(..)
-        )
-    }
 }
 
 pub(crate) fn parse(sql: &str) -> Result<Statement> {

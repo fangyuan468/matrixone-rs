@@ -2,6 +2,8 @@
 
 状态：单机有限子集；完整系统目录未实现。
 
+本文对显式事务 DDL 的拒绝是初始实现时的历史限制，后续调整见 [ADR 0095](0095-explicit-transaction-ddl.md)。
+
 固定 MO 的 [`pkg/catalog/types.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/catalog/types.go#L226-L255)和[`tuplesGen.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/catalog/tuplesGen.go#L379-L437)定义 `mo_database`、`mo_tables` 与实际元数据；`tenant/tenant.test` 和 `zz_accesscontrol/inner_object.sql` 是原始验收。PostgreSQL [`pg_class`](https://www.postgresql.org/docs/16/catalog-pg-class.html)使用同一关系目录记录表及视图的种类；MySQL [`INFORMATION_SCHEMA`](https://dev.mysql.com/doc/refman/8.0/en/information-schema-introduction.html)提供数据库对象元数据。借鉴基于真实目录提供关系投影的思路，复用现有 redb 事务、权限与 SQL 执行器，不新增依赖或另维护一份可漂移的目录。不同产品的可见性规则并不相同；本实现以 MO 的源码、原始用例及隔离实例为依据。
 
 隔离 MO 4.2.8 和 Connector/J 实验确认：系统租户查询可见各租户对象，非系统租户只见自身对象和共享系统目录；表与视图 `relkind` 为 `r` / `v`。系统租户可对这两张共享目录直接授予 SELECT；非系统租户直接授予被拒，但对 `mo_catalog.*` 的通配授权可生效。镜像与固定源码是否同版 **Unverified**。42 步实验以状态、错误码、SQLSTATE、列标签及小数据集全部行比较，差异从 18 变成 2，均因 `mo_columns` 尚未实现；没有比较全部字段元数据。原始 case/result 才是主验收，见[回归记录](../mo-regression.md#库表目录阶段复测)。

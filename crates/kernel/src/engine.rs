@@ -643,11 +643,6 @@ impl Session {
                         ..Default::default()
                     });
                 }
-                if command.is_ddl() && self.transaction.is_some() && self.autocommit {
-                    return Err(Error::unsupported(
-                        "DDL in an explicit transaction is not implemented",
-                    ));
-                }
                 if let Some(tx) = &self.transaction {
                     if let Some(principal) = &self.principal {
                         let view = View::Write(tx, self.tenant);
@@ -840,8 +835,13 @@ impl Session {
     fn finish_transaction(&mut self, commit: bool) -> Result<()> {
         let result = if let Some(tx) = self.transaction.take() {
             if commit {
+                #[cfg(test)]
+                crate::ownership::checkpoint("transaction_before_commit")?;
                 tx.commit()
-                    .map_err(|e| storage(format!("commit outcome unknown: {e}")))
+                    .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
+                #[cfg(test)]
+                crate::ownership::checkpoint("transaction_after_commit")?;
+                Ok(())
             } else {
                 tx.abort().map_err(storage)
             }

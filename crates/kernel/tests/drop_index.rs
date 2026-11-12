@@ -149,7 +149,8 @@ fn drop_index_checks_shape_privileges_and_missing_objects() {
     );
     sql(&mut admin, "CREATE INDEX ix ON d.t(a)");
     sql(&mut admin, "BEGIN");
-    assert!(admin.execute("DROP INDEX ix ON d.t", &[], false).is_err());
+    sql(&mut admin, "DROP INDEX ix ON d.t");
+    assert!(names(&mut admin, "d.t").is_empty());
     sql(&mut admin, "ROLLBACK");
     for statement in [
         "DROP INDEX ix ON d.t CASCADE",
