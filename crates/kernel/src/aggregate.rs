@@ -335,6 +335,7 @@ pub(crate) fn plan(query: &Query, source: Option<&Schema>) -> Result<(Query, Sch
     let schema = Schema {
         fields: binder.fields,
         primary: None,
+        indexes: Vec::new(),
         sequence: None,
         view: false,
     };

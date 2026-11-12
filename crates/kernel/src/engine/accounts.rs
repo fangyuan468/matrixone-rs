@@ -193,6 +193,7 @@ impl Engine {
             })
             .map_err(storage)?;
         check_cancel(cancel)?;
+        crate::indexes::remove_tenant(&tx, account.tenant, cancel)?;
         #[cfg(test)]
         checkpoint("drop_rows")?;
         tx.open_table(CATALOG)

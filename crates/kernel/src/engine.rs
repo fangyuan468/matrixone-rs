@@ -94,7 +94,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=57) {
+            if !matches!(version, 1..=58) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -104,6 +104,7 @@ impl Engine {
         crate::table_privileges::validate_options_version(&tx, version)?;
         crate::database_privileges::validate_view_version(&tx, version)?;
         crate::views::validate_version(&tx, version)?;
+        crate::indexes::validate_version(&tx, version)?;
         if version >= 7 {
             validate_tenant_format(&tx, version)?;
         }
@@ -708,6 +709,15 @@ impl Session {
                     let truncate = matches!(command, crate::sql::Command::Truncate(_));
                     #[cfg(test)]
                     let alter = matches!(command, crate::sql::Command::AlterAddColumn(..));
+                    #[cfg(test)]
+                    let index_create = matches!(command, crate::sql::Command::Create(_));
+                    #[cfg(test)]
+                    let index_dml = matches!(
+                        command,
+                        crate::sql::Command::Insert(..)
+                            | crate::sql::Command::Update(..)
+                            | crate::sql::Command::Delete(..)
+                    );
                     let reply = crate::write::execute(
                         command,
                         &tx,
@@ -729,6 +739,14 @@ impl Session {
                     if alter {
                         crate::ownership::checkpoint("alter_before_commit")?;
                     }
+                    #[cfg(test)]
+                    if index_dml {
+                        crate::ownership::checkpoint("index_before_commit")?;
+                    }
+                    #[cfg(test)]
+                    if index_create {
+                        crate::ownership::checkpoint("index_create_before_commit")?;
+                    }
                     tx.commit()
                         .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
                     #[cfg(test)]
@@ -742,6 +760,14 @@ impl Session {
                     #[cfg(test)]
                     if alter {
                         crate::ownership::checkpoint("alter_after_commit")?;
+                    }
+                    #[cfg(test)]
+                    if index_dml {
+                        crate::ownership::checkpoint("index_after_commit")?;
+                    }
+                    #[cfg(test)]
+                    if index_create {
+                        crate::ownership::checkpoint("index_create_after_commit")?;
                     }
                     Ok(reply)
                 }

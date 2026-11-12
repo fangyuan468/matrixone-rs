@@ -164,12 +164,14 @@ pub(crate) fn execute(
                 }
                 keys.push(key.value().to_owned());
             }
+            let index_keys = crate::indexes::prepare_cleanup(tx, &start, &end, cancel)?;
             check_cancel(cancel)?;
             // No cancellation or other recoverable failures after the first mutation.
             for key in keys {
                 data.remove(key.as_str()).map_err(storage)?;
             }
             drop(data);
+            crate::indexes::cleanup(tx, index_keys)?;
             let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
             for table in tables {
                 catalog
@@ -268,6 +270,7 @@ pub(crate) fn execute(
                 .max()
                 .unwrap_or(1)
                 .max(if schema.sequence.is_some() { 3 } else { 1 })
+                .max(if schema.indexes.is_empty() { 1 } else { 58 })
                 .max(
                     if schema.fields.iter().any(|field| field.default.is_some()) {
                         53
@@ -277,6 +280,9 @@ pub(crate) fn execute(
                 );
             if required >= 46 {
                 initialize_format(tx, FormatFeature::PersistedType)?;
+            }
+            if !schema.indexes.is_empty() {
+                crate::indexes::initialize(tx)?;
             }
             if required > 1 {
                 // Atomically prevent older readers from opening an unknown value/schema type.
@@ -298,6 +304,10 @@ pub(crate) fn execute(
                 .insert(key.as_str(), data.as_slice())
                 .map_err(storage)?;
             drop(catalog);
+            #[cfg(test)]
+            if !schema.indexes.is_empty() {
+                crate::ownership::checkpoint("index_catalog_written")?;
+            }
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
@@ -381,6 +391,13 @@ pub(crate) fn execute(
                 && *primary >= index
             {
                 *primary += 1;
+            }
+            for secondary in &mut schema.indexes {
+                for column in &mut secondary.columns {
+                    if *column >= index {
+                        *column += 1;
+                    }
+                }
             }
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             check_cancel(cancel)?;
@@ -529,6 +546,9 @@ pub(crate) fn execute(
                 Err(e) => return Err(e),
             }
             let rows = view.rows(&name, cancel, None)?;
+            let start = format!("{}/", view.key(&name));
+            let end = format!("{}0", view.key(&name));
+            let index_keys = crate::indexes::prepare_cleanup(tx, &start, &end, cancel)?;
             check_cancel(cancel)?;
             tx.open_table(CATALOG)
                 .map_err(storage)?
@@ -539,6 +559,7 @@ pub(crate) fn execute(
                 data.remove(key.as_str()).map_err(storage)?;
             }
             drop(data);
+            crate::indexes::cleanup(tx, index_keys)?;
             let finish_cleanup = AtomicBool::new(false);
             crate::ownership::remove_table(tx, context.tenant, &name, &finish_cleanup)?;
             crate::table_privileges::remove_table(tx, context.tenant, &name, &finish_cleanup)?;
@@ -555,6 +576,9 @@ pub(crate) fn execute(
             }
             // Stage errors and cancellation before changing an existing transaction.
             let rows = view.rows(&name, cancel, None)?;
+            let start = format!("{}/", view.key(&name));
+            let end = format!("{}0", view.key(&name));
+            let index_keys = crate::indexes::prepare_cleanup(tx, &start, &end, cancel)?;
             check_cancel(cancel)?;
             if schema.sequence.is_some() {
                 // The durable sidecar object can be orphaned on rollback; its ID is never reused.
@@ -572,6 +596,7 @@ pub(crate) fn execute(
                 data.remove(key.as_str()).map_err(storage)?;
             }
             drop(data);
+            crate::indexes::cleanup(tx, index_keys)?;
             #[cfg(test)]
             crate::ownership::checkpoint("truncate_rows")?;
             Ok(Reply::default())
@@ -818,6 +843,8 @@ pub(crate) fn execute(
             if changed_bytes > MAX_SCAN {
                 return Err(Error::resource("write set exceeds 16 MiB"));
             }
+            let index_changes =
+                crate::indexes::prepare(tx, &view.key(&name), &schema, &changes, cancel)?;
             check_cancel(cancel)?;
             let affected = changes.len() as u64;
             if requires_variable_vectors {
@@ -840,6 +867,12 @@ pub(crate) fn execute(
                     data.remove(key.as_str()).map_err(storage)?;
                 }
             }
+            drop(data);
+            #[cfg(test)]
+            crate::ownership::checkpoint("index_rows_written")?;
+            crate::indexes::apply(tx, index_changes)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("index_entries_written")?;
             Ok(Reply {
                 affected,
                 insert_id,

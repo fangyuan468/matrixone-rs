@@ -130,10 +130,18 @@ pub(crate) struct Schema {
     pub fields: Vec<Field>,
     // None uses a storage-only row identity; it is never projected as a column.
     pub primary: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<Index>,
     #[serde(default)]
     pub sequence: Option<u64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub view: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Index {
+    pub name: String,
+    pub columns: Vec<usize>,
+    pub unique: bool,
 }
 fn is_false(value: &bool) -> bool {
     !value

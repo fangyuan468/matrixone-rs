@@ -48,7 +48,10 @@ func TestSQLCrashWorker(t *testing.T) {
 	execute("INSERT INTO dates VALUES('2024-02-29','2020-01-01')")
 	execute("CREATE TABLE flags(id INT PRIMARY KEY, b BOOL)")
 	execute("INSERT INTO flags VALUES(1,false)")
+	execute("CREATE TABLE indexed(id INT PRIMARY KEY, v INT UNIQUE, KEY(v))")
+	execute("INSERT INTO indexed VALUES(1,10)")
 	execute("BEGIN")
+	execute("UPDATE indexed SET v=20 WHERE id=1")
 	execute("UPDATE flags SET b=true WHERE id=1")
 	execute("UPDATE dates SET d='2021-12-31' WHERE id='2024-02-29'")
 	execute("UPDATE floats SET x=1.5 WHERE id=1")
@@ -113,6 +116,17 @@ func TestSQLProcessCrashRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer session.Close()
+			indexed, err := session.Execute(context.Background(), "SELECT v FROM indexed WHERE id=1")
+			wantIndex := "10"
+			if stage == "committed" {
+				wantIndex = "20"
+			}
+			if err != nil || len(indexed.Rows) != 1 || string(indexed.Rows[0][0].Value) != wantIndex {
+				t.Fatalf("indexed row after %s: %+v %v", stage, indexed, err)
+			}
+			if _, err := session.Execute(context.Background(), "INSERT INTO indexed VALUES(2,"+wantIndex+")"); err == nil {
+				t.Fatalf("unique index lost after %s", stage)
+			}
 			flags, err := session.Execute(context.Background(), "SELECT b FROM flags WHERE id=1")
 			wantFlag := "0"
 			if stage == "committed" {

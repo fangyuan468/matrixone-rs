@@ -1,0 +1,285 @@
+//! Transactional secondary index entries for supported CREATE TABLE definitions.
+use crate::storage::{FORMAT, ROWS};
+use crate::types::*;
+use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
+use std::{
+    collections::HashSet,
+    fmt::Write,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+const ENTRIES: TableDefinition<&str, u8> = TableDefinition::new("secondary_indexes_v1");
+const VERSION: u64 = 58;
+
+pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
+    tx.open_table(ENTRIES).map_err(storage)?;
+    #[cfg(test)]
+    crate::ownership::checkpoint("index_table_created")?;
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |v| v.value());
+    format
+        .insert("version", version.max(VERSION))
+        .map_err(storage)?;
+    #[cfg(test)]
+    crate::ownership::checkpoint("index_format_written")?;
+    Ok(())
+}
+
+pub(crate) fn validate_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+    let present = tx
+        .list_tables()
+        .map_err(storage)?
+        .any(|t| t.name() == ENTRIES.name());
+    if present != (version >= VERSION) {
+        return Err(storage("missing or unexpected secondary index metadata"));
+    }
+    Ok(())
+}
+
+fn version(tx: &WriteTransaction) -> Result<u64> {
+    Ok(tx
+        .open_table(FORMAT)
+        .map_err(storage)?
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |v| v.value()))
+}
+
+struct Entry {
+    key: String,
+    prefix: String,
+    unique: bool,
+    duplicate: String,
+}
+
+fn entry(
+    table: &str,
+    index: &Index,
+    schema: &Schema,
+    row_key: &str,
+    row: &[Cell],
+) -> Result<Entry> {
+    let row_id = row_key
+        .strip_prefix(&format!("{table}/"))
+        .ok_or_else(|| storage("invalid indexed row key"))?;
+    if row_id.len() != 16
+        || !row_id.bytes().all(|b| b.is_ascii_hexdigit())
+        || row.len() != schema.fields.len()
+    {
+        return Err(storage("invalid indexed row"));
+    }
+    let values = index
+        .columns
+        .iter()
+        .map(|&i| row.get(i).ok_or_else(|| storage("invalid index column")))
+        .collect::<Result<Vec<_>>>()?;
+    let bytes = serde_json::to_vec(&values).map_err(storage)?;
+    let mut encoded = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        write!(&mut encoded, "{byte:02x}").map_err(storage)?;
+    }
+    let prefix = format!("{table}/{}/{encoded}/", index.name);
+    let unique = index.unique && values.iter().all(|v| !matches!(v, Cell::Null));
+    let display = |value: &Cell, field: &Field| -> Result<String> {
+        Ok(match (value, &field.kind) {
+            (Cell::Int(v), Kind::Bool) => (v != &0).to_string(),
+            (Cell::Int(v), _) => v.to_string(),
+            (Cell::UInt(v), _) => v.to_string(),
+            (Cell::Float(v), _) => v.to_string(),
+            (Cell::DateTime(v), Kind::DateTime(scale))
+            | (Cell::Timestamp(v), Kind::Timestamp(scale)) => {
+                let length = 19 + if *scale == 0 { 0 } else { 1 + scale };
+                v.get(..length)
+                    .ok_or_else(|| storage("invalid indexed date/time"))?
+                    .to_owned()
+            }
+            (Cell::Decimal(v) | Cell::Date(v) | Cell::Text(v), _) => v.clone(),
+            (Cell::Null, _) => String::new(),
+            _ => return Err(storage("invalid indexed value")),
+        })
+    };
+    let values = values
+        .into_iter()
+        .zip(&index.columns)
+        .map(|(value, &column)| display(value, &schema.fields[column]))
+        .collect::<Result<Vec<_>>>()?;
+    let columns = index
+        .columns
+        .iter()
+        .map(|&i| schema.fields[i].name.as_str())
+        .collect::<Vec<_>>();
+    let (value, columns) = if columns.len() == 1 {
+        (values[0].clone(), columns[0].to_owned())
+    } else {
+        (
+            format!("({})", values.join(",")),
+            format!("({})", columns.join(",")),
+        )
+    };
+    Ok(Entry {
+        key: format!("{prefix}{row_id}"),
+        prefix,
+        unique,
+        duplicate: format!("Duplicate entry '{value}' for key '{columns}'"),
+    })
+}
+
+pub(crate) struct Changes {
+    remove: HashSet<String>,
+    insert: Vec<String>,
+}
+
+/// Validate the complete post-statement index set before mutating any table.
+pub(crate) fn prepare(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    changes: &[(String, Option<Vec<u8>>)],
+    cancel: &AtomicBool,
+) -> Result<Option<Changes>> {
+    if schema.indexes.is_empty() || changes.is_empty() {
+        return Ok(None);
+    }
+    if version(tx)? < VERSION {
+        return Err(storage("index definition predates its storage format"));
+    }
+    let rows = tx.open_table(ROWS).map_err(storage)?;
+    let entries = tx.open_table(ENTRIES).map_err(storage)?;
+    let mut remove = HashSet::new();
+    let mut add = Vec::new();
+    let mut size = 0usize;
+    for (key, value) in changes {
+        check_cancel(cancel)?;
+        let old = rows
+            .get(key.as_str())
+            .map_err(storage)?
+            .map(|v| serde_json::from_slice::<Row>(v.value()).map_err(storage))
+            .transpose()?;
+        let new = value
+            .as_ref()
+            .map(|v| serde_json::from_slice::<Row>(v).map_err(storage))
+            .transpose()?;
+        for index in &schema.indexes {
+            if let Some(row) = &old {
+                let entry = entry(table, index, schema, key, row)?;
+                size = size.saturating_add(entry.key.len());
+                if entries.get(entry.key.as_str()).map_err(storage)?.is_none() {
+                    return Err(storage("missing secondary index entry"));
+                }
+                remove.insert(entry.key);
+            }
+            if let Some(row) = &new {
+                let entry = entry(table, index, schema, key, row)?;
+                size = size.saturating_add(entry.key.len());
+                add.push(entry);
+            }
+            if size > MAX_SCAN || add.len().saturating_add(remove.len()) > 100_000 {
+                return Err(Error::resource(
+                    "secondary index write exceeds local-alpha budget",
+                ));
+            }
+        }
+    }
+    let mut new_keys = HashSet::new();
+    let mut unique = HashSet::new();
+    for entry in &add {
+        check_cancel(cancel)?;
+        if !new_keys.insert(entry.key.clone()) {
+            return Err(storage("duplicate secondary index entry"));
+        }
+        if entry.unique {
+            if !unique.insert(entry.prefix.clone()) {
+                return Err(Error::new(1062, "23000", &entry.duplicate));
+            }
+            let end = format!("{}\x7f", entry.prefix);
+            for found in entries
+                .range(entry.prefix.as_str()..end.as_str())
+                .map_err(storage)?
+            {
+                check_cancel(cancel)?;
+                let (key, _) = found.map_err(storage)?;
+                if !remove.contains(key.value()) {
+                    return Err(Error::new(1062, "23000", &entry.duplicate));
+                }
+            }
+        } else if entries.get(entry.key.as_str()).map_err(storage)?.is_some()
+            && !remove.contains(&entry.key)
+        {
+            return Err(storage("unexpected secondary index entry"));
+        }
+    }
+    Ok(Some(Changes {
+        remove,
+        insert: add.into_iter().map(|e| e.key).collect(),
+    }))
+}
+
+pub(crate) fn apply(tx: &WriteTransaction, changes: Option<Changes>) -> Result<()> {
+    let Some(changes) = changes else {
+        return Ok(());
+    };
+    let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
+    for key in changes.remove {
+        entries.remove(key.as_str()).map_err(storage)?;
+    }
+    for key in changes.insert {
+        entries.insert(key.as_str(), 1).map_err(storage)?;
+    }
+    Ok(())
+}
+
+/// Stage bounded cleanup before the caller mutates an existing transaction.
+pub(crate) fn prepare_cleanup(
+    tx: &WriteTransaction,
+    start: &str,
+    end: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<String>> {
+    if version(tx)? < VERSION {
+        return Ok(Vec::new());
+    }
+    let entries = tx.open_table(ENTRIES).map_err(storage)?;
+    let mut keys = Vec::new();
+    let mut size = 0usize;
+    for entry in entries.range(start..end).map_err(storage)? {
+        check_cancel(cancel)?;
+        let (key, _) = entry.map_err(storage)?;
+        size = size.saturating_add(key.value().len());
+        if size > MAX_SCAN || keys.len() >= 100_000 {
+            return Err(Error::resource(
+                "secondary index cleanup exceeds local-alpha budget",
+            ));
+        }
+        keys.push(key.value().to_owned());
+    }
+    Ok(keys)
+}
+
+pub(crate) fn cleanup(tx: &WriteTransaction, keys: Vec<String>) -> Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
+    for key in keys {
+        entries.remove(key.as_str()).map_err(storage)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {
+    if version(tx)? < VERSION {
+        return Ok(());
+    }
+    let start = crate::storage::tenant_key(tenant, "");
+    let end = format!("\x01{tenant:016x}0");
+    tx.open_table(ENTRIES)
+        .map_err(storage)?
+        .retain_in(start.as_str()..end.as_str(), |_, _| {
+            cancel.load(Ordering::Acquire)
+        })
+        .map_err(storage)?;
+    check_cancel(cancel)
+}

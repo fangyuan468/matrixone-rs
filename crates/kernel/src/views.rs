@@ -330,6 +330,7 @@ pub(crate) fn schema(
     Ok(Schema {
         fields,
         primary: None,
+        indexes: Vec::new(),
         sequence: None,
         view: true,
     })

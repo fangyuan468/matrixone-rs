@@ -188,6 +188,7 @@ impl View<'_> {
             return Ok(Schema {
                 fields,
                 primary: None,
+                indexes: Vec::new(),
                 sequence: None,
                 view: false,
             });
@@ -339,8 +340,8 @@ pub(crate) fn row_key(table: &str, key: i64) -> String {
     format!("{table}/{:016x}", (key as u64) ^ (1 << 63))
 }
 
-// Hidden identities have no external sequence semantics. Reusing a deleted tail
-// is safe: no secondary indexes or externally addressable row IDs exist yet.
+// Hidden identities have no external sequence semantics. A deleted tail may be
+// reused only because its secondary entries are removed in the same transaction.
 pub(crate) fn next_row_id(tx: &WriteTransaction, table: &str) -> Result<i64> {
     let data = tx.open_table(ROWS).map_err(storage)?;
     let start = format!("{table}/");

@@ -426,6 +426,7 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             if (!field.nullable && field.default.is_none())
                 || field.auto_increment
                 || parsed.primary.is_some()
+                || !parsed.indexes.is_empty()
             {
                 return Err(Error::unsupported(
                     "ADD COLUMN requires a nullable column or a non-null literal default, without other constraints",

@@ -62,6 +62,8 @@
 
 ## P2 — OLTP、系统语义与隔离
 
+建表时声明的普通和唯一二级索引已有[有限基础](adr/0091-secondary-indexes.md)，事务性维护条目和唯一性；独立索引 DDL、SHOW INDEX、优化器扫描及完整类型/约束仍是缺口。首次提交相关表提升存储格式至 v58，不能据此认为迁移或回退已完成。
+
 JSON 列读写、SQL NULL 区分和有限客户端路径已有[子集](adr/0090-json-columns.md)；比较、排序、JSON 函数及完整转换仍缺失，原始 JSON 文件仍失败。首次有效持久化相关 schema 提升存储格式至 v57，旧程序拒读，不代表迁移回退已完成。
 
 DATE 列和单列主键已有[有限基础](adr/0084-date-columns.md)；整数比较及删除在官方 result 与隔离 MO 镜像之间有影响数据的差异，DATETIME 列和精度有[有限基础](adr/0085-datetime-columns.md)，TIMESTAMP 和会话时区有[有限基础](adr/0087-timestamp-session-time-zone.md)。完整日期运算、函数、转换及夏令时语义仍待对齐。

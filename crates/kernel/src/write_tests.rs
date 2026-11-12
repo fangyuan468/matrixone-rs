@@ -8,6 +8,202 @@ use std::{
 };
 
 #[test]
+fn secondary_index_fault_child() {
+    let Ok(path) = std::env::var("MORS_TEST_INDEX_PATH") else {
+        return;
+    };
+    let engine = Engine::open(Path::new(&path)).unwrap();
+    let mut session = engine.session();
+    if std::env::var_os("MORS_TEST_INDEX_TRANSACTION").is_some() {
+        session.execute("SET autocommit=0", &[], false).unwrap();
+    }
+    let statement = match std::env::var("MORS_TEST_INDEX_OPERATION").unwrap().as_str() {
+        "create" => "CREATE TABLE t(id INT PRIMARY KEY, a INT UNIQUE, KEY ka(a))",
+        "insert" => "INSERT INTO t VALUES(3,30)",
+        "update" => "UPDATE t SET a=30 WHERE id=1",
+        "delete" => "DELETE FROM t WHERE id=1",
+        _ => panic!("unknown operation"),
+    };
+    let error = session.execute(statement, &[], false).unwrap_err();
+    assert!(
+        error.message.contains("injected ownership failure"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
+    use redb::{ReadableDatabase, TableDefinition};
+
+    let executable = std::env::current_exe().unwrap();
+    for operation in ["create", "insert", "update", "delete"] {
+        for transaction in [false, true] {
+            let stages: &[&str] = match (operation, transaction) {
+                ("create", false) => &[
+                    "index_table_created",
+                    "index_format_written",
+                    "index_catalog_written",
+                    "index_create_before_commit",
+                    "index_create_after_commit",
+                ],
+                ("create", true) => &[
+                    "index_table_created",
+                    "index_format_written",
+                    "index_catalog_written",
+                ],
+                (_, false) => &[
+                    "index_rows_written",
+                    "index_entries_written",
+                    "index_before_commit",
+                    "index_after_commit",
+                ],
+                (_, true) => &["index_rows_written", "index_entries_written"],
+            };
+            for &stage in stages {
+                for mode in ["fail", "crash"] {
+                    let path = std::env::temp_dir().join(format!(
+                        "mors-index-{}-{operation}-{transaction}-{stage}-{mode}",
+                        std::process::id()
+                    ));
+                    fs::create_dir(&path).unwrap();
+                    let engine = Engine::open(&path).unwrap();
+                    let mut session = engine.session();
+                    if operation != "create" {
+                        session
+                            .execute(
+                                "CREATE TABLE t(id INT PRIMARY KEY, a INT UNIQUE, KEY ka(a))",
+                                &[],
+                                false,
+                            )
+                            .unwrap();
+                        session
+                            .execute("INSERT INTO t VALUES(1,10),(2,20)", &[], false)
+                            .unwrap();
+                    }
+                    drop((session, engine));
+                    let log_path = path.join("child.log");
+                    let mut command = Command::new(&executable);
+                    command
+                        .args([
+                            "--exact",
+                            "write::tests::secondary_index_fault_child",
+                            "--nocapture",
+                        ])
+                        .env("MORS_TEST_INDEX_PATH", &path)
+                        .env("MORS_TEST_INDEX_OPERATION", operation)
+                        .env(
+                            if mode == "fail" {
+                                "MORS_TEST_OWNERSHIP_FAIL"
+                            } else {
+                                "MORS_TEST_OWNERSHIP_CRASH"
+                            },
+                            stage,
+                        )
+                        .stdout(Stdio::from(fs::File::create(&log_path).unwrap()));
+                    if transaction {
+                        command.env("MORS_TEST_INDEX_TRANSACTION", "1");
+                    }
+                    let mut child = command.spawn().unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    loop {
+                        if mode == "crash"
+                            && fs::read_to_string(&log_path)
+                                .unwrap()
+                                .contains(&format!("ownership-checkpoint:{stage}"))
+                        {
+                            child.kill().unwrap();
+                            child.wait().unwrap();
+                            break;
+                        }
+                        if let Some(status) = child.try_wait().unwrap() {
+                            assert!(
+                                mode == "fail" && status.success(),
+                                "child exited unexpectedly: {operation} {transaction} {stage} {mode}"
+                            );
+                            break;
+                        }
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            panic!(
+                                "index checkpoint timed out: {operation} {transaction} {stage} {mode}"
+                            );
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    let committed = stage.ends_with("after_commit");
+                    let engine = Engine::open(&path).unwrap();
+                    let mut session = engine.session();
+                    if operation == "create" && !committed {
+                        assert!(session.execute("SELECT * FROM t", &[], false).is_err());
+                        drop((session, engine));
+                        let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                        let read = db.begin_read().unwrap();
+                        let format = read
+                            .open_table(TableDefinition::<&str, u64>::new("format"))
+                            .unwrap();
+                        assert!(format.get("version").unwrap().unwrap().value() < 58);
+                        drop((format, read, db));
+                    } else {
+                        let rows = session
+                            .execute("SELECT id,a FROM t ORDER BY id", &[], false)
+                            .unwrap()
+                            .rows;
+                        let expected = match (operation, committed) {
+                            ("create", true) => vec![],
+                            ("insert", true) => vec![
+                                vec![Cell::Int(1), Cell::Int(10)],
+                                vec![Cell::Int(2), Cell::Int(20)],
+                                vec![Cell::Int(3), Cell::Int(30)],
+                            ],
+                            ("update", true) => vec![
+                                vec![Cell::Int(1), Cell::Int(30)],
+                                vec![Cell::Int(2), Cell::Int(20)],
+                            ],
+                            ("delete", true) => vec![vec![Cell::Int(2), Cell::Int(20)]],
+                            _ => vec![
+                                vec![Cell::Int(1), Cell::Int(10)],
+                                vec![Cell::Int(2), Cell::Int(20)],
+                            ],
+                        };
+                        assert_eq!(rows, expected, "{operation} {transaction} {stage} {mode}");
+                        for value in [10, 20, 30] {
+                            let present = rows.iter().any(|row| row[1] == Cell::Int(value));
+                            let result = session.execute(
+                                &format!("INSERT INTO t VALUES({}, {value})", value + 100),
+                                &[],
+                                false,
+                            );
+                            if present {
+                                assert_eq!(result.unwrap_err().code, 1062);
+                            } else {
+                                result.unwrap();
+                                assert_eq!(
+                                    session
+                                        .execute(
+                                            &format!(
+                                                "INSERT INTO t VALUES({}, {value})",
+                                                value + 200
+                                            ),
+                                            &[],
+                                            false
+                                        )
+                                        .unwrap_err()
+                                        .code,
+                                    1062
+                                );
+                            }
+                        }
+                        drop((session, engine));
+                    }
+                    fs::remove_dir_all(path).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn uint64_sequence_fault_child() {
     let Ok(path) = std::env::var("MORS_TEST_UINT64_SEQUENCE_PATH") else {
         return;

@@ -1,0 +1,474 @@
+{
+  "scope": "isolated synthetic Connector/J probes; not a substitute for unchanged official case/result",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "image_source_version_match": "Unverified",
+  "environment": "macOS arm64; disposable reference MO and mors; Connector/J 8.0.15",
+  "binary_sha256": "e321c38a395810175a980184afbcb37fce30995b4d9bf602354a0fb3e5503d9f",
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "probes": [
+    {
+      "name": "basic",
+      "source": "import java.sql.*;\npublic class IndexProbe {\n static void run(Connection c, String label, String sql) { System.out.print(label+\" | \"); NarrowIntegerProbe.run(c,sql,false); }\n public static void main(String[] a) throws Exception {\n  try(Connection c=DriverManager.getConnection(\"jdbc:mysql://127.0.0.1:\"+a[0]+\"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true\",a[1],System.getenv(\"PROBE_PASSWORD\"))) {\n   String[][] cases={\n    {\"db\",\"CREATE DATABASE idxprobe\"},{\"use\",\"USE idxprobe\"},\n    {\"table\",\"CREATE TABLE t(id INT PRIMARY KEY,a INT,b VARCHAR(20),c CHAR(10), UNIQUE KEY ua(a), UNIQUE KEY ub(b), KEY kc(c))\"},\n    {\"describe\",\"DESCRIBE t\"},{\"show-create\",\"SHOW CREATE TABLE t\"},{\"show-index\",\"SHOW INDEX FROM t\"},\n    {\"insert-base\",\"INSERT INTO t VALUES (1,1,'abc','xy'),(2,NULL,NULL,'x'),(3,NULL,NULL,'x')\"},\n    {\"duplicate-int\",\"INSERT INTO t VALUES(4,1,'def','x')\"},\n    {\"duplicate-text\",\"INSERT INTO t VALUES(4,4,'abc','x')\"},\n    {\"case-text\",\"INSERT INTO t VALUES(4,4,'Abc','x')\"},\n    {\"space-text\",\"INSERT INTO t VALUES(5,5,'abc ','x')\"},\n    {\"batch-duplicate\",\"INSERT INTO t VALUES(6,6,'six','x'),(7,1,'seven','x')\"},\n    {\"after-batch\",\"SELECT id,a,b FROM t ORDER BY id\"},\n    {\"update-duplicate\",\"UPDATE t SET a=1 WHERE id=2\"},\n    {\"update-free\",\"UPDATE t SET a=8 WHERE id=1\"},\n    {\"reuse-old\",\"INSERT INTO t VALUES(8,1,'eight','x')\"},\n    {\"delete-free\",\"DELETE FROM t WHERE id=8\"},{\"reuse-delete\",\"INSERT INTO t VALUES(9,1,'nine','x')\"},\n    {\"begin\",\"BEGIN\"},{\"update-tx\",\"UPDATE t SET a=9 WHERE id=1\"},{\"rollback\",\"ROLLBACK\"},{\"after-rollback\",\"SELECT id,a FROM t ORDER BY id\"},\n    {\"duplicate-after-rollback\",\"INSERT INTO t VALUES(10,8,'ten','x')\"},\n    {\"composite\",\"CREATE TABLE pair(id INT PRIMARY KEY,a INT,b INT,UNIQUE KEY ux(a,b))\"},\n    {\"pair-null\",\"INSERT INTO pair VALUES(1,NULL,1),(2,NULL,1),(3,1,NULL),(4,1,NULL),(5,NULL,NULL),(6,NULL,NULL)\"},\n    {\"pair-values\",\"INSERT INTO pair VALUES(7,1,2)\"},{\"pair-dup\",\"INSERT INTO pair VALUES(8,1,2)\"},{\"pair-select\",\"SELECT * FROM pair ORDER BY id\"},\n    {\"unnamed\",\"CREATE TABLE unnamed(a INT UNIQUE,b INT UNIQUE)\"},{\"unnamed-show\",\"SHOW CREATE TABLE unnamed\"},\n    {\"bad-duplicate-index\",\"CREATE TABLE bad(a INT,KEY idx(a),KEY idx(a))\"},\n    {\"bad-column\",\"CREATE TABLE bad(a INT, KEY ix(missing))\"},\n    {\"bad-json\",\"CREATE TABLE bad(a JSON, KEY ix(a))\"},\n    {\"bad-text\",\"CREATE TABLE bad(a TEXT, KEY ix(a))\"},\n    {\"bad-vector\",\"CREATE TABLE bad(a VECF32(3), KEY ix(a))\"},\n    {\"float\",\"CREATE TABLE floatidx(id INT PRIMARY KEY,a DOUBLE UNIQUE)\"},\n    {\"float-insert\",\"INSERT INTO floatidx VALUES (1,0)\"},{\"float-zero\",\"INSERT INTO floatidx VALUES (2,-0.0)\"},\n    {\"char\",\"CREATE TABLE charidx(id INT PRIMARY KEY,a CHAR(8) UNIQUE)\"},\n    {\"char-insert\",\"INSERT INTO charidx VALUES(1,'ab')\"},{\"char-space\",\"INSERT INTO charidx VALUES(2,'ab  ')\"},\n    {\"index-existing\",\"CREATE UNIQUE INDEX ua2 ON t(a)\"},{\"index-dupe\",\"CREATE INDEX kc ON t(b)\"},\n    {\"drop-index\",\"DROP INDEX kc ON t\"},{\"drop-recreate\",\"CREATE INDEX kc ON t(b)\"},\n    {\"index-show-after\",\"SHOW CREATE TABLE t\"}\n   };\n   for(String[] v:cases) run(c,v[0],v[1]);\n  }\n }\n}\n",
+      "source_sha256": "b4b33bd6430fc324cc40cc3359147628320a88f8d37cdbbf30632288df4eb3c9",
+      "steps": 46,
+      "identical_steps": 40,
+      "different_steps": [
+        "show-index",
+        "index-existing",
+        "index-dupe",
+        "drop-index",
+        "drop-recreate",
+        "index-show-after"
+      ],
+      "reference": {
+        "db": "db | text CREATE DATABASE idxprobe\tok",
+        "use": "use | text USE idxprobe\tok",
+        "table": "table | text CREATE TABLE t(id INT PRIMARY KEY,a INT,b VARCHAR(20),c CHAR(10), UNIQUE KEY ua(a), UNIQUE KEY ub(b), KEY kc(c))\tok",
+        "describe": "describe | text DESCRIBE t\t[Field,1,0,false][Type,1,0,false][Null,1,0,false][Key,1,0,false][Default,1,0,false][Extra,1,0,false][Comment,1,0,false]{id,INT(32),NO,PRI,null,,}{a,INT(32),YES,UNI,null,,}{b,VARCHAR(20),YES,UNI,null,,}{c,CHAR(10),YES,MUL,null,,}",
+        "show-create": "show-create | text SHOW CREATE TABLE t\t[Table,12,715827882,false][Create Table,12,715827882,false]{t,CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `a` int DEFAULT NULL,\n  `b` varchar(20) DEFAULT NULL,\n  `c` char(10) DEFAULT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `ua` (`a`),\n  UNIQUE KEY `ub` (`b`),\n  KEY `kc` (`c`)\n)}",
+        "show-index": "show-index | text SHOW INDEX FROM t\t[Table,12,715827882,false][Non_unique,-5,64,true][Key_name,12,715827882,false][Seq_in_index,4,32,false][Column_name,12,715827882,false][Collation,12,715827882,false][Cardinality,-5,64,true][Sub_part,12,715827882,false][Packed,12,715827882,false][Null,12,715827882,false][Index_type,12,715827882,false][Comment,1,0,false][Index_comment,12,715827882,false][Index_params,12,715827882,false][Visible,12,715827882,false][Expression,12,715827882,false]{t,0,ua,1,a,A,0,NULL,NULL,YES,,,,,YES,a}{t,0,ub,1,b,A,0,NULL,NULL,YES,,,,,YES,b}{t,1,kc,1,c,A,0,NULL,NULL,YES,,,,,YES,c}{t,0,PRIMARY,1,id,A,0,NULL,NULL,,,,,,YES,id}",
+        "insert-base": "insert-base | text INSERT INTO t VALUES (1,1,'abc','xy'),(2,NULL,NULL,'x'),(3,NULL,NULL,'x')\tok",
+        "duplicate-int": "duplicate-int | ERR 1062 23000 Duplicate entry '1' for key 'a'",
+        "duplicate-text": "duplicate-text | ERR 1062 23000 Duplicate entry 'abc' for key 'b'",
+        "case-text": "case-text | text INSERT INTO t VALUES(4,4,'Abc','x')\tok",
+        "space-text": "space-text | text INSERT INTO t VALUES(5,5,'abc ','x')\tok",
+        "batch-duplicate": "batch-duplicate | ERR 1062 23000 Duplicate entry '1' for key 'a'",
+        "after-batch": "after-batch | text SELECT id,a,b FROM t ORDER BY id\t[id,4,32,true][a,4,32,true][b,12,715827882,false]{1,1,abc}{2,null,null}{3,null,null}{4,4,Abc}{5,5,abc }",
+        "update-duplicate": "update-duplicate | ERR 1062 23000 Duplicate entry '1' for key 'a'",
+        "update-free": "update-free | text UPDATE t SET a=8 WHERE id=1\tok",
+        "reuse-old": "reuse-old | text INSERT INTO t VALUES(8,1,'eight','x')\tok",
+        "delete-free": "delete-free | text DELETE FROM t WHERE id=8\tok",
+        "reuse-delete": "reuse-delete | text INSERT INTO t VALUES(9,1,'nine','x')\tok",
+        "begin": "begin | text BEGIN\tok",
+        "update-tx": "update-tx | text UPDATE t SET a=9 WHERE id=1\tok",
+        "rollback": "rollback | text ROLLBACK\tok",
+        "after-rollback": "after-rollback | text SELECT id,a FROM t ORDER BY id\t[id,4,32,true][a,4,32,true]{1,8}{2,null}{3,null}{4,4}{5,5}{9,1}",
+        "duplicate-after-rollback": "duplicate-after-rollback | ERR 1062 23000 Duplicate entry '8' for key 'a'",
+        "composite": "composite | text CREATE TABLE pair(id INT PRIMARY KEY,a INT,b INT,UNIQUE KEY ux(a,b))\tok",
+        "pair-null": "pair-null | text INSERT INTO pair VALUES(1,NULL,1),(2,NULL,1),(3,1,NULL),(4,1,NULL),(5,NULL,NULL),(6,NULL,NULL)\tok",
+        "pair-values": "pair-values | text INSERT INTO pair VALUES(7,1,2)\tok",
+        "pair-dup": "pair-dup | ERR 1062 23000 Duplicate entry '(1,2)' for key '(a,b)'",
+        "pair-select": "pair-select | text SELECT * FROM pair ORDER BY id\t[id,4,32,true][a,4,32,true][b,4,32,true]{1,null,1}{2,null,1}{3,1,null}{4,1,null}{5,null,null}{6,null,null}{7,1,2}",
+        "unnamed": "unnamed | text CREATE TABLE unnamed(a INT UNIQUE,b INT UNIQUE)\tok",
+        "unnamed-show": "unnamed-show | text SHOW CREATE TABLE unnamed\t[Table,12,715827882,false][Create Table,12,715827882,false]{unnamed,CREATE TABLE `unnamed` (\n  `a` int DEFAULT NULL,\n  `b` int DEFAULT NULL,\n  UNIQUE KEY `a` (`a`),\n  UNIQUE KEY `b` (`b`)\n)}",
+        "bad-duplicate-index": "bad-duplicate-index | ERR 1061 42000 duplicate key name 'idx'",
+        "bad-column": "bad-column | ERR 20301 HY000 invalid input: column 'missing' is not exist",
+        "bad-json": "bad-json | ERR 20105 HY000 not supported: JSON column 'a' cannot be in index",
+        "bad-text": "bad-text | ERR 20105 HY000 not supported: TEXT column 'a' cannot be in index",
+        "bad-vector": "bad-vector | ERR 20105 HY000 not supported: VECTOR column 'a' cannot be in index",
+        "float": "float | text CREATE TABLE floatidx(id INT PRIMARY KEY,a DOUBLE UNIQUE)\tok",
+        "float-insert": "float-insert | text INSERT INTO floatidx VALUES (1,0)\tok",
+        "float-zero": "float-zero | text INSERT INTO floatidx VALUES (2,-0.0)\tok",
+        "char": "char | text CREATE TABLE charidx(id INT PRIMARY KEY,a CHAR(8) UNIQUE)\tok",
+        "char-insert": "char-insert | text INSERT INTO charidx VALUES(1,'ab')\tok",
+        "char-space": "char-space | text INSERT INTO charidx VALUES(2,'ab  ')\tok",
+        "index-existing": "index-existing | text CREATE UNIQUE INDEX ua2 ON t(a)\tok",
+        "index-dupe": "index-dupe | ERR 1061 42000 duplicate key name 'kc'",
+        "drop-index": "drop-index | text DROP INDEX kc ON t\tok",
+        "drop-recreate": "drop-recreate | text CREATE INDEX kc ON t(b)\tok",
+        "index-show-after": "index-show-after | text SHOW CREATE TABLE t\t[Table,12,715827882,false][Create Table,12,715827882,false]{t,CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `a` int DEFAULT NULL,\n  `b` varchar(20) DEFAULT NULL,\n  `c` char(10) DEFAULT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `ua` (`a`),\n  UNIQUE KEY `ub` (`b`),\n  UNIQUE KEY `ua2` (`a`),\n  KEY `kc` (`b`)\n)}"
+      },
+      "mors": {
+        "db": "db | text CREATE DATABASE idxprobe\tok",
+        "use": "use | text USE idxprobe\tok",
+        "table": "table | text CREATE TABLE t(id INT PRIMARY KEY,a INT,b VARCHAR(20),c CHAR(10), UNIQUE KEY ua(a), UNIQUE KEY ub(b), KEY kc(c))\tok",
+        "describe": "describe | text DESCRIBE t\t[Field,1,0,false][Type,1,0,false][Null,1,0,false][Key,1,0,false][Default,1,0,false][Extra,1,0,false][Comment,1,0,false]{id,INT(32),NO,PRI,null,,}{a,INT(32),YES,UNI,null,,}{b,VARCHAR(20),YES,UNI,null,,}{c,CHAR(10),YES,MUL,null,,}",
+        "show-create": "show-create | text SHOW CREATE TABLE t\t[Table,12,715827882,false][Create Table,12,715827882,false]{t,CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `a` int DEFAULT NULL,\n  `b` varchar(20) DEFAULT NULL,\n  `c` char(10) DEFAULT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `ua` (`a`),\n  UNIQUE KEY `ub` (`b`),\n  KEY `kc` (`c`)\n)}",
+        "show-index": "show-index | ERR 1235 0A000 SQL statement is not implemented",
+        "insert-base": "insert-base | text INSERT INTO t VALUES (1,1,'abc','xy'),(2,NULL,NULL,'x'),(3,NULL,NULL,'x')\tok",
+        "duplicate-int": "duplicate-int | ERR 1062 23000 Duplicate entry '1' for key 'a'",
+        "duplicate-text": "duplicate-text | ERR 1062 23000 Duplicate entry 'abc' for key 'b'",
+        "case-text": "case-text | text INSERT INTO t VALUES(4,4,'Abc','x')\tok",
+        "space-text": "space-text | text INSERT INTO t VALUES(5,5,'abc ','x')\tok",
+        "batch-duplicate": "batch-duplicate | ERR 1062 23000 Duplicate entry '1' for key 'a'",
+        "after-batch": "after-batch | text SELECT id,a,b FROM t ORDER BY id\t[id,4,32,true][a,4,32,true][b,12,715827882,false]{1,1,abc}{2,null,null}{3,null,null}{4,4,Abc}{5,5,abc }",
+        "update-duplicate": "update-duplicate | ERR 1062 23000 Duplicate entry '1' for key 'a'",
+        "update-free": "update-free | text UPDATE t SET a=8 WHERE id=1\tok",
+        "reuse-old": "reuse-old | text INSERT INTO t VALUES(8,1,'eight','x')\tok",
+        "delete-free": "delete-free | text DELETE FROM t WHERE id=8\tok",
+        "reuse-delete": "reuse-delete | text INSERT INTO t VALUES(9,1,'nine','x')\tok",
+        "begin": "begin | text BEGIN\tok",
+        "update-tx": "update-tx | text UPDATE t SET a=9 WHERE id=1\tok",
+        "rollback": "rollback | text ROLLBACK\tok",
+        "after-rollback": "after-rollback | text SELECT id,a FROM t ORDER BY id\t[id,4,32,true][a,4,32,true]{1,8}{2,null}{3,null}{4,4}{5,5}{9,1}",
+        "duplicate-after-rollback": "duplicate-after-rollback | ERR 1062 23000 Duplicate entry '8' for key 'a'",
+        "composite": "composite | text CREATE TABLE pair(id INT PRIMARY KEY,a INT,b INT,UNIQUE KEY ux(a,b))\tok",
+        "pair-null": "pair-null | text INSERT INTO pair VALUES(1,NULL,1),(2,NULL,1),(3,1,NULL),(4,1,NULL),(5,NULL,NULL),(6,NULL,NULL)\tok",
+        "pair-values": "pair-values | text INSERT INTO pair VALUES(7,1,2)\tok",
+        "pair-dup": "pair-dup | ERR 1062 23000 Duplicate entry '(1,2)' for key '(a,b)'",
+        "pair-select": "pair-select | text SELECT * FROM pair ORDER BY id\t[id,4,32,true][a,4,32,true][b,4,32,true]{1,null,1}{2,null,1}{3,1,null}{4,1,null}{5,null,null}{6,null,null}{7,1,2}",
+        "unnamed": "unnamed | text CREATE TABLE unnamed(a INT UNIQUE,b INT UNIQUE)\tok",
+        "unnamed-show": "unnamed-show | text SHOW CREATE TABLE unnamed\t[Table,12,715827882,false][Create Table,12,715827882,false]{unnamed,CREATE TABLE `unnamed` (\n  `a` int DEFAULT NULL,\n  `b` int DEFAULT NULL,\n  UNIQUE KEY `a` (`a`),\n  UNIQUE KEY `b` (`b`)\n)}",
+        "bad-duplicate-index": "bad-duplicate-index | ERR 1061 42000 duplicate key name 'idx'",
+        "bad-column": "bad-column | ERR 20301 HY000 invalid input: column 'missing' is not exist",
+        "bad-json": "bad-json | ERR 20105 HY000 not supported: JSON column 'a' cannot be in index",
+        "bad-text": "bad-text | ERR 20105 HY000 not supported: TEXT column 'a' cannot be in index",
+        "bad-vector": "bad-vector | ERR 20105 HY000 not supported: VECTOR column 'a' cannot be in index",
+        "float": "float | text CREATE TABLE floatidx(id INT PRIMARY KEY,a DOUBLE UNIQUE)\tok",
+        "float-insert": "float-insert | text INSERT INTO floatidx VALUES (1,0)\tok",
+        "float-zero": "float-zero | text INSERT INTO floatidx VALUES (2,-0.0)\tok",
+        "char": "char | text CREATE TABLE charidx(id INT PRIMARY KEY,a CHAR(8) UNIQUE)\tok",
+        "char-insert": "char-insert | text INSERT INTO charidx VALUES(1,'ab')\tok",
+        "char-space": "char-space | text INSERT INTO charidx VALUES(2,'ab  ')\tok",
+        "index-existing": "index-existing | ERR 1235 0A000 SQL statement is not implemented",
+        "index-dupe": "index-dupe | ERR 1235 0A000 SQL statement is not implemented",
+        "drop-index": "drop-index | ERR 1064 42000 sql parser error: Expected: end of statement, found: ON at Line: 1, Column: 15",
+        "drop-recreate": "drop-recreate | ERR 1235 0A000 SQL statement is not implemented",
+        "index-show-after": "index-show-after | text SHOW CREATE TABLE t\t[Table,12,715827882,false][Create Table,12,715827882,false]{t,CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `a` int DEFAULT NULL,\n  `b` varchar(20) DEFAULT NULL,\n  `c` char(10) DEFAULT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `ua` (`a`),\n  UNIQUE KEY `ub` (`b`),\n  KEY `kc` (`c`)\n)}"
+      }
+    },
+    {
+      "name": "extended",
+      "source": "import java.sql.*;\npublic class IndexExtendedProbe {\n  static void run(Connection c, String label, String sql, boolean prepared) {\n    System.out.print(label + \" | \"); NarrowIntegerProbe.run(c, sql, prepared);\n  }\n  public static void main(String[] args) throws Exception {\n    try (Connection c = DriverManager.getConnection(\"jdbc:mysql://127.0.0.1:\"+args[0]+\"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true\", args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      String[][] cases = {\n        {\"db\", \"CREATE DATABASE idxextended\"}, {\"use\", \"USE idxextended\"},\n        {\"implicit-then-explicit\", \"CREATE TABLE n1(a INT, KEY(a), KEY a(a))\"},\n        {\"implicit-then-explicit-show\", \"SHOW CREATE TABLE n1\"},\n        {\"explicit-then-implicit\", \"CREATE TABLE n2(a INT, KEY a(a), KEY(a))\"},\n        {\"explicit-then-implicit-show\", \"SHOW CREATE TABLE n2\"},\n        {\"cross-kind\", \"CREATE TABLE n3(a INT, UNIQUE KEY(a), KEY a(a))\"},\n        {\"cross-kind-show\", \"SHOW CREATE TABLE n3\"},\n        {\"cross-kind-reverse\", \"CREATE TABLE n6(a INT, KEY(a), UNIQUE KEY a(a))\"},\n        {\"cross-kind-reverse-show\", \"SHOW CREATE TABLE n6\"},\n        {\"constraint-only\", \"CREATE TABLE n7(a INT, CONSTRAINT c UNIQUE(a))\"},\n        {\"constraint-only-show\", \"SHOW CREATE TABLE n7\"},\n        {\"constraint-names\", \"CREATE TABLE n4(a INT, CONSTRAINT c UNIQUE KEY k(a))\"},\n        {\"constraint-names-show\", \"SHOW CREATE TABLE n4\"},\n        {\"name-primary\", \"CREATE TABLE n5(a INT PRIMARY KEY, KEY `primary`(a))\"},\n        {\"swap-create\", \"CREATE TABLE sw(id INT PRIMARY KEY,a INT UNIQUE)\"},\n        {\"swap-insert\", \"INSERT INTO sw VALUES(1,1),(2,2)\"},\n        {\"swap-update\", \"UPDATE sw SET a=3-a\"},\n        {\"swap-result\", \"SELECT id,a FROM sw ORDER BY id\"},\n        {\"merge-update\", \"UPDATE sw SET a=1\"},\n        {\"merge-result\", \"SELECT id,a FROM sw ORDER BY id\"},\n        {\"types-create\", \"CREATE TABLE tv(id INT PRIMARY KEY, d DECIMAL(10,2), dt DATE, tm DATETIME, ts TIMESTAMP, b BOOL, f DOUBLE, s VARCHAR(20), UNIQUE KEY ud(d), UNIQUE KEY udate(dt), UNIQUE KEY udt(tm), UNIQUE KEY uts(ts), UNIQUE KEY ub(b), UNIQUE KEY uf(f), UNIQUE KEY us(s))\"},\n        {\"types-insert\", \"INSERT INTO tv VALUES(1,1.0,'2024-01-01','2024-01-01 00:00:00','2024-01-01 00:00:00',true,1,'a')\"},\n        {\"types-decimal\", \"INSERT INTO tv(id,d) VALUES(2,1.00)\"},\n        {\"types-date\", \"INSERT INTO tv(id,dt) VALUES(2,'2024-01-01')\"},\n        {\"types-datetime\", \"INSERT INTO tv(id,tm) VALUES(2,'2024-01-01 00:00:00')\"},\n        {\"types-timestamp\", \"INSERT INTO tv(id,ts) VALUES(2,'2024-01-01 00:00:00')\"},\n        {\"types-bool\", \"INSERT INTO tv(id,b) VALUES(2,true)\"},\n        {\"types-float\", \"INSERT INTO tv(id,f) VALUES(2,1.0)\"},\n        {\"types-text\", \"INSERT INTO tv(id,s) VALUES(2,'a')\"},\n        {\"types-null\", \"INSERT INTO tv(id) VALUES(2),(3)\"},\n        {\"types-prepared\", \"INSERT INTO tv(id,s) VALUES(4,'a')\"},\n        {\"types-result\", \"SELECT id FROM tv ORDER BY id\"},\n        {\"precision-create\", \"CREATE TABLE prec(id INT PRIMARY KEY, d DATETIME(3) UNIQUE, t TIMESTAMP(3) UNIQUE)\"},\n        {\"precision-insert\", \"INSERT INTO prec VALUES(1,'2024-01-01 12:00:00.100','2024-01-01 12:00:00.100')\"},\n        {\"precision-dt\", \"INSERT INTO prec(id,d) VALUES(2,'2024-01-01 12:00:00.100')\"},\n        {\"precision-tz\", \"SET time_zone='+08:00'\"},\n        {\"precision-ts\", \"INSERT INTO prec(id,t) VALUES(2,'2024-01-01 20:00:00.100')\"},\n        {\"edge\", \"CREATE TABLE x(a INT, KEY x(a) COMMENT 'hello')\"},\n        {\"edge-show\", \"SHOW CREATE TABLE x\"}\n      };\n      for (String[] step : cases) run(c, step[0], step[1], step[0].equals(\"types-prepared\"));\n    }\n  }\n}\n",
+      "source_sha256": "c9c8ca8e9d9e71ae04615667614ba013255f9b444d36e0d1c545ecef10c96615",
+      "steps": 40,
+      "identical_steps": 38,
+      "different_steps": [
+        "edge",
+        "edge-show"
+      ],
+      "reference": {
+        "db": "db | text CREATE DATABASE idxextended\tok",
+        "use": "use | text USE idxextended\tok",
+        "implicit-then-explicit": "implicit-then-explicit | text CREATE TABLE n1(a INT, KEY(a), KEY a(a))\tok",
+        "implicit-then-explicit-show": "implicit-then-explicit-show | text SHOW CREATE TABLE n1\t[Table,12,715827882,false][Create Table,12,715827882,false]{n1,CREATE TABLE `n1` (\n  `a` int DEFAULT NULL,\n  KEY `a_2` (`a`),\n  KEY `a` (`a`)\n)}",
+        "explicit-then-implicit": "explicit-then-implicit | text CREATE TABLE n2(a INT, KEY a(a), KEY(a))\tok",
+        "explicit-then-implicit-show": "explicit-then-implicit-show | text SHOW CREATE TABLE n2\t[Table,12,715827882,false][Create Table,12,715827882,false]{n2,CREATE TABLE `n2` (\n  `a` int DEFAULT NULL,\n  KEY `a` (`a`),\n  KEY `a_2` (`a`)\n)}",
+        "cross-kind": "cross-kind | text CREATE TABLE n3(a INT, UNIQUE KEY(a), KEY a(a))\tok",
+        "cross-kind-show": "cross-kind-show | text SHOW CREATE TABLE n3\t[Table,12,715827882,false][Create Table,12,715827882,false]{n3,CREATE TABLE `n3` (\n  `a` int DEFAULT NULL,\n  UNIQUE KEY `a_2` (`a`),\n  KEY `a` (`a`)\n)}",
+        "cross-kind-reverse": "cross-kind-reverse | text CREATE TABLE n6(a INT, KEY(a), UNIQUE KEY a(a))\tok",
+        "cross-kind-reverse-show": "cross-kind-reverse-show | text SHOW CREATE TABLE n6\t[Table,12,715827882,false][Create Table,12,715827882,false]{n6,CREATE TABLE `n6` (\n  `a` int DEFAULT NULL,\n  UNIQUE KEY `a` (`a`),\n  KEY `a_2` (`a`)\n)}",
+        "constraint-only": "constraint-only | text CREATE TABLE n7(a INT, CONSTRAINT c UNIQUE(a))\tok",
+        "constraint-only-show": "constraint-only-show | text SHOW CREATE TABLE n7\t[Table,12,715827882,false][Create Table,12,715827882,false]{n7,CREATE TABLE `n7` (\n  `a` int DEFAULT NULL,\n  UNIQUE KEY `a` (`a`)\n)}",
+        "constraint-names": "constraint-names | text CREATE TABLE n4(a INT, CONSTRAINT c UNIQUE KEY k(a))\tok",
+        "constraint-names-show": "constraint-names-show | text SHOW CREATE TABLE n4\t[Table,12,715827882,false][Create Table,12,715827882,false]{n4,CREATE TABLE `n4` (\n  `a` int DEFAULT NULL,\n  UNIQUE KEY `k` (`a`)\n)}",
+        "name-primary": "name-primary | text CREATE TABLE n5(a INT PRIMARY KEY, KEY `primary`(a))\tok",
+        "swap-create": "swap-create | text CREATE TABLE sw(id INT PRIMARY KEY,a INT UNIQUE)\tok",
+        "swap-insert": "swap-insert | text INSERT INTO sw VALUES(1,1),(2,2)\tok",
+        "swap-update": "swap-update | text UPDATE sw SET a=3-a\tok",
+        "swap-result": "swap-result | text SELECT id,a FROM sw ORDER BY id\t[id,4,32,true][a,4,32,true]{1,2}{2,1}",
+        "merge-update": "merge-update | ERR 1062 23000 Duplicate entry '1' for key 'a'",
+        "merge-result": "merge-result | text SELECT id,a FROM sw ORDER BY id\t[id,4,32,true][a,4,32,true]{1,2}{2,1}",
+        "types-create": "types-create | text CREATE TABLE tv(id INT PRIMARY KEY, d DECIMAL(10,2), dt DATE, tm DATETIME, ts TIMESTAMP, b BOOL, f DOUBLE, s VARCHAR(20), UNIQUE KEY ud(d), UNIQUE KEY udate(dt), UNIQUE KEY udt(tm), UNIQUE KEY uts(ts), UNIQUE KEY ub(b), UNIQUE KEY uf(f), UNIQUE KEY us(s))\tok",
+        "types-insert": "types-insert | text INSERT INTO tv VALUES(1,1.0,'2024-01-01','2024-01-01 00:00:00','2024-01-01 00:00:00',true,1,'a')\tok",
+        "types-decimal": "types-decimal | ERR 1062 23000 Duplicate entry '1.00' for key 'd'",
+        "types-date": "types-date | ERR 1062 23000 Duplicate entry '2024-01-01' for key 'dt'",
+        "types-datetime": "types-datetime | ERR 1062 23000 Duplicate entry '2024-01-01 00:00:00' for key 'tm'",
+        "types-timestamp": "types-timestamp | ERR 1062 23000 Duplicate entry '2024-01-01 00:00:00' for key 'ts'",
+        "types-bool": "types-bool | ERR 1062 23000 Duplicate entry 'true' for key 'b'",
+        "types-float": "types-float | ERR 1062 23000 Duplicate entry '1' for key 'f'",
+        "types-text": "types-text | ERR 1062 23000 Duplicate entry 'a' for key 's'",
+        "types-null": "types-null | text INSERT INTO tv(id) VALUES(2),(3)\tok",
+        "types-prepared": "types-prepared | ERR 1062 23000 Duplicate entry 'a' for key 's'",
+        "types-result": "types-result | text SELECT id FROM tv ORDER BY id\t[id,4,32,true]{1}{2}{3}",
+        "precision-create": "precision-create | text CREATE TABLE prec(id INT PRIMARY KEY, d DATETIME(3) UNIQUE, t TIMESTAMP(3) UNIQUE)\tok",
+        "precision-insert": "precision-insert | text INSERT INTO prec VALUES(1,'2024-01-01 12:00:00.100','2024-01-01 12:00:00.100')\tok",
+        "precision-dt": "precision-dt | ERR 1062 23000 Duplicate entry '2024-01-01 12:00:00.100' for key 'd'",
+        "precision-tz": "precision-tz | text SET time_zone='+08:00'\tok",
+        "precision-ts": "precision-ts | ERR 1062 23000 Duplicate entry '2024-01-01 12:00:00.100' for key 't'",
+        "edge": "edge | text CREATE TABLE x(a INT, KEY x(a) COMMENT 'hello')\tok",
+        "edge-show": "edge-show | text SHOW CREATE TABLE x\t[Table,12,715827882,false][Create Table,12,715827882,false]{x,CREATE TABLE `x` (\n  `a` int DEFAULT NULL,\n  KEY `x` (`a`) COMMENT 'hello'\n)}"
+      },
+      "mors": {
+        "db": "db | text CREATE DATABASE idxextended\tok",
+        "use": "use | text USE idxextended\tok",
+        "implicit-then-explicit": "implicit-then-explicit | text CREATE TABLE n1(a INT, KEY(a), KEY a(a))\tok",
+        "implicit-then-explicit-show": "implicit-then-explicit-show | text SHOW CREATE TABLE n1\t[Table,12,715827882,false][Create Table,12,715827882,false]{n1,CREATE TABLE `n1` (\n  `a` int DEFAULT NULL,\n  KEY `a_2` (`a`),\n  KEY `a` (`a`)\n)}",
+        "explicit-then-implicit": "explicit-then-implicit | text CREATE TABLE n2(a INT, KEY a(a), KEY(a))\tok",
+        "explicit-then-implicit-show": "explicit-then-implicit-show | text SHOW CREATE TABLE n2\t[Table,12,715827882,false][Create Table,12,715827882,false]{n2,CREATE TABLE `n2` (\n  `a` int DEFAULT NULL,\n  KEY `a` (`a`),\n  KEY `a_2` (`a`)\n)}",
+        "cross-kind": "cross-kind | text CREATE TABLE n3(a INT, UNIQUE KEY(a), KEY a(a))\tok",
+        "cross-kind-show": "cross-kind-show | text SHOW CREATE TABLE n3\t[Table,12,715827882,false][Create Table,12,715827882,false]{n3,CREATE TABLE `n3` (\n  `a` int DEFAULT NULL,\n  UNIQUE KEY `a_2` (`a`),\n  KEY `a` (`a`)\n)}",
+        "cross-kind-reverse": "cross-kind-reverse | text CREATE TABLE n6(a INT, KEY(a), UNIQUE KEY a(a))\tok",
+        "cross-kind-reverse-show": "cross-kind-reverse-show | text SHOW CREATE TABLE n6\t[Table,12,715827882,false][Create Table,12,715827882,false]{n6,CREATE TABLE `n6` (\n  `a` int DEFAULT NULL,\n  UNIQUE KEY `a` (`a`),\n  KEY `a_2` (`a`)\n)}",
+        "constraint-only": "constraint-only | text CREATE TABLE n7(a INT, CONSTRAINT c UNIQUE(a))\tok",
+        "constraint-only-show": "constraint-only-show | text SHOW CREATE TABLE n7\t[Table,12,715827882,false][Create Table,12,715827882,false]{n7,CREATE TABLE `n7` (\n  `a` int DEFAULT NULL,\n  UNIQUE KEY `a` (`a`)\n)}",
+        "constraint-names": "constraint-names | text CREATE TABLE n4(a INT, CONSTRAINT c UNIQUE KEY k(a))\tok",
+        "constraint-names-show": "constraint-names-show | text SHOW CREATE TABLE n4\t[Table,12,715827882,false][Create Table,12,715827882,false]{n4,CREATE TABLE `n4` (\n  `a` int DEFAULT NULL,\n  UNIQUE KEY `k` (`a`)\n)}",
+        "name-primary": "name-primary | text CREATE TABLE n5(a INT PRIMARY KEY, KEY `primary`(a))\tok",
+        "swap-create": "swap-create | text CREATE TABLE sw(id INT PRIMARY KEY,a INT UNIQUE)\tok",
+        "swap-insert": "swap-insert | text INSERT INTO sw VALUES(1,1),(2,2)\tok",
+        "swap-update": "swap-update | text UPDATE sw SET a=3-a\tok",
+        "swap-result": "swap-result | text SELECT id,a FROM sw ORDER BY id\t[id,4,32,true][a,4,32,true]{1,2}{2,1}",
+        "merge-update": "merge-update | ERR 1062 23000 Duplicate entry '1' for key 'a'",
+        "merge-result": "merge-result | text SELECT id,a FROM sw ORDER BY id\t[id,4,32,true][a,4,32,true]{1,2}{2,1}",
+        "types-create": "types-create | text CREATE TABLE tv(id INT PRIMARY KEY, d DECIMAL(10,2), dt DATE, tm DATETIME, ts TIMESTAMP, b BOOL, f DOUBLE, s VARCHAR(20), UNIQUE KEY ud(d), UNIQUE KEY udate(dt), UNIQUE KEY udt(tm), UNIQUE KEY uts(ts), UNIQUE KEY ub(b), UNIQUE KEY uf(f), UNIQUE KEY us(s))\tok",
+        "types-insert": "types-insert | text INSERT INTO tv VALUES(1,1.0,'2024-01-01','2024-01-01 00:00:00','2024-01-01 00:00:00',true,1,'a')\tok",
+        "types-decimal": "types-decimal | ERR 1062 23000 Duplicate entry '1.00' for key 'd'",
+        "types-date": "types-date | ERR 1062 23000 Duplicate entry '2024-01-01' for key 'dt'",
+        "types-datetime": "types-datetime | ERR 1062 23000 Duplicate entry '2024-01-01 00:00:00' for key 'tm'",
+        "types-timestamp": "types-timestamp | ERR 1062 23000 Duplicate entry '2024-01-01 00:00:00' for key 'ts'",
+        "types-bool": "types-bool | ERR 1062 23000 Duplicate entry 'true' for key 'b'",
+        "types-float": "types-float | ERR 1062 23000 Duplicate entry '1' for key 'f'",
+        "types-text": "types-text | ERR 1062 23000 Duplicate entry 'a' for key 's'",
+        "types-null": "types-null | text INSERT INTO tv(id) VALUES(2),(3)\tok",
+        "types-prepared": "types-prepared | ERR 1062 23000 Duplicate entry 'a' for key 's'",
+        "types-result": "types-result | text SELECT id FROM tv ORDER BY id\t[id,4,32,true]{1}{2}{3}",
+        "precision-create": "precision-create | text CREATE TABLE prec(id INT PRIMARY KEY, d DATETIME(3) UNIQUE, t TIMESTAMP(3) UNIQUE)\tok",
+        "precision-insert": "precision-insert | text INSERT INTO prec VALUES(1,'2024-01-01 12:00:00.100','2024-01-01 12:00:00.100')\tok",
+        "precision-dt": "precision-dt | ERR 1062 23000 Duplicate entry '2024-01-01 12:00:00.100' for key 'd'",
+        "precision-tz": "precision-tz | text SET time_zone='+08:00'\tok",
+        "precision-ts": "precision-ts | ERR 1062 23000 Duplicate entry '2024-01-01 12:00:00.100' for key 't'",
+        "edge": "edge | ERR 1064 42000 sql parser error: Expected: ',' or ')' after column definition, found: COMMENT at Line: 1, Column: 32",
+        "edge-show": "edge-show | ERR 1146 42S02 table idxextended.x does not exist"
+      }
+    }
+  ],
+  "old_reader": {
+    "new_sha256": "e321c38a395810175a980184afbcb37fce30995b4d9bf602354a0fb3e5503d9f",
+    "old_sha256": "686e1249aaf1348bf67e4cb12ca869a8cf7b44cced255c9284e736711218b45a",
+    "scenarios": [
+      {
+        "case": "plain",
+        "old_started": true,
+        "error": null
+      },
+      {
+        "case": "failed",
+        "old_started": true,
+        "error": null
+      },
+      {
+        "case": "rollback",
+        "old_started": true,
+        "error": null
+      },
+      {
+        "case": "committed",
+        "old_started": false,
+        "error": "1235 (0A000): unsupported storage format"
+      }
+    ]
+  },
+  "old_reader_client": "PyMySQL with local SET NAMES bypass; SQL limited to ASCII; initial unmodified PyMySQL connection failed because SET NAMES is unsupported",
+  "sqlite_comparison": {
+    "sqlite_version": "3.53.3",
+    "setup": [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER UNIQUE)",
+      "INSERT INTO t VALUES(1,1),(2,2)"
+    ],
+    "sql": "UPDATE t SET a=3-a",
+    "result": "UNIQUE constraint failed: t.a",
+    "rows_after": [
+      [
+        1,
+        1
+      ],
+      [
+        2,
+        2
+      ]
+    ],
+    "mo_reference_step": "extended/swap-update"
+  },
+  "signed_zero_update_probe": {
+    "description": "Disposable MO 4.2.8 and candidate mors; PyMySQL with local-only SET NAMES bypass. Values and uniqueness agree; unchanged zero update affected rows differ. The local binary precedes the ADD COLUMN UNIQUE rejection fix.",
+    "binary_sha256": "e321c38a395810175a980184afbcb37fce30995b4d9bf602354a0fb3e5503d9f",
+    "reference": [
+      {
+        "sql": "CREATE DATABASE idxzero",
+        "rows": null,
+        "affected": 1
+      },
+      {
+        "sql": "USE idxzero",
+        "rows": null,
+        "affected": 0
+      },
+      {
+        "sql": "CREATE TABLE t(id INT PRIMARY KEY, a DOUBLE UNIQUE)",
+        "rows": null,
+        "affected": 0
+      },
+      {
+        "sql": "INSERT INTO t VALUES(1,0)",
+        "rows": null,
+        "affected": 1
+      },
+      {
+        "sql": "INSERT INTO t VALUES(2,-0.0)",
+        "rows": null,
+        "affected": 1
+      },
+      {
+        "sql": "UPDATE t SET a=-0.0 WHERE id=1",
+        "rows": null,
+        "affected": 1
+      },
+      {
+        "sql": "SELECT id,a FROM t ORDER BY id",
+        "rows": [
+          [
+            1,
+            0.0
+          ],
+          [
+            2,
+            -0.0
+          ]
+        ],
+        "affected": 2
+      },
+      {
+        "sql": "CREATE TABLE s(id INT PRIMARY KEY, a DOUBLE UNIQUE)",
+        "rows": null,
+        "affected": 0
+      },
+      {
+        "sql": "INSERT INTO s VALUES(1,0)",
+        "rows": null,
+        "affected": 1
+      },
+      {
+        "sql": "UPDATE s SET a=-0.0 WHERE id=1",
+        "rows": null,
+        "affected": 1
+      },
+      {
+        "sql": "INSERT INTO s VALUES(2,0)",
+        "error": [
+          1062,
+          "Duplicate entry '0' for key 'a'"
+        ]
+      },
+      {
+        "sql": "SELECT id,a FROM s ORDER BY id",
+        "rows": [
+          [
+            1,
+            0.0
+          ]
+        ],
+        "affected": 1
+      }
+    ],
+    "local": [
+      {
+        "sql": "CREATE DATABASE idxzero",
+        "rows": null,
+        "affected": 0
+      },
+      {
+        "sql": "USE idxzero",
+        "rows": null,
+        "affected": 0
+      },
+      {
+        "sql": "CREATE TABLE t(id INT PRIMARY KEY, a DOUBLE UNIQUE)",
+        "rows": null,
+        "affected": 0
+      },
+      {
+        "sql": "INSERT INTO t VALUES(1,0)",
+        "rows": null,
+        "affected": 1
+      },
+      {
+        "sql": "INSERT INTO t VALUES(2,-0.0)",
+        "rows": null,
+        "affected": 1
+      },
+      {
+        "sql": "UPDATE t SET a=-0.0 WHERE id=1",
+        "rows": null,
+        "affected": 0
+      },
+      {
+        "sql": "SELECT id,a FROM t ORDER BY id",
+        "rows": [
+          [
+            1,
+            0.0
+          ],
+          [
+            2,
+            -0.0
+          ]
+        ],
+        "affected": 2
+      },
+      {
+        "sql": "CREATE TABLE s(id INT PRIMARY KEY, a DOUBLE UNIQUE)",
+        "rows": null,
+        "affected": 0
+      },
+      {
+        "sql": "INSERT INTO s VALUES(1,0)",
+        "rows": null,
+        "affected": 1
+      },
+      {
+        "sql": "UPDATE s SET a=-0.0 WHERE id=1",
+        "rows": null,
+        "affected": 0
+      },
+      {
+        "sql": "INSERT INTO s VALUES(2,0)",
+        "error": [
+          1062,
+          "Duplicate entry '0' for key 'a'"
+        ]
+      },
+      {
+        "sql": "SELECT id,a FROM s ORDER BY id",
+        "rows": [
+          [
+            1,
+            0.0
+          ]
+        ],
+        "affected": 1
+      }
+    ]
+  },
+  "final_jdbc_replay": {
+    "binary_sha256": "58d9dce7dddbe4f754fa4a0e71a7c9cb3b3a7f0a91ecc192d264bde8b6c4ffcf",
+    "probes": [
+      {
+        "probe": "basic",
+        "steps": 46,
+        "identical_to_candidate": true,
+        "reference_identical_steps": 40,
+        "output_sha256": "d18e7e83cfe38041b0429ae129aa375cbb7ccf1f666d1b05de4e4b98fb9bc40d"
+      },
+      {
+        "probe": "extended",
+        "steps": 40,
+        "identical_to_candidate": true,
+        "reference_identical_steps": 38,
+        "output_sha256": "ad2e24ca39a333fb08692ee1473babebcd48966e2d67b93a5ee80583ad3ca25c"
+      }
+    ]
+  },
+  "final_old_reader": {
+    "new_sha256": "58d9dce7dddbe4f754fa4a0e71a7c9cb3b3a7f0a91ecc192d264bde8b6c4ffcf",
+    "old_sha256": "686e1249aaf1348bf67e4cb12ca869a8cf7b44cced255c9284e736711218b45a",
+    "client": "PyMySQL with SET NAMES bypass, ASCII synthetic SQL",
+    "scenarios": [
+      {
+        "case": "plain",
+        "old_started": true
+      },
+      {
+        "case": "failed",
+        "old_started": true
+      },
+      {
+        "case": "rollback",
+        "old_started": true
+      },
+      {
+        "case": "alter_unique",
+        "old_started": true
+      },
+      {
+        "case": "committed",
+        "old_started": false,
+        "error": "unsupported storage format",
+        "new_reopened_and_unique_enforced": true
+      }
+    ]
+  }
+}

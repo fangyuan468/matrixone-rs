@@ -130,6 +130,18 @@ pub(crate) fn describe(
                     Cell::Text(
                         if schema.primary == Some(index) {
                             "PRI"
+                        } else if schema
+                            .indexes
+                            .iter()
+                            .any(|i| i.unique && i.columns.as_slice() == [index])
+                        {
+                            "UNI"
+                        } else if schema
+                            .indexes
+                            .iter()
+                            .any(|i| i.columns.first() == Some(&index))
+                        {
+                            "MUL"
                         } else {
                             ""
                         }
@@ -201,6 +213,19 @@ pub(crate) fn show_create(
             .collect::<Vec<_>>();
         if let Some(primary) = schema.primary {
             definitions.push(format!("  PRIMARY KEY (`{}`)", schema.fields[primary].name));
+        }
+        for index in &schema.indexes {
+            let columns = index
+                .columns
+                .iter()
+                .map(|&i| format!("`{}`", schema.fields[i].name))
+                .collect::<Vec<_>>()
+                .join(",");
+            definitions.push(format!(
+                "  {}KEY `{}` ({columns})",
+                if index.unique { "UNIQUE " } else { "" },
+                index.name
+            ));
         }
         let ddl = format!("CREATE TABLE `{table}` (\n{}\n)", definitions.join(",\n"));
         vec![vec![Cell::Text(table), Cell::Text(ddl)]]

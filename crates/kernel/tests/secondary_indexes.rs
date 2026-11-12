@@ -1,0 +1,360 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::{Cell, Engine};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+
+#[test]
+fn adding_a_unique_column_is_rejected_without_changing_the_table_or_transaction() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY)");
+    sql(&mut s, "INSERT INTO t VALUES(1)");
+    assert_eq!(
+        s.execute("ALTER TABLE t ADD COLUMN u INT UNIQUE", &[], false)
+            .unwrap_err()
+            .code,
+        1235
+    );
+    sql(&mut s, "SET autocommit=0");
+    sql(&mut s, "INSERT INTO t VALUES(2)");
+    assert_eq!(
+        s.execute(
+            "ALTER TABLE t ADD COLUMN v INT UNIQUE DEFAULT 1",
+            &[],
+            false
+        )
+        .unwrap_err()
+        .code,
+        1235
+    );
+    assert_eq!(sql(&mut s, "DESCRIBE t").rows.len(), 1);
+    assert_eq!(
+        sql(&mut s, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        sql(&mut s, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn unique_indexes_enforce_complete_statements_and_follow_row_lifecycle() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT PRIMARY KEY, a INT, b VARCHAR(20), UNIQUE KEY ua(a), UNIQUE KEY ub(b), KEY kb(b))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(1,1,'abc'),(2,NULL,NULL),(3,NULL,NULL)",
+    );
+    let duplicate = s
+        .execute(
+            "INSERT INTO t VALUES(4,4,'free'),(5,1,'duplicate')",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((duplicate.code, duplicate.state), (1062, "23000"));
+    assert_eq!(duplicate.message, "Duplicate entry '1' for key 'a'");
+    assert_eq!(
+        sql(&mut s, "SELECT id FROM t ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
+    sql(&mut s, "INSERT INTO t VALUES(4,4,'Abc'),(5,5,'abc ')");
+    assert_eq!(
+        s.execute("UPDATE t SET a=1 WHERE id=2", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "UPDATE t SET a=8 WHERE id=1");
+    sql(&mut s, "INSERT INTO t VALUES(6,1,'reuse')");
+    sql(&mut s, "DELETE FROM t WHERE id=6");
+    sql(&mut s, "INSERT INTO t VALUES(7,1,'reuse')");
+    sql(&mut s, "ALTER TABLE t ADD COLUMN added INT DEFAULT 9 FIRST");
+    assert_eq!(
+        s.execute("INSERT INTO t(id,a,b) VALUES(8,1,'no')", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "TRUNCATE t");
+    sql(&mut s, "INSERT INTO t(id,a,b) VALUES(1,1,'abc')");
+    sql(&mut s, "DROP TABLE t");
+    sql(&mut s, "CREATE TABLE t(id INT, a INT UNIQUE)");
+    sql(&mut s, "INSERT INTO t VALUES(1,1)");
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES(2,1)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+}
+
+#[test]
+fn composite_nulls_transactions_and_generated_metadata_are_preserved() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE pair(id INT PRIMARY KEY,a INT,b INT,UNIQUE KEY ux(a,b),KEY(a),KEY(a))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO pair VALUES(1,NULL,1),(2,NULL,1),(3,1,NULL),(4,1,NULL),(5,1,2)",
+    );
+    let error = s
+        .execute("INSERT INTO pair VALUES(6,1,2)", &[], false)
+        .unwrap_err();
+    assert_eq!(error.message, "Duplicate entry '(1,2)' for key '(a,b)'");
+    let create = sql(&mut s, "SHOW CREATE TABLE pair");
+    let Cell::Text(ddl) = &create.rows[0][1] else {
+        panic!("missing DDL")
+    };
+    assert!(ddl.contains("UNIQUE KEY `ux` (`a`,`b`)"));
+    assert!(ddl.contains("KEY `a` (`a`)"));
+    assert!(ddl.contains("KEY `a_2` (`a`)"));
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "UPDATE pair SET b=3 WHERE id=5");
+    sql(&mut s, "INSERT INTO pair VALUES(6,1,2)");
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        s.execute("INSERT INTO pair VALUES(6,1,2)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "INSERT INTO pair VALUES(6,1,3)");
+    drop(s);
+    drop(fixture.engine.take());
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(
+        s.execute("INSERT INTO pair VALUES(7,1,3)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+}
+
+#[test]
+fn explicit_names_are_reserved_and_updates_validate_the_complete_statement() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE names(a INT, UNIQUE KEY(a), KEY a(a))");
+    let create = sql(&mut s, "SHOW CREATE TABLE names");
+    let Cell::Text(ddl) = &create.rows[0][1] else {
+        panic!("missing DDL")
+    };
+    assert!(ddl.contains("UNIQUE KEY `a_2` (`a`)"));
+    assert!(ddl.contains("KEY `a` (`a`)"));
+    sql(
+        &mut s,
+        "CREATE TABLE named(a INT, CONSTRAINT c UNIQUE KEY k(a))",
+    );
+    let create = sql(&mut s, "SHOW CREATE TABLE named");
+    let Cell::Text(ddl) = &create.rows[0][1] else {
+        panic!("missing DDL")
+    };
+    assert!(ddl.contains("UNIQUE KEY `k` (`a`)"));
+    sql(&mut s, "CREATE TABLE swap(id INT PRIMARY KEY,a INT UNIQUE)");
+    sql(&mut s, "INSERT INTO swap VALUES(1,1),(2,2)");
+    sql(&mut s, "UPDATE swap SET a=3-a");
+    assert_eq!(
+        sql(&mut s, "SELECT id,a FROM swap ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(2)],
+            vec![Cell::Int(2), Cell::Int(1)]
+        ]
+    );
+    assert_eq!(
+        s.execute("UPDATE swap SET a=1", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id,a FROM swap ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(2)],
+            vec![Cell::Int(2), Cell::Int(1)]
+        ]
+    );
+}
+
+#[test]
+fn duplicate_errors_use_the_declared_type_and_timestamp_precision() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT PRIMARY KEY, b BOOL UNIQUE, d DATETIME(3) UNIQUE, ts TIMESTAMP(3) UNIQUE)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(1,true,'2024-01-01 12:00:00.100','2024-01-01 12:00:00.100')",
+    );
+    for (statement, expected) in [
+        (
+            "INSERT INTO t(id,b) VALUES(2,true)",
+            "Duplicate entry 'true' for key 'b'",
+        ),
+        (
+            "INSERT INTO t(id,d) VALUES(2,'2024-01-01 12:00:00.100')",
+            "Duplicate entry '2024-01-01 12:00:00.100' for key 'd'",
+        ),
+    ] {
+        assert_eq!(
+            s.execute(statement, &[], false).unwrap_err().message,
+            expected
+        );
+    }
+    sql(&mut s, "SET time_zone='+08:00'");
+    assert_eq!(
+        s.execute(
+            "INSERT INTO t(id,ts) VALUES(2,'2024-01-01 20:00:00.100')",
+            &[],
+            false
+        )
+        .unwrap_err()
+        .message,
+        "Duplicate entry '2024-01-01 12:00:00.100' for key 'ts'"
+    );
+}
+
+#[test]
+fn drop_database_removes_secondary_entries_and_unknown_types_are_rejected() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE DATABASE idxdb");
+    sql(&mut s, "USE idxdb");
+    sql(&mut s, "CREATE TABLE t(a INT UNIQUE, b INT, KEY ib(b))");
+    sql(&mut s, "INSERT INTO t VALUES(1,1),(2,1)");
+    assert_eq!(
+        s.execute("CREATE TABLE bad(a JSON, KEY ix(a))", &[], false)
+            .unwrap_err()
+            .code,
+        20105
+    );
+    assert_eq!(
+        s.execute("CREATE TABLE bad(a INT, KEY ix(a), KEY ix(a))", &[], false)
+            .unwrap_err()
+            .code,
+        1061
+    );
+    assert_eq!(
+        s.execute("CREATE TABLE bad(a INT, KEY ix(missing))", &[], false)
+            .unwrap_err()
+            .code,
+        20301
+    );
+    sql(&mut s, "USE default");
+    sql(&mut s, "DROP DATABASE idxdb");
+    drop(s);
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_read().unwrap();
+    let entries = tx
+        .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
+        .unwrap();
+    assert_eq!(entries.len().unwrap(), 0);
+}
+
+#[test]
+fn indexed_writes_obey_permissions_and_account_deletion_is_isolated() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut system = engine.session();
+    sql(
+        &mut system,
+        "CREATE TABLE t(id INT PRIMARY KEY, a INT UNIQUE)",
+    );
+    sql(&mut system, "INSERT INTO t VALUES(1,10)");
+    for statement in [
+        "CREATE ROLE r",
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+    ] {
+        sql(&mut system, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "u", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    let denied = user
+        .execute("INSERT INTO t VALUES(2,10)", &[], false)
+        .unwrap_err();
+    assert_ne!(denied.code, 1062);
+    sql(&mut system, "GRANT INSERT ON TABLE t TO r");
+    assert_eq!(
+        user.execute("INSERT INTO t VALUES(2,10)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut user, "INSERT INTO t VALUES(2,20)");
+    sql(&mut system, "REVOKE INSERT ON TABLE t FROM r");
+    assert!(
+        user.execute("INSERT INTO t VALUES(3,30)", &[], false)
+            .is_err()
+    );
+    drop(user);
+
+    let mut tenants = Vec::new();
+    for name in ["alpha", "beta"] {
+        sql(
+            &mut system,
+            &format!("CREATE ACCOUNT {name} ADMIN_NAME admin IDENTIFIED BY 'synthetic'"),
+        );
+        let tenant = engine
+            .internal_account_admin(name, "admin")
+            .unwrap()
+            .unwrap()
+            .tenant;
+        let mut session = engine.session_for_tenant(tenant).unwrap();
+        sql(
+            &mut session,
+            "CREATE TABLE t(id INT PRIMARY KEY, a INT UNIQUE, KEY ka(a))",
+        );
+        sql(&mut session, "INSERT INTO t VALUES(1,10)");
+        tenants.push(tenant);
+    }
+    sql(&mut system, "DROP ACCOUNT alpha");
+    assert!(engine.session_for_tenant(tenants[0]).is_err());
+    let mut beta = engine.session_for_tenant(tenants[1]).unwrap();
+    assert_eq!(
+        beta.execute("INSERT INTO t VALUES(2,10)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut beta, "INSERT INTO t VALUES(2,20)");
+    drop((system, beta));
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_read().unwrap();
+    let entries = tx
+        .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
+        .unwrap();
+    let keys = entries
+        .iter()
+        .unwrap()
+        .map(|entry| entry.unwrap().0.value().to_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        !keys
+            .iter()
+            .any(|key| key.starts_with(&format!("\x01{:016x}/", tenants[0])))
+    );
+    assert!(
+        keys.iter()
+            .any(|key| key.starts_with(&format!("\x01{:016x}/", tenants[1])))
+    );
+    assert!(keys.iter().any(|key| key.starts_with("default.t/")));
+}

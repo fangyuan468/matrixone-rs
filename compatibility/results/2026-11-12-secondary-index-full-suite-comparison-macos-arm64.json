@@ -1,0 +1,5609 @@
+{
+  "description": "Per file and exact SQL success multiset; repeated SQL occurrences retained. Includes successes for expected errors and cleanup, not feature coverage. Input/revisions/context/fixture checked; cascading state changes are possible. SQL bodies withheld.",
+  "baseline_report": "compatibility/results/2026-11-12-json-full-suite-macos-arm64.json",
+  "baseline_sha256": "321237765a7077e005c5973a76d38b5912c9320196f737a5c95bf66a81df1253",
+  "baseline_binary_sha256": "686e1249aaf1348bf67e4cb12ca869a8cf7b44cced255c9284e736711218b45a",
+  "current_report": "compatibility/results/2026-11-12-secondary-index-full-suite-macos-arm64.json",
+  "current_sha256": "e2c347b015176298bbab66065cbc176974cb1e06facf36384e6f57b389b8bd83",
+  "current_binary_sha256": "58d9dce7dddbe4f754fa4a0e71a7c9cb3b3a7f0a91ecc192d264bde8b6c4ffcf",
+  "previously_passed": 31,
+  "previous_passes_lost": [],
+  "added_successes": 1594,
+  "lost_successes": 2,
+  "files": [
+    {
+      "file": "array/array_index.sql",
+      "added_count": 26,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "457cda74582e4ffec643bcbfac38ddc784cdece06b0f9e9e763b2f002da2b9f6",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "d52a971715f61bc32c956572a00100e02399b78c463e41298d219fba4d9d4bdb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c16035859b0536e34fc21b36b826ffcfdeeeae39c593ca59a9b4a3051ef4931e",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "76abc73c56f3c2d69f2dffee15bdc483809fd1225d8b2c51873337572f413ae4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2d8fc00a3ba3259c9139a2aa2f4371b6ec5ec811cc9bdad09e509b433895c634",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "88cf458807a111d5b23c4f4b02d30aef5d5c67b022cf43ec2bfb446f4af1d477",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6bb8e77c1078b6031dfaf4eb6f29c48072c66667b3b0167b46008e8bada5b099",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "85d7c67143d77e7abe703584fc1c873321365df3b5876d443c99facac0f89772",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "682c21e5b81df08a32741edd1e07e14d9dedd10f564cd8c00475f561645cfa6b",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "ea92789dfd8933f84610633ecb9cea8932fc4fc7820a5279e07d3f40b230cb9a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9221749ed034bceb4f8605dbe7a79f9945c76653ab84f435914f1ea8e8b251d5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "80b9f0dcf7df81f471c6de58a496f9c98843d80e507684d799cdfe3af29ffee5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ff4204a3ed45f8f775db27890d3192bbbf428d0f83d14e0d325085f89d873de9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a2d44b0f61f97d331756f1ccf17f531f084738f86afffeb58d022af1ad00beeb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "33bd4b1ebaabf4d4c1382ea46ca1d33dc2735d69bebd0cfad935a40a639f8aba",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "18e6b2b1b914d1fbc9d508ee212c643df989cfcb5c0d1a2deac897ce043e1b84",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ec04a5235c2fc07ca269f04bc438da25294f9e4c666e1150a4c823ae63d74b29",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "eb6b4359766bdebd845e903135f6d4594dd69357b1460b145c76746f7dc40ea3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "35b4620847c2fff12b3b093b0ff9365dfbc43b4d8a3da5307c97b15ff71e2cd5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d99254a2ac859408498acd52685929652e186a78531fd7c91b5b4daf2ad9fdb9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "40d046dbc7ea526cd0f3397b5cfc24e6cc326acaa08bec4d7345890528ec2cff",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "array/array_index_1.sql",
+      "added_count": 26,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "457cda74582e4ffec643bcbfac38ddc784cdece06b0f9e9e763b2f002da2b9f6",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "d52a971715f61bc32c956572a00100e02399b78c463e41298d219fba4d9d4bdb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c16035859b0536e34fc21b36b826ffcfdeeeae39c593ca59a9b4a3051ef4931e",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "76abc73c56f3c2d69f2dffee15bdc483809fd1225d8b2c51873337572f413ae4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2d8fc00a3ba3259c9139a2aa2f4371b6ec5ec811cc9bdad09e509b433895c634",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "88cf458807a111d5b23c4f4b02d30aef5d5c67b022cf43ec2bfb446f4af1d477",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6bb8e77c1078b6031dfaf4eb6f29c48072c66667b3b0167b46008e8bada5b099",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "85d7c67143d77e7abe703584fc1c873321365df3b5876d443c99facac0f89772",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "682c21e5b81df08a32741edd1e07e14d9dedd10f564cd8c00475f561645cfa6b",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "ea92789dfd8933f84610633ecb9cea8932fc4fc7820a5279e07d3f40b230cb9a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9221749ed034bceb4f8605dbe7a79f9945c76653ab84f435914f1ea8e8b251d5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "80b9f0dcf7df81f471c6de58a496f9c98843d80e507684d799cdfe3af29ffee5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ff4204a3ed45f8f775db27890d3192bbbf428d0f83d14e0d325085f89d873de9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a2d44b0f61f97d331756f1ccf17f531f084738f86afffeb58d022af1ad00beeb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "33bd4b1ebaabf4d4c1382ea46ca1d33dc2735d69bebd0cfad935a40a639f8aba",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "18e6b2b1b914d1fbc9d508ee212c643df989cfcb5c0d1a2deac897ce043e1b84",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ec04a5235c2fc07ca269f04bc438da25294f9e4c666e1150a4c823ae63d74b29",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "65bd23d925e66e4fc49dca454d22e58f44dd49913dc81793c8e9b625f5844126",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bdbe8bc67f36d85f1701fcf8a69d3db54a1319caee2a85d697114ce6884b9445",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d99254a2ac859408498acd52685929652e186a78531fd7c91b5b4daf2ad9fdb9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "40d046dbc7ea526cd0f3397b5cfc24e6cc326acaa08bec4d7345890528ec2cff",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "auto_increment/auto_increment.sql",
+      "added_count": 6,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "31f85c15cc7d72dd6b6cbe8f9809cb2f3a09d94f545943df7fa26573cf06b70a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "faa64b3e8d4deca4c8c79a78b6d57268e9a6ec0ca9c50614a7656f7401973e95",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "21298adb59efa6d1cbb63f0bd12d1fd17f9803677867c40294a21d84c3804e6e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e4163ddc76e221488c55b95e4b9f128f1d5955dd1aa957013dfd8d0b83aa7525",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0973e4a999d58cbf906b03307f00c99e9e3e14b7afc2afaa83ac242b77ccc82f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cfe0fa75c965c60d5ba575d29b3e4184ef328ad28bf22c7ed9a7e9a157be6197",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/alter.sql",
+      "added_count": 5,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "c102dd5cdb76332a135ea66754db870f0f1fd9e285bd26775198847e0d751360",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cd381e1489b29cee76e22db39ab000ea602145dc0d834b25703e2d7f7bbd996c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "fd7f017b3d6a77e338492731be663eea1f70a74d269dcc6af43cab651eb7df25",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3a296a039fe12315a6c366fe105fc994435edb489dc7a056f4d9857607c749f9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bd9bfa1988d58dc1dc06e15e1bfbe1e2e5aa4c7216ee40b2e7bd0b133e645dcd",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/alter_add_unique_index.sql",
+      "added_count": 4,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "c4d5567d9f130fa000a47a9b8ebc1fc989190b8a4e8df888963770729bf3b3b2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e702590b48a6f64ed6a326634486cfbfdc72aba251bb805a11627dbc279b1e6a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3b739488693c1f1a60bf9dda33407be9ffc6fd5579982c2a05e878d2ccf179ea",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "745609ce0dc6f993bd376b4b1717bb6b4c708e89f5121c3e93c0765f75d3244b",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/alter_table_AddDrop_column.sql",
+      "added_count": 11,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "ef359a7c0df43f5b69308f92f16b6ad75e8e8aee9184b0371ff6e423d8110e5e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "98ed118de9a1c9d5939afed01e00c6ebe03098b2486dfa3f57fad3a382d5b11d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b3f40892b51c9a9f5f1b0c39875db5cd8065e923647e1fdbb2571e58ab59998b",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "3a296a039fe12315a6c366fe105fc994435edb489dc7a056f4d9857607c749f9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8905f517b2798c40a402e8c31da28ebbfa3f636d6423f52ef74f5afb257937c6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7463a92d84e960445050ff213a7e6e271b94ba94c83cf2d62b56318e1579c1aa",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "913c1a74070a8c86272e1e428cdfb171968a740c0aa19db11752bed9731d3bdd",
+          "occurrences": 4
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/alter_table_add_drop_constraint.sql",
+      "added_count": 11,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "c9d317aca6c67a2edea88b699ecf824150696368a697805fe7cba1e6d149e6c8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "930e13097bbbab7a28a536746f75742ce48b1c83942c6da72e2f268e0f4288f4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8ec7b55070bcca1c462a98526933b68407e3e80e116b7e90c98f2ef8d6514060",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5960d6885d593b483dce1537a9c0c867d417b75944e8ea1af11a0af54b549468",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8022420ce92fb828c95a9b070756fc61d84f71a9ff108981b8cb233519856bdb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "19eece05bd9f71ef7fb0660101d6747c09ec4aacdd3fddbd090c0ee75f5e64a6",
+          "occurrences": 6
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/alter_table_change_column.sql",
+      "added_count": 63,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "be58367e29d8735979bf3fd1056f0bec4fa8cd3434448a74f0b16231b41152c9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0efa348f9d1b5fdd8de1928f05d5e5417b56259c0c13053c75939c00c53b100f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "75ddab7197c06e297d330ddd41021efeb24229156c6c7cae43bced492e871ad8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "603a49c828f668f47f7fe6cf0e409b54f854643a0de8310356b187dea99093bc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "528265b150a06a2cae9348df9d1d150dc18efb9bbcae57b1738095e898f896fe",
+          "occurrences": 4
+        },
+        {
+          "sql_sha256": "930e13097bbbab7a28a536746f75742ce48b1c83942c6da72e2f268e0f4288f4",
+          "occurrences": 10
+        },
+        {
+          "sql_sha256": "3a296a039fe12315a6c366fe105fc994435edb489dc7a056f4d9857607c749f9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "884259efb1627fbbe59c17a157df2daf70d6196fcf1296d693148884a42a8190",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a615950386b75b9c1d2e2804624b91fc25b3359a4b717cc153f04cd538ba8144",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "93d46a434513f2be01d716cf9e979516f9881c75d726a182a7fd69bbf2093691",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b4b1f8599082eba7c9c4731ea92d29308c1b5095041b1dd88c1264e37493fc62",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4f5ef09ed4080b37f01ee61368c336aaa6c63b573e317446c7a22682a8b05f41",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f99a638ca0dd3e0e9e41ae7bdf848bb5789b3cd999690a8166c7c2e0a8714ae0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "933621397ff4eebe48ca043110a41862af47375d36e71a6d7cab197b9bd061ec",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1a92c74f2d4effff579eb41d17e0f7461674adc96a1430b8badfa1b6b41d5d10",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8ec7b55070bcca1c462a98526933b68407e3e80e116b7e90c98f2ef8d6514060",
+          "occurrences": 6
+        },
+        {
+          "sql_sha256": "5960d6885d593b483dce1537a9c0c867d417b75944e8ea1af11a0af54b549468",
+          "occurrences": 6
+        },
+        {
+          "sql_sha256": "8022420ce92fb828c95a9b070756fc61d84f71a9ff108981b8cb233519856bdb",
+          "occurrences": 6
+        },
+        {
+          "sql_sha256": "4982b8b01c9470e2d8b753624cd8b4a6edc6f7ee364da369aea13612d36ae81f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ce8a8af196ffbbc147a6906c2a0f1d9db32849cfc7cb43cd47eb6d57f38d544a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "19eece05bd9f71ef7fb0660101d6747c09ec4aacdd3fddbd090c0ee75f5e64a6",
+          "occurrences": 14
+        },
+        {
+          "sql_sha256": "c68794da901b4423f82f45f87d08279ed79c769bb6016f86e200462f4100a5e3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b6b730bbd2dbf24c8a92119386b8f43d12122525285c3119b0f38c55cb344f45",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/alter_table_modify_column.sql",
+      "added_count": 29,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "be58367e29d8735979bf3fd1056f0bec4fa8cd3434448a74f0b16231b41152c9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0efa348f9d1b5fdd8de1928f05d5e5417b56259c0c13053c75939c00c53b100f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "603a49c828f668f47f7fe6cf0e409b54f854643a0de8310356b187dea99093bc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "528265b150a06a2cae9348df9d1d150dc18efb9bbcae57b1738095e898f896fe",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "930e13097bbbab7a28a536746f75742ce48b1c83942c6da72e2f268e0f4288f4",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "3a296a039fe12315a6c366fe105fc994435edb489dc7a056f4d9857607c749f9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8905f517b2798c40a402e8c31da28ebbfa3f636d6423f52ef74f5afb257937c6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a615950386b75b9c1d2e2804624b91fc25b3359a4b717cc153f04cd538ba8144",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "93d46a434513f2be01d716cf9e979516f9881c75d726a182a7fd69bbf2093691",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b4b1f8599082eba7c9c4731ea92d29308c1b5095041b1dd88c1264e37493fc62",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f99a638ca0dd3e0e9e41ae7bdf848bb5789b3cd999690a8166c7c2e0a8714ae0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "933621397ff4eebe48ca043110a41862af47375d36e71a6d7cab197b9bd061ec",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1a92c74f2d4effff579eb41d17e0f7461674adc96a1430b8badfa1b6b41d5d10",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8ec7b55070bcca1c462a98526933b68407e3e80e116b7e90c98f2ef8d6514060",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "5960d6885d593b483dce1537a9c0c867d417b75944e8ea1af11a0af54b549468",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "8022420ce92fb828c95a9b070756fc61d84f71a9ff108981b8cb233519856bdb",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "4982b8b01c9470e2d8b753624cd8b4a6edc6f7ee364da369aea13612d36ae81f",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "ce8a8af196ffbbc147a6906c2a0f1d9db32849cfc7cb43cd47eb6d57f38d544a",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "19eece05bd9f71ef7fb0660101d6747c09ec4aacdd3fddbd090c0ee75f5e64a6",
+          "occurrences": 4
+        },
+        {
+          "sql_sha256": "c68794da901b4423f82f45f87d08279ed79c769bb6016f86e200462f4100a5e3",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/alter_table_rename_column.sql",
+      "added_count": 14,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "be58367e29d8735979bf3fd1056f0bec4fa8cd3434448a74f0b16231b41152c9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0efa348f9d1b5fdd8de1928f05d5e5417b56259c0c13053c75939c00c53b100f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3a296a039fe12315a6c366fe105fc994435edb489dc7a056f4d9857607c749f9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a615950386b75b9c1d2e2804624b91fc25b3359a4b717cc153f04cd538ba8144",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "93d46a434513f2be01d716cf9e979516f9881c75d726a182a7fd69bbf2093691",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b4b1f8599082eba7c9c4731ea92d29308c1b5095041b1dd88c1264e37493fc62",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "31be65107c23bd577d421169a75a67afc9a2aab663e7a13c7b81e3b44f8469c5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4f5ef09ed4080b37f01ee61368c336aaa6c63b573e317446c7a22682a8b05f41",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f99a638ca0dd3e0e9e41ae7bdf848bb5789b3cd999690a8166c7c2e0a8714ae0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "933621397ff4eebe48ca043110a41862af47375d36e71a6d7cab197b9bd061ec",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1a92c74f2d4effff579eb41d17e0f7461674adc96a1430b8badfa1b6b41d5d10",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4982b8b01c9470e2d8b753624cd8b4a6edc6f7ee364da369aea13612d36ae81f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ce8a8af196ffbbc147a6906c2a0f1d9db32849cfc7cb43cd47eb6d57f38d544a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c68794da901b4423f82f45f87d08279ed79c769bb6016f86e200462f4100a5e3",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/create_index.sql",
+      "added_count": 26,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "5ea12c446215dacb2ea4d664bd7709fb41f3b4c0492a89484688bd89816b669a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "59fdf68bfd1f0fe4a22e3eb299c454dce494f86e76184c2fdbb1eff3f8b17bc3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "00fd640fa0a6303ac84cbc1bcf4fae1ffe8a8b3dde34f8fbfc1bc0ea44c83303",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ac38e2b2d3d100b57bb5ecf5b3694dfff5ac52af23eefee96e9fe85bf677580c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c0977aeef6bea7b3de1bfda239a7a8670454d8099522461f3f5f8a3fd663d5be",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c8fbc871713ac6f5ee8a2bcb37926723420117e6774e7efb1a13bb576cd91c60",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bf9c6d4ed1ccda4eb5c2b70fd654c440e0374c881c0ebeee4f9e1256841fe9d7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "881ee7f8b02b27a1b9b613d41272b773f1ccf1fb35f77642441a08f17efd8546",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f57ae1eef92f67415eb3b5d60b3b6e77d91dfb68d4b5b190a10151f9b87cc406",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "64896ea88c29b287ea3be458a5ee396b16ee52afbd3d901e880a08c37ef6f6f1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9f0d0619001f4c82509bd6d00b79144792d48aac9312c8d42656448e24e8f344",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f44915a9e87c4b289c47421ebb7ae34486b4461c3b76082c1ecbc9ac39bdab67",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "23586062c6e67a8cfc6b5d623af1cc5cb649477d79a6cc0dfdb90fcf9950fd63",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3d613ea640bb03949a5767a062afe901f08ac6083b6a8b08cfa670b8ab2c9505",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d67244e1fc23d319de6013dafa17e7781bbf9f27f2d31eb7a831a8b286b12cdb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3d38edceddabd36cb31493439c9d379273db0dad7b7cef829fdb44a15772ef2b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f5f84dfa73e08b1d7172735267b2cf9b6dd86ed80d1d856226bed1e46990174c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "08d6bb481c8eaa941c2d54c631492aa2cc6ea96ff8f12e8fc221dda581590443",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b68fc7290283a2056380b02e9c80f346793f121002e90837a9d02e228a9e1f22",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "df56fa79afe6a4db77c74632890d8552440a1f6c525cefade3ad4c7eaec95357",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6c62c2490175f77d9c7d51b55138c9064642b8e581c25bd36e6e1a56288488ea",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4e5b037b141517a0f6b5d4012bd9b40db76c0aa9be2c0444592436df7af40396",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5e402fa3679d02a98ba9ab8fda05d83f1070fd8cebfb78369b4538d815766163",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "dd6dc828d578af061e65b83b605447cae5b42e1222ce5d3a9a13c342ec31403f",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/delete.sql",
+      "added_count": 6,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "ebbd2854d2ea9f5deea52093b8b1d2d93ead4bf51be85cfeeccd3e6fa255d3d8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "50a90adebfee7347828e40b94a5e921b5c5b38b60fbaa08df790c4aab85daebc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f66c6d29f43e2ebf93bd4a283b689fd9727f57726dadb5017c37a266423b6752",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "baea86431446b95c6c1f1ac966936a1122838872c94e265ca3ed1a8da80583cc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e5fdaed49051225dcb7dcdb9183fc3e12f66e35a5fcddee03392b7ba088b541c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a9828f00054f3441abb09be396b5d9f9b47103aadcb634e1b07db90c75d65c0c",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/drop_if_exists.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "82d3492c7f3dfb822c50c494174a1193c1654ad43c22825c05a85eaf04fab5a7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f655e4596b24efc31fde903b28f54e296573982ac571d023a6a24ed29af97473",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ba3a45785d3e8cb7fcfaac79dd3d15b7f29c0261b1bf82899047782facfd3923",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/drop_table_multiple.sql",
+      "added_count": 2,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "28c6807d7d93e41913d11318b6e22cf5b6e035e018b82811902b3f65788ea1ed",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6fcc1cdf954fac14e12a491ec2fa376a446a8974724f84b289343b79667945a3",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/index_metadata.sql",
+      "added_count": 5,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "3f4421caf5035f4506288cde1786444ba4c5e3b6f5b58f0c73119d1a180ef2c8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7b1970d1ba8ce57018c6cacedfc5a7202876b534ae4af0bd1ee1a6f21e068304",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cf9ba17b1cc9c07ce98543eb9b9d814be2b46badcb7498a538f5c902cf32c668",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1bf6219828ad379d2a22e553bc29bae7777e592727fdc79ff495dbf7f87e0001",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e91cf856115e31e65994378eb3244bba0f81c8442c9892d189977828e40e97b6",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/lowercase.test",
+      "added_count": 25,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "077c661405ccb17e242f9266fe080f31f155bde101f8a110d2b3a29e24276b72",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0ead7bb4bb5ee58e874c2be933e96436462fea223e34f001ac7d5dc06fd46689",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "aae39e81bcf97624036e8be912b8ce5f3c96ea0ce9661738aa825ec12224a4da",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8deb4bbf92c7955cf77606ada6be5314872e111e50623b137269a081d33affc4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ab64a38439ef38cc0d1b853ddc1c901bd1650423aa38e31f6a310c9adf6656a6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "11b23a21726071490e5a9f2a923c6617b75e610bb05ae3b6fb88febb8c0e2c28",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "46354acfa8f1da64da98aaf62e9cdfc7e1af87a0e05bf33c6e304c0a1ff6e027",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9d3ce54aba1d414db3b022c545269958198a15123e90a596ccb97ca39c7beb81",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "231081b61cb172c1a091e9b868c7b24e9b6ec7eba4f57c3f734f4f1cb11d9ab3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "01ce24074c49ada5372f31a23e700aab2d58fe01bfdaa467b06e7ca50b2981ee",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1f26349d8fda1ef9debad183504e99b519907e8a99c4afc4650bae4cc2ee4ef1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "70af99e108e1baf1e43d1f0fad0e05d0425cccebb768b0c24d3f3fadae72cb7d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "dc63854ea9abaf690474b7ecc15efe20ac8138e2c50938ea6ebb4637b998dd0a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "67ee3741c53fa5a81ec442c360c50362edd1d4166ae3b8263f158c75d174bfcb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8811e1ab91b73d69a3b3a3032b639c3e568b57efaae62d0223336b561601beb4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ad4bd34c9bac6fbc4f66cf7762014166f6d3ff76b070db73cbd8909dc49d8d99",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "924274b3d94df152cd06edd39743078db4db7662ad5e8904eb6d8af31c86cef2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b734ba79302fc0845a5e27db241fbe922f71cd45549eb2f9ce9c390b0cb36a3d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "705ed92fce8bae521c178f905e91a39a40d0a76df77bdc5f8d73ceb90ded92c3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a5afe739d4b5ca721909b5e9488f7a36d5cc6f15a25edf832aa7a0c3f087fd21",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e5336bfbb7ad3825a68f934dbccfd84992b7cbe63dc90a954e65171bc4052804",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a0d7c08e7f668cb2650b64543dac03b00a8bb009165c42fe1455fe3ef2965814",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8a6a981b5aa142833cf967314c63108ff170e887297b04161849703d1eb9ccde",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ea68d9bfff9f91b9814e614aa94fe539fd7f4bbcf4ef89d96cd40add57f5b6bb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8bf3d3521e61163c448de4e968399ce99645527269d43b8cc68297e6b7a2464e",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/mysql_ddl_2.sql",
+      "added_count": 10,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "5a2137927f80170584504f4e56dd489d881d7ff32783bf4a1c27b5b51006fca2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "66f3afcf7ab74a1c1fc6ec658d270f1a51cd16f179152d4d3e28ce5bb76dae85",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c0f13ecccf91598c29e00fab14dd0635af39c7ca1be8ea3245aa78ac2fbec20f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c41260c5571521b4292f3b01c17b8212e97ffb8582878cf0fa7f0d3c200f9a1b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5539e4181dd86a8a8cd8b0aed992b392c267389ea71f16e9e58d24c137b2197a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5054356609e4b50ea6b387881e5c9f4707644907f21944be491c10709891133d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "930e13097bbbab7a28a536746f75742ce48b1c83942c6da72e2f268e0f4288f4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b0f112f76b3f8567dece814df13e3f232af6c2df43a5b31ff74d848a864daee9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ed2907f81d621ab89ea1e8b73292bcc052e62acffd2ce84893d4941f6510d88d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0d44125ba589450c8ce0d8b58b18dd94156f37d6b9caff649f9ce48d36e8d250",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "ddl/rename_to_table.sql",
+      "added_count": 4,
+      "lost_count": 1,
+      "added": [
+        {
+          "sql_sha256": "436b4a4ae81f6391673bc6530e1dee90d9a2053e088772697885ad5378ec634e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "aafb7adf71123353916ae92e122e8e52a291736297ade550cd55a8289fe8097c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9fe494442272e6c747cc4c30f997be821bf6ec2b3b60f0d46a35c075d2570b85",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "303c8dd6741e3fde4b172953b04fb04daab41e10cf51e59938a51c95c64f0e46",
+          "occurrences": 1
+        }
+      ],
+      "lost": [
+        {
+          "sql_sha256": "eaa6cfd701c91b19270c4dd2ff36b92bd0af2db2c49514a9595f3615bf4b29f7",
+          "occurrences": 1
+        }
+      ]
+    },
+    {
+      "file": "ddl/secondary_index_insert.sql",
+      "added_count": 1,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "cd5f2bc30c014f6d486c9c71b26a99086ae529696de2cb09f3480186952b4587",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "disttae/disttae_filters/ranges_filters/ranges_filters.sql",
+      "added_count": 2,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "bc55379fa9d6a4930577c7123af7a4f11ab0f480d9ed88c1aad9030a55cc5d79",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "761226bbb509acab8a4e86c431751ff0c81ad1c2ad48b8d4eddcb1fc23777c6c",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/between_filter.sql",
+      "added_count": 6,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7687822c4b07fa2f59c57e0f56a9129c149aa698ccb2eb1496cff3a70da428c8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "06307820756799a0f53d0c7b873f166130156c173e9d1d21de4d8bfbabe6750f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "49e4a91fcc1c538fbb5674f87aa8852a0319fa7c79af51e90306885d5c5407de",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ef4d538da64ddddeb2b6a2b98ed19e8d9a8db93f38b5d94619a373f2736b75f5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "df56fa79afe6a4db77c74632890d8552440a1f6c525cefade3ad4c7eaec95357",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6c62c2490175f77d9c7d51b55138c9064642b8e581c25bd36e6e1a56288488ea",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_reader_filter.sql",
+      "added_count": 7,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "eb33ee51b42d28a0425887bd0e385fa5f5519123c2973d32e4da7a577014117e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ebf853e208726a31fc467b2f4ad82bc250c615439a287c71c5dbfad753ec8683",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "afc62d544f11adce90109dd74b788af7d03cc924cd7fc3878a4cc4d52556aaeb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "884259efb1627fbbe59c17a157df2daf70d6196fcf1296d693148884a42a8190",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0b730f623fe2043b943229073fe6546ed181eab85e3d6ce499c5ae8eb040a587",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "45764cf8e9a3023b5f65a0ba13c353593b754edfa87cd5f15ae650ea8463a016",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cfb58cd19c8b4e8d5ae696aa06e0e400a9f312bd27cde485bfc0afded18c0349",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/partition_reader/partition_state_primary_key_index_filter.sql",
+      "added_count": 17,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "3464d8c23b13f4478e605af3d55d2747b77ac7810293c44ae295586f0e4da62e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "73ef754ad16963d5ce75f0869c8d99ec8e68b82b2a86bee83efe76c2f7380e76",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f8119b4688eb1465019bef73ae45d890f9241f60175e82889e52904b857d99cd",
+          "occurrences": 6
+        },
+        {
+          "sql_sha256": "884259efb1627fbbe59c17a157df2daf70d6196fcf1296d693148884a42a8190",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0b730f623fe2043b943229073fe6546ed181eab85e3d6ce499c5ae8eb040a587",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "dd6eb20a92667dcb5b7fd7f5ee09d537decb14e183a69f03f48faf9af8561dba",
+          "occurrences": 6
+        },
+        {
+          "sql_sha256": "4e5a5a482da6ce388752951db4eed833edfed87310cd205ec7b44c4417e35e10",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/delete/delete.test",
+      "added_count": 6,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "125bfc82732d2fac6cf7248d70c9386bb362c322cd02513f472e36ad8941a0d0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b8945838fc2ab81806abfaca016f9245c1ce9f0bf41692c72d8c8e951b5871f0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6190bf5a137a28297c542c83af65dbbd648ebb0b2efe399f83e537b0d30e7bd1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2a994754c2ede017ad56ac2151ad119caea43dd4424262b5677356c24d4a35af",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "39f84c2ce16a8f42eb3684c93d68ed3d156f5ccc2c043151b171b0db52f234ee",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d82f900872d7405af85bea91bb7e301bb4de5b4952aa8162dd9e7aac55d99c15",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "added_count": 212,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "26ee30e5a9e88547fdbf592c382daec5ec5cf33cbd596c92524ccfc055bc869e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1e11005db1820e8e77c045cf8a3b2b9a6b37cb0713741b287a3e3f4718793e8b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8a027cc4f684ab02ada89a901de2106faa0adb3dea1a03bc3ed1060ea9ec38d2",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "07c50b238436bf107d61abc2e35bf5e46d50906f3fa44d6413562bca067ad9e3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ce0431590816d5c9c52be1996958b6ddf86ec5e07c56c404bb1caa92932c0394",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "35c782cdc7d936c235b2a5dc1a7372ad612e1b9c19da755a0f6e80b5bbccaef5",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "06851ba8121f7f50e250583b64d38ea0f681a2250ce129c49bffd96ed9748a79",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "d22fbd262830fa095ab38e4a9f7c36bab4bc8e5bedc11673093e867e98af742c",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "d61e085b9b9d24c9644eb4d5cc7e56284b1258d99c19a117382de12e2df21580",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c14b5c55d8d95f42e4d88bfcbe300d5471062e1012c33368afc0fac26527fa1b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3f9cff9565337f23e8d1d9ae7f620de43634b5e188513527eb8459e5c0e77554",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4cc15fe9bc2d09c734271d0379d4e78a40b4802d577a6181938b15aa74ec000d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "789ece20c3dd7eccebc8b8916e9ad4fdbf95b6d44d39f39af85b1e751cce0f16",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "db7c865069c37caee99f58eb460d82ec7f942d85dae7bba47577623f68a983c3",
+          "occurrences": 7
+        },
+        {
+          "sql_sha256": "e35cb8c23cf48cf5a7d3a94686f098ad79aa21b7ac6e40d00f73462ae1b4130a",
+          "occurrences": 7
+        },
+        {
+          "sql_sha256": "c6b8ce06d72456fa56b207d29078ee70a6f8b767163700a547cbac46680c65f0",
+          "occurrences": 7
+        },
+        {
+          "sql_sha256": "b46feea45552a49004b78614b90347c582032766d6a9f2d743b36b15c32c3913",
+          "occurrences": 24
+        },
+        {
+          "sql_sha256": "21dc6d79e8e74076562615a3c17f3214c0c248793f1d38bff39e092ab1ef70b1",
+          "occurrences": 17
+        },
+        {
+          "sql_sha256": "3e510a932b0ca7dc27b3b13a38aac56c9706f50a11ba489393fef758f222cf6a",
+          "occurrences": 17
+        },
+        {
+          "sql_sha256": "906e9302633b2c0a7ca0cbb9333f048414b7c41124ff482cc8894c4207cd9500",
+          "occurrences": 17
+        },
+        {
+          "sql_sha256": "df6c99c8a3b195f6c7af383cf5602d25bebac940e9593540e92cc18b539a6074",
+          "occurrences": 26
+        },
+        {
+          "sql_sha256": "0ddcee4f350affb1177120d1603bdf4360a2c955b7b2171bb337795ec395bc9f",
+          "occurrences": 5
+        },
+        {
+          "sql_sha256": "6cf4668e15a1888cadad00f49cbd263c8635e66518124b95380d303ed8e31081",
+          "occurrences": 5
+        },
+        {
+          "sql_sha256": "115b5dc96b210b2a43b0ffc69d39b848b51a0cb60469db525854fd1fe0e21fbe",
+          "occurrences": 5
+        },
+        {
+          "sql_sha256": "7190a134c0b24f309e541b48b206cac99e6e32e098172c4744d08e076e8938e0",
+          "occurrences": 5
+        },
+        {
+          "sql_sha256": "cca6e1067e8e16f56f06a78a5a8f6b29a03f45d4628aca253aa73dce07aade22",
+          "occurrences": 5
+        },
+        {
+          "sql_sha256": "19eece05bd9f71ef7fb0660101d6747c09ec4aacdd3fddbd090c0ee75f5e64a6",
+          "occurrences": 38
+        },
+        {
+          "sql_sha256": "7af5095a3ce290b2ea4d87a7cf263422738f7393616a5b9f061b7c483b62a283",
+          "occurrences": 5
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/delete/delete_index_table.sql",
+      "added_count": 18,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "18ae8e8723b505b3873a42192803b72674b1dc703eaf6f8b95b44689168ce81d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c1a7dce541475960d71eccfb17fa9db31e0610afd1dccb6f8cc2fb00b0072702",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0e1eeb8418f71212f33c58d8acad5eec4f383a63bbbb5e01390d01f81d5ee8d5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b0d21742f6e00ba75774ffa97554545beecf157d81a5ba3221696d6b5712961f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cf8f05fe16fc8acc1e07d2ec540c860a54a43821fc84cad468fe2720d8c82e1b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "da1bbb359e4a687cf8d34c7c5098964853acc1c9478b12a3b44f63220e0be204",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "47445d6f1c938a5a77523208486f41502dbf199b8e34f30f72d1a7a4d3ddd869",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "44c91c9d8ba11a9834a8fa2e891b5cbed5d9f8b483e99cdbe4e588d019a0964e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f5a909b2d3ed4f328b1e43f3af8fc94e31dcf7b04eaa6787ac8174073dfc167e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "376f6c7fb7c4f8285dc18ae235856c00e775de5a18ea7ac1660e92f57121336e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "22fe316604dac8ed65c7d7af289e9d8be3dc3f88e7162b082bd335b54c4280f8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f26d62273a8a89bde31f0fa8abfd9ebda3458ddbda16de8c5c73b46eccaad18c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e24cc1a7ec51c62decc90e54bb53930c391bb2f79824f00a4499f6eb5cc98e7c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ac5b202c7fe85e110492d2eaf56c5f5a55eaa005b673365ce1bf6d4598863456",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4f630c61384e16eaf82ab9364e6d340216c687d48776681ab61cc8f719b942d9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "118d6ec66d65112dcd1133951634aba199b9880cc8f02eaa31c468bcb1b345a4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3c6db9ccd2ecbcc45ffc11e55470c7f78cea7f98277d4cb07f01d448555a6134",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "370c76338b4a78c6a30e819eb45c1b9b108dabad02b1fe7eaf5b7e37a2b77a2c",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "added_count": 37,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7cc739b82f4d91f097d2ab07562c0fbb4f89e130a871f7ae826b9ef6b0a1ebb0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3506ccf3a340bacd1ad6f9bf3c6d072d2a79448acf36af01aafe84fbd4d5e67f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "700cbe7fd753ef4ed94909a20dc74175ffde6d755e1afc7f1315e005490ff9cd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "dfdc37eb6cac3cbfe1e53a461a87a39dadbbc335a8c09293e9bdab9bfc548482",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ec5d0936793c5aa49e7677fbd8c504553c65001b377a36493bc0a5a64ba39089",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c2cd8503e33552c8a2abad8748a0a134d16a2b78791a5e2d87b6815321eab454",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d6ce75f04e172bea44170583a72efb09717f25e240306f49f581fe159410c8b7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "12c8302bf764906662384efa3e10f30e949d8acca815d153d7800c9a0d3a471d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b988db513b63ead59fe0ddb157fd506e805df99aba115610de1da71bf05dce07",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "372301ba8a344153b9014bf58a0a3f7a80c8db7f3513e9b90b9dccccb635d263",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "80a0e10b50962511882f097eec67be5eb9f0dbee694607c9e30b4a4dde43e208",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "36e8ba7b07eafc86fd82f24a7f951294f922835dd30f1b981bdbcc0eb6838d91",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bbcaa33cefd0c289655268afd6241823e9f7590e406d28ff52a72809612bd8ac",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5e684325a6f892afd4f445da0d8a2867fb74cb7286c176dd941397a65d3d5770",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f2a587259049fdf716f37e66c2d32ff4c38e04d415cc618adb0b75774f3f1399",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "806a3892cbbb1cd36cb2462f75a5b0c2448e240169e6efd2eaf5df7d569ae4de",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "03872f59facf99758c96b45749c92afbc7ed32e42e96d74ca01dc76dfa756b6e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1abda78ba6d0a844765356876ef6728012444f21483b558dd715789fd525e154",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9e28c9e87a1778ac71e4ad5c7f525049099dda15970786201828467f301aa39d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "27fed62f5190ba5a2cad12f5d0aa4fff0b562bbbf71ef6192d56080fd5937bbb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "deea9103509d88d50de1926c45e063b7de21bb69238e5a830921b04a162030ac",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "eff4bb0a18554f5f26987ee766e75b6416c6c5f67f34ede834c6841275ba1704",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8a53d6c578d1599262105fb19e6e7a30dcf8afa5686f68ab1f1e180618eabc29",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5d5138f8669f7627f278bd079f6e0ebf26df64484682f175cb4824e80706da50",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9cea6e68cd9cf30db783856060d8544bf4bd4e7f39b7939fb947a41ad1bf0613",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "71ec92011495ce1433c5f237fdb55511b13881d6f7d97c91e6d3732061d398a0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "10f3a2bdbc2cad5b00f404edea081cc3a372c9f07528803b813c0261b0e03eab",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "eb9d26ddb0d09bf0841d0aa5eff5beb1731c973ec314f8658702acee7c5b753b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6498c96078b2550cba08392938e75b84bc36d008961330049a7860cb6b874eef",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "aafc55a3f698854e2c66857fb6ad49db69b39f23539da360b7f34ff4f3afe3f7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b2b8b28e535586e26d122eb3a73e47b2e581c920160011859c82a3183b47bba9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7f2126ba0834b0db54c33baf5696f304ceef8f011ad21fffe19cc56205fb59d4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1ef69636b647114fb0bf76e59d231523100bbf35c16cd5e00da3b9822726c41e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "16a14c8e82a2ac3a9c625e615cecb8f17a2f799520b7b2306099050432d8b406",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "fdfcf9ad5454a495fa9936ee40654d32def6c6eac50c8310e973065c90ee5c14",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d7355632702d0f745c5bc99653f35cba26809d5adb8d6ae8ccd5c299a202d514",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b97f54b7efea7e12087d40e9e0ba713f0ad130271aa9c1b6d704147de439b0d1",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_ignore.sql",
+      "added_count": 4,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "b02e921466c66beaa0ca45aeea90e24c9d22c9d564807856953ed439a15b3bbf",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "18a76c98155a912729f37bd413a5b9fa4d1495640a84d18dad04c097c5130e26",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "57cca9af9c7ffba818c81aeb4609b9f12bc478870345206942f1f9cf4f187838",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e910ad352ac8456fea143cf38622464fb0bfac93970aafb27d5e750032276db8",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/not_null_check.sql",
+      "added_count": 4,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "68f3a5c36b3a596178e3968b842b3f7414ef3651a22b84ba78b3a78af27d6fc9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ddde374f8096e72bd7438eef54eb46473f5acce616c980945756168484bcc457",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "884259efb1627fbbe59c17a157df2daf70d6196fcf1296d693148884a42a8190",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4da2c3cd49fcf025469ee4cbeb8dbda339bbc53df558257c574b8b26c5ad0173",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/on_duplicate_ignore.sql",
+      "added_count": 4,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "870d61d1fa1ab2919f2ffd7ae6280734e2ea69a72d2d5ac493ba81c7772afad6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4547ee49862f0b605e481a8bc4ec6b23404c57e79b45983edb3766587b7b320e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9ca14555c12112a631a71703da37164e1a307936026ba7cbe8aabefc2c4bf0e7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "beff3884727cd209d59cf7668eaffdfa9e2dc6f43c18e6c1738cdc5a315f3233",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/on_duplicate_key.sql",
+      "added_count": 6,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "35c782cdc7d936c235b2a5dc1a7372ad612e1b9c19da755a0f6e80b5bbccaef5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c6b8ce06d72456fa56b207d29078ee70a6f8b767163700a547cbac46680c65f0",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "884259efb1627fbbe59c17a157df2daf70d6196fcf1296d693148884a42a8190",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c49469318897a87ab16c72b0735c35874bd1c9b25f79af8998363bda874e53ce",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/on_duplicate_key_edge.sql",
+      "added_count": 22,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "e684487c167ea14ef3bd9b3d8288dc5c91524178b573815316e7f7dc15d6be41",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3fb28185fc928f066d5bc0b6fd34a782e828c390be1cb771e5b097b0b2a40d3f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "77a889a5d2942ae17d2d8c484df706bfeeca8022c48798775406a9daa0401ae8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "aac0099cd8fba29ab9bf018154e584e8af61825598c7e3a9098deacd692b30bb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b5fa454e196be30d405b2b51ab1fd355462601d41d7ad3413ad5c321472b8cca",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d26658ff398d2570465b407e5c7dc619e853df6f23513f1afecc5db0c68a0b67",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "962842a4a76d6596313bf4fd17198f8974411ddbba1c75d992ecc652294a94a7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c2f47c4757bc3f2d9cfcd67eb5fc1089b9e172578e11c73d1e83be06c6990230",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d0d74d4b350e122f71b005f11970cd29d4417f79b29c1b963e8376a58056daec",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "133fdfe2989acb6e040b10a5daab25354c2786e5c645b1fa9edb3b2dfa260409",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ad088f94d474280bc1a56b1b4e769ad523bd377fb3d6ec730df5b966728b11f3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ad624155461ba2ac6921c1428ec8a9b89d356df7e53e1e9590830b25321c21aa",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1267b9fd4a6b263edd6d7c5d6f7f565a88ead8b817454a5a59e9b587461521dc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "60807651d3a6e974764158197a28d5c4a77a8259e443bd31002d02044b4b758f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1b61b75ed11f6f328f77d5454f4ae67fa0a18f38241fc0b7eb464113b5c8f853",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "421bca4f4d21d73ad6a9340bd95610745aae40e64603aa0fe900aeb53075dde3",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "c0e43120ab5b19b3b7d66229a938fbac62dc3567922cd7eae953cce4cd568a6d",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "ccb3899ab17ecbcc7ab26f1e4f0b90f54aa7deb5a2fc88f230daf0607d94b97d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "20f17f45e6fda833947fe3e6beec9a5f7d0ac0b91d831fb2d97658906937fafd",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "added_count": 48,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "a8258494fb6599d03317f41dfce7add1e4d94ae71ca9cf7713c4c3709199d827",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bf4e6e96332c8c52f138062fa3a631acd0bc14bd1023bf360fc4bb80c1d8df57",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "712f5b174028fc49041c30cf510d6b12abac01a406ae75445aa85542ffc7b1ad",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d7b91c4df9309021285ea84d9c1437fdffff8e991fc27617cc935bc78ca848b9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "67b56248824e98b6e357df57eeea5363a0e287d5b596ef6d975abeb311db645d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5d9ccc6a94d1d5256fb2db28b25c83f518e4a835917f99016d37c705ba700b7f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "aed5a64cdbc1c0daeed744e2e50a99ce65e2d1102eb49c255cdd6b525629c597",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "385cc71194485439e33c5774b0e0c934109568755e8ad4ceb164749d0a864c6f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d726fd2f8f4413c6061b2db1405f368e6e2859edeea4f516dcc2ba578ac70966",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6e503a1b3b2336d4afbfe0a236ddb4dd51ef9ccbbacf64c4645b4988a4448f80",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f3c3f8ec77eee2227f5ea2ce2e53625e4a78eb932ced93674c1f9e06913ccc9f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b237b41f3bf3b064eeeeb4b046066bdf8a14d9c6e27c82361c70fcaa9bc26489",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0325a1b916dec5fe4f645bd319e0ec19c37368cbceef885e8daccc4cb51b9ba4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c2c97dc94faff215ec77f9aefc2a311766cf75a7a6ea8a6f12a8726189e0a932",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "96aa3b4355132ac1e30f80d22396f34da9bc34711ac03e614e97c499bf572c11",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3bce12a51386977c7594176d65a978f91f37d24d825328a466e740bbb5715afc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8017717597f6dc3cba2a4b7a1f72be3699fad7ce0161febb6d6bb70caa9685e0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ce178b761a991552796a85e986d57a77925ea1c973f34a55e646a25e7fd8be49",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d9ece0eb7de360f77d852cb23e0c3af4bb4b507c07654c79666b8ecea353da53",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c42e3754c4176eaa1409dde9d55fa1e764a65500f43a8d60a8920892f1fe19ba",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c520d6ba3a52efd5a83cfe39a9c7b2b8aee7af3b6b35b00ee0aeb4b163f69e2e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a730f0e6da5bc80af4adc6855c33fdbb9c83875eaffbfff2120d24aef6fbe9ac",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7f00888fa2d3b072112e1b388040aaffeaec8bbad5dbd7c53700f50f92ee03f1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bd341814c9b38e07318fe6c3e43c68cc3e03bbfade9004dec203c09a38bd1bca",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "65bf5f0803fcba1387e50a81d03c8e7d0b89bc8b60498e219ec72914be688e67",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6e59f2847d1d5b0f514fa3b9e8c644a960a10a85ae578319167059a81a8ab99e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a12f7fee7558d4380ea5278a0198660c94a77f1ae68f9c7cdfb9a89e99ee3d1b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5a45358334e8ea7bbf740de33a3261d12e17c2339619f4f052658a1506da48e0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e9d69ea11de20a33bf53bc5a05c323bb80405d9aa9739286d9ff07306a695458",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "dcb410a27fc2e85aeac972dadb6374ec41cd616e3562d03832768230f3725d5b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5b1402ab597534b2200cbc857de0a8b159ec2f3efd3674de5c65152b536c1406",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f0f2b72b25e09843100027d6eb0243e0eb7d6381b5598984a68641f8146ba8df",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ecb39fbef91fac73f6fe6c1abb30af33e4c1d7f6f48c9005f862fa06b319fd78",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c79b06ccf3c3c5eba902757cb39dc6d662710cd36e57ffc78a3ab9de27df65a3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d97479a14de62a2284d8947302cc9eb9543038aea280d556f64ee373ab157c34",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "89249679c9a095ecf555298f4791e997e267ecca5b8253cc18221defb2d98651",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "240ac46c31b7b0541b270835f973776d4fd4763bc377b3000cab48aebe852431",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "362a93889e2cfa30e10c453a46c4b7d1f6bb827689566920c56e516b170ef9cd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d31fc5207cfcd1f9640aad74c31b31454f052ff864f7796fbee5a88d49d2dac5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1f336567ad47cc7794d81dbf8b089cbf305ecbace665edd11bf6c2e15798b051",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d9a15ef49b5616855b2de1cad9f9080dc045578c4cec3ac28498ad4f36d2948d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "94f943fe7f17065b732ac40ae3ab472aac2f0b5e11e74818352d8c4792b6ed0b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "38af2902ed28b6ffe9421888ccf72dac40f0fc922cc4da921759341a18cf9bb3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "426c4633e6ea867a45e23acd2696782a518334f940b8560922956e1df8db0fec",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a958c8ac5a8dec23c37ea2e437c7a1b1d312c4e677e2b0891cf84cd185190af0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c3e85179207116887b69f586c3d92ca365559c104fe7508e29ac460f94b450df",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "19eece05bd9f71ef7fb0660101d6747c09ec4aacdd3fddbd090c0ee75f5e64a6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5c00a78ccbd04617050d90f4814c930985aacca841a8e27aff5034fa0ccfb05e",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/show/IndexMetadata.test",
+      "added_count": 7,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "716e89832991e6602d20f447007c0ad9383ac28d9b2313c30c13e14083dfd2ff",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bc28c7fd6f1f6dfae4650371b4bfa09a8fbb5066015b000a872c366650829ae3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "08d6bb481c8eaa941c2d54c631492aa2cc6ea96ff8f12e8fc221dda581590443",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c9f5840020219a1a936d30d351601909f44ae089cef7911c5467b94d49b30686",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6c62c2490175f77d9c7d51b55138c9064642b8e581c25bd36e6e1a56288488ea",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "28455163f8597a8097aa3d89260b5573dcaf789839fc7aa13d71b42c1596b0ce",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cca460c5e757bffb6f61474f9dabe843eba541d29ff03467ce1ff8b9fc82f5f3",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/show/show.test",
+      "added_count": 7,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "5290e63beeaf172d1d5f0c8539d0950bc8566e5bb9388f9eef3eadc9c6bad11c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "15b1d8042ecfae3a1b2604ae79015465c1f0f6ac53bc1726f6300c0079e6a2ac",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8cd14d84542de56e089cc38bdea4012bf2f368436c3de402380100e1766478c1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "39802c35e7a778bac484cc7cdc4f34ec7dab7de3f8d544aade23f1f29b87feb4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "884259efb1627fbbe59c17a157df2daf70d6196fcf1296d693148884a42a8190",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "45764cf8e9a3023b5f65a0ba13c353593b754edfa87cd5f15ae650ea8463a016",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "73e2634c755680307056fbb4be4da112aee51d9be79f8971ece90846f0acf1d5",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/show/show6.sql",
+      "added_count": 1,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "85b89047b7431d9a6794c9aba5a1cdebb3c97fd44a801851104dd112312d537b",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/update/update_index.test",
+      "added_count": 82,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "d36cd75e7052f9bdec9f6539b3ea490a8fc11172c70713f66f075aede23142be",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8a027cc4f684ab02ada89a901de2106faa0adb3dea1a03bc3ed1060ea9ec38d2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9989c6abe7405d4bda9732c636b6c7d8958a039d403eed35293abdb9d7d7817a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "35c782cdc7d936c235b2a5dc1a7372ad612e1b9c19da755a0f6e80b5bbccaef5",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "35e6a2f4d1a49852a8ce2a1ec436c056107ae5d0015f3313798e54f2e7ec2120",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a755bc68039eef12998d09a6288a285dfebf7f36dc676752330422722494ffff",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0b730f623fe2043b943229073fe6546ed181eab85e3d6ce499c5ae8eb040a587",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b46feea45552a49004b78614b90347c582032766d6a9f2d743b36b15c32c3913",
+          "occurrences": 8
+        },
+        {
+          "sql_sha256": "21dc6d79e8e74076562615a3c17f3214c0c248793f1d38bff39e092ab1ef70b1",
+          "occurrences": 5
+        },
+        {
+          "sql_sha256": "3e510a932b0ca7dc27b3b13a38aac56c9706f50a11ba489393fef758f222cf6a",
+          "occurrences": 5
+        },
+        {
+          "sql_sha256": "906e9302633b2c0a7ca0cbb9333f048414b7c41124ff482cc8894c4207cd9500",
+          "occurrences": 5
+        },
+        {
+          "sql_sha256": "15110c49d0165b85cba0c57cd4ff4a3f95f199db3d48e4d76ddf31b1188e5af3",
+          "occurrences": 5
+        },
+        {
+          "sql_sha256": "6bd9fcd385ac6942f4969235a8a6cbfab61363f3eb953bdf63534a17bdf7abc1",
+          "occurrences": 6
+        },
+        {
+          "sql_sha256": "e23e41c36e40486ed105ee739c4db76a6dce8a902e1ea63e1ac1f3c2bc894b7e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "37b52455b2f1e76ffd16b68df63cfd4d8c83b03a616bdc5ea6daf7af8213d30f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "232620089f6993ead5815c8a060b16abdb114879de5e86df9d5889280bbbf8cf",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "6b9b66eaa22bc0af382af06db099d0506c610c0c8661710d1907bebb975a34e4",
+          "occurrences": 5
+        },
+        {
+          "sql_sha256": "870b6c004e143bca57486a06cbf1c5ca2f2b91a81965f45529ed8522fd538e0d",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "0ddcee4f350affb1177120d1603bdf4360a2c955b7b2171bb337795ec395bc9f",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "6cf4668e15a1888cadad00f49cbd263c8635e66518124b95380d303ed8e31081",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "115b5dc96b210b2a43b0ffc69d39b848b51a0cb60469db525854fd1fe0e21fbe",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "7190a134c0b24f309e541b48b206cac99e6e32e098172c4744d08e076e8938e0",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "f2138cebf1b4ca68407fc3c7dae7aee74f0fbe4ac66f74ebccdcd259f9cfb4e1",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "58a05f866b81f8c16670e7b2b56ba2fb5fe4abde719de2ebee1625c1e449739e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0a489704f0ad8763fc0cf1d86187fcb86dba1d725ec09299525a5f3948c80724",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "19eece05bd9f71ef7fb0660101d6747c09ec4aacdd3fddbd090c0ee75f5e64a6",
+          "occurrences": 4
+        },
+        {
+          "sql_sha256": "6d417424c678ab775de6b18be1985d05ae0d4ef2bd50d0f038d6b997bbfa1a40",
+          "occurrences": 4
+        },
+        {
+          "sql_sha256": "57690cf6a5dc0ae1b4b00cbbf9075a5def9a9a4954b23837bdd81584556db7bd",
+          "occurrences": 4
+        },
+        {
+          "sql_sha256": "c0d0c540799b201a1f423451987991fdefa403105629dfe885062afbe50da42b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "25bf53371ce50dfa98c7dd36fa6e32ef659da90e1f504617902b089cfdeed3c2",
+          "occurrences": 4
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dtype/boundary_comprehensive.sql",
+      "added_count": 7,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "95c822fb401d9ad325502f34eeaf44b2918738621c8575e02f64b009c25b9cbd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0d509d61140909aa9c535f89d76abed56ef6cbfba4db28597134223bea0a35d1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7f789ae7c22c8c0117ea0abee515afb19091bf6671b029e582ff23a3cc082282",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "913e7b982d49eb8991e8c49bb6edd41dc747f2a52e02194b07cf82db6d1d6be0",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "48d82910e4762592428106371cf314ec4fbf90e4f314ccacd4cc4036d507aa75",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dtype/decimal.test",
+      "added_count": 5,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "520b05747d59d9c4cdb510cca08446f21f09ced32f41edbd2c8904247332c7b1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "68408c1fee15ccd9013394dba17086c1c6a358d555e7a474d70adc544234c317",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "98fe332c27c2d9d4ae1be86158b7786e56d40e531de58ebe471625c947b27226",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "31e37673e4b05054fc8805d92c65cc2228de3a110e279deadeafbed3debbef96",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1622b3bb4f8f430208ed7bb7a18e2d4de46a7e6d90eb83ba5038d3636c457136",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dtype/text.test",
+      "added_count": 1,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "a9b3f47a5ecec83334d215afde37f13a3e1516785b3908b7e8d96002a4d6d69e",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "expression/case_when.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "539f6cef8ebb762e6222b9e47216693e8d84146d9e8fc92b91d37e81f0dc90e8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "11b23a21726071490e5a9f2a923c6617b75e610bb05ae3b6fb88febb8c0e2c28",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c11cce92784ad5d897c58502f17ea37241bfa480bc1f48959f3471f74df8a3e3",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "expression/cte.sql",
+      "added_count": 4,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "1b243ac0af2b09bf6b602751ecbb4ee7d9c3e20bf0be6432ef414f7f67da716b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "31df80645f1e9d33d97a0620bb9d811bfcbfc15b2690fade155ea0b7bef622f7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4cafe4f125e2b18bda68d20e1993cc6c6b7e4d2845515bb545a891cb8feb3005",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1b33f66b95382ffda1a1d285a5f425ccc24d841589043469485d0bf1f0d3657b",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "foreign_key/fk_base.sql",
+      "added_count": 2,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "93efcbb31d68872e38af844af38e29081d685c5d324d1df0832fa4c0a6902986",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "foreign_key/fk_self_refer3.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "f55e84e09b054c5e3569b629b08dcc40a1b8004eb7cfdf4ed63046f6b1fc8cab",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a7c1086aee909d69f33ed26fe70cdaa0d849531f2ee162b4560a93154f1d94b0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0da3a76c373836b951a5a183c6be7849535378ed92ea6bf4134f6d0839a96183",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "foreign_key/foreign_key.sql",
+      "added_count": 5,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "a290f9a00975fd6d5c67d44c8f5a13f3dcd40790fe16d4137785aeca111d0ad3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f636e8914c60c4b8209a966991d84011d226f42e26372aa510dec8e9b9053365",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3732f14efa0a944d80cd72ee54d32fce035a9e37cc2174cbd9c6e8e0130153e1",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "edca6b0f840455a2de9c398431708d39d9bd6a8ab43679d0fb01d9931b45f44e",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "function/func_cume_dist.sql",
+      "added_count": 2,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "f2473439343a41dc672fb070f00ded5771da34ed3fb1b74c1be3cd6493904918",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f0551eaf71440101df4b1f6571731593a0be6dbcce50c118651ec5ab085d27a7",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "function/func_mo_tuple_expr.sql",
+      "added_count": 2,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "68c008f45bd83747b9ab00e5f3b493d142198cebd611c5dd30d4e3d527c1e6ed",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f6fc567bdc3e01669f4e3dc3fbd48cbbe4b2196cf41a6c6df74d8c833991cff6",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "function/func_ntile.sql",
+      "added_count": 2,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7a423f02178d8f980197a4528ab51c054c2f3759bc817d6fa4d6bd9202cff88f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "24ed478da08d40bceec26ee7e91726c9550817c9109e70d802549f0b7f18ea2e",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "function/func_percent_rank.sql",
+      "added_count": 8,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "96acbadf618f7861ca037a154597a3c030d9909023557fa8c115b58703b500da",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2804db4d9261cc4810ddc413dca23906ca6406d98b28775139ca5b7e84439199",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7c825765aa970029061c0d1e22043d79362e363c11f3ec1e4dbf7e6bec6ce4c6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a682c3e5464ef3fb737233fcbeb56eaa638e9fd3d5cae9e08cfe0f4c97a98667",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "76f00db8e970f41d9445651669c57065527a121d9c98218f8dce1e3ba92e16bc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5727c05b935b6a10b8f6b33fe2b81870774690b5f632480212407699e18f6631",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "339fab9c249dd7c21f9bf6ba711c7695afc786e448007f146c8032a7c978a6c8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "69e9e56d178bd04edff1ad763c7bd3b268e0af227ee48d83f41774486fa73a74",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "function/func_string_char_length.test",
+      "added_count": 2,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "2c94ff4345ed654742418edb955d683d26534332aa224fe1ab01df6b9240add3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a5060b9613d143f321ed2818e6f2d2a265fa60d3dcf1c22a1af7bf4261b7fb1e",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "function/function_group_concat.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "ca23dee805d723d269d10945cc919918d0c44adcc0648584c06caf7fdf9a268b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "227f108341af86a46de07c6a071f76c21cf9a8d74ccb1278734a9a5773aac5ba",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "71feb73d93c6cee3c9236be4338aea66719d03b7d7d5f147a0f065fcf21376b8",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "git4data/clone/clone_db_table_to_new_db_table.sql",
+      "added_count": 4,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "f42f58b010e5e0e5a9484da70b92e4ad6ce370db198bcb7381a8b20f86bf2c24",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2f68cd6eee68c4fb25cbe6d77a7d2a5eeb2e33f8c96ffc22722af246ecb6cee5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "526cdfdfd3a8a30b77c89eae94bc616c3af3050b97d7c13cc08b0da7e81ef76b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5eaf66ea0346d91c2a468a359dc0005dab6a13e5c881a8fdccad7b2da758cb49",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "git4data/clone/clone_in_alter_table_2.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "410523b5eea8be2dcf13839de1cd2e819bda5e40acd43da4982e3c550cef04d2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0b730f623fe2043b943229073fe6546ed181eab85e3d6ce499c5ae8eb040a587",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "14f17e49c97f9b5e469814cb52a1fc7597a2b9f91dec88bc9637d8cdac3447c8",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "git4data/clone/clone_reference.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "06b320f4e4e4df423b98c34a88a37e3520c4639b6cbb7d0cdc3df81c7bc651fe",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c0e806eb16fe6f5ed3c8c27027d4c2b21a43b05727044f65b76507e67f8c07a3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1b22597517585098241d2931c837c836b47c820d92235451e28f158912a5221c",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "git4data/clone/clone_sys_db_table_to_new_db_table.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "76abc73c56f3c2d69f2dffee15bdc483809fd1225d8b2c51873337572f413ae4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ea92789dfd8933f84610633ecb9cea8932fc4fc7820a5279e07d3f40b230cb9a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ff4204a3ed45f8f775db27890d3192bbbf428d0f83d14e0d325085f89d873de9",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "git4data/clone/database_clone.sql",
+      "added_count": 1,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "3733c7f82a4c4e09464dd12ce9996840290d5b1014d5947ae18d4c32a19a4589",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "join/fulljoin_constraints.sql",
+      "added_count": 12,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "82a353a9bb9c5933659b434a7c03c9494acc86ced69a2e9f852e490f385b1b58",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "fd9a8453278f57f4466c361971e62db398fe19cca59e98dbc83fcad677b1a3d2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c65540d389d6335d701250ba56398acbb9d7c5f39a84bdfddf52e4ceb4cfa362",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2230b4c7353849c10196e8de949dd7c8fc8aee8b8e6c6e3125b4d3ccaf21c8fa",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c85c154d93066e96a5e5050178c5278b340f536f770c7bf1c797f3e1396883d1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "be992736badff164fca158f0c5f5af077e49152416fb483794696c787e0bf5e4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "94c661d48e7b9794b39ab1c967cae5dbfd1976dce170b8fbaebe746eec89c2bd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "250725cad130df14a2133be8df168b393bd48d7943d41334f584d7cec1d662b4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a058b392cfdbc7f49c17be30695ae8188405e18d9349f2b6a4d49fb81fa879a4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0f270fb48eaccb75b6890c1ad9fcb1fad1e2b90ab1f3f016c5e62e9d8d328b01",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "aa163c7b8fbad472093d6c57cd1c82e4d5d92b0ced9983bfe8a02090c3da6b76",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5d3bccd96f23c12fb8325be5a5598d1c5b87ed7c0f010be18a554147c219d89d",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "metadata/information_schema_statistics.sql",
+      "added_count": 4,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "2a41b838ea8afbac87ed2421700823905224006dd146d6e0e68c8744f51c5b90",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "41e10b75ca8c3b95737ac800ccf551b542279b9ce20cb2d08e24f1e07628619a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4337d974607860ee83ad654887a71d09b0e56813274d9a5aa1a903c7287e116f",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "operator/is_operator.sql",
+      "added_count": 8,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "0c3e0a7a61bbd96c34904653434e9d0827b14137723589c64eb9c3cb0d14b310",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5fc4eeb77bf999da9c4c87cce7dbb7447df67083e552d0a8b7a12a8987c96c36",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "86c16a09bfe74319516b12c906e8f70cbadec8da1f259e14ce36597f135f7938",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "856f399b0782830f9ac4ec3abeb1a2df1920fdaebb486da21755123aa4009506",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d405889193617c6e81ddac55f9f2a78a8da05be190c8deca79296911037d5424",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0bec7597723bc9e1f33c0e5d946e9b98af4758fbb206dd672baaf0ef2faf41db",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "359642863e77d01558c4ee9d8cb00538e691fc0c21c97d8b950c84df4b03aac4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d297f8c589c3cff82f5020f5525424f2fec528eb17a7691c82bf2f8214821b50",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimistic/atomicity_1.sql",
+      "added_count": 4,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "917c11ed1ea155422e1c1739df5e7e399bf449dc6cadf4a408754c1d55db6e9a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "263a6bba31202fdcf8c0354dbe5115a5320a43ebd82bfb690b7f4dcfbf5bc994",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "949cbf17d26b6082030bb693d02b629d381dc86d5b8dde3501b05fe4e6de8664",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "48b44aa282b51a65ad16f9afa741ab1aa92daf0a5fa35fa533c1fab3cc07394d",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimistic/conflict_transation.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7edee78ef216e21bc902f913ae1e8177ccd9242ec1c4da70c11c1918ca7c5b2a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d43b95669a7019bd760e176475e759985a3c507e7e951d66c2033ef8d2683f9a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "86d6d3708f7b2649590530ddfc7c96f6c69ddeec01efcdcdbc505129b9f88f72",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimistic/drop_table_truncate.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7679d9a674253a9380c01f6c8408cec47ee95a10285e9598d1621464a91fac9d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1ba0cda1c15118be6e0cfce5f07cbb30593760c0997b301dfad92dd2c49d97a3",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimistic/insert.test",
+      "added_count": 5,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7f867ef4571861700204a179fd487498e886e3c63d1e37aa49e7ce723f9fa5a5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e80f7b41c497d194ecfc09e3ee04f9d86ff3423d502e24d389450ee150e7b9c9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d683b4371ab43f496649aa9a19ed8dc758959e07cf689406b5898f58b6504219",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "09c37913ba1ba20b7c0faaf7ebcadf64fe0be0e3ccc4f52220a40f534c50fd9f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1794f6470dd3591f6e482a0525baf875d81e41dbabe783df16fb5f0b4e4b425f",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimistic/isolation_2.sql",
+      "added_count": 16,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7679d9a674253a9380c01f6c8408cec47ee95a10285e9598d1621464a91fac9d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ae397fcc1a2f466694c0f47d3286da4e428f8a44299d98b16c7e8c36f5460f8c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "add103a0692d6e89904fd755833fdc5660ef9eb21653da87ff3feba151789efd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "74e0f6770c1d6078df97111d9507ad25c069587f9aebaab6bde5aa96954de7b4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e94f70958a54045d700551456bb562e2571d9ae2921a05c6e67fc4f6d9c97023",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5e32f01c73901a8b2e8019e0728cbc7a32402ed5848fe3edafdeb115728f64c3",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "1ba0cda1c15118be6e0cfce5f07cbb30593760c0997b301dfad92dd2c49d97a3",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "bb70130ea1ff5f0ad604fef63a2e157431df870e52f5ac4f5ef4ddb8a8b554d1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8e4b66c7b120da2e2d61fd08aa4f98a90f011a5873b3029c160242944e1241ed",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "63c172f92f2a776630d113e961c1e0e41c957c2761fadfd6a9837846809dfb54",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "636842637ffc034ddfabaa1db7e996cfd0711c983e76b2d0127155e9c6b9d58d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0e301bf5f18fba8174451b9f911d6e80f3e36d05174113c16e5eb9287e8c74b4",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimistic/special.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7679d9a674253a9380c01f6c8408cec47ee95a10285e9598d1621464a91fac9d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1ba0cda1c15118be6e0cfce5f07cbb30593760c0997b301dfad92dd2c49d97a3",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimistic/unique_secondary_index.sql",
+      "added_count": 103,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "57c5e1cf0c9079be81201a58a880133b5548816b887ec5e98e9468bb71ab70d3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3a3ce7b4b69a0aa9b72467c0c3c91ed79446b615b3e96a453afbb85817302cd8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bc9ec7edd040577577a3db5f1e0f8cf2f65c9b24a7ac16bc6d9b96127f412457",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e982e4a6b0b030e063bec2142c1d0ff1501c3e4e2efd076273d78572c7680e28",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "830086271584d2a118956f7005966c39191cb12d7b4f259ae5aba56944b89d43",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "45cb3a26885af9f631db41e15b909252171beabea3ede7f97d06781e6e92d2b0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9786bcdce0e8ebd12fc544a124f24d267ca3d7b8f5315fe4e6bb5d7396b7a454",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cf384065e0b68aa5b622edb36e2c6e193b64317908a911ec61c6757224b8dbfb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a40fb52537acf7c6b983824e8f55f1731ce974545e33fb84b3d01194172ac28e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c229902a4f212849d8d53cdcc374eb15160e89778524853bdc9a9f83f659e3dd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ab8bfbac3db50b5dfdbef0b5ecb866340063e77a7e9c017cf0318c959f38fcaf",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2beb25070bec4f7951ef2383b1e89a6938cb65c312dd3ecac016fa0f7e9ee1c7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f14a4ecf2fa1399899df4de9364bd269f98391c2e9500317684d51a721d51122",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0b67a2df6f04899b355748f8707e092c9c70df743750a3b60ec09309bdafdab8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "93507808ced150456155900cf70a949c136bf101dbe557aad36942d35ccde65e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "dce35840da26841a61e0e410c4cbf4e2f0c5f459bae8ebadf2ac1ec3b84e6fd8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "91e4894c0e2b9f187828351e7e28be054bf185ed06fb78f869c1dd660d646e23",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a95ab1d1d47ea2eccb6512d556d7f5838ecc8e177d77973c59e24cc19913f21d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9c14896ab99d9d5474c5f99e79de66cb971012c63b576939e8caa1c2ac31d6c3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "837599b8cb86b0000aabf8d201781d16ccdb8aec108c807ffca4ffdeb06e4614",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cfde6f4fd35e2fb9c8ea6d39f8d8eb1dc9629cfb089bd6f185ce6ffc88077353",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7ecdb6c2b7fc76b1c2d71a78c496b2b611f546987af76ebf7e4a54c0c918e1e7",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "ab3e83696907cf6c9f83a6ead9bce9023f0c972d537cd0dd781144b51c609acd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "89dfe460953310e521a2614ddde905c2b1f2bb127e7b324807e7aefe757a6614",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e053bf06ef331d5213ca6607acf0f2e7a01b7f660e949fb01336c7de20bcefd2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8a8dc199f103cb66dc9163a9b8b8cd5a758a5a72e8f367ac1a76328b005e62f7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "66ddcd30bf6f32bcfddf063940a5f607f01ff85fd23d153d1bbdab5a673194d2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "59247797e2ddb7f288a740954de6ee086d208ea89c868103a455d18153342430",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "936fc1ac8335a56657cdaf72e53a9fdaa86b14b2219fbbaa62733747a46c64b8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3f3719f9aa89b577045dba30b0a66fea4be0bddc4568c53b15b8090df4895071",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "71de4d8db8ea2465c12d97becb6b47d895a9d63c8e9415df3d2a810b56fe5679",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "64c5e4fa1b1d73fa3f642e23fa1e2e4f2bb09be0871982e6aadf5c9252f82f34",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "737bd99b9d79cc9505fa0cf51571e2f51beaa4cf7e2c45e0f9a4b5c53c85da41",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1234bcbf2d817650116da4ff8933d95f3c1edf575804dc3db500bfe2cc227150",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1588d6eb066ab0e9caab427687fb180238a7550184986a254574ffe6e2e8d2b6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "54a8ec559247bd28326f67d9a4d6e938a48de7d061ddb6db071e8714a4b4c94e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "923c7190829058d923536e8631020328338fc5a7d610fd21f4aad8d7a8af8dbf",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f02b767085ef3fb157b5dcb72f2ef6c0d42a7547c20fedeb56eab5a113d4761e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "fa48b2760e586cbd25b9c1a32ad03f12bb20385631fef69bbcb579abc1f87199",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5059dd4d5f99e16579ae7e133e3650746852d6ca33d9661d8787bfa5c42555b9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1f3422288a3b0f767f3893d4875ccb4d674e41cef04a115922c4b5df5bc1ec01",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "391fa42591bc6d7fd1d8458e81c61e3a2716524e85faa04615080237b6cf0e78",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9cc72b8bf48aa3f86ee7c903c917796859c3744393bdf122a64938e7a2c084f3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f9d227b5442a387de6398e31dceb7e67591c94f5d38f6376878e8534a3c2138f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f04e01ac0d326ff9f5481525391259157e335ceeaa6a6a1d5df7aff2388f2571",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4e85e1c113123b41aaf9867158b96f2ce3ee4bf2b8d5cba59c3424ccfa3ca736",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "55f44b3f7dfb4e7bf31d076774f071f1af893fed82706db11b6da413861d7a1a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e7265e404c1888808cd7e90bc34d73d284882291eccdfcdedbfdd2f1265ec875",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c834fd6b5c088a643b7844e67411d81656207d078eb644f8181161af84f29e94",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "dd776e1b3675a69f8d6cded259a094376f02596044d5cdc972216d84df93fa94",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f74f3063dc32ee0c703c188664a59ecf14be7fc6f05062510e2572ab11edb172",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "038f3ff06198e4642f84663ad1a30670ba520d5dfd4ac5629ec3096bbd543a0b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "195e677ea430db674f59f54542bfb588ffd20ae4f4b8e444f9b56ee1bcc3299f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "392e2adc347966210eff14f0c6f98b5dc74f98529791c105eac20e151d342cb8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "52370c22828fb5c84fa3a2048106294d1c6a14305ccdcd34ea1d5685c5129cc9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a6bb8196035458c510badafe2493347fcf518e11f1df8470ff49fbef43fca686",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2070d6d93c7128ce221aa31307560b16e63675ab78cc36c252be7d473e86e302",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a83b5d0ed2653a16fe6033cdaa0a078097aa1b8aed08734d9c4becb79b051ba9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b702b1ab41c88ce85a598a16c715c8d7c55a2c9a527fb27ca75a943f7401cfe6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7d77cc49b926f45823b776911e8494293da280b3ca6a78bdf97dade8cf3f0e02",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b2aa60be3519b70b1bf718fb3aeafe82a0c12eda82dcfa40c00d4bc2deac09db",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ed2252c3b51a43ca0d8892811145f4d0ef0231501054364f7b71dc262d025ec0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "537b13e6a136529cd32d2c0edacb40ad28de84ee8b3016880bac7f77f14d32ad",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "95c36032f4e80550d3e728a97015f7895d16a481bf3f56ef236986c86cfeaadb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "84e17952b4683417779461f871f31dd3b5fc47871c3d0e9762f27fbfe4475819",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f8aa72d2028375c228f194399c78695dc0c5cc1645cb4228af4d8b2b3fb6c113",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3fe7f98f459bdff3daeaaba7121cb031de7c0a75723ff35e65bb11ae0f847bec",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "204b912abf1a12354117809172ff92f57ac4ca1b27290853c39e02ee17687527",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "22bea6022c20cf06efda987f5682a6b9f28da02023b57c89d87581851f65efc0",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "e67b1bf448aa928e109db74e17d17ce3a838d30e9130001dd41d5deee8e85cf6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9210240e969f692c900239724657666a927e14c875b910fa3db2dc66c3f8af84",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1cd91d3f4724475b737e5ef31854a3ee2288d9dac726b7cb0a993329cdc0dfe6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d967c5df0d5db876f7c95db3b2114d6f2955ed4e779aa15614cb20b0b72f3d7d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a56bcfc252292fd744701f34c41ef1950ab7a7f65f9a0cbb28b01417c973232f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "806c31ec1a62cc007146157b2e20b711d25c8a5b428421b1a9bbabae673a2ee8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "08f6e1cd01ebe6ec26fce1c46770d22fb98c0f54f5e55b48bfd2f93679e5885b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ea3742b1e48cce7dd74f05c0767812983e818e1e6bb2457baf69a4c0eba4ada6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c4322427872909295e4290319038f55e8c946a634d3f8ef5c5983d0f6fbccb30",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2727368abba89d269e77ffa45444a830d2a150bf28b8d2c2a10e31ee7ca56974",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ca2e392a820c56287552071fff058d462df72e16fcb2a5615fcf001c1230b6d3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3dce91a39c4f720eb06e7c3c360fb1c1c31ea23804006fa5251172a22e02d60a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e3acdf6940d5342a6a8a33dcee9e929c554027c049f8cd195a48c3cb65757c50",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d1f88bd56fbb07e3f5cc35a6f2d0fd04cc035dc1440d6b8be1b9ea98c38c0dae",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "40791e0ef0c02e87340535093362b617a712481e9b0c17fe7550114a2b342f7a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9155206b6415617807d5ef6d4021fe2ab7d2e68b9c1c1e9630c2a8b13e7c82e3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d05816abbcf381786a71fc35481212e57a3bd56db290b37df8956b9b51fddd68",
+          "occurrences": 4
+        },
+        {
+          "sql_sha256": "9b0f3d94b3c1967e853ea1dc5415a5a90da9ecd030f3096cec635bfd2a3c080e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "829b43b799ad61464247e1589ab25d74ec57c89105015905783842528cebe3ae",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5d3a2d02e17c72b22dd6429910775f146c9894e3c830b901419fe4d2da8d655e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4339bb1c5365f43cdb61b95a979d88c26dd51edbff13d026877c7abe08bac219",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "986798a66f1def526e8f8a883d37ef4dcb0ff732fcaebbe15bda003d4fa07eef",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "48e16409ea499001bb611469abbbd8314bdacdc1fa4ebd687ec6e9d671503c91",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "38199aa1f53934980e8eb6f9194addfbf5f057deee33ba94abfa2d5dd4fe60c1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a06eff3956239a1fae98b209419054100d0b6ba7188e55a491767a8240935043",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "afae8812fd6db52d8fbbe82977d98605b54285720af4ae912b1b5a6505437fa8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9b699cb37f88dc553229d6496d22470b590bd4339d7073e2a84fd0bc41ad6093",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimistic/ww_conflict.sql",
+      "added_count": 4,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7679d9a674253a9380c01f6c8408cec47ee95a10285e9598d1621464a91fac9d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1ba0cda1c15118be6e0cfce5f07cbb30593760c0997b301dfad92dd2c49d97a3",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "491286c82903e15d6e330af7a732bd03afb8fc34b919a3fae276858f0fa9cbc5",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/index.test",
+      "added_count": 21,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "404615a086126ffdf256a3a3a40bf42e9ec8469571fcad38cf0881cb5497c3a3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "78996e9c31a1413e3f9a8333ec27f863ef2a0d77132db678fd33ba59e706e606",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "515e8f5b9145ee90d6aa641119f5dab26171767a1a202a7652a7bced7b640e82",
+          "occurrences": 4
+        },
+        {
+          "sql_sha256": "9de0eac9a24a6cf17e7a301483836f1917f2cb80b315986cea0c66f412ff0470",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ecf6e34d5f1567f56987d7884e23252f3055374ac972a6036741a790f7cc7696",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c6b8ce06d72456fa56b207d29078ee70a6f8b767163700a547cbac46680c65f0",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "884259efb1627fbbe59c17a157df2daf70d6196fcf1296d693148884a42a8190",
+          "occurrences": 5
+        },
+        {
+          "sql_sha256": "513eff51649b71f28d1e41e319df989385f6477ee3e7fe06c50923019be9e6c0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d38082916b5023cec625b2d36ceadd7fde969d2855b3809a3ad7da6c701f99f2",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "d73e1aa4dcf5084727e26389f48f944e75ec1f66f624a8e9de7b912fb4529421",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f110673497b845b8426ff2ae90573298d8240e5509ce5058cd207cd0fe23f4c7",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/index_cast_optimization.sql",
+      "added_count": 28,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "aedb35503e59b89a52e20ed03a7e4777fd90a992119be65ac8db6dbd1675c5ae",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f541d0380d998c293f501b2bee07d65dae534375e5f7816c0d1bd47f3fa02409",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5c76f74d5b5e9be52ba51672c75b623fd1c67d2fba76cd2600df2af7778e19a5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "764bb8836b6f24987912e74d091557319f4d673d7b220b59b9cc52b4fbe76e21",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "61d6d4f68896aa9f9b8ed763564a318bd50cb67086f3c54f7c5e7b4224dddd67",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cbe2db97a1f1d94fd1312f78e4f42ce541fe7968ff99c788c70c530aea53adfe",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8ccead4600aeae28ae7030b8a0679143d77cc6b607ee6a3d75fdc1e7142e4cbe",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0c365c84083df493c3366065aaa28d63ef7183e49cda10994cc81f479818f237",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "420197b5afe18ffcdc7ca5a41bd1112de343275a180569843f5269332ecb97e3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a80a0fcc85de6aa7edd83db1615e7b5f528b6c3fe281444ad5cf93d2c9bedf55",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3ee1b35f87c4586e6a827fc98af7729e6fd94cadbc597c480ba88a44b4d8940d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8439fe442e851fb23c16026f81a0bb25793bc13c55dc90fa4c440a496d6d094f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f1e41ce3437e998295d17fff25901f42040d1a9b0b601af43d65aa78fdcc3b23",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c7a24d1ddd0258f77ed799c7e1be3d502da03ab59ba453a1c385f03c13fe01cd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ed074484fb6f81741a059ac599cd716b6bca129d1ab2484d0bd14bae8009d00b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cdafac9a739f227cc83cb7f1be6f767df9856330af710483c45789fb86198c78",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4a1653360250387c7c274912b8c227a38fac6f958d08cb54b84db38b6a5033aa",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "17a7340d56fc420bbf23c4bceee9a7b767b8a58e8ddfec5b3648f581b3331d70",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cd59743f4f28bc821ba9c57992435230a9938e2d996ed705e2148636e92d51e6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c29673ece9c9aec3f13c3ce8ce9b8007b2d7e83f489dc0ed0ea4f3b200e40b85",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "dd7b9c375b30e0b1efd2ebb64f914981e89ee7b03b62573f865b9d966bf738a6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ec8205e565cbc3a8120d18029fa4ae0241eef4366b7687846af19d9f16d760f0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2c50633002b392113af430904930ee8f863e10f34561f0a0a3d991da3b55c31e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9b62a02ea3cb95591e778033648e2f24169433f0dd780976301208ac42c0c9c3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "fd7b2210e9ec7ed7f9e5570eda26318f2cbcf198f8ada49df4f3843a2e9b1918",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "002eb7d263dedee8f453ad45aaa60062efb7a30adc9af42c409c4fcef2a017aa",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cdb2b2df37036107848a97904b897ba7814a041aa11c0b618c1eb418f41e77e7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b18ea48995848fa87f5387d69306f5163523b0cf8c6d15bc82ea46dd6b53988b",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/insert.test",
+      "added_count": 10,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "f21e0d427c157aae2e3da55e3a48336d5d3c89144a4f7bd28086b4beb076a1d2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5ae5dad690690f20048227f69cccd5e50c6a825ddef8fc8d333e71bc4562f734",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a7209085dc63e03aa575bfb4aee70af656ef6a570532a7d27230daef0d2c679d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6e9d6eea694322ed2a8091af1b146c7428a86381f5f262377fab6728bcca981e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f5228dec4c9e2c15688202cdf2844970da365b35f4270253b42a4e6aa51560e8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "dd40fb548c7ccc93ffe95b3455cf843914b27a8780b465097d26a0acd9c81818",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "49a6c8e7d1a6479d872019950848163456af8f5dd7151bb8e198d6749763dc35",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5aaa018895f75887a1efb93530dd179dc32fed7c1878a57a529c40b79c82e0a9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5f31978504ce9bad67d9a7860a08403684d8df078ab0270384aff771115b8f65",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9bf18dce6d634033029602a7a0dcae29229aed526cf91dfc47f8d7afcc489146",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/like.test",
+      "added_count": 1,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "6992f659da2c2c4f6bbfd1e3303865d1d0c45a76ab9e57ae9baa46ca1be01be5",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/runtimefilter.test",
+      "added_count": 1,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "51c1e15450e92e6c41a79d596592fa11fb7e0fd525897b5e93350b4138e590cc",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/secondary_index_range.sql",
+      "added_count": 27,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7c3d072f18d1967d9e2b1d12b8cc709bb400a3aa6b216e27c5b4fd9f4f7024ee",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0b748cce9fe40c141cd82c4f67c332ed6cccab542adcd40f7727588098fe5d72",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "352d70ca665f0c79cecceb476a62e795fb665f9dac3b3e66b708153ab1b25f86",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0fbcfef7880a0eea5d8f7ce51313631f7dbf99c70726d7490467fce8bd928ccf",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4e364dd920261219de6ea9f4ca3e18f9992aeb1abebe67c1cf51eb925e694e18",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c9efc1dac0360f8d9548643f8a3ee01afd7d8a23cfdde2e5c225ad3dbf02d748",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e50fa3484c9ab3cf22b8b07b23df6e995ab47492b9a09a37a130ae99a8dc622c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8dd72d09c40e2d35d58d2e65dd614bb556f1048317b4efedccfa77e54597e637",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1425c44e77720e59b97bf258a16e40ff9ad001707433c6a01249b7b68a91f58b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a24456458a7d4313e15ea444bfcd884d7d010347798e2bd9712e46a949be8051",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c24dca2446ec4fbed930b0c095f40675d12e82e48c73df87d6389d8fc47b572c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "97893ab812f28dc7b343f00ae2d1f519172771876a3539b998a9b432ec08c9c8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c7a2110d830034e92993f8432bec1af51f1580d3d3c8997726345bffe245537f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ca6a4e65117bbe3e36465d8ef7af0800f819da50e5599e229683eeb0dc516b98",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "44a705f8eb720bf1f5f34da533c263e8d198a18bf0600fd0ddba7ae66df27fa6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "aafc751e8b46e04c53958914dc864ce941004e4680d3fe4d013bc8d7e86b2722",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "02dff0a8c8dd51ecf3632bd5746e6f21e3f3e6e058966fa47337de701e01ce1b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3b7f5505e5875ac4ff79a84a7e95c47b1f6f0ae347316f36242e10c9f96bd87d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cbdf38eb716b6c67238552168f00fd84129d7afb7c24646e2157488bcbd318b9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c82519e90bb40a6423873c34a25a1e4bc3d587dc3ed5b5486cd386deffa43c6f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2070b092381ac0385f79041627d1404c00fe2aecb651edd9d7a0a1a0369ee7dd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "41143bb02a226e7a358b0029b9a7ffd2f08c526c9949825339b0b34f4d538a50",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e049d32a00ba5e0d19ed91b336474e8ac189253863ab1c0ff1799c3c37bc265f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1da43b1c82944212774b6ec5a46dfbb7afa53f0fe284fc050cabccaca862680d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2a8d72ad9dd7bb6948fc4a186e290b058a8de8bda495b2b623902b46c61d4489",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "667878a2f7d5bf100f1807e3119cb60ee1de64b90948beffcff57d2bf4df5690",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cab9011e15096b376fb74005539827cd73a6acb7196922f705b8a4a41ee0ab0f",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone.sql",
+      "added_count": 16,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "390402096624e9c938356ca08c31a4ecb7a56a13dbdc743f21a3758c66b9e0e9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "09e1a54f99a023f828537e7d020a19c0e76463fe4e82e5f6c2efa4af73130028",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "420b6daf8dd541f3de63f778e683d646796904c7666b54b7c71390947b9509c7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c902262e37b275e4ab194a718ab426dfcb1b908dbcb86894779cec9a8d668e45",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "526cdfdfd3a8a30b77c89eae94bc616c3af3050b97d7c13cc08b0da7e81ef76b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5eaf66ea0346d91c2a468a359dc0005dab6a13e5c881a8fdccad7b2da758cb49",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "88cf458807a111d5b23c4f4b02d30aef5d5c67b022cf43ec2bfb446f4af1d477",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6bb8e77c1078b6031dfaf4eb6f29c48072c66667b3b0167b46008e8bada5b099",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ea92789dfd8933f84610633ecb9cea8932fc4fc7820a5279e07d3f40b230cb9a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ff4204a3ed45f8f775db27890d3192bbbf428d0f83d14e0d325085f89d873de9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "178b2a3210c711e983ccfccfa66407361ca7ecbdd7b7ac6f6e52bcec9f03c61f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5da365208d569c53f389659e2a15d9df0605ef18b2b259f7b729ebf2f50db773",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5a9a631667bbc9dd8c9dffecf2307520f1ab8828628ed33c88767c970b1e6c2e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "69c5483df58e3c8bb35c6837d4e73240788a6a457b89dab08c87a8198b7ad749",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ba3a45785d3e8cb7fcfaac79dd3d15b7f29c0261b1bf82899047782facfd3923",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "947dafacd6688f027c1d2e2f918816ef9616fb85bbd646d35056d840a54b9a12",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/clone/clone_in_alter_table.sql",
+      "added_count": 7,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "2681b248f3802facf70b87d8dc96ebf8549e159fcabf77d6bb850fd384ba20ad",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cf7b2fb01709820704f4eb463a8c0fce3c13e8f0bdbd177c964999d648248909",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b3209441bc83ab2399c1e8ee02e8f4cf3b47cef95dd4b4050af9ee40a58b87d3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d8cfe35955c764d38c965f865e41dbe9d0c27cb3bf4be75ecd6700fbf29e0f73",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5d3caeeaad62a52bcdeadcec68dd93cc3f3b4c202c39829563e0a9ce5c6eeb89",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "46590b1866f5d862631b0803302457ae9b2fe1f2458641f09e65a8eecd15cf69",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/conflict_transaction.sql",
+      "added_count": 4,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7edee78ef216e21bc902f913ae1e8177ccd9242ec1c4da70c11c1918ca7c5b2a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d43b95669a7019bd760e176475e759985a3c507e7e951d66c2033ef8d2683f9a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "21f6d2cc35fd8b8709089437dc62138451b1cff604316175276c6013d9a00234",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "86d6d3708f7b2649590530ddfc7c96f6c69ddeec01efcdcdbc505129b9f88f72",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/ddl_atomicity.sql",
+      "added_count": 1,
+      "lost_count": 1,
+      "added": [
+        {
+          "sql_sha256": "aba15e4f00b8930952284a3b3c4bfacfe78bc3d67a1d0cd5f6c917de03507286",
+          "occurrences": 1
+        }
+      ],
+      "lost": [
+        {
+          "sql_sha256": "81df38f759dd3b673dfd5de920ea58863cff698542af2ab102146ae8957bf053",
+          "occurrences": 1
+        }
+      ]
+    },
+    {
+      "file": "pessimistic_transaction/drop_table_truncate.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7679d9a674253a9380c01f6c8408cec47ee95a10285e9598d1621464a91fac9d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1ba0cda1c15118be6e0cfce5f07cbb30593760c0997b301dfad92dd2c49d97a3",
+          "occurrences": 2
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/insert.test",
+      "added_count": 5,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7f867ef4571861700204a179fd487498e886e3c63d1e37aa49e7ce723f9fa5a5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e80f7b41c497d194ecfc09e3ee04f9d86ff3423d502e24d389450ee150e7b9c9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d683b4371ab43f496649aa9a19ed8dc758959e07cf689406b5898f58b6504219",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "09c37913ba1ba20b7c0faaf7ebcadf64fe0be0e3ccc4f52220a40f534c50fd9f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1794f6470dd3591f6e482a0525baf875d81e41dbabe783df16fb5f0b4e4b425f",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/isolation_2.sql",
+      "added_count": 11,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7679d9a674253a9380c01f6c8408cec47ee95a10285e9598d1621464a91fac9d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "74e0f6770c1d6078df97111d9507ad25c069587f9aebaab6bde5aa96954de7b4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e94f70958a54045d700551456bb562e2571d9ae2921a05c6e67fc4f6d9c97023",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5e32f01c73901a8b2e8019e0728cbc7a32402ed5848fe3edafdeb115728f64c3",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "1ba0cda1c15118be6e0cfce5f07cbb30593760c0997b301dfad92dd2c49d97a3",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "63c172f92f2a776630d113e961c1e0e41c957c2761fadfd6a9837846809dfb54",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "0e301bf5f18fba8174451b9f911d6e80f3e36d05174113c16e5eb9287e8c74b4",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/select_for_update.sql",
+      "added_count": 88,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "92dba996adfab5072d5326d3ea35bae3c9c0b914fc666261be84add07525f236",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "b82d46ce85f1150c17072583a38373441e08b392ee4eeb4b78dca1c253ab1cf3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "23505946ab3219c68fa8b986ffa49c3167b4bee658a5be6eec0ea7fa50764d93",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f062a5dbd2944bec1e60d6249714d041c7c0480e2487cb42bcd1477f8852dc56",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2d6534a52efcba35a1bc3c413d3760d545afff7c95f33e0c5ba8b91be1374761",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "ba06bc3caffa0f355c6509a2a9c323ab25ce0e91c8bc64cb771af2283352f00b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "04e78c8fd7d368b49d677f10be0f79812df6a8de3d05aa3b72bea5fbb3824b3d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "fa0f0e60207f427d17674b9ce29720feabbe52d0b4f2fc169ece9fc99dc6a498",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "fe3dea827d8640b12de192dd3304775adc31290bef256a2db58fda4126a4e699",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1600544cffbf96dd8144559f68dd40f6e433bef794c6ce0d71e64bb6a98c9b64",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "641f463da9fdd4f072302c1530ad91c9de27dc8fc76080a5bc6364611d1901c7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1404894af56414d33ca349c68aa6a65e8b56fd98942684b32917cc0b4288f04b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "86e8905d70bedd30bf6aa90c0968ffc3f387b579e5c08af3f1340a1df7700e0f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "40adc835cc15819650ef44c9d18ad8ade835abf11d5d9278ea7b34865bb99dc5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "75ca63e771a84589129ff03a0c81b2bdab40aa9773ca56972afe99b501b3ef1c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d7f6b92ce87943c4f2c16bf93268de0d88a720f9ab945f299fd2980911be2ea9",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "c4ba3023e78356aaa72b3cd38e8723f8fca2b3fe8bc0293a0d22703b81133864",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6e6d799a45530c7aff797c074c8faa8a8555c70de08f952f869a5985fd4a2f22",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "346f00fe29a05f235f68bcfe2f0eca02cdef17d5f7041792e5ed0e468fc0f52c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "47f8561f1f067abcd68bf5919afb646a02437a1b45240db69739eb02c12af2b6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ea495d99e43240062708467f743df7d76d6406f17d3a45a80f3f95a3ef8a5c8e",
+          "occurrences": 6
+        },
+        {
+          "sql_sha256": "33af8e30afc5015370191d429b7ff5da36c63896e2af43e537d5fa8c880d7a07",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2cacf8c59cc685f2225a30f89b446fa217fe3235547fe1ac75fb0c99d20dbf83",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "39adc2dd459bcd174eb9db394e420a2a2fce2a387832c4f956c6c32390a4afcd",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "7d1705173547a5678673936f69e3b237a30918036a1537efb4004d0944c0dbdd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f29d3e0dc38322dae1c3fe04abc659c5fa73a81244c3940a798796ff1e5a5cb9",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "b65eee391e8264c8f6cf79a189307a7c5bc116488b66f84029b223de2b2bceb2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "76c1aaaed1d47ec205c64308a811c3afc7116098fc5ff02cf331f5c6e26fe10d",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "35572a861cfd0b1a264240c1838f17f4b56d0589f707a2854a05ae8f1a7a7ad1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "273cd563f912a0ef92406f0ba28e839dff5cb1442555173d116a5f6a973d3123",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "de20c829a9bd640234f61d44fac97b51cafb43f9791774881fc8adbd8d18824c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "289733889769239a2af7b5acd9ea7f1356253b2eb6c1ec3cb2c15512421ea8ea",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "671478c813506cb7946e710b44ff835151718af89d380e945bda6efa5ba628d5",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "0c94b64f637dbd047a4184241b514937db2663a6f6a9e0b9d753d976f5fa60bc",
+          "occurrences": 4
+        },
+        {
+          "sql_sha256": "51c546b4fd1651bf4716157f045a792167dd00f24aa88c75f99f288026e9b1fb",
+          "occurrences": 6
+        },
+        {
+          "sql_sha256": "57ae83f1e0f6242d72f4647d66f785016bd8253f3f65411e3dd219141fea9c8b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d7e086b6955672f21d052c554f809b094dd8999efbf0298cf749411eebe95e6b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "73fc3f860671ba746617562a8f4096afafa2036fd8e1d6131d0f6067bccd3291",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1cf1e3537d1dc461bd27b7d7b7b004b671da24dad72825bad71953229b6b18b4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e40284422527513699b450d589493fd055ee0b62229309230fdb09394ecb1d03",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "08111c6c03e84abd4a51b60cbeca4c193c3cc9b1b367f2821db0ca4dbbef38e5",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "a77aefd73af841835a6b81ad719f7dbb8d17928e4e2e1b2a4582624fb653474c",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "5d2a01971bdbffbf40db869a03a19908b0e259c7367e689ede72619acdc40f49",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "26ee58b7d622f4cef5c79562b004f85482168a2999be2275e705cc4931cb0bb0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e8b09eed2f15f2e87b17aede810a91100a2911cadd80fb4209b0514d8fee49a5",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "a00c3c043e7ea1ee0955c1c9650f05ad0a4f26eaf0d97da5ae80163246c5e1e5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c806e5d95ca33ca38dd24beb8325a764b60a0c49c0926f8166d0b02b883eedf7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1c924dc694ffc326ad040d5c1c502b3c2eb58ee9c4a2a6bf56e6123632905c27",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "a9f80229b78dd82715355105cb3e23a5424aa3802c59ad9a532bff8240c52ca6",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "67c57ad27d0c340d9fc1aec94ae1ce35dd9a4b8b18fda7f22ad1d1ca585ad222",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9fc2355b6b09ed8a0a4046ec778135769dbc41ed85c84b87b8e30ef76b0883be",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7c602aeb972a01f2755c770464e788db82e15791f1888a4be6cbe8a48fa2a7e1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "12c07ec502cf731a6e257dd9cea2ca9365aab08de57b81e357689953952366c5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8c8436b60bb02371b172813f20c2ff333f4665de146a3e816c2eefdc4ef19e3c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2f6126360473c1c536334bbd7037f8b96e5a4ccee10fb3e83921474d3ea4989d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b4bf1a7e14a529e96326136caca65fb6aa3f29e75859ed10e8a5c0d4f56fbeb9",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "ee39adb24b68f43e60551ecec095ee4b695f8c462e7504c09ae5478b7957b544",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/unique_secondary_index.sql",
+      "added_count": 105,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "57c5e1cf0c9079be81201a58a880133b5548816b887ec5e98e9468bb71ab70d3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3a3ce7b4b69a0aa9b72467c0c3c91ed79446b615b3e96a453afbb85817302cd8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bc9ec7edd040577577a3db5f1e0f8cf2f65c9b24a7ac16bc6d9b96127f412457",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e982e4a6b0b030e063bec2142c1d0ff1501c3e4e2efd076273d78572c7680e28",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "830086271584d2a118956f7005966c39191cb12d7b4f259ae5aba56944b89d43",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "45cb3a26885af9f631db41e15b909252171beabea3ede7f97d06781e6e92d2b0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9786bcdce0e8ebd12fc544a124f24d267ca3d7b8f5315fe4e6bb5d7396b7a454",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cf384065e0b68aa5b622edb36e2c6e193b64317908a911ec61c6757224b8dbfb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a40fb52537acf7c6b983824e8f55f1731ce974545e33fb84b3d01194172ac28e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c229902a4f212849d8d53cdcc374eb15160e89778524853bdc9a9f83f659e3dd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ab8bfbac3db50b5dfdbef0b5ecb866340063e77a7e9c017cf0318c959f38fcaf",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2beb25070bec4f7951ef2383b1e89a6938cb65c312dd3ecac016fa0f7e9ee1c7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f14a4ecf2fa1399899df4de9364bd269f98391c2e9500317684d51a721d51122",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0b67a2df6f04899b355748f8707e092c9c70df743750a3b60ec09309bdafdab8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "93507808ced150456155900cf70a949c136bf101dbe557aad36942d35ccde65e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "dce35840da26841a61e0e410c4cbf4e2f0c5f459bae8ebadf2ac1ec3b84e6fd8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "91e4894c0e2b9f187828351e7e28be054bf185ed06fb78f869c1dd660d646e23",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a95ab1d1d47ea2eccb6512d556d7f5838ecc8e177d77973c59e24cc19913f21d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9c14896ab99d9d5474c5f99e79de66cb971012c63b576939e8caa1c2ac31d6c3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "837599b8cb86b0000aabf8d201781d16ccdb8aec108c807ffca4ffdeb06e4614",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cfde6f4fd35e2fb9c8ea6d39f8d8eb1dc9629cfb089bd6f185ce6ffc88077353",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7ecdb6c2b7fc76b1c2d71a78c496b2b611f546987af76ebf7e4a54c0c918e1e7",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "ab3e83696907cf6c9f83a6ead9bce9023f0c972d537cd0dd781144b51c609acd",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "89dfe460953310e521a2614ddde905c2b1f2bb127e7b324807e7aefe757a6614",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e053bf06ef331d5213ca6607acf0f2e7a01b7f660e949fb01336c7de20bcefd2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8a8dc199f103cb66dc9163a9b8b8cd5a758a5a72e8f367ac1a76328b005e62f7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "66ddcd30bf6f32bcfddf063940a5f607f01ff85fd23d153d1bbdab5a673194d2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "59247797e2ddb7f288a740954de6ee086d208ea89c868103a455d18153342430",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "936fc1ac8335a56657cdaf72e53a9fdaa86b14b2219fbbaa62733747a46c64b8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3f3719f9aa89b577045dba30b0a66fea4be0bddc4568c53b15b8090df4895071",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "71de4d8db8ea2465c12d97becb6b47d895a9d63c8e9415df3d2a810b56fe5679",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "64c5e4fa1b1d73fa3f642e23fa1e2e4f2bb09be0871982e6aadf5c9252f82f34",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "737bd99b9d79cc9505fa0cf51571e2f51beaa4cf7e2c45e0f9a4b5c53c85da41",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1234bcbf2d817650116da4ff8933d95f3c1edf575804dc3db500bfe2cc227150",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1588d6eb066ab0e9caab427687fb180238a7550184986a254574ffe6e2e8d2b6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4876ce699269995f2be13d4fe280b1b28d42a97df55d0bcd2390d06c0d0658d9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "54a8ec559247bd28326f67d9a4d6e938a48de7d061ddb6db071e8714a4b4c94e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "923c7190829058d923536e8631020328338fc5a7d610fd21f4aad8d7a8af8dbf",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f02b767085ef3fb157b5dcb72f2ef6c0d42a7547c20fedeb56eab5a113d4761e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "fa48b2760e586cbd25b9c1a32ad03f12bb20385631fef69bbcb579abc1f87199",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5059dd4d5f99e16579ae7e133e3650746852d6ca33d9661d8787bfa5c42555b9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1f3422288a3b0f767f3893d4875ccb4d674e41cef04a115922c4b5df5bc1ec01",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9cc72b8bf48aa3f86ee7c903c917796859c3744393bdf122a64938e7a2c084f3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f9d227b5442a387de6398e31dceb7e67591c94f5d38f6376878e8534a3c2138f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f04e01ac0d326ff9f5481525391259157e335ceeaa6a6a1d5df7aff2388f2571",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4e85e1c113123b41aaf9867158b96f2ce3ee4bf2b8d5cba59c3424ccfa3ca736",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "55f44b3f7dfb4e7bf31d076774f071f1af893fed82706db11b6da413861d7a1a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e7265e404c1888808cd7e90bc34d73d284882291eccdfcdedbfdd2f1265ec875",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c834fd6b5c088a643b7844e67411d81656207d078eb644f8181161af84f29e94",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "dd776e1b3675a69f8d6cded259a094376f02596044d5cdc972216d84df93fa94",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f74f3063dc32ee0c703c188664a59ecf14be7fc6f05062510e2572ab11edb172",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "038f3ff06198e4642f84663ad1a30670ba520d5dfd4ac5629ec3096bbd543a0b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "195e677ea430db674f59f54542bfb588ffd20ae4f4b8e444f9b56ee1bcc3299f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "392e2adc347966210eff14f0c6f98b5dc74f98529791c105eac20e151d342cb8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "52370c22828fb5c84fa3a2048106294d1c6a14305ccdcd34ea1d5685c5129cc9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a6bb8196035458c510badafe2493347fcf518e11f1df8470ff49fbef43fca686",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2070d6d93c7128ce221aa31307560b16e63675ab78cc36c252be7d473e86e302",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a83b5d0ed2653a16fe6033cdaa0a078097aa1b8aed08734d9c4becb79b051ba9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b702b1ab41c88ce85a598a16c715c8d7c55a2c9a527fb27ca75a943f7401cfe6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7d77cc49b926f45823b776911e8494293da280b3ca6a78bdf97dade8cf3f0e02",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b2aa60be3519b70b1bf718fb3aeafe82a0c12eda82dcfa40c00d4bc2deac09db",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ed2252c3b51a43ca0d8892811145f4d0ef0231501054364f7b71dc262d025ec0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "537b13e6a136529cd32d2c0edacb40ad28de84ee8b3016880bac7f77f14d32ad",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ae42c9858d16bf3c029d13e9bca14d0cd6e0f7f68a5def2b423e80ea35eae703",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "95c36032f4e80550d3e728a97015f7895d16a481bf3f56ef236986c86cfeaadb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "84e17952b4683417779461f871f31dd3b5fc47871c3d0e9762f27fbfe4475819",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f8aa72d2028375c228f194399c78695dc0c5cc1645cb4228af4d8b2b3fb6c113",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3fe7f98f459bdff3daeaaba7121cb031de7c0a75723ff35e65bb11ae0f847bec",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "204b912abf1a12354117809172ff92f57ac4ca1b27290853c39e02ee17687527",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "22bea6022c20cf06efda987f5682a6b9f28da02023b57c89d87581851f65efc0",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "e67b1bf448aa928e109db74e17d17ce3a838d30e9130001dd41d5deee8e85cf6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9210240e969f692c900239724657666a927e14c875b910fa3db2dc66c3f8af84",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1cd91d3f4724475b737e5ef31854a3ee2288d9dac726b7cb0a993329cdc0dfe6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d967c5df0d5db876f7c95db3b2114d6f2955ed4e779aa15614cb20b0b72f3d7d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a56bcfc252292fd744701f34c41ef1950ab7a7f65f9a0cbb28b01417c973232f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "806c31ec1a62cc007146157b2e20b711d25c8a5b428421b1a9bbabae673a2ee8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "08f6e1cd01ebe6ec26fce1c46770d22fb98c0f54f5e55b48bfd2f93679e5885b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ea3742b1e48cce7dd74f05c0767812983e818e1e6bb2457baf69a4c0eba4ada6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c4322427872909295e4290319038f55e8c946a634d3f8ef5c5983d0f6fbccb30",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2727368abba89d269e77ffa45444a830d2a150bf28b8d2c2a10e31ee7ca56974",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ca2e392a820c56287552071fff058d462df72e16fcb2a5615fcf001c1230b6d3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3dce91a39c4f720eb06e7c3c360fb1c1c31ea23804006fa5251172a22e02d60a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e3acdf6940d5342a6a8a33dcee9e929c554027c049f8cd195a48c3cb65757c50",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d1f88bd56fbb07e3f5cc35a6f2d0fd04cc035dc1440d6b8be1b9ea98c38c0dae",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "40791e0ef0c02e87340535093362b617a712481e9b0c17fe7550114a2b342f7a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9155206b6415617807d5ef6d4021fe2ab7d2e68b9c1c1e9630c2a8b13e7c82e3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d05816abbcf381786a71fc35481212e57a3bd56db290b37df8956b9b51fddd68",
+          "occurrences": 4
+        },
+        {
+          "sql_sha256": "9b0f3d94b3c1967e853ea1dc5415a5a90da9ecd030f3096cec635bfd2a3c080e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "829b43b799ad61464247e1589ab25d74ec57c89105015905783842528cebe3ae",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5d3a2d02e17c72b22dd6429910775f146c9894e3c830b901419fe4d2da8d655e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4339bb1c5365f43cdb61b95a979d88c26dd51edbff13d026877c7abe08bac219",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "986798a66f1def526e8f8a883d37ef4dcb0ff732fcaebbe15bda003d4fa07eef",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "48e16409ea499001bb611469abbbd8314bdacdc1fa4ebd687ec6e9d671503c91",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "38199aa1f53934980e8eb6f9194addfbf5f057deee33ba94abfa2d5dd4fe60c1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a06eff3956239a1fae98b209419054100d0b6ba7188e55a491767a8240935043",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "afae8812fd6db52d8fbbe82977d98605b54285720af4ae912b1b5a6505437fa8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a500b9c4a3b75f6787c8318081075c7c87c366f7bdf5810b685d2f72f7fd13f1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9b699cb37f88dc553229d6496d22470b590bd4339d7073e2a84fd0bc41ad6093",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw.sql",
+      "added_count": 29,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "390402096624e9c938356ca08c31a4ecb7a56a13dbdc743f21a3758c66b9e0e9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a5b936e8df1e1b0ac459a609d040f1069d70aa6446690fb794d458fae2ba812c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "09e1a54f99a023f828537e7d020a19c0e76463fe4e82e5f6c2efa4af73130028",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "420b6daf8dd541f3de63f778e683d646796904c7666b54b7c71390947b9509c7",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "a84a15a8fc82a6152701e090efbe2ba18e61cd51875326a9c29d55911b55962f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a96ee3645904e6f7e1fbc1bc64ffd2de1cb7c643a50aaa5cabcf12cc031ffd98",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e1ef434ca03900cb36a00b01ec8aca90f65a35d07b606209454b1f81657dc467",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "526cdfdfd3a8a30b77c89eae94bc616c3af3050b97d7c13cc08b0da7e81ef76b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5eaf66ea0346d91c2a468a359dc0005dab6a13e5c881a8fdccad7b2da758cb49",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1fd58c729d65787d6b8782ea2917e1d444fdf1e8c883dede258f141325753544",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3a4a9a2bc572bcc11a299d183f109224298ad4ff1aa97f84e3931eeb600552fe",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "88cf458807a111d5b23c4f4b02d30aef5d5c67b022cf43ec2bfb446f4af1d477",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6bb8e77c1078b6031dfaf4eb6f29c48072c66667b3b0167b46008e8bada5b099",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ea92789dfd8933f84610633ecb9cea8932fc4fc7820a5279e07d3f40b230cb9a",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "9221749ed034bceb4f8605dbe7a79f9945c76653ab84f435914f1ea8e8b251d5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "80b9f0dcf7df81f471c6de58a496f9c98843d80e507684d799cdfe3af29ffee5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ff4204a3ed45f8f775db27890d3192bbbf428d0f83d14e0d325085f89d873de9",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "cd6f357e08bd7f1b2d3bf5a750b9887b8ad0cb78e190ca525b46892e0dc8b033",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "39bc67f18adf02004ffd9095d93aa0a5cf03d6696ebf8ffcd6af375fea0e78d8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "db81b7fa6084b9430a8fd5fe1805fde68c9fa0dc83d1c50d52c597ef71df7c0d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "eb6b4359766bdebd845e903135f6d4594dd69357b1460b145c76746f7dc40ea3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "26f9770f2519f3bbbb5674b21c4119f395533e36788eca40d6fabe2589bd0902",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "9768aa38ccb0ca508bd4308e608fc089fbe2eeccdd5d23f4d486484ebc945461",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8acc65449e91a07c8536f40a61b8ad15c159cb64c48ce85213d784ca1cb5363e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8165db3b9964724b9effc61b44b893e29c9c17f3c085c65e4166c7dd646c7581",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw_async.sql",
+      "added_count": 9,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "2ee6d03a06f54f6d5ad13a64d98a9e907cc2a3488bb9fb5761a3997be8ce24b3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "562641a278eb793a0238f619e022c7e62a02a3c26f20921ad9eea90fd0cd0d20",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "383196f4f5b3d6ac5070263c02799c4b99068c7f0afbb29e3d805e07ea67285f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "884259efb1627fbbe59c17a157df2daf70d6196fcf1296d693148884a42a8190",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "39eb02abdfa9612c55e7d6e1d67c8f436837fa6107b3ce4a9bb75343c83bc81a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6a4716a38c1651a785ef576b8301537a220d9d495c8139b957d3ea6268908a99",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e0fd98e609d60d261cbef907545b3c3a17091b20ed5ffefb16fce66d4525fffb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9c1caa495d9c11da8d6f148f201a0bf4fb412c5eb2739c67ca90c252007ff575",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "91009a760ba14b6a5059dc15dfff6d7dfb9fd960ae67f7e2e3b0ab5ed0bba438",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw_f64.sql",
+      "added_count": 29,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "aa703c2e16684e5eb1763b6585f6c731a2ed7d75d8f1ae47220fb60474189c00",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d1f77b8b3ec3bd9de01e451fd596e2f0ae0557d85851bf8d343818e578e01075",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "adfc0821830e40ff4b0a45ad3d8dd852bc6152f3a241fe3655e65500c39fb1c9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f12c7f693aeaa87988768bdbcc16c6f26cb57c13aa97965c28e4a5575499fd6a",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "8eccea980e18c494a391a09f0d7b2b7e8b97cee7d2b6a105dbe0e6573cecf9d7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a96ee3645904e6f7e1fbc1bc64ffd2de1cb7c643a50aaa5cabcf12cc031ffd98",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e1ef434ca03900cb36a00b01ec8aca90f65a35d07b606209454b1f81657dc467",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "526cdfdfd3a8a30b77c89eae94bc616c3af3050b97d7c13cc08b0da7e81ef76b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5eaf66ea0346d91c2a468a359dc0005dab6a13e5c881a8fdccad7b2da758cb49",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1fd58c729d65787d6b8782ea2917e1d444fdf1e8c883dede258f141325753544",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3a4a9a2bc572bcc11a299d183f109224298ad4ff1aa97f84e3931eeb600552fe",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "88cf458807a111d5b23c4f4b02d30aef5d5c67b022cf43ec2bfb446f4af1d477",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6bb8e77c1078b6031dfaf4eb6f29c48072c66667b3b0167b46008e8bada5b099",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ea92789dfd8933f84610633ecb9cea8932fc4fc7820a5279e07d3f40b230cb9a",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "9221749ed034bceb4f8605dbe7a79f9945c76653ab84f435914f1ea8e8b251d5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "80b9f0dcf7df81f471c6de58a496f9c98843d80e507684d799cdfe3af29ffee5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ff4204a3ed45f8f775db27890d3192bbbf428d0f83d14e0d325085f89d873de9",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "cd6f357e08bd7f1b2d3bf5a750b9887b8ad0cb78e190ca525b46892e0dc8b033",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "39bc67f18adf02004ffd9095d93aa0a5cf03d6696ebf8ffcd6af375fea0e78d8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "db81b7fa6084b9430a8fd5fe1805fde68c9fa0dc83d1c50d52c597ef71df7c0d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "eb6b4359766bdebd845e903135f6d4594dd69357b1460b145c76746f7dc40ea3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "26f9770f2519f3bbbb5674b21c4119f395533e36788eca40d6fabe2589bd0902",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "9768aa38ccb0ca508bd4308e608fc089fbe2eeccdd5d23f4d486484ebc945461",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8acc65449e91a07c8536f40a61b8ad15c159cb64c48ce85213d784ca1cb5363e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8165db3b9964724b9effc61b44b893e29c9c17f3c085c65e4166c7dd646c7581",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_hnsw_f64_async.sql",
+      "added_count": 9,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "2ee6d03a06f54f6d5ad13a64d98a9e907cc2a3488bb9fb5761a3997be8ce24b3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "562641a278eb793a0238f619e022c7e62a02a3c26f20921ad9eea90fd0cd0d20",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9f04027e80cd4eb3816f3ba87e0e66fae84d7c35658b9eddd721b0e829cec948",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "884259efb1627fbbe59c17a157df2daf70d6196fcf1296d693148884a42a8190",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "39eb02abdfa9612c55e7d6e1d67c8f436837fa6107b3ce4a9bb75343c83bc81a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6a4716a38c1651a785ef576b8301537a220d9d495c8139b957d3ea6268908a99",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e0fd98e609d60d261cbef907545b3c3a17091b20ed5ffefb16fce66d4525fffb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9c1caa495d9c11da8d6f148f201a0bf4fb412c5eb2739c67ca90c252007ff575",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "91009a760ba14b6a5059dc15dfff6d7dfb9fd960ae67f7e2e3b0ab5ed0bba438",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/vector/vector_ivf_async.sql",
+      "added_count": 7,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "1321ebffb726ecfdef35c0143547ad7c859071c4bbabaed56615cbf2557b1336",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6474356cefe06841dfc57fa8bce3cc5e5bae5b10d2d4e4176409979c90be9c53",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9f5b57054da67fda90022d2fec45f51b943ff98e818b1993c40f7856f14b69e7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "dae9e7bb8c2e6e2eae2642b89fde77f094860dfb5ba4a2db694e76aaa4eba7c4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2e66830667348c9584d84f368d42c19fffa831034bb23b7fea52e65e250a49ab",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e7c6033aad756796b42ce801d986417719277f98747934c6818e04c15288ee76",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "00ca2a048eb70dd47874d05d50ca550063a900e2630b8dc83d74f33683964ded",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/ww_conflict.sql",
+      "added_count": 6,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "7679d9a674253a9380c01f6c8408cec47ee95a10285e9598d1621464a91fac9d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "65767aea0c5ce498eab2ac37aad81e51ececad9548db2bbf40bd2add5f4ea2a5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1ba0cda1c15118be6e0cfce5f07cbb30593760c0997b301dfad92dd2c49d97a3",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "c335527a2c11ce72c30ab9e0748b49d60ed7655244f454430e260160fcc087bc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "491286c82903e15d6e330af7a732bd03afb8fc34b919a3fae276858f0fa9cbc5",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "prepare/prepare.test",
+      "added_count": 2,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "d6e2db61431a0fdc443aeb51ffbdb5b0431ff473d3f5beb0409279faea2faa3d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "84fb79355535805320bca72c404f2c7eedd8f23e7a24dae2fc5386908d751b7c",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "publication_subscription/pub_sub2.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "01a1628d80c883e80d152f4fe59b82303dc1509995d52f7c5945c138302c2504",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "92b4368219ab7052b7c05fe4f7c9a6c3cea1d688b1cdf0bf67eb6371648f538a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "258ac5fa5c8e67c20524d269cbaf0b5ec3160c6033bcda297c41dc0c9a2ac024",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "publication_subscription/pub_sub3.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "01a1628d80c883e80d152f4fe59b82303dc1509995d52f7c5945c138302c2504",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "92b4368219ab7052b7c05fe4f7c9a6c3cea1d688b1cdf0bf67eb6371648f538a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "258ac5fa5c8e67c20524d269cbaf0b5ec3160c6033bcda297c41dc0c9a2ac024",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "publication_subscription/pub_sub_improve2.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "cd381e1489b29cee76e22db39ab000ea602145dc0d834b25703e2d7f7bbd996c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "48ab4286d0c657bd3648108b4fac027359aa38cb551565533071c33547da26af",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e6e53e27521817145deae65577d034949fc0f8bbf482946e1739da1ff0996a10",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "replace_statement/replace_statement.sql",
+      "added_count": 2,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "67eaf54505c04f63c35ce6580107168af8f5de87432d1bf061b84de89dc42685",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "20ed81b46dac2465b9dccd5fdbfbe04d70516016dfbf4589457180fba00a27c4",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "snapshot/cluster/restore_cluster_table.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "e34ccbbbc3903b1071194e1dae66b1f8987d082bd607b4d537a706e8aa90b25d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3e189e78b9c242ae9658cc1179dc94db7d0ef436074df7b8005cc6c3b921b106",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7355c2d59c641f62c4042ec045d977fb71e8401f2e1583a8feb4956338c646bb",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_cluster.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "e34ccbbbc3903b1071194e1dae66b1f8987d082bd607b4d537a706e8aa90b25d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3e189e78b9c242ae9658cc1179dc94db7d0ef436074df7b8005cc6c3b921b106",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7355c2d59c641f62c4042ec045d977fb71e8401f2e1583a8feb4956338c646bb",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "snapshot/cluster_level_snapshot_restore_to_nonsys_account.sql",
+      "added_count": 4,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "35bc772476a7371cd00a28756450454ef919cb08fb5cbfc25718e39d9b5c0bea",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f9e2f3ed0747a7fce7799ff4ccbd4c63207c37b16c38f637da9041ff5b3d733e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2d0dc928dcf684816477f4b3cfe4f1aa3e7cccbfa7cdd1a79f23e6a3426eef8f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "35b75b092b5b3fe6af62e53a23166d1f0472218c6fccdbe3343b8ae01f8e41d3",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "snapshot/nonsys_create_snapshot_without_account.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "cd381e1489b29cee76e22db39ab000ea602145dc0d834b25703e2d7f7bbd996c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "48ab4286d0c657bd3648108b4fac027359aa38cb551565533071c33547da26af",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e6e53e27521817145deae65577d034949fc0f8bbf482946e1739da1ff0996a10",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "snapshot/nonsys_restore_to_nonsys_account.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "cd381e1489b29cee76e22db39ab000ea602145dc0d834b25703e2d7f7bbd996c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "48ab4286d0c657bd3648108b4fac027359aa38cb551565533071c33547da26af",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e6e53e27521817145deae65577d034949fc0f8bbf482946e1739da1ff0996a10",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "snapshot/snapshotRead.sql",
+      "added_count": 13,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "d64ea56c94d53354b52a2e68e80a292f43c8cb66c21ec89ba63d572f2fab7525",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8de2b9e407c90d20fef804bbdb6adf5a548326fda4dc86d13080116d8261abca",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "930e13097bbbab7a28a536746f75742ce48b1c83942c6da72e2f268e0f4288f4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "884259efb1627fbbe59c17a157df2daf70d6196fcf1296d693148884a42a8190",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7e1da95b50d3efdd36c4d69866310f3354d31a603104ad6f683b26409dcb6d3c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8ec7b55070bcca1c462a98526933b68407e3e80e116b7e90c98f2ef8d6514060",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5960d6885d593b483dce1537a9c0c867d417b75944e8ea1af11a0af54b549468",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8022420ce92fb828c95a9b070756fc61d84f71a9ff108981b8cb233519856bdb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8eccd147afe71596551ccdd01725faff2160646f23887599396a900fa3859daf",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0b67e34954398f99f2b1af142bcdbcc748b84d3daa406adf9db739c287ff50d5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "19eece05bd9f71ef7fb0660101d6747c09ec4aacdd3fddbd090c0ee75f5e64a6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7a94e0224a8e74a25b3450fd717c55ce5e5836b96d2321d250baf81aaa9c875d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a94a936fc452cb1fcb76d7b09924bb567f236302723d0373ffc08309103e18ae",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "snapshot/sys_restore_to_sys_account.sql",
+      "added_count": 3,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "cd381e1489b29cee76e22db39ab000ea602145dc0d834b25703e2d7f7bbd996c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "48ab4286d0c657bd3648108b4fac027359aa38cb551565533071c33547da26af",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e6e53e27521817145deae65577d034949fc0f8bbf482946e1739da1ff0996a10",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "added_count": 34,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "d02d479cdff1fe94fda1d7439aef289f8177955e7ed6364a44f25af205f14214",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "60daa47632ba5d564668499d387bcd48179aac4e037e91cf3ade99edeeba3117",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "252599399334df9f9587438c3173bb18e596e3edae1e7a2d0761e3774c66d13c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b9a3fffaa157ec97d98766d87dea1f8f149f1fb4b34db0b7e5647f9f213c9376",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "19ee1387b96d52cea8aa1df45632f36313f415690f57259e30795a386c536455",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c6c92f7a6f038401faa822062fdaeb11279efc79ff639dc0d9d83406b7d60eb0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4107e123b0c9215487dd4228dfc200c8e1481ae937614b33ce42035bfe8a8a98",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3875609b20718a7a4578e77e081b86e6ee13a771a9cf3004437aed47e04bbfcc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "143297cbcc3af08224326824af7adf6c916b58d5e3a5bb91d733f550c5f0e7a6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1b243ac0af2b09bf6b602751ecbb4ee7d9c3e20bf0be6432ef414f7f67da716b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "31df80645f1e9d33d97a0620bb9d811bfcbfc15b2690fade155ea0b7bef622f7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5bcc146f531701c209658575c42c3b5f23c96863e7340afac0af932b19acabd1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4cafe4f125e2b18bda68d20e1993cc6c6b7e4d2845515bb545a891cb8feb3005",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1b33f66b95382ffda1a1d285a5f425ccc24d841589043469485d0bf1f0d3657b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "906481170de4c3ab22dee100cdce72a4c319d8ac38eec0d44a06b56e0fbbed96",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "51a5175686e649fd7ec3f84ef7dcc17d2d4e30f57fc74d2dd7ea1fe83d06c58d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8bad2c01139f50a53900eafbc54d6172c266a35551b498584b73f0e2abf0f35e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8292708d85f5fe98231d5a826a94315b056e552d4c5a7ea6b75583e7d681fa03",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2e76b95586d875797fd41a473ad31bbc40e9c456668d32ba0ad1a8ed3e26ebc2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "615a6a6c7d81020c00ecc6d260e15c77fad19b126caff145018574665e55599f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "84014bc1156d46150614f7c3ae70bd12d4d73f9c0d35200a9ee4e9b55554b0da",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "baa92c6d9ddca553d258e2de179c0ee5de10bcc3bde29837a1e9905270c4c822",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "abe94dc2ac1f14545b060dc584d573f3b3239da29afbde7d50facbc1056f2877",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2a2c582cb43f5b3fc5f47668ef4e4f2e785d1d7865eb477579518119c23be3bc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e4b1486122e67a1c977eee422cef7a965d26502e8d9e5bddc7abf92d65a4f4e7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ba314b80c31972cd1057d902ffd0ee5f87932fcf7ed401b8a7643cecc6cdf3f8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f4a17330165b8479ff752edc8f2e85a5838b2e74faadc4d96ed2f15d2992ea18",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "05aefd5f2502d0f4f4ef267982c1becf090ead7bf7bef482a057515c64821721",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "348e20dc40a55782696e47f49a705288b365bbea782d69ecaeb2850e878cb9dc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7ab185aa9c9c05bf785ab4a632db272c3aa23066db37dafdbfa8d09623ce3fb8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "9ccaacca9f305691e842709336d012d7952c7b705756389e330124e049640da3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "53516ae03b4753e5dd2c09e99dfbfe4cc71c1537fe8b5d01ea6f43b7bf06689f",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "786dedc648a21c750017223b959077a08628633e9702264cc8be534f64cd46d1",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "table/create_table.test",
+      "added_count": 6,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "6c8f0a279b4883d63f928ef8dde910f853d966fdafbc508953aa2cdf98d70f4a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "876df6d6c5190fdf389b328cf2b2c2dcabbf5bd1d541a4b842370106502dfc96",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3014f14a11a23ba2f6ab2134059e7463a3244ccebeb770b560fca659df4bb106",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bb40a07d35153ca8eb84657f2c2456db55bc81e5914743172737bcee0eb47db3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0b730f623fe2043b943229073fe6546ed181eab85e3d6ce499c5ae8eb040a587",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5715524c5a2e71a4b9f2e62cc234dc002ade863df6f1fb0390e9e339cf5405bd",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "table/new_table.test",
+      "added_count": 6,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "c78a804f32d39d2e34fab8f088642aa1ac4ac0a0bab532bf2931f5e66106e76d",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "01555a2d0c106880995fa06c893ce0f970edc31a37003532ef062f1a40d72ca9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "884259efb1627fbbe59c17a157df2daf70d6196fcf1296d693148884a42a8190",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0b730f623fe2043b943229073fe6546ed181eab85e3d6ce499c5ae8eb040a587",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d92f4712ab09271c79c2b254c12fa15fcdcdb4155915b75b9e296d33a7779dc8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ff1f3fb8cdbd7456879877452103cdc49dabf40f7d25ed2233d35a2a2d7d528d",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "vector/vector_index.sql",
+      "added_count": 52,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "c030dd5255c669379a8592611b29e0a07b154baeaede0f669eb8c2e5623aa279",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f42f58b010e5e0e5a9484da70b92e4ad6ce370db198bcb7381a8b20f86bf2c24",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "cde75cdf9be126ed703dc425735c4bbdf28a81288079416f793756d7ede5faf2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "457cda74582e4ffec643bcbfac38ddc784cdece06b0f9e9e763b2f002da2b9f6",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d52a971715f61bc32c956572a00100e02399b78c463e41298d219fba4d9d4bdb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "76abc73c56f3c2d69f2dffee15bdc483809fd1225d8b2c51873337572f413ae4",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "886827a6f1d9769393c2e2a3c384e405e096e3d8765f35004edd9b3a9f134c8c",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "c902262e37b275e4ab194a718ab426dfcb1b908dbcb86894779cec9a8d668e45",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2d8fc00a3ba3259c9139a2aa2f4371b6ec5ec811cc9bdad09e509b433895c634",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "fc57c79d68b659f821ecd68d9421ac43a2fe46d1f7b413918a33bf23e3e090e1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e1ef434ca03900cb36a00b01ec8aca90f65a35d07b606209454b1f81657dc467",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "62a48116c31f960db4c54d5b7ac5af0979a1bcd811bb98be9fc4301d033560b0",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "31d0ef3609e2a6b81e5c2450abf135df14b21f84a75cb32aff467cfb88a9fc69",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5e0b964ec881264e40c38136c43510277c1e700bb47fa88488a6e7519fc9f975",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c905bea84b483d190c2b3d2503bb01f604813e468e316196574638a65c2ac933",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "526cdfdfd3a8a30b77c89eae94bc616c3af3050b97d7c13cc08b0da7e81ef76b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5eaf66ea0346d91c2a468a359dc0005dab6a13e5c881a8fdccad7b2da758cb49",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1fd58c729d65787d6b8782ea2917e1d444fdf1e8c883dede258f141325753544",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3a4a9a2bc572bcc11a299d183f109224298ad4ff1aa97f84e3931eeb600552fe",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "88cf458807a111d5b23c4f4b02d30aef5d5c67b022cf43ec2bfb446f4af1d477",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6bb8e77c1078b6031dfaf4eb6f29c48072c66667b3b0167b46008e8bada5b099",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "85d7c67143d77e7abe703584fc1c873321365df3b5876d443c99facac0f89772",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "682c21e5b81df08a32741edd1e07e14d9dedd10f564cd8c00475f561645cfa6b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ea92789dfd8933f84610633ecb9cea8932fc4fc7820a5279e07d3f40b230cb9a",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "9221749ed034bceb4f8605dbe7a79f9945c76653ab84f435914f1ea8e8b251d5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "80b9f0dcf7df81f471c6de58a496f9c98843d80e507684d799cdfe3af29ffee5",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ff4204a3ed45f8f775db27890d3192bbbf428d0f83d14e0d325085f89d873de9",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "cd6f357e08bd7f1b2d3bf5a750b9887b8ad0cb78e190ca525b46892e0dc8b033",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "178b2a3210c711e983ccfccfa66407361ca7ecbdd7b7ac6f6e52bcec9f03c61f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5da365208d569c53f389659e2a15d9df0605ef18b2b259f7b729ebf2f50db773",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a2d44b0f61f97d331756f1ccf17f531f084738f86afffeb58d022af1ad00beeb",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "33bd4b1ebaabf4d4c1382ea46ca1d33dc2735d69bebd0cfad935a40a639f8aba",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "18e6b2b1b914d1fbc9d508ee212c643df989cfcb5c0d1a2deac897ce043e1b84",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "ec04a5235c2fc07ca269f04bc438da25294f9e4c666e1150a4c823ae63d74b29",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "7a2b049680c5bef7a57b0b458955ef0246f762a8cb92a4984291322fcbc1fad1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "eb6b4359766bdebd845e903135f6d4594dd69357b1460b145c76746f7dc40ea3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "26f9770f2519f3bbbb5674b21c4119f395533e36788eca40d6fabe2589bd0902",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "9768aa38ccb0ca508bd4308e608fc089fbe2eeccdd5d23f4d486484ebc945461",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8acc65449e91a07c8536f40a61b8ad15c159cb64c48ce85213d784ca1cb5363e",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8165db3b9964724b9effc61b44b893e29c9c17f3c085c65e4166c7dd646c7581",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2c6018d27513c3287b7159c73f7f16eb3533ca49bf68d667c2ed8fefe007c5ba",
+          "occurrences": 3
+        },
+        {
+          "sql_sha256": "d99254a2ac859408498acd52685929652e186a78531fd7c91b5b4daf2ad9fdb9",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "40d046dbc7ea526cd0f3397b5cfc24e6cc326acaa08bec4d7345890528ec2cff",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "vector/vector_ivf_mode.sql",
+      "added_count": 2,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "0d83f033bd45e8e89f2072d28489b100f107fd288359bd5c52fee3a3ebbd46fa",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "883746161b35444a978bed8df255cb29c1040615d56912d4d2bb8c8fe08c82fe",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "view/alter_view.sql",
+      "added_count": 15,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "c65b6ebab362fbaff5d347d87de3b88cec2fe1ac6350c03ad72bdf311718d146",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "20bd0f636d78219aa6e69b2f226ac00d0bc6791e0acd578403ef6dca7755a940",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "efecb7b0c863d90cc5dfe7df17d1ca28775c5b32a578ac6074f1195ca2789b46",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "99bab3a1de400c7d6c4ca5ef53aae12643c7294ad0bf3affd864932201094431",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "23aa29a3058f1d60e0a12449da74efe7f6984812d3ae937adc2004cdd7f40b69",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "11b23a21726071490e5a9f2a923c6617b75e610bb05ae3b6fb88febb8c0e2c28",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "46354acfa8f1da64da98aaf62e9cdfc7e1af87a0e05bf33c6e304c0a1ff6e027",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a7e8364fde4aaaf5a7ce42fa1cb713efcbd02b9c0549c620a06f23a094dade40",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "15b3a0955b425d6d06dec017843fd11248c7b4b4ff778a01c08928b06b2f9b76",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "465722e3e62b93a717e784d36a31b5208e0570366b16576e31c08c86590c312c",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "ee8173f330092b8068974f0d7d052294983730e8884e46aea429297b87141586",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e17a4174ddd7f1e02bdbe65dce4b87e6e80cf3492c19e0f17e510bf3fbb3a166",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "added_count": 9,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "252599399334df9f9587438c3173bb18e596e3edae1e7a2d0761e3774c66d13c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "b9a3fffaa157ec97d98766d87dea1f8f149f1fb4b34db0b7e5647f9f213c9376",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "19ee1387b96d52cea8aa1df45632f36313f415690f57259e30795a386c536455",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4107e123b0c9215487dd4228dfc200c8e1481ae937614b33ce42035bfe8a8a98",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "3875609b20718a7a4578e77e081b86e6ee13a771a9cf3004437aed47e04bbfcc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1b243ac0af2b09bf6b602751ecbb4ee7d9c3e20bf0be6432ef414f7f67da716b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "31df80645f1e9d33d97a0620bb9d811bfcbfc15b2690fade155ea0b7bef622f7",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4cafe4f125e2b18bda68d20e1993cc6c6b7e4d2845515bb545a891cb8feb3005",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "1b33f66b95382ffda1a1d285a5f425ccc24d841589043469485d0bf1f0d3657b",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "view/view_all.sql",
+      "added_count": 12,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "5499c7ae736bfd9a6b707ac82e9d43ad32950e38e5041c4bad0ea614c3e7a28c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c65b6ebab362fbaff5d347d87de3b88cec2fe1ac6350c03ad72bdf311718d146",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "23aa29a3058f1d60e0a12449da74efe7f6984812d3ae937adc2004cdd7f40b69",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5b072b1d575804ffa0d5c3f72aab31ca6eedae9a5b402c97b965536f7344885c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "5530908d9414e12805fd81a699a635a16870ece32489396066131908127e540c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "11b23a21726071490e5a9f2a923c6617b75e610bb05ae3b6fb88febb8c0e2c28",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "15b3a0955b425d6d06dec017843fd11248c7b4b4ff778a01c08928b06b2f9b76",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "fe938967a3329109bb3c92bd5265a32276ddabd8973898538788f0e0a0cee189",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "020ac4fd5d0676494178d6c36c23fe6b309fb5571be544bac5111e7aa3ddb083",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f11520ffbce1a1a145161db162ea7ed8f89ac376a7800dfa729eadd08ae88862",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "465722e3e62b93a717e784d36a31b5208e0570366b16576e31c08c86590c312c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e17a4174ddd7f1e02bdbe65dce4b87e6e80cf3492c19e0f17e510bf3fbb3a166",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "zz_accesscontrol/inner_object.sql",
+      "added_count": 1,
+      "lost_count": 0,
+      "added": [
+        {
+          "sql_sha256": "dc2c712ea3a4e3f91f59259a1137b8976cbc53b4b153c92e3600607c751a9af9",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    }
+  ]
+}

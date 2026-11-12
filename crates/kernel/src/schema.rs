@@ -66,6 +66,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
     let mut fields = Vec::new();
     let mut primary = None;
     let mut names = HashSet::new();
+    let mut index_specs = Vec::new();
     for (index, column) in create.columns.iter().enumerate() {
         let name = ident(&column.name.value)?;
         if !names.insert(name.clone()) {
@@ -190,6 +191,10 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
                     }
                     nullable = false;
                 }
+                ColumnOption::Unique {
+                    is_primary: false,
+                    characteristics: None,
+                } => index_specs.push((None, vec![name.clone()], true)),
                 _ => return Err(Error::unsupported("column option is not implemented")),
             }
         }
@@ -227,10 +232,39 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
                 return Err(bad("multiple primary keys"));
             }
             fields[index].nullable = false;
+        } else if let TableConstraint::Unique {
+            index_name,
+            index_type: None,
+            columns,
+            index_options,
+            characteristics: None,
+            nulls_distinct: NullsDistinctOption::None,
+            ..
+        } = constraint
+            && index_options.is_empty()
+        {
+            index_specs.push((
+                index_name.as_ref().map(|n| n.value.clone()),
+                columns.iter().map(|c| c.value.clone()).collect(),
+                true,
+            ));
+        } else if let TableConstraint::Index {
+            name,
+            index_type: None,
+            columns,
+            ..
+        } = constraint
+        {
+            index_specs.push((
+                name.as_ref().map(|n| n.value.clone()),
+                columns.iter().map(|c| c.value.clone()).collect(),
+                false,
+            ));
         } else {
             return Err(Error::unsupported("table constraint is not implemented"));
         }
     }
+    let indexes = index_definitions(&fields, index_specs)?;
     for (column, field) in create.columns.iter().zip(&fields) {
         if !field.nullable
             && column
@@ -280,9 +314,95 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
     Ok(Schema {
         fields,
         primary,
+        indexes,
         sequence: None,
         view: false,
     })
+}
+
+fn index_definitions(
+    fields: &[Field],
+    mut specs: Vec<(Option<String>, Vec<String>, bool)>,
+) -> Result<Vec<Index>> {
+    if specs.len() > 16 {
+        return Err(Error::unsupported(
+            "at most 16 secondary indexes are implemented",
+        ));
+    }
+    // MO assigns generated regular-index names before generated unique names.
+    specs.sort_by_key(|(_, _, unique)| *unique);
+    // Explicit names reserve their slots even when the declaration follows an
+    // unnamed index; generated names are then allocated in MO's group order.
+    let mut names = HashSet::new();
+    for (name, _, _) in &specs {
+        if let Some(name) = name {
+            let name = ident(name)?;
+            if !names.insert(name.clone()) {
+                return Err(Error::new(
+                    1061,
+                    "42000",
+                    format!("duplicate key name '{name}'"),
+                ));
+            }
+        }
+    }
+    let mut indexes = Vec::new();
+    for (name, columns, unique) in specs {
+        if columns.is_empty() || columns.len() > 16 {
+            return Err(Error::unsupported("index requires 1..16 columns"));
+        }
+        let mut indices = Vec::new();
+        for column in &columns {
+            let name = ident(column)?;
+            let index = fields.iter().position(|f| f.name == name).ok_or_else(|| {
+                Error::new(
+                    20301,
+                    "HY000",
+                    format!("invalid input: column '{column}' is not exist"),
+                )
+            })?;
+            if indices.contains(&index) {
+                return Err(Error::unsupported(
+                    "repeated index columns are not implemented",
+                ));
+            }
+            let label = match fields[index].kind {
+                Kind::Json => Some("JSON"),
+                Kind::Text => Some("TEXT"),
+                Kind::Vector(_) | Kind::Vector64(_) => Some("VECTOR"),
+                _ => None,
+            };
+            if let Some(label) = label {
+                return Err(Error::new(
+                    20105,
+                    "HY000",
+                    format!(
+                        "not supported: {label} column '{}' cannot be in index",
+                        fields[index].name
+                    ),
+                ));
+            }
+            indices.push(index);
+        }
+        let base = ident(name.as_deref().unwrap_or(&fields[indices[0]].name))?;
+        let generated = name.is_none();
+        let mut chosen = base.clone();
+        if generated {
+            let mut suffix = 2;
+            while names.contains(&chosen) {
+                chosen = ident(&format!("{base}_{suffix}"))?;
+                suffix += 1;
+            }
+            names.insert(chosen.clone());
+        }
+        indexes.push(Index {
+            name: chosen,
+            columns: indices,
+            unique,
+        });
+    }
+    indexes.sort_by_key(|index| !index.unique);
+    Ok(indexes)
 }
 
 fn is_null_literal(expr: &Expr) -> bool {
