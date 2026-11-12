@@ -1,0 +1,355 @@
+{
+  "description": "Synthetic differential probe in an isolated MO reference and temporary mors server; not a substitute for official cases.",
+  "reference_provenance": {
+    "image": "matrixorigin/matrixone:4.2.8",
+    "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "image_source_version_equal": "Unverified",
+    "probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\npublic class NestedDecimalProbe {\n  public static void main(String[] args) throws Exception {\n    String url=\"jdbc:mysql://127.0.0.1:\"+args[0]+\"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&useLocalSessionState=true&alwaysSendSetIsolation=false&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c=DriverManager.getConnection(url,args[1],System.getenv(\"PROBE_PASSWORD\"))) {\n      VectorMetricProbe.query(c,\"setup-db\",\"CREATE DATABASE nested_decimal_fixture\");\n      VectorMetricProbe.query(c,\"setup-use\",\"USE nested_decimal_fixture\");\n      VectorMetricProbe.query(c,\"setup-table\",\"CREATE TABLE dst(a DOUBLE)\");\n      VectorMetricProbe.query(c,\"mod-nested\",\"SELECT (0.1+0.2) % (0.1+0.1) AS n\");\n      VectorMetricProbe.query(c,\"div-nested\",\"SELECT (0.1+0.2) / (0.1+0.1) AS n\");\n      VectorMetricProbe.query(c,\"explicit-cast\",\"SELECT CAST(7.5 AS DOUBLE) % CAST(2 AS DOUBLE) AS n\");\n      VectorMetricProbe.query(c,\"insert\",\"INSERT INTO dst VALUES((0.1+0.2) % (0.1+0.1))\");\n      VectorMetricProbe.query(c,\"select-inserted\",\"SELECT a FROM dst\");\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+    "probe_sha256": "46df6c1fb72edc915408f3da88f178fd92cbd2e74c7fc0f598804cc1ed14fa1e",
+    "runner_source": "import hashlib,json,os,subprocess,sys,tempfile\nfrom pathlib import Path\nROOT=Path.cwd()\nsys.path.insert(0,str(ROOT/'scripts'))\nimport autocommit_probe as runner\nbase=ROOT/'target/cj-arithmetic-study'\njars=[ROOT/'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',ROOT/'target/mo-tester/lib/gson-2.8.5.jar']\ndef sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()\ndef client(cp,port,user,password):\n p=runner.java(cp,'NestedDecimalProbe',[str(port),user],password)\n if p.returncode: raise RuntimeError(p.stderr[-3000:])\n return json.loads(p.stdout)\nwith tempfile.TemporaryDirectory(prefix='mors-nested-decimal-probe-') as d:\n cp=os.pathsep.join([d,*map(str,jars)])\n subprocess.run(['javac','-d',d,'-cp',cp,str(ROOT/'scripts/VectorMetricProbe.java'),str(ROOT/'scripts/CheckConnect.java'),str(base/'NestedDecimalProbe.java')],check=True)\n reference=runner.run_reference('matrixorigin/matrixone:4.2.8',Path('/Users/fangyuan/code/matrixone'),cp,client=client)\ndata={'image':'matrixorigin/matrixone:4.2.8','image_id':subprocess.check_output(['docker','image','inspect','--format','{{.Id}}','matrixorigin/matrixone:4.2.8'],text=True).strip(),'image_source_version_equal':'Unverified','probe_source':(base/'NestedDecimalProbe.java').read_text(),'probe_sha256':sha(base/'NestedDecimalProbe.java'),'runner_source':Path(__file__).read_text(),'runner_sha256':sha(Path(__file__)),'helper_sha256':{str(p.relative_to(ROOT)):sha(p) for p in [ROOT/'scripts/autocommit_probe.py',ROOT/'scripts/VectorMetricProbe.java',ROOT/'scripts/CheckConnect.java',*jars]},'reference':reference}\ndest=base/'nested-decimal-reference.json'\nif dest.exists(): raise RuntimeError('refusing to overwrite reference')\ndest.write_text(json.dumps(data,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps([{'label':x['label'],'error':x.get('error'),'rows':x.get('rows'),'affected':x.get('affected')} for x in reference],ensure_ascii=False))\n",
+    "runner_sha256": "c7e71b7e92be54de71b4b74d5e16cc6c7db7e4929da11b0ef6dae0b4cf0a842f",
+    "helper_sha256": {
+      "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+      "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+      "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+      "target/mo-tester/lib/mysql-connector-java-8.0.15.jar": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+      "target/mo-tester/lib/gson-2.8.5.jar": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81"
+    },
+    "reference": [
+      {
+        "label": "setup-db",
+        "sql": "CREATE DATABASE nested_decimal_fixture",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "setup-use",
+        "sql": "USE nested_decimal_fixture",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-table",
+        "sql": "CREATE TABLE dst(a DOUBLE)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "mod-nested",
+        "sql": "SELECT (0.1+0.2) % (0.1+0.1) AS n",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "n",
+            "jdbc": 3,
+            "scale": 1,
+            "precision": 18,
+            "wire": 0,
+            "charset": 63,
+            "length": 20,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0.1"
+          ]
+        ]
+      },
+      {
+        "label": "div-nested",
+        "sql": "SELECT (0.1+0.2) / (0.1+0.1) AS n",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "n",
+            "jdbc": 3,
+            "scale": 7,
+            "precision": 38,
+            "wire": 0,
+            "charset": 63,
+            "length": 40,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1.5000000"
+          ]
+        ]
+      },
+      {
+        "label": "explicit-cast",
+        "sql": "SELECT CAST(7.5 AS DOUBLE) % CAST(2 AS DOUBLE) AS n",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "n",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1.5"
+          ]
+        ]
+      },
+      {
+        "label": "insert",
+        "sql": "INSERT INTO dst VALUES((0.1+0.2) % (0.1+0.1))",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "select-inserted",
+        "sql": "SELECT a FROM dst",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0.10000000000000003"
+          ]
+        ]
+      }
+    ]
+  },
+  "candidate_sha256": "6fcfcc4d5ba7625f6a5d6a61938d4f7c108c84f94a7715f13ab6060861520b18",
+  "candidate": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE nested_decimal_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE nested_decimal_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE dst(a DOUBLE)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "mod-nested",
+      "sql": "SELECT (0.1+0.2) % (0.1+0.1) AS n",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "DECIMAL division and remainder are not implemented"
+      }
+    },
+    {
+      "label": "div-nested",
+      "sql": "SELECT (0.1+0.2) / (0.1+0.1) AS n",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "DECIMAL division and remainder are not implemented"
+      }
+    },
+    {
+      "label": "explicit-cast",
+      "sql": "SELECT CAST(7.5 AS DOUBLE) % CAST(2 AS DOUBLE) AS n",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "n",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1.5"
+        ]
+      ]
+    },
+    {
+      "label": "insert",
+      "sql": "INSERT INTO dst VALUES((0.1+0.2) % (0.1+0.1))",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "DECIMAL division and remainder are not implemented"
+      }
+    },
+    {
+      "label": "select-inserted",
+      "sql": "SELECT a FROM dst",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "mod-nested",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "n",
+            "jdbc": 3,
+            "scale": 1,
+            "precision": 18,
+            "wire": 0,
+            "charset": 63,
+            "length": 20,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0.1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "DECIMAL division and remainder are not implemented"
+        }
+      }
+    },
+    {
+      "label": "div-nested",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "n",
+            "jdbc": 3,
+            "scale": 7,
+            "precision": 38,
+            "wire": 0,
+            "charset": 63,
+            "length": 40,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1.5000000"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "DECIMAL division and remainder are not implemented"
+        }
+      }
+    },
+    {
+      "label": "insert",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "DECIMAL division and remainder are not implemented"
+        }
+      }
+    },
+    {
+      "label": "select-inserted",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0.10000000000000003"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      }
+    }
+  ],
+  "runner_source": "import hashlib,json,os,subprocess,sys,tempfile\nfrom pathlib import Path\nROOT=Path.cwd()\nsys.path.insert(0,str(ROOT/'scripts'))\nimport autocommit_probe as runner\nbase=ROOT/'target/cj-arithmetic-study'\njars=[ROOT/'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',ROOT/'target/mo-tester/lib/gson-2.8.5.jar']\ndef sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()\ndef client(cp,port,user,password):\n p=runner.java(cp,'NestedDecimalProbe',[str(port),user],password)\n if p.returncode: raise RuntimeError(p.stderr[-3000:])\n return json.loads(p.stdout)\nreference=json.loads((base/'nested-decimal-reference.json').read_text())\nassert sha(base/'NestedDecimalProbe.java') == reference['probe_sha256']\nwith tempfile.TemporaryDirectory(prefix='mors-nested-decimal-candidate-') as d:\n cp=os.pathsep.join([d,*map(str,jars)])\n subprocess.run(['javac','-d',d,'-cp',cp,str(ROOT/'scripts/VectorMetricProbe.java'),str(ROOT/'scripts/CheckConnect.java'),str(base/'NestedDecimalProbe.java')],check=True)\n candidate=runner.run_mors(base/'final-mors',cp,client=client)\ndata={'description':'Synthetic differential probe in an isolated MO reference and temporary mors server; not a substitute for official cases.','reference_provenance':reference,'candidate_sha256':sha(base/'final-mors'),'candidate':candidate,'differences':runner.differences(reference['reference'],candidate),'runner_source':Path(__file__).read_text(),'runner_sha256':sha(Path(__file__))}\ndest=ROOT/'compatibility/results/2026-11-13-scalar-division-nested-decimal-final-macos-arm64.json'\nif dest.exists(): raise RuntimeError('refusing to overwrite evidence')\ndest.write_text(json.dumps(data,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps({'steps':len(candidate),'differences':len(data['differences']),'labels':[x['label'] for x in data['differences']]},ensure_ascii=False))\n",
+  "runner_sha256": "6cfd271000aaac44936eb88262a9ae15e5482b1add8b3c5bdaa3af94defb8103"
+}

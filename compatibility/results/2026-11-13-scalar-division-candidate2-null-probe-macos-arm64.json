@@ -1,0 +1,573 @@
+{
+  "description": "Synthetic differential probe in an isolated MO reference and temporary mors server; not a substitute for official cases.",
+  "reference_provenance": {
+    "image": "matrixorigin/matrixone:4.2.8",
+    "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "image_source_version_equal": "Unverified",
+    "probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\npublic class NullDivisionProbe {\n  public static void main(String[] args) throws Exception {\n    String url=\"jdbc:mysql://127.0.0.1:\"+args[0]+\"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&useLocalSessionState=true&alwaysSendSetIsolation=false&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c=DriverManager.getConnection(url,args[1],System.getenv(\"PROBE_PASSWORD\"))) {\n      VectorMetricProbe.query(c,\"setup-db\",\"CREATE DATABASE null_division_fixture\");\n      VectorMetricProbe.query(c,\"setup-use\",\"USE null_division_fixture\");\n      VectorMetricProbe.query(c,\"setup-src\",\"CREATE TABLE src(id INT PRIMARY KEY,a BIGINT,b BIGINT)\");\n      VectorMetricProbe.query(c,\"setup-dst\",\"CREATE TABLE dst(id INT PRIMARY KEY,a BIGINT)\");\n      VectorMetricProbe.query(c,\"setup-data\",\"INSERT INTO src VALUES(1,NULL,0),(2,1,0)\");\n      VectorMetricProbe.query(c,\"null-literal\",\"INSERT INTO dst VALUES(1,NULL DIV 0)\");\n      VectorMetricProbe.query(c,\"null-col-const\",\"INSERT INTO dst SELECT id+10,a DIV 0 FROM src WHERE id=1\");\n      VectorMetricProbe.query(c,\"null-col-col\",\"INSERT INTO dst SELECT id+20,a DIV b FROM src WHERE id=1\");\n      VectorMetricProbe.query(c,\"null-col-update\",\"UPDATE src SET b=a DIV 0 WHERE id=1\");\n      VectorMetricProbe.query(c,\"null-col-mod\",\"INSERT INTO dst SELECT id+30,MOD(a,0) FROM src WHERE id=1\");\n      VectorMetricProbe.query(c,\"null-col-divide\",\"INSERT INTO dst SELECT id+40,a/0 FROM src WHERE id=1\");\n      VectorMetricProbe.query(c,\"empty-const\",\"INSERT INTO dst SELECT id+50,a DIV 0 FROM src WHERE id=99\");\n      VectorMetricProbe.query(c,\"final-src\",\"SELECT * FROM src ORDER BY id\");\n      VectorMetricProbe.query(c,\"final-dst\",\"SELECT * FROM dst ORDER BY id\");\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+    "probe_sha256": "90ac45ab53160f6894ec997a7c09ef88e804d09b95c8033f09d52f928ad5dcf1",
+    "runner_source": "import hashlib,json,os,subprocess,sys,tempfile\nfrom pathlib import Path\nROOT=Path.cwd()\nsys.path.insert(0,str(ROOT/'scripts'))\nimport autocommit_probe as runner\nbase=ROOT/'target/cj-arithmetic-study'\njars=[ROOT/'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',ROOT/'target/mo-tester/lib/gson-2.8.5.jar']\ndef sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()\ndef client(cp,port,user,password):\n p=runner.java(cp,'NullDivisionProbe',[str(port),user],password)\n if p.returncode: raise RuntimeError(p.stderr[-3000:])\n return json.loads(p.stdout)\nwith tempfile.TemporaryDirectory(prefix='mors-null-division-probe-') as d:\n cp=os.pathsep.join([d,*map(str,jars)])\n subprocess.run(['javac','-d',d,'-cp',cp,str(ROOT/'scripts/VectorMetricProbe.java'),str(ROOT/'scripts/CheckConnect.java'),str(base/'NullDivisionProbe.java')],check=True)\n reference=runner.run_reference('matrixorigin/matrixone:4.2.8',Path('/Users/fangyuan/code/matrixone'),cp,client=client)\ndata={'image':'matrixorigin/matrixone:4.2.8','image_id':subprocess.check_output(['docker','image','inspect','--format','{{.Id}}','matrixorigin/matrixone:4.2.8'],text=True).strip(),'image_source_version_equal':'Unverified','probe_source':(base/'NullDivisionProbe.java').read_text(),'probe_sha256':sha(base/'NullDivisionProbe.java'),'runner_source':Path(__file__).read_text(),'runner_sha256':sha(Path(__file__)),'helper_sha256':{str(p.relative_to(ROOT)):sha(p) for p in [ROOT/'scripts/autocommit_probe.py',ROOT/'scripts/VectorMetricProbe.java',ROOT/'scripts/CheckConnect.java',*jars]},'reference':reference}\ndest=base/'null-division-reference.json'\nif dest.exists(): raise RuntimeError('refusing to overwrite reference')\ndest.write_text(json.dumps(data,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps([{'label':x['label'],'error':x.get('error'),'rows':x.get('rows'),'affected':x.get('affected')} for x in reference],ensure_ascii=False))\n",
+    "runner_sha256": "4c63e53c451425e78ef83046b08e3b19de1afa3beee145c3ea92ec1a6f907b79",
+    "helper_sha256": {
+      "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+      "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+      "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+      "target/mo-tester/lib/mysql-connector-java-8.0.15.jar": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+      "target/mo-tester/lib/gson-2.8.5.jar": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81"
+    },
+    "reference": [
+      {
+        "label": "setup-db",
+        "sql": "CREATE DATABASE null_division_fixture",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "setup-use",
+        "sql": "USE null_division_fixture",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-src",
+        "sql": "CREATE TABLE src(id INT PRIMARY KEY,a BIGINT,b BIGINT)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-dst",
+        "sql": "CREATE TABLE dst(id INT PRIMARY KEY,a BIGINT)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-data",
+        "sql": "INSERT INTO src VALUES(1,NULL,0),(2,1,0)",
+        "prepared": false,
+        "affected": 2
+      },
+      {
+        "label": "null-literal",
+        "sql": "INSERT INTO dst VALUES(1,NULL DIV 0)",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "null-col-const",
+        "sql": "INSERT INTO dst SELECT id+10,a DIV 0 FROM src WHERE id=1",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "null-col-col",
+        "sql": "INSERT INTO dst SELECT id+20,a DIV b FROM src WHERE id=1",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "null-col-update",
+        "sql": "UPDATE src SET b=a DIV 0 WHERE id=1",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "null-col-mod",
+        "sql": "INSERT INTO dst SELECT id+30,MOD(a,0) FROM src WHERE id=1",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "null-col-divide",
+        "sql": "INSERT INTO dst SELECT id+40,a/0 FROM src WHERE id=1",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "empty-const",
+        "sql": "INSERT INTO dst SELECT id+50,a DIV 0 FROM src WHERE id=99",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "final-src",
+        "sql": "SELECT * FROM src ORDER BY id",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            null,
+            null
+          ],
+          [
+            "2",
+            "1",
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "final-dst",
+        "sql": "SELECT * FROM dst ORDER BY id",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            null
+          ],
+          [
+            "11",
+            null
+          ],
+          [
+            "21",
+            null
+          ],
+          [
+            "31",
+            null
+          ],
+          [
+            "41",
+            null
+          ]
+        ]
+      }
+    ]
+  },
+  "candidate_sha256": "30685c4477e067865ee5900c9ec2edc2bab8d7f67f1763c704e6f3c70ba56d92",
+  "candidate": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE null_division_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE null_division_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-src",
+      "sql": "CREATE TABLE src(id INT PRIMARY KEY,a BIGINT,b BIGINT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-dst",
+      "sql": "CREATE TABLE dst(id INT PRIMARY KEY,a BIGINT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO src VALUES(1,NULL,0),(2,1,0)",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "null-literal",
+      "sql": "INSERT INTO dst VALUES(1,NULL DIV 0)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "null-col-const",
+      "sql": "INSERT INTO dst SELECT id+10,a DIV 0 FROM src WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "null-col-col",
+      "sql": "INSERT INTO dst SELECT id+20,a DIV b FROM src WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "null-col-update",
+      "sql": "UPDATE src SET b=a DIV 0 WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "null-col-mod",
+      "sql": "INSERT INTO dst SELECT id+30,MOD(a,0) FROM src WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "null-col-divide",
+      "sql": "INSERT INTO dst SELECT id+40,a/0 FROM src WHERE id=1",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "empty-const",
+      "sql": "INSERT INTO dst SELECT id+50,a DIV 0 FROM src WHERE id=99",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "final-src",
+      "sql": "SELECT * FROM src ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "a",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "b",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          null,
+          null
+        ],
+        [
+          "2",
+          "1",
+          "0"
+        ]
+      ]
+    },
+    {
+      "label": "final-dst",
+      "sql": "SELECT * FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "a",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          null
+        ],
+        [
+          "11",
+          null
+        ],
+        [
+          "21",
+          null
+        ],
+        [
+          "31",
+          null
+        ],
+        [
+          "41",
+          null
+        ]
+      ]
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "final-src",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            null,
+            null
+          ],
+          [
+            "2",
+            "1",
+            "0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            null,
+            null
+          ],
+          [
+            "2",
+            "1",
+            "0"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "final-dst",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            null
+          ],
+          [
+            "11",
+            null
+          ],
+          [
+            "21",
+            null
+          ],
+          [
+            "31",
+            null
+          ],
+          [
+            "41",
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            null
+          ],
+          [
+            "11",
+            null
+          ],
+          [
+            "21",
+            null
+          ],
+          [
+            "31",
+            null
+          ],
+          [
+            "41",
+            null
+          ]
+        ]
+      }
+    }
+  ],
+  "runner_source": "import hashlib,json,os,subprocess,sys,tempfile\nfrom pathlib import Path\nROOT=Path.cwd()\nsys.path.insert(0,str(ROOT/'scripts'))\nimport autocommit_probe as runner\nbase=ROOT/'target/cj-arithmetic-study'\njars=[ROOT/'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',ROOT/'target/mo-tester/lib/gson-2.8.5.jar']\ndef sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()\ndef client(cp,port,user,password):\n p=runner.java(cp,'NullDivisionProbe',[str(port),user],password)\n if p.returncode: raise RuntimeError(p.stderr[-3000:])\n return json.loads(p.stdout)\nreference=json.loads((base/'null-division-reference.json').read_text())\nassert sha(base/'NullDivisionProbe.java') == reference['probe_sha256']\nwith tempfile.TemporaryDirectory(prefix='mors-null-division-candidate-') as d:\n cp=os.pathsep.join([d,*map(str,jars)])\n subprocess.run(['javac','-d',d,'-cp',cp,str(ROOT/'scripts/VectorMetricProbe.java'),str(ROOT/'scripts/CheckConnect.java'),str(base/'NullDivisionProbe.java')],check=True)\n candidate=runner.run_mors(base/'final-mors',cp,client=client)\ndata={'description':'Synthetic differential probe in an isolated MO reference and temporary mors server; not a substitute for official cases.','reference_provenance':reference,'candidate_sha256':sha(base/'final-mors'),'candidate':candidate,'differences':runner.differences(reference['reference'],candidate),'runner_source':Path(__file__).read_text(),'runner_sha256':sha(Path(__file__))}\ndest=ROOT/'compatibility/results/2026-11-13-scalar-division-null-probe-macos-arm64.json'\nif dest.exists(): raise RuntimeError('refusing to overwrite evidence')\ndest.write_text(json.dumps(data,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps({'steps':len(candidate),'differences':len(data['differences']),'labels':[x['label'] for x in data['differences']]},ensure_ascii=False))\n",
+  "runner_sha256": "bd71cef46a34dbd57ae2e8c81443e416e6e27204e14f4ad9b274aa5093163268"
+}

@@ -2,6 +2,7 @@
 
 mod account_privileges;
 mod aggregate;
+mod arithmetic;
 mod bind;
 mod boolean;
 mod catalog_query;

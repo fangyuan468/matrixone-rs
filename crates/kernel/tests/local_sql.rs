@@ -258,7 +258,10 @@ fn jdbc_system_variables_are_typed() {
     assert_eq!(reply.rows, vec![vec![Cell::Int(1), Cell::Int(65536)]]);
     assert_eq!(
         sql(&mut s, "SELECT @@character_set_results, @@sql_mode").rows,
-        vec![vec![Cell::Null, Cell::Text("STRICT_TRANS_TABLES".into())]]
+        vec![vec![
+            Cell::Null,
+            Cell::Text("ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES".into())
+        ]]
     );
     assert_eq!(
         s.execute("SELECT @@unknown_variable", &[], false)

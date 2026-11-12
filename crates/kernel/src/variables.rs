@@ -105,8 +105,8 @@ pub(crate) fn read(
         "character_set_results" => Cell::Null,
         "collation_server" | "collation_connection" => Cell::Text("utf8mb4_bin".into()),
         "init_connect" => Cell::Text(String::new()),
-        // Supported transactional types reject invalid values rather than truncating them.
-        "sql_mode" => Cell::Text("STRICT_TRANS_TABLES".into()),
+        // These two fixed modes describe the supported transactional behavior.
+        "sql_mode" => Cell::Text("ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES".into()),
         "time_zone" => Cell::Text(if global { "UTC" } else { time_zone }.into()),
         "system_time_zone" => Cell::Text("UTC".into()),
         "transaction_isolation" | "tx_isolation" => Cell::Text("SERIALIZABLE".into()),

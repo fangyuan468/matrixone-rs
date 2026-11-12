@@ -286,6 +286,30 @@ pub(crate) fn altered_column_schemas(
 }
 
 pub(crate) fn ensure_legacy_readable(query: &Query) -> Result<()> {
+    struct NewArithmetic;
+    impl Visitor for NewArithmetic {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if matches!(
+                expr,
+                Expr::BinaryOp {
+                    op: sqlparser::ast::BinaryOperator::MyIntegerDivide
+                        | sqlparser::ast::BinaryOperator::Modulo,
+                    ..
+                }
+            ) || matches!(expr, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("mod"))
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    if query.visit(&mut NewArithmetic).is_break() {
+        return Err(Error::unsupported(
+            "stored views using DIV or MOD are not implemented",
+        ));
+    }
     if !matches!(crate::sql::parse_legacy(&query.to_string()),
         Ok(sqlparser::ast::Statement::Query(parsed)) if parsed.as_ref() == query)
     {
@@ -363,6 +387,30 @@ pub(crate) fn schema(
         .map(|from| table_name(relation(from)?, context.database))
         .transpose()?;
     let source = source.as_ref().map(|name| view.schema(name)).transpose()?;
+    // Scalar division was not executable by older readers. Existing vector
+    // division views remain readable without requiring a new storage format.
+    struct ScalarDivide<'a>(Option<&'a Schema>);
+    impl Visitor for ScalarDivide<'_> {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if matches!(
+                expr,
+                Expr::BinaryOp {
+                    op: sqlparser::ast::BinaryOperator::Divide,
+                    ..
+                }
+            ) && !matches!(crate::bind::validate_expr(expr, self.0), Ok(kind) if crate::vector_ops::is_vector(&kind))
+            {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    if query.visit(&mut ScalarDivide(source.as_ref())).is_break() {
+        return Err(Error::unsupported(
+            "stored views using scalar division are not implemented",
+        ));
+    }
     let mut fields = Vec::new();
     let mut names = HashSet::new();
     for item in &select.projection {

@@ -437,6 +437,7 @@ impl Session {
             view_security_invoker: self.view_security_invoker,
             time_zone: &self.time_zone,
             password_policy,
+            division_by_zero_is_error: false,
             cancel: &self.cancel,
             like_patterns: &like_patterns,
             subqueries: None,
@@ -663,6 +664,15 @@ impl Session {
                 }
             }
             command => {
+                let context = EvalContext {
+                    division_by_zero_is_error: matches!(
+                        command,
+                        crate::sql::Command::Insert(..)
+                            | crate::sql::Command::Update(..)
+                            | crate::sql::Command::Delete(..)
+                    ),
+                    ..context
+                };
                 if prepare {
                     if let Some(principal) = &self.principal {
                         self.with_view(|view| {

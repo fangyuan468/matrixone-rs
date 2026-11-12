@@ -78,6 +78,8 @@ DATE 列和单列主键已有[有限基础](adr/0084-date-columns.md)；整数�
 
 精确 DECIMAL/NUMERIC 列已有[有限基础](adr/0082-decimal-columns.md)；完整算术、CAST、隐式转换、主键和其他类型语义仍待实现，不能把类型建表成功当作原始文件通过。
 
+标量除法和取模已有[有限整数与浮点子集](adr/0117-scalar-division.md)，包含默认 DML 除零错误；精确十进制表达式、完整数值重载、动态 SQL 模式和持久视图仍需补齐。
+
 ALTER TABLE 的数据库级授撤、单列加列、删除和重命名已有[有限子集](adr/0070-alter-table-add-column.md)、[删列与重命名](adr/0108-alter-column-reshape.md)，旧行、索引与嵌套通配视图同事务更新；复合主键、外键、其他加列选项、修改列和在线大表变更仍是缺口，完整原始 DDL 及角色能力仍未对齐。
 
 CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges.md)已有持久化、继承和有限转授；[视图对象子集](adr/0064-definer-view-slice.md)支持定义者角色的动态查询及 SELECT 授撤，[调用者视图](adr/0065-invoker-views.md)检查同一角色的完整权限链。[视图 SELECT 转授](adr/0075-view-select-grant-option.md)及[显式视图 OWNERSHIP](adr/0076-view-ownership.md)支持已验证的作用域与角色路径；视图 ALL、非管理员撤权、完整 SQL 和依赖变更后的完整重绑定仍缺失，视图原 case 仍失败。

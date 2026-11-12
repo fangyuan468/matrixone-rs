@@ -496,6 +496,18 @@ pub(crate) fn eval(
                 {
                     return crate::vector_ops::arithmetic(a, b, op);
                 }
+                if *op == BinaryOperator::Divide {
+                    let single = crate::bind::validate_expr_in(left, schema, context)?
+                        == Kind::Float32
+                        && crate::bind::validate_expr_in(right, schema, context)? == Kind::Float32;
+                    return crate::arithmetic::evaluate(
+                        op,
+                        a,
+                        b,
+                        single,
+                        context.division_by_zero_is_error,
+                    );
+                }
                 let single_precision = matches!((&a, &b), (Cell::Float(_), Cell::Float(_)))
                     && schema.is_some()
                     && crate::bind::validate_expr_in(left, schema, context)? == Kind::Float32
@@ -549,6 +561,17 @@ pub(crate) fn eval(
                     )),
                 };
             }
+            if matches!(op, BinaryOperator::MyIntegerDivide | BinaryOperator::Modulo) {
+                let single = crate::bind::validate_expr_in(left, schema, context)? == Kind::Float32
+                    && crate::bind::validate_expr_in(right, schema, context)? == Kind::Float32;
+                return crate::arithmetic::evaluate(
+                    op,
+                    a,
+                    b,
+                    single,
+                    context.division_by_zero_is_error,
+                );
+            }
             let cmp = compare_expr(left, right, a, b, schema, context)?;
             Ok(Cell::Int(i64::from(match op {
                 BinaryOperator::Eq => cmp.is_eq(),
@@ -576,6 +599,19 @@ pub(crate) fn eval(
         Expr::Function(f) => {
             let values = args(f)?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                "mod" if values.len() == 2 => {
+                    let single = crate::bind::validate_expr_in(values[0], schema, context)?
+                        == Kind::Float32
+                        && crate::bind::validate_expr_in(values[1], schema, context)?
+                            == Kind::Float32;
+                    crate::arithmetic::evaluate(
+                        &BinaryOperator::Modulo,
+                        recurse(values[0])?,
+                        recurse(values[1])?,
+                        single,
+                        context.division_by_zero_is_error,
+                    )
+                }
                 name @ ("if" | "ifnull" | "nullif" | "coalesce") => {
                     let kind = crate::bind::validate_expr_in(expr, schema, context)?;
                     let value = match name {

@@ -3,12 +3,87 @@ use crate::schema::{ident, schema};
 use crate::types::*;
 use sqlparser::{
     ast::*,
-    dialect::MySqlDialect,
+    dialect::{Dialect, MySqlDialect, Precedence},
     keywords::Keyword,
-    parser::Parser,
+    parser::{Parser, ParserError},
     tokenizer::{Token, TokenWithSpan, Tokenizer, Whitespace, Word},
 };
 use std::ops::ControlFlow;
+
+// sqlparser 0.53 parses DIV with parse_expr().unwrap(), which both changes
+// associativity and can panic on malformed input. Preserve the MySQL dialect's
+// other hooks while using its precedence-aware, fallible expression parser.
+#[derive(Debug)]
+struct MoDialect;
+
+impl Dialect for MoDialect {
+    fn dialect(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<MySqlDialect>()
+    }
+    fn is_identifier_start(&self, ch: char) -> bool {
+        MySqlDialect {}.is_identifier_start(ch)
+    }
+    fn is_identifier_part(&self, ch: char) -> bool {
+        MySqlDialect {}.is_identifier_part(ch)
+    }
+    fn is_delimited_identifier_start(&self, ch: char) -> bool {
+        MySqlDialect {}.is_delimited_identifier_start(ch)
+    }
+    fn identifier_quote_style(&self, identifier: &str) -> Option<char> {
+        MySqlDialect {}.identifier_quote_style(identifier)
+    }
+    fn supports_string_literal_backslash_escape(&self) -> bool {
+        MySqlDialect {}.supports_string_literal_backslash_escape()
+    }
+    fn supports_numeric_prefix(&self) -> bool {
+        MySqlDialect {}.supports_numeric_prefix()
+    }
+    fn parse_statement(
+        &self,
+        parser: &mut Parser,
+    ) -> Option<std::result::Result<Statement, ParserError>> {
+        MySqlDialect {}.parse_statement(parser)
+    }
+    fn require_interval_qualifier(&self) -> bool {
+        MySqlDialect {}.require_interval_qualifier()
+    }
+    fn supports_limit_comma(&self) -> bool {
+        MySqlDialect {}.supports_limit_comma()
+    }
+    fn supports_create_table_select(&self) -> bool {
+        MySqlDialect {}.supports_create_table_select()
+    }
+    fn get_next_precedence(&self, parser: &Parser) -> Option<std::result::Result<u8, ParserError>> {
+        if matches!(parser.peek_token().token, Token::Word(w) if w.keyword == Keyword::MOD) {
+            Some(Ok(self.prec_value(Precedence::MulDivModOp)))
+        } else {
+            None
+        }
+    }
+    fn parse_infix(
+        &self,
+        parser: &mut Parser,
+        expr: &Expr,
+        precedence: u8,
+    ) -> Option<std::result::Result<Expr, ParserError>> {
+        let op = if parser.parse_keyword(Keyword::DIV) {
+            BinaryOperator::MyIntegerDivide
+        } else if parser.parse_keyword(Keyword::MOD) {
+            BinaryOperator::Modulo
+        } else {
+            return None;
+        };
+        Some(
+            parser
+                .parse_subexpr(precedence)
+                .map(|right| Expr::BinaryOp {
+                    left: Box::new(expr.clone()),
+                    op,
+                    right: Box::new(right),
+                }),
+        )
+    }
+}
 
 pub(crate) enum Command {
     Begin,
@@ -58,12 +133,12 @@ pub(crate) fn parse_legacy(sql: &str) -> Result<Statement> {
 }
 
 fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
-    let dialect = MySqlDialect {};
+    let dialect: &dyn Dialect = if legacy { &MySqlDialect {} } else { &MoDialect };
     let mut tokens = tokenize(sql, legacy)?;
     if !legacy {
         normalize_cast_integer_aliases(&mut tokens);
     }
-    let mut statements = Parser::new(&dialect)
+    let mut statements = Parser::new(dialect)
         .with_recursion_limit(24)
         .with_tokens_with_locations(tokens)
         .parse_statements()

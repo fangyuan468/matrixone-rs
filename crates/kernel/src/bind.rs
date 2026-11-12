@@ -506,7 +506,7 @@ fn validate_expr_with(
                         return Ok(kind);
                     }
                     if *op == BinaryOperator::Divide {
-                        return Err(Error::unsupported("scalar division is not implemented"));
+                        return crate::arithmetic::validate(op, left, &l, right, &r);
                     }
                     Ok(if l == Kind::Float32 && r == Kind::Float32 {
                         Kind::Float32
@@ -517,6 +517,9 @@ fn validate_expr_with(
                     } else {
                         Kind::Int
                     })
+                }
+                BinaryOperator::MyIntegerDivide | BinaryOperator::Modulo => {
+                    crate::arithmetic::validate(op, left, &l, right, &r)
                 }
                 BinaryOperator::Eq
                 | BinaryOperator::NotEq
@@ -573,6 +576,13 @@ fn validate_expr_with(
                 })
                 .collect::<Result<Vec<_>>>()?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                "mod" if values.len() == 2 => crate::arithmetic::validate(
+                    &BinaryOperator::Modulo,
+                    values[0],
+                    &kinds[0],
+                    values[1],
+                    &kinds[1],
+                ),
                 name @ ("if" | "ifnull" | "nullif" | "coalesce") => {
                     crate::conditional::validate_function(name, &values, &kinds)
                 }

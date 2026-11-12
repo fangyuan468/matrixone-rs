@@ -1,0 +1,1056 @@
+{
+  "description": "Synthetic differential probe in an isolated MO reference and temporary mors server; not a substitute for official cases.",
+  "reference_provenance": {
+    "image": "matrixorigin/matrixone:4.2.8",
+    "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "image_source_version_equal": "Unverified",
+    "probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class DivisionWriteProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&useLocalSessionState=true\"\n      + \"&alwaysSendSetIsolation=false&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      VectorMetricProbe.query(c, \"setup-db\", \"CREATE DATABASE division_write_fixture\");\n      VectorMetricProbe.query(c, \"setup-use\", \"USE division_write_fixture\");\n      VectorMetricProbe.query(c, \"setup-table\", \"CREATE TABLE src(id INT PRIMARY KEY, a BIGINT, b BIGINT)\");\n      VectorMetricProbe.query(c, \"setup-target\", \"CREATE TABLE dst(id INT PRIMARY KEY, a BIGINT)\");\n      VectorMetricProbe.query(c, \"setup-data\", \"INSERT INTO src VALUES(1,4,2),(2,8,0),(3,NULL,0)\");\n      VectorMetricProbe.query(c, \"default-mode\", \"SELECT @@sql_mode\");\n      VectorMetricProbe.query(c, \"select-zero\", \"SELECT 4 DIV 0, NULL DIV 0\");\n      VectorMetricProbe.query(c, \"insert-zero\", \"INSERT INTO dst VALUES(1,4 DIV 0)\");\n      VectorMetricProbe.query(c, \"insert-null-zero\", \"INSERT INTO dst VALUES(2,NULL DIV 0)\");\n      VectorMetricProbe.query(c, \"insert-multiple\", \"INSERT INTO dst VALUES(3,4 DIV 2),(4,4 DIV 0)\");\n      VectorMetricProbe.query(c, \"after-insert\", \"SELECT * FROM dst ORDER BY id\");\n      VectorMetricProbe.query(c, \"update-assignment\", \"UPDATE src SET a=4 DIV 0 WHERE id=1\");\n      VectorMetricProbe.query(c, \"update-where\", \"UPDATE src SET a=12 WHERE 4 DIV 0=1\");\n      VectorMetricProbe.query(c, \"update-no-rows\", \"UPDATE src SET a=4 DIV 0 WHERE id=99\");\n      VectorMetricProbe.query(c, \"insert-select\", \"INSERT INTO dst SELECT id+10,a DIV b FROM src\");\n      VectorMetricProbe.query(c, \"insert-select-null\", \"INSERT INTO dst SELECT id+20,a DIV b FROM src WHERE id=3\");\n      VectorMetricProbe.query(c, \"insert-select-empty\", \"INSERT INTO dst SELECT id+30,4 DIV 0 FROM src WHERE id=99\");\n      VectorMetricProbe.query(c, \"delete-where\", \"DELETE FROM src WHERE 4 DIV 0=1\");\n      VectorMetricProbe.query(c, \"delete-subquery\", \"DELETE FROM src WHERE id IN (SELECT id FROM dst WHERE 4 DIV 0=1)\");\n      VectorMetricProbe.query(c, \"insert-ignore\", \"INSERT IGNORE INTO dst VALUES(50,4 DIV 0)\");\n      VectorMetricProbe.query(c, \"final-src\", \"SELECT * FROM src ORDER BY id\");\n      VectorMetricProbe.query(c, \"final-dst\", \"SELECT * FROM dst ORDER BY id\");\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+    "probe_sha256": "c666de1be6e54f28a5935f9a325864d7fbffcf39f30fb75147b023ff8f1ee737",
+    "runner_source": "import hashlib,json,os,subprocess,sys,tempfile\nfrom pathlib import Path\nROOT=Path.cwd()\nsys.path.insert(0,str(ROOT/'scripts'))\nimport autocommit_probe as runner\nbase=ROOT/'target/cj-arithmetic-study'\njars=[ROOT/'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',ROOT/'target/mo-tester/lib/gson-2.8.5.jar']\ndef sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()\ndef client(cp,port,user,password):\n p=runner.java(cp,'DivisionWriteProbe',[str(port),user],password)\n if p.returncode: raise RuntimeError(p.stderr[-3000:])\n return json.loads(p.stdout)\nwith tempfile.TemporaryDirectory(prefix='mors-division-write-probe-') as d:\n cp=os.pathsep.join([d,*map(str,jars)])\n subprocess.run(['javac','-d',d,'-cp',cp,str(ROOT/'scripts/VectorMetricProbe.java'),str(ROOT/'scripts/CheckConnect.java'),str(base/'DivisionWriteProbe.java')],check=True)\n reference=runner.run_reference('matrixorigin/matrixone:4.2.8',Path('/Users/fangyuan/code/matrixone'),cp,client=client)\ndata={'image':'matrixorigin/matrixone:4.2.8','image_id':subprocess.check_output(['docker','image','inspect','--format','{{.Id}}','matrixorigin/matrixone:4.2.8'],text=True).strip(),'image_source_version_equal':'Unverified','probe_source':(base/'DivisionWriteProbe.java').read_text(),'probe_sha256':sha(base/'DivisionWriteProbe.java'),'runner_source':Path(__file__).read_text(),'runner_sha256':sha(Path(__file__)),'helper_sha256':{str(p.relative_to(ROOT)):sha(p) for p in [ROOT/'scripts/autocommit_probe.py',ROOT/'scripts/VectorMetricProbe.java',ROOT/'scripts/CheckConnect.java',*jars]},'reference':reference}\ndest=base/'division-write-reference.json'\nif dest.exists(): raise RuntimeError('refusing to overwrite reference')\ndest.write_text(json.dumps(data,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps([{'label':x['label'],'error':x.get('error'),'rows':x.get('rows'),'affected':x.get('affected')} for x in reference],ensure_ascii=False))\n",
+    "runner_sha256": "566b2c5f56bc529bdb08bca1617ea7fb505ab7c6076d8dfe9daf39ce590b49d8",
+    "helper_sha256": {
+      "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+      "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+      "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+      "target/mo-tester/lib/mysql-connector-java-8.0.15.jar": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+      "target/mo-tester/lib/gson-2.8.5.jar": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81"
+    },
+    "reference": [
+      {
+        "label": "setup-db",
+        "sql": "CREATE DATABASE division_write_fixture",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "setup-use",
+        "sql": "USE division_write_fixture",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-table",
+        "sql": "CREATE TABLE src(id INT PRIMARY KEY, a BIGINT, b BIGINT)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-target",
+        "sql": "CREATE TABLE dst(id INT PRIMARY KEY, a BIGINT)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "setup-data",
+        "sql": "INSERT INTO src VALUES(1,4,2),(2,8,0),(3,NULL,0)",
+        "prepared": false,
+        "affected": 3
+      },
+      {
+        "label": "default-mode",
+        "sql": "SELECT @@sql_mode",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "@@sql_mode",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 0,
+            "wire": 252,
+            "charset": 33,
+            "length": 0,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES"
+          ]
+        ]
+      },
+      {
+        "label": "select-zero",
+        "sql": "SELECT 4 DIV 0, NULL DIV 0",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "4 div 0",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "null div 0",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null
+          ]
+        ]
+      },
+      {
+        "label": "insert-zero",
+        "sql": "INSERT INTO dst VALUES(1,4 DIV 0)",
+        "prepared": false,
+        "error": {
+          "code": 1365,
+          "state": "22001",
+          "message": "Data truncation: division by zero"
+        }
+      },
+      {
+        "label": "insert-null-zero",
+        "sql": "INSERT INTO dst VALUES(2,NULL DIV 0)",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "insert-multiple",
+        "sql": "INSERT INTO dst VALUES(3,4 DIV 2),(4,4 DIV 0)",
+        "prepared": false,
+        "error": {
+          "code": 1365,
+          "state": "22001",
+          "message": "Data truncation: division by zero"
+        }
+      },
+      {
+        "label": "after-insert",
+        "sql": "SELECT * FROM dst ORDER BY id",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2",
+            null
+          ]
+        ]
+      },
+      {
+        "label": "update-assignment",
+        "sql": "UPDATE src SET a=4 DIV 0 WHERE id=1",
+        "prepared": false,
+        "error": {
+          "code": 1365,
+          "state": "22001",
+          "message": "Data truncation: division by zero"
+        }
+      },
+      {
+        "label": "update-where",
+        "sql": "UPDATE src SET a=12 WHERE 4 DIV 0=1",
+        "prepared": false,
+        "error": {
+          "code": 1365,
+          "state": "22001",
+          "message": "Data truncation: division by zero"
+        }
+      },
+      {
+        "label": "update-no-rows",
+        "sql": "UPDATE src SET a=4 DIV 0 WHERE id=99",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "insert-select",
+        "sql": "INSERT INTO dst SELECT id+10,a DIV b FROM src",
+        "prepared": false,
+        "error": {
+          "code": 1365,
+          "state": "22001",
+          "message": "Data truncation: division by zero"
+        }
+      },
+      {
+        "label": "insert-select-null",
+        "sql": "INSERT INTO dst SELECT id+20,a DIV b FROM src WHERE id=3",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "insert-select-empty",
+        "sql": "INSERT INTO dst SELECT id+30,4 DIV 0 FROM src WHERE id=99",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "delete-where",
+        "sql": "DELETE FROM src WHERE 4 DIV 0=1",
+        "prepared": false,
+        "error": {
+          "code": 1365,
+          "state": "22001",
+          "message": "Data truncation: division by zero"
+        }
+      },
+      {
+        "label": "delete-subquery",
+        "sql": "DELETE FROM src WHERE id IN (SELECT id FROM dst WHERE 4 DIV 0=1)",
+        "prepared": false,
+        "error": {
+          "code": 1365,
+          "state": "22001",
+          "message": "Data truncation: division by zero"
+        }
+      },
+      {
+        "label": "insert-ignore",
+        "sql": "INSERT IGNORE INTO dst VALUES(50,4 DIV 0)",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "final-src",
+        "sql": "SELECT * FROM src ORDER BY id",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "4",
+            "2"
+          ],
+          [
+            "2",
+            "8",
+            "0"
+          ],
+          [
+            "3",
+            null,
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "final-dst",
+        "sql": "SELECT * FROM dst ORDER BY id",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2",
+            null
+          ],
+          [
+            "23",
+            null
+          ],
+          [
+            "50",
+            null
+          ]
+        ]
+      }
+    ]
+  },
+  "candidate_sha256": "30685c4477e067865ee5900c9ec2edc2bab8d7f67f1763c704e6f3c70ba56d92",
+  "candidate": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE division_write_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE division_write_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE src(id INT PRIMARY KEY, a BIGINT, b BIGINT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-target",
+      "sql": "CREATE TABLE dst(id INT PRIMARY KEY, a BIGINT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO src VALUES(1,4,2),(2,8,0),(3,NULL,0)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "default-mode",
+      "sql": "SELECT @@sql_mode",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "@@sql_mode",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES"
+        ]
+      ]
+    },
+    {
+      "label": "select-zero",
+      "sql": "SELECT 4 DIV 0, NULL DIV 0",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "4 DIV 0",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "NULL DIV 0",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "insert-zero",
+      "sql": "INSERT INTO dst VALUES(1,4 DIV 0)",
+      "prepared": false,
+      "error": {
+        "code": 1365,
+        "state": "22001",
+        "message": "Data truncation: division by zero"
+      }
+    },
+    {
+      "label": "insert-null-zero",
+      "sql": "INSERT INTO dst VALUES(2,NULL DIV 0)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "insert-multiple",
+      "sql": "INSERT INTO dst VALUES(3,4 DIV 2),(4,4 DIV 0)",
+      "prepared": false,
+      "error": {
+        "code": 1365,
+        "state": "22001",
+        "message": "Data truncation: division by zero"
+      }
+    },
+    {
+      "label": "after-insert",
+      "sql": "SELECT * FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "a",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "2",
+          null
+        ]
+      ]
+    },
+    {
+      "label": "update-assignment",
+      "sql": "UPDATE src SET a=4 DIV 0 WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1365,
+        "state": "22001",
+        "message": "Data truncation: division by zero"
+      }
+    },
+    {
+      "label": "update-where",
+      "sql": "UPDATE src SET a=12 WHERE 4 DIV 0=1",
+      "prepared": false,
+      "error": {
+        "code": 1365,
+        "state": "22001",
+        "message": "Data truncation: division by zero"
+      }
+    },
+    {
+      "label": "update-no-rows",
+      "sql": "UPDATE src SET a=4 DIV 0 WHERE id=99",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "insert-select",
+      "sql": "INSERT INTO dst SELECT id+10,a DIV b FROM src",
+      "prepared": false,
+      "error": {
+        "code": 1365,
+        "state": "22001",
+        "message": "Data truncation: division by zero"
+      }
+    },
+    {
+      "label": "insert-select-null",
+      "sql": "INSERT INTO dst SELECT id+20,a DIV b FROM src WHERE id=3",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "insert-select-empty",
+      "sql": "INSERT INTO dst SELECT id+30,4 DIV 0 FROM src WHERE id=99",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "delete-where",
+      "sql": "DELETE FROM src WHERE 4 DIV 0=1",
+      "prepared": false,
+      "error": {
+        "code": 1365,
+        "state": "22001",
+        "message": "Data truncation: division by zero"
+      }
+    },
+    {
+      "label": "delete-subquery",
+      "sql": "DELETE FROM src WHERE id IN (SELECT id FROM dst WHERE 4 DIV 0=1)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "subqueries are not implemented"
+      }
+    },
+    {
+      "label": "insert-ignore",
+      "sql": "INSERT IGNORE INTO dst VALUES(50,4 DIV 0)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "statement contains unsupported clauses"
+      }
+    },
+    {
+      "label": "final-src",
+      "sql": "SELECT * FROM src ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "a",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "b",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "4",
+          "2"
+        ],
+        [
+          "2",
+          "8",
+          "0"
+        ],
+        [
+          "3",
+          null,
+          "0"
+        ]
+      ]
+    },
+    {
+      "label": "final-dst",
+      "sql": "SELECT * FROM dst ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "a",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "2",
+          null
+        ],
+        [
+          "23",
+          null
+        ]
+      ]
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "default-mode",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "@@sql_mode",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 0,
+            "wire": 252,
+            "charset": 33,
+            "length": 0,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "@@sql_mode",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "select-zero",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "4 div 0",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "null div 0",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "4 DIV 0",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "NULL DIV 0",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "after-insert",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2",
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "2",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "delete-subquery",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1365,
+          "state": "22001",
+          "message": "Data truncation: division by zero"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "subqueries are not implemented"
+        }
+      }
+    },
+    {
+      "label": "insert-ignore",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "statement contains unsupported clauses"
+        }
+      }
+    },
+    {
+      "label": "final-src",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "4",
+            "2"
+          ],
+          [
+            "2",
+            "8",
+            "0"
+          ],
+          [
+            "3",
+            null,
+            "0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "4",
+            "2"
+          ],
+          [
+            "2",
+            "8",
+            "0"
+          ],
+          [
+            "3",
+            null,
+            "0"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "final-dst",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2",
+            null
+          ],
+          [
+            "23",
+            null
+          ],
+          [
+            "50",
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "a",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "2",
+            null
+          ],
+          [
+            "23",
+            null
+          ]
+        ]
+      }
+    }
+  ],
+  "runner_source": "import hashlib,json,os,subprocess,sys,tempfile\nfrom pathlib import Path\nROOT=Path.cwd()\nsys.path.insert(0,str(ROOT/'scripts'))\nimport autocommit_probe as runner\nbase=ROOT/'target/cj-arithmetic-study'\njars=[ROOT/'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',ROOT/'target/mo-tester/lib/gson-2.8.5.jar']\ndef sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()\ndef client(cp,port,user,password):\n p=runner.java(cp,'DivisionWriteProbe',[str(port),user],password)\n if p.returncode: raise RuntimeError(p.stderr[-3000:])\n return json.loads(p.stdout)\nreference=json.loads((base/'division-write-reference.json').read_text())\nassert sha(base/'DivisionWriteProbe.java') == reference['probe_sha256']\nwith tempfile.TemporaryDirectory(prefix='mors-division-write-candidate-') as d:\n cp=os.pathsep.join([d,*map(str,jars)])\n subprocess.run(['javac','-d',d,'-cp',cp,str(ROOT/'scripts/VectorMetricProbe.java'),str(ROOT/'scripts/CheckConnect.java'),str(base/'DivisionWriteProbe.java')],check=True)\n candidate=runner.run_mors(base/'final-mors',cp,client=client)\ndata={'description':'Synthetic differential probe in an isolated MO reference and temporary mors server; not a substitute for official cases.','reference_provenance':reference,'candidate_sha256':sha(base/'final-mors'),'candidate':candidate,'differences':runner.differences(reference['reference'],candidate),'runner_source':Path(__file__).read_text(),'runner_sha256':sha(Path(__file__))}\ndest=ROOT/'compatibility/results/2026-11-13-scalar-division-write-probe-macos-arm64.json'\nif dest.exists(): raise RuntimeError('refusing to overwrite evidence')\ndest.write_text(json.dumps(data,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps({'steps':len(candidate),'differences':len(data['differences']),'labels':[x['label'] for x in data['differences']]},ensure_ascii=False))\n",
+  "runner_sha256": "6bff31d4f1cda5768fde66fde42f9c2f0d26cab72ba2487a0fe6c30479fa6fc6"
+}

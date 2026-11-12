@@ -40,6 +40,8 @@ MO 与 MySQL 并非所有行为一致，见
 
 数值 `CAST` 支持整数、浮点和字符串到数值类型的有限转换及 SIGNED/UNSIGNED 别名；浮点文本中的十六进制前缀或下划线暂明确拒绝，精度、二进制、DECIMAL、日期时间、部分特殊值、持久视图和完整错误/元数据仍有缺口。转换与列赋值规则独立，官方用例和隔离参考中的差异见 [ADR 0116](adr/0116-numeric-cast.md)。
 
+标量 `/`、`DIV`、`%` 与 `MOD` 支持有限整数和浮点子集；默认普通查询除零返回 NULL，DML 已求值除零返回错误，`@@sql_mode` 只读报告 `ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES`。含未显式转换小数字面量的嵌套表达式、DECIMAL 列、部分混合数值和持久视图仍明确拒绝；完整 SQL 模式、元数据及类型规则未对齐。参考及边界见 [ADR 0117](adr/0117-scalar-division.md)。
+
 数据库和表目录查询支持 `LIKE`、有限 `WHERE`，以及 `SHOW TABLES FROM/IN` 指定库；复用租户事务视图和指定库的权限检查。`SHOW FULL TABLES`、参数化过滤、快照和发布订阅等仍未实现，结果元数据与隔离 MO 参考仍不同；范围、参考及原始回归见 [ADR 0105](adr/0105-show-catalog-filters.md)。
 
 SELECT 中不引用外层列的 `EXISTS` / `NOT EXISTS` 和单列 `IN` / `NOT IN` 有有限实现，复用事务视图并在预处理及执行时检查底层对象权限。普通 `EXISTS` 跳过未使用的投影；含聚合和 HAVING 的表达式消除、数字序号排序等仍有已知求值差异。相关、行值和标量子查询、UPDATE/DELETE 谓词及持久视图、完整类型转换及资源溢写仍未完成；预算、参考和差异见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。
@@ -161,7 +163,7 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 | 已支持表的 DESC/DESCRIBE、SHOW [FULL] COLUMNS、SHOW CREATE 和 SHOW INDEX | crates/kernel/tests/catalog_queries.rs、show_index.rs；internal/gateway/catalog_test.go、show_index_test.go；[隔离参考差分](mo-regression.md#目录字段与重复键差分) | 指定样例的普通/二进制执行字段及 show.test:236 已匹配；DESC 等服务端 prepare 错误码/状态匹配但文本不同。已支持索引可通过有限 SHOW INDEX 文本或预处理展示，官方 `dml/show/show6.sql` 5/5，权限、过滤与系统表限制见 [ADR 0092](adr/0092-show-index.md)。当前目录丢失原始标识符大小写；其他过滤/EXTENDED、指定列 DESC、SHOW CREATE 视图等未实现。SHOW CREATE 不含表级自增水位，不能代替备份/迁移；P2 |
 | BIGINT 精度、INT 范围、NULL、参数文本不当 SQL 执行 | Rust SQL 测试及真实驱动测试 | 不支持完整类型转换、操作符/函数；P2 |
 | BIGINT UNSIGNED 列子集 | `unsigned_bigint.rs`、`unsigned_bigint_test.go`；[ADR 0089](adr/0089-unsigned-bigint.md)、[隔离差分](../compatibility/results/2026-11-12-unsigned-bigint-probe-macos-arm64.json) | 全 u64 范围的有限赋值、默认值、比较、单列主键、分组/最值、自增、文本与预处理结果；完整转换、CAST、无符号算术、自增列更新及超过 i64 最大值的 `LAST_INSERT_ID()` 仍缺失。首次有效表/加列/相关视图升级至 v56，v55 读取器拒读；P2 |
-| FLOAT 列、有限值舍入、比较、加减乘、文本/预处理与向量标量运算子集 | Rust/Go 测试、SQL 强杀恢复；[隔离 MO 差分](../compatibility/results/2026-11-10-scalar-float-macos-arm64.json) | 43 步中 37 步完全一致，余下为建库影响行数和 INT 字段 metadata；`FLOAT(n)`/`REAL`、非有限值、全部隐式转换、算术边界、标量除法及完整错误契约仍缺失或未验证。参考镜像与固定源码是否同版 Unverified；P2 |
+| FLOAT 列、有限值舍入、比较、加减乘、文本/预处理与向量标量运算子集 | Rust/Go 测试、SQL 强杀恢复；[隔离 MO 差分](../compatibility/results/2026-11-10-scalar-float-macos-arm64.json) | 43 步中 37 步完全一致，余下为建库影响行数和 INT 字段 metadata；`FLOAT(n)`/`REAL`、非有限值、全部隐式转换、算术边界及完整错误契约仍缺失或未验证。有限标量除法另见 [ADR 0117](adr/0117-scalar-division.md)。参考镜像与固定源码是否同版 Unverified；P2 |
 | CHAR(0..255)、省略长度默认 1、Unicode 标量计数及长度外 ASCII 空格截断 | `char_columns.rs`、`char_test.go`；[原始回归](mo-regression.md#2026-11-12-char-列子集阶段回归)、[ADR 0081](adr/0081-char-columns.md) | `dtype/char.test` 为 34/70/8/0，仍失败；数值隐式转换、字符串主键、完整 CAST、完整 LIKE、函数、排序规则和约束仍缺失。首次有效建表/加列升级至 v48；P2 |
 | DECIMAL/NUMERIC 精确列值及有限比较、分组、聚合 | `decimal_columns.rs`、`decimal_test.go`；[ADR 0082](adr/0082-decimal-columns.md)、[ADR 0098](adr/0098-numeric-aggregates.md) | 声明默认 (38,0)，精度至 65，所测赋值采用 HalfUp；SUM/AVG 有有限精确路径，完整算术、CAST、主键、隐式转换和错误仍有缺口，超 38 位数值字面量或科学记数法数值字面量的列比较明确拒绝。首次有效建表/加列升级至 v49；P2 |
 | DATE 列、单列主键、有限比较及 MIN/MAX | `date_columns.rs`、`date_test.go`；[ADR 0084](adr/0084-date-columns.md)、[原始回归](mo-regression.md#2026-11-12-date-列子集阶段回归) | 有效日期赋值、NULL、过滤/分组、文本和服务端预处理结果已有子集；日期函数、运算、完整转换及完整 TIMESTAMP 仍缺失。整数日期比较/删除与固定官方 result 不同，但与隔离 MO 4.2.8 所测行为相同，影响数据；固定源码实际行为 Unverified。首次有效 DATE 表/列/视图持久化升级至 v51；P2 |

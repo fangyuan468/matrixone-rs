@@ -1,0 +1,3455 @@
+{
+  "description": "Synthetic differential probe; reference obtained in earlier isolated MO instance, not a substitute for official cases.",
+  "image": "matrixorigin/matrixone:4.2.8",
+  "image_source_version_equal": "Unverified",
+  "baseline_sha256": "1c381f839719fabe686c11c356bea23ec7ea85ccfc84fa3b6b86fb153a725ae0",
+  "candidate_sha256": "0f2b1e59fcf3f4a272410e283163b2d6b2bb667abe2820e4fa42ac2ba7bd2626",
+  "sources": {
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+    "target/mo-tester/lib/mysql-connector-java-8.0.15.jar": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "target/mo-tester/lib/gson-2.8.5.jar": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81"
+  },
+  "runner_source": "import hashlib,json,os,subprocess,sys,tempfile\nfrom pathlib import Path\nROOT=Path.cwd()\nsys.path.insert(0,str(ROOT/\"scripts\"))\nimport autocommit_probe as runner\nbase=ROOT/\"target/cj-arithmetic-study\"\njars=[ROOT/\"target/mo-tester/lib/mysql-connector-java-8.0.15.jar\",ROOT/\"target/mo-tester/lib/gson-2.8.5.jar\"]\ndef sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()\ndef client(cp,port,user,password,kind):\n p=runner.java(cp,kind,[str(port),user],password)\n if p.returncode: raise RuntimeError(p.stderr[-3000:])\n return json.loads(p.stdout)\nwith tempfile.TemporaryDirectory(prefix=\"mors-arithmetic-candidate-\") as d:\n cp=os.pathsep.join([d,*map(str,jars)])\n subprocess.run([\"javac\",\"-d\",d,\"-cp\",cp,str(ROOT/\"scripts/VectorMetricProbe.java\"),str(ROOT/\"scripts/CheckConnect.java\"),str(base/\"ArithmeticProbe.java\"),str(base/\"ArithmeticTypesProbe.java\")],check=True)\n results={}\n for kind,file in [(\"ArithmeticProbe\",\"baseline-probe.json\"),(\"ArithmeticTypesProbe\",\"types-probe.json\")]:\n  old=json.loads((base/file).read_text())\n  if old[\"probe_sha256\"]!=sha(base/(kind+\".java\")): raise ValueError(\"probe source changed\")\n  candidate=runner.run_mors(base/\"mors\",cp,client=lambda cp,p,u,pw:client(cp,p,u,pw,kind))\n  results[kind]={\"source_report_sha256\":sha(base/file),\"probe_source\":old[\"probe_source\"],\"probe_sha256\":old[\"probe_sha256\"],\"reference\":old[\"reference\"],\"baseline\":old.get(\"baseline\"),\"candidate\":candidate,\"differences\":runner.differences(old[\"reference\"],candidate)}\noutput={\"description\":\"Synthetic differential probe; reference obtained in earlier isolated MO instance, not a substitute for official cases.\",\"image\":\"matrixorigin/matrixone:4.2.8\",\"image_source_version_equal\":\"Unverified\",\"baseline_sha256\":sha(ROOT/\"target/cj-numeric-cast-final/mors\"),\"candidate_sha256\":sha(base/\"mors\"),\"sources\":{str(p.relative_to(ROOT)):sha(p) for p in [ROOT/\"scripts/autocommit_probe.py\",ROOT/\"scripts/VectorMetricProbe.java\",ROOT/\"scripts/CheckConnect.java\",*jars]},\"runner_source\":Path(__file__).read_text(),\"runner_sha256\":sha(Path(__file__)),\"results\":results}\ndest=ROOT/\"compatibility/results/2026-11-13-scalar-division-probe-macos-arm64.json\"\nif dest.exists(): raise ValueError(\"refusing to overwrite\")\ndest.write_text(json.dumps(output,indent=2,ensure_ascii=False)+\"\\n\")\nprint(json.dumps({k:{\"steps\":len(v[\"reference\"]),\"differences\":len(v[\"differences\"])} for k,v in results.items()}))\n",
+  "runner_sha256": "064e05d4f41c47ce0fb05ad5f87f5db715bc9bc9bae7c639d3f13051c6a1f81f",
+  "results": {
+    "ArithmeticProbe": {
+      "source_report_sha256": "6888475dd2c2268f565ccba49dbf3b9f3756854ab2d51d6c814f0fd5d7accad7",
+      "probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class ArithmeticProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&useLocalSessionState=true\"\n      + \"&alwaysSendSetIsolation=false&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      VectorMetricProbe.query(c, \"setup-db\", \"CREATE DATABASE arithmetic_fixture\");\n      VectorMetricProbe.query(c, \"setup-use\", \"USE arithmetic_fixture\");\n      VectorMetricProbe.query(c, \"setup-table\", \"CREATE TABLE t(id INT PRIMARY KEY, a BIGINT, b BIGINT, ua BIGINT UNSIGNED, f FLOAT, d DOUBLE)\");\n      VectorMetricProbe.query(c, \"setup-data\", \"INSERT INTO t VALUES(1,7,2,18446744073709551615,7,2),(2,-7,2,9,-7,0),(3,NULL,0,NULL,NULL,NULL)\");\n      VectorMetricProbe.query(c, \"int-divide\", \"SELECT 7 / 2 AS q, -7 / 2 AS n, 10 / 0 AS z\");\n      VectorMetricProbe.query(c, \"int-quotient\", \"SELECT 7 DIV 2 AS p, -7 DIV 2 AS n, 7 DIV -2 AS r, 10 DIV 0 AS z\");\n      VectorMetricProbe.query(c, \"int-remainder\", \"SELECT 7 % 2 AS p, -7 % 2 AS n, 7 % -2 AS r, 10 % 0 AS z\");\n      VectorMetricProbe.query(c, \"operators-label\", \"SELECT 7 DIV 2, 7 % 2, 7 / 2\");\n      VectorMetricProbe.query(c, \"column-mixed\", \"SELECT a / b AS q, a DIV b AS d, a % b AS m FROM t ORDER BY id\");\n      VectorMetricProbe.query(c, \"columns-float\", \"SELECT f / d AS q, f DIV d AS d, f % d AS m FROM t ORDER BY id\");\n      VectorMetricProbe.query(c, \"unsigned\", \"SELECT ua DIV 3 AS d, ua % 3 AS m, ua / 3 AS q FROM t WHERE id=1\");\n      VectorMetricProbe.query(c, \"zero-null-left\", \"SELECT NULL DIV 0 AS a, NULL % 0 AS b, NULL / 0 AS c\");\n      VectorMetricProbe.query(c, \"overflow\", \"SELECT CAST('-9223372036854775808' AS SIGNED) DIV -1 AS r\");\n      VectorMetricProbe.query(c, \"min-mod\", \"SELECT CAST('-9223372036854775808' AS SIGNED) % -1 AS r\");\n      VectorMetricProbe.query(c, \"mod-function\", \"SELECT MOD(-7, 2) AS m\");\n      VectorMetricProbe.query(c, \"float-div\", \"SELECT CAST(7 AS DOUBLE) / CAST(2 AS DOUBLE) AS r\");\n      VectorMetricProbe.query(c, \"float-mod\", \"SELECT CAST(7.5 AS DOUBLE) % CAST(2 AS DOUBLE) AS r\");\n      VectorMetricProbe.query(c, \"prepared\", \"SELECT a DIV b AS d, a % b AS m FROM t WHERE id=1\", true);\n      VectorMetricProbe.query(c, \"set-mode-empty\", \"SET sql_mode = ''\");\n      VectorMetricProbe.query(c, \"insert-zero-relaxed\", \"INSERT INTO t(id,a) VALUES(4,10 DIV 0)\");\n      VectorMetricProbe.query(c, \"select-inserted\", \"SELECT a FROM t WHERE id=4\");\n      VectorMetricProbe.query(c, \"set-mode-strict\", \"SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO'\");\n      VectorMetricProbe.query(c, \"insert-zero-strict\", \"INSERT INTO t(id,a) VALUES(5,10 DIV 0)\");\n      VectorMetricProbe.query(c, \"strict-zero-query\", \"SELECT 10 DIV 0 AS d\");\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+      "probe_sha256": "e680af67b26b40a3267896f794ea15b98f7ac9b12d1b95ed0319eabae40c60f0",
+      "reference": [
+        {
+          "label": "setup-db",
+          "sql": "CREATE DATABASE arithmetic_fixture",
+          "prepared": false,
+          "affected": 1
+        },
+        {
+          "label": "setup-use",
+          "sql": "USE arithmetic_fixture",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-table",
+          "sql": "CREATE TABLE t(id INT PRIMARY KEY, a BIGINT, b BIGINT, ua BIGINT UNSIGNED, f FLOAT, d DOUBLE)",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-data",
+          "sql": "INSERT INTO t VALUES(1,7,2,18446744073709551615,7,2),(2,-7,2,9,-7,0),(3,NULL,0,NULL,NULL,NULL)",
+          "prepared": false,
+          "affected": 3
+        },
+        {
+          "label": "int-divide",
+          "sql": "SELECT 7 / 2 AS q, -7 / 2 AS n, 10 / 0 AS z",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "q",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            },
+            {
+              "name": "n",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            },
+            {
+              "name": "z",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "3.5",
+              "-3.5",
+              null
+            ]
+          ]
+        },
+        {
+          "label": "int-quotient",
+          "sql": "SELECT 7 DIV 2 AS p, -7 DIV 2 AS n, 7 DIV -2 AS r, 10 DIV 0 AS z",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "p",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "n",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "r",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "z",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "3",
+              "-3",
+              "-3",
+              null
+            ]
+          ]
+        },
+        {
+          "label": "int-remainder",
+          "sql": "SELECT 7 % 2 AS p, -7 % 2 AS n, 7 % -2 AS r, 10 % 0 AS z",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "p",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "n",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "r",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "z",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "-1",
+              "1",
+              null
+            ]
+          ]
+        },
+        {
+          "label": "operators-label",
+          "sql": "SELECT 7 DIV 2, 7 % 2, 7 / 2",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "7 div 2",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "7 % 2",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "7 / 2",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "3",
+              "1",
+              "3.5"
+            ]
+          ]
+        },
+        {
+          "label": "column-mixed",
+          "sql": "SELECT a / b AS q, a DIV b AS d, a % b AS m FROM t ORDER BY id",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "q",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            },
+            {
+              "name": "d",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "m",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "3.5",
+              "3",
+              "1"
+            ],
+            [
+              "-3.5",
+              "-3",
+              "-1"
+            ],
+            [
+              null,
+              null,
+              null
+            ]
+          ]
+        },
+        {
+          "label": "columns-float",
+          "sql": "SELECT f / d AS q, f DIV d AS d, f % d AS m FROM t ORDER BY id",
+          "prepared": false,
+          "error": {
+            "code": 20203,
+            "state": "HY000",
+            "message": "invalid argument operator /, bad value [FLOAT DOUBLE]"
+          }
+        },
+        {
+          "label": "unsigned",
+          "sql": "SELECT ua DIV 3 AS d, ua % 3 AS m, ua / 3 AS q FROM t WHERE id=1",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "d",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "m",
+              "jdbc": 3,
+              "scale": 0,
+              "precision": 38,
+              "wire": 0,
+              "charset": 63,
+              "length": 39,
+              "flags": 0
+            },
+            {
+              "name": "q",
+              "jdbc": 3,
+              "scale": 6,
+              "precision": 38,
+              "wire": 0,
+              "charset": 63,
+              "length": 40,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "6148914691236517205",
+              "0",
+              "6148914691236517205.000000"
+            ]
+          ]
+        },
+        {
+          "label": "zero-null-left",
+          "sql": "SELECT NULL DIV 0 AS a, NULL % 0 AS b, NULL / 0 AS c",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "b",
+              "jdbc": 0,
+              "scale": 0,
+              "precision": 2147483647,
+              "wire": 6,
+              "charset": 63,
+              "length": 4294967295,
+              "flags": 0
+            },
+            {
+              "name": "c",
+              "jdbc": 0,
+              "scale": 0,
+              "precision": 2147483647,
+              "wire": 6,
+              "charset": 63,
+              "length": 4294967295,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              null,
+              null,
+              null
+            ]
+          ]
+        },
+        {
+          "label": "overflow",
+          "sql": "SELECT CAST('-9223372036854775808' AS SIGNED) DIV -1 AS r",
+          "prepared": false,
+          "error": {
+            "code": 1690,
+            "state": "22001",
+            "message": "Data truncation: data out of range: data type BIGINT, (-9223372036854775808 DIV -1)"
+          }
+        },
+        {
+          "label": "min-mod",
+          "sql": "SELECT CAST('-9223372036854775808' AS SIGNED) % -1 AS r",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "r",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "0"
+            ]
+          ]
+        },
+        {
+          "label": "mod-function",
+          "sql": "SELECT MOD(-7, 2) AS m",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "m",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "-1"
+            ]
+          ]
+        },
+        {
+          "label": "float-div",
+          "sql": "SELECT CAST(7 AS DOUBLE) / CAST(2 AS DOUBLE) AS r",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "r",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "3.5"
+            ]
+          ]
+        },
+        {
+          "label": "float-mod",
+          "sql": "SELECT CAST(7.5 AS DOUBLE) % CAST(2 AS DOUBLE) AS r",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "r",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1.5"
+            ]
+          ]
+        },
+        {
+          "label": "prepared",
+          "sql": "SELECT a DIV b AS d, a % b AS m FROM t WHERE id=1",
+          "prepared": true,
+          "columns": [
+            {
+              "name": "d",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "m",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "3",
+              "1"
+            ]
+          ]
+        },
+        {
+          "label": "set-mode-empty",
+          "sql": "SET sql_mode = ''",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "insert-zero-relaxed",
+          "sql": "INSERT INTO t(id,a) VALUES(4,10 DIV 0)",
+          "prepared": false,
+          "affected": 1
+        },
+        {
+          "label": "select-inserted",
+          "sql": "SELECT a FROM t WHERE id=4",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              null
+            ]
+          ]
+        },
+        {
+          "label": "set-mode-strict",
+          "sql": "SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO'",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "insert-zero-strict",
+          "sql": "INSERT INTO t(id,a) VALUES(5,10 DIV 0)",
+          "prepared": false,
+          "error": {
+            "code": 1365,
+            "state": "22001",
+            "message": "Data truncation: division by zero"
+          }
+        },
+        {
+          "label": "strict-zero-query",
+          "sql": "SELECT 10 DIV 0 AS d",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "d",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              null
+            ]
+          ]
+        }
+      ],
+      "baseline": [
+        {
+          "label": "setup-db",
+          "sql": "CREATE DATABASE arithmetic_fixture",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-use",
+          "sql": "USE arithmetic_fixture",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-table",
+          "sql": "CREATE TABLE t(id INT PRIMARY KEY, a BIGINT, b BIGINT, ua BIGINT UNSIGNED, f FLOAT, d DOUBLE)",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-data",
+          "sql": "INSERT INTO t VALUES(1,7,2,18446744073709551615,7,2),(2,-7,2,9,-7,0),(3,NULL,0,NULL,NULL,NULL)",
+          "prepared": false,
+          "affected": 3
+        },
+        {
+          "label": "int-divide",
+          "sql": "SELECT 7 / 2 AS q, -7 / 2 AS n, 10 / 0 AS z",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "scalar division is not implemented"
+          }
+        },
+        {
+          "label": "int-quotient",
+          "sql": "SELECT 7 DIV 2 AS p, -7 DIV 2 AS n, 7 DIV -2 AS r, 10 DIV 0 AS z",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        },
+        {
+          "label": "int-remainder",
+          "sql": "SELECT 7 % 2 AS p, -7 % 2 AS n, 7 % -2 AS r, 10 % 0 AS z",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        },
+        {
+          "label": "operators-label",
+          "sql": "SELECT 7 DIV 2, 7 % 2, 7 / 2",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        },
+        {
+          "label": "column-mixed",
+          "sql": "SELECT a / b AS q, a DIV b AS d, a % b AS m FROM t ORDER BY id",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "scalar division is not implemented"
+          }
+        },
+        {
+          "label": "columns-float",
+          "sql": "SELECT f / d AS q, f DIV d AS d, f % d AS m FROM t ORDER BY id",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "scalar division is not implemented"
+          }
+        },
+        {
+          "label": "unsigned",
+          "sql": "SELECT ua DIV 3 AS d, ua % 3 AS m, ua / 3 AS q FROM t WHERE id=1",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        },
+        {
+          "label": "zero-null-left",
+          "sql": "SELECT NULL DIV 0 AS a, NULL % 0 AS b, NULL / 0 AS c",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        },
+        {
+          "label": "overflow",
+          "sql": "SELECT CAST('-9223372036854775808' AS SIGNED) DIV -1 AS r",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        },
+        {
+          "label": "min-mod",
+          "sql": "SELECT CAST('-9223372036854775808' AS SIGNED) % -1 AS r",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        },
+        {
+          "label": "mod-function",
+          "sql": "SELECT MOD(-7, 2) AS m",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "function is not implemented"
+          }
+        },
+        {
+          "label": "float-div",
+          "sql": "SELECT CAST(7 AS DOUBLE) / CAST(2 AS DOUBLE) AS r",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "scalar division is not implemented"
+          }
+        },
+        {
+          "label": "float-mod",
+          "sql": "SELECT CAST(7.5 AS DOUBLE) % CAST(2 AS DOUBLE) AS r",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        },
+        {
+          "label": "prepared",
+          "sql": "SELECT a DIV b AS d, a % b AS m FROM t WHERE id=1",
+          "prepared": true,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        },
+        {
+          "label": "set-mode-empty",
+          "sql": "SET sql_mode = ''",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "system variable assignment is not implemented"
+          }
+        },
+        {
+          "label": "insert-zero-relaxed",
+          "sql": "INSERT INTO t(id,a) VALUES(4,10 DIV 0)",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        },
+        {
+          "label": "select-inserted",
+          "sql": "SELECT a FROM t WHERE id=4",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            }
+          ],
+          "rows": []
+        },
+        {
+          "label": "set-mode-strict",
+          "sql": "SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO'",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "system variable assignment is not implemented"
+          }
+        },
+        {
+          "label": "insert-zero-strict",
+          "sql": "INSERT INTO t(id,a) VALUES(5,10 DIV 0)",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        },
+        {
+          "label": "strict-zero-query",
+          "sql": "SELECT 10 DIV 0 AS d",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "expression operator is not implemented"
+          }
+        }
+      ],
+      "candidate": [
+        {
+          "label": "setup-db",
+          "sql": "CREATE DATABASE arithmetic_fixture",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-use",
+          "sql": "USE arithmetic_fixture",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-table",
+          "sql": "CREATE TABLE t(id INT PRIMARY KEY, a BIGINT, b BIGINT, ua BIGINT UNSIGNED, f FLOAT, d DOUBLE)",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-data",
+          "sql": "INSERT INTO t VALUES(1,7,2,18446744073709551615,7,2),(2,-7,2,9,-7,0),(3,NULL,0,NULL,NULL,NULL)",
+          "prepared": false,
+          "affected": 3
+        },
+        {
+          "label": "int-divide",
+          "sql": "SELECT 7 / 2 AS q, -7 / 2 AS n, 10 / 0 AS z",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "q",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            },
+            {
+              "name": "n",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            },
+            {
+              "name": "z",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "3.5",
+              "-3.5",
+              null
+            ]
+          ]
+        },
+        {
+          "label": "int-quotient",
+          "sql": "SELECT 7 DIV 2 AS p, -7 DIV 2 AS n, 7 DIV -2 AS r, 10 DIV 0 AS z",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "p",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "n",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "r",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "z",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "3",
+              "-3",
+              "-3",
+              null
+            ]
+          ]
+        },
+        {
+          "label": "int-remainder",
+          "sql": "SELECT 7 % 2 AS p, -7 % 2 AS n, 7 % -2 AS r, 10 % 0 AS z",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "p",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "n",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "r",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "z",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "-1",
+              "1",
+              null
+            ]
+          ]
+        },
+        {
+          "label": "operators-label",
+          "sql": "SELECT 7 DIV 2, 7 % 2, 7 / 2",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "7 DIV 2",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "7 % 2",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "7 / 2",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "3",
+              "1",
+              "3.5"
+            ]
+          ]
+        },
+        {
+          "label": "column-mixed",
+          "sql": "SELECT a / b AS q, a DIV b AS d, a % b AS m FROM t ORDER BY id",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "q",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            },
+            {
+              "name": "d",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "m",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "3.5",
+              "3",
+              "1"
+            ],
+            [
+              "-3.5",
+              "-3",
+              "-1"
+            ],
+            [
+              null,
+              null,
+              null
+            ]
+          ]
+        },
+        {
+          "label": "columns-float",
+          "sql": "SELECT f / d AS q, f DIV d AS d, f % d AS m FROM t ORDER BY id",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "mixed FLOAT and DOUBLE division is not implemented"
+          }
+        },
+        {
+          "label": "unsigned",
+          "sql": "SELECT ua DIV 3 AS d, ua % 3 AS m, ua / 3 AS q FROM t WHERE id=1",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "division and remainder for these types are not implemented"
+          }
+        },
+        {
+          "label": "zero-null-left",
+          "sql": "SELECT NULL DIV 0 AS a, NULL % 0 AS b, NULL / 0 AS c",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "c",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              null,
+              null,
+              null
+            ]
+          ]
+        },
+        {
+          "label": "overflow",
+          "sql": "SELECT CAST('-9223372036854775808' AS SIGNED) DIV -1 AS r",
+          "prepared": false,
+          "error": {
+            "code": 1690,
+            "state": "22001",
+            "message": "Data truncation: data out of range: BIGINT division"
+          }
+        },
+        {
+          "label": "min-mod",
+          "sql": "SELECT CAST('-9223372036854775808' AS SIGNED) % -1 AS r",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "r",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "0"
+            ]
+          ]
+        },
+        {
+          "label": "mod-function",
+          "sql": "SELECT MOD(-7, 2) AS m",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "m",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "-1"
+            ]
+          ]
+        },
+        {
+          "label": "float-div",
+          "sql": "SELECT CAST(7 AS DOUBLE) / CAST(2 AS DOUBLE) AS r",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "r",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "3.5"
+            ]
+          ]
+        },
+        {
+          "label": "float-mod",
+          "sql": "SELECT CAST(7.5 AS DOUBLE) % CAST(2 AS DOUBLE) AS r",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "r",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1.5"
+            ]
+          ]
+        },
+        {
+          "label": "prepared",
+          "sql": "SELECT a DIV b AS d, a % b AS m FROM t WHERE id=1",
+          "prepared": true,
+          "columns": [
+            {
+              "name": "d",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "m",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "3",
+              "1"
+            ]
+          ]
+        },
+        {
+          "label": "set-mode-empty",
+          "sql": "SET sql_mode = ''",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "system variable assignment is not implemented"
+          }
+        },
+        {
+          "label": "insert-zero-relaxed",
+          "sql": "INSERT INTO t(id,a) VALUES(4,10 DIV 0)",
+          "prepared": false,
+          "affected": 1
+        },
+        {
+          "label": "select-inserted",
+          "sql": "SELECT a FROM t WHERE id=4",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              null
+            ]
+          ]
+        },
+        {
+          "label": "set-mode-strict",
+          "sql": "SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO'",
+          "prepared": false,
+          "error": {
+            "code": 1235,
+            "state": "0A000",
+            "message": "system variable assignment is not implemented"
+          }
+        },
+        {
+          "label": "insert-zero-strict",
+          "sql": "INSERT INTO t(id,a) VALUES(5,10 DIV 0)",
+          "prepared": false,
+          "affected": 1
+        },
+        {
+          "label": "strict-zero-query",
+          "sql": "SELECT 10 DIV 0 AS d",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "d",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              null
+            ]
+          ]
+        }
+      ],
+      "differences": [
+        {
+          "label": "setup-db",
+          "reference": {
+            "prepared": false,
+            "affected": 1
+          },
+          "mors": {
+            "prepared": false,
+            "affected": 0
+          }
+        },
+        {
+          "label": "int-quotient",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "p",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "n",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "r",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "z",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "3",
+                "-3",
+                "-3",
+                null
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "p",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "n",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "r",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "z",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              }
+            ],
+            "rows": [
+              [
+                "3",
+                "-3",
+                "-3",
+                null
+              ]
+            ]
+          }
+        },
+        {
+          "label": "int-remainder",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "p",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "n",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "r",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "z",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "1",
+                "-1",
+                "1",
+                null
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "p",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "n",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "r",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "z",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              }
+            ],
+            "rows": [
+              [
+                "1",
+                "-1",
+                "1",
+                null
+              ]
+            ]
+          }
+        },
+        {
+          "label": "operators-label",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "7 div 2",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "7 % 2",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "7 / 2",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "3",
+                "1",
+                "3.5"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "7 DIV 2",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "7 % 2",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "7 / 2",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "3",
+                "1",
+                "3.5"
+              ]
+            ]
+          }
+        },
+        {
+          "label": "column-mixed",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "q",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              },
+              {
+                "name": "d",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "m",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "3.5",
+                "3",
+                "1"
+              ],
+              [
+                "-3.5",
+                "-3",
+                "-1"
+              ],
+              [
+                null,
+                null,
+                null
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "q",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              },
+              {
+                "name": "d",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "m",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              }
+            ],
+            "rows": [
+              [
+                "3.5",
+                "3",
+                "1"
+              ],
+              [
+                "-3.5",
+                "-3",
+                "-1"
+              ],
+              [
+                null,
+                null,
+                null
+              ]
+            ]
+          }
+        },
+        {
+          "label": "columns-float",
+          "reference": {
+            "prepared": false,
+            "error": {
+              "code": 20203,
+              "state": "HY000",
+              "message": "invalid argument operator /, bad value [FLOAT DOUBLE]"
+            }
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 1235,
+              "state": "0A000",
+              "message": "mixed FLOAT and DOUBLE division is not implemented"
+            }
+          }
+        },
+        {
+          "label": "unsigned",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "d",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "m",
+                "jdbc": 3,
+                "scale": 0,
+                "precision": 38,
+                "wire": 0,
+                "charset": 63,
+                "length": 39,
+                "flags": 0
+              },
+              {
+                "name": "q",
+                "jdbc": 3,
+                "scale": 6,
+                "precision": 38,
+                "wire": 0,
+                "charset": 63,
+                "length": 40,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "6148914691236517205",
+                "0",
+                "6148914691236517205.000000"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 1235,
+              "state": "0A000",
+              "message": "division and remainder for these types are not implemented"
+            }
+          }
+        },
+        {
+          "label": "zero-null-left",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "b",
+                "jdbc": 0,
+                "scale": 0,
+                "precision": 2147483647,
+                "wire": 6,
+                "charset": 63,
+                "length": 4294967295,
+                "flags": 0
+              },
+              {
+                "name": "c",
+                "jdbc": 0,
+                "scale": 0,
+                "precision": 2147483647,
+                "wire": 6,
+                "charset": 63,
+                "length": 4294967295,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                null,
+                null,
+                null
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "c",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                null,
+                null,
+                null
+              ]
+            ]
+          }
+        },
+        {
+          "label": "overflow",
+          "reference": {
+            "prepared": false,
+            "error": {
+              "code": 1690,
+              "state": "22001",
+              "message": "Data truncation: data out of range: data type BIGINT, (-9223372036854775808 DIV -1)"
+            }
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 1690,
+              "state": "22001",
+              "message": "Data truncation: data out of range: BIGINT division"
+            }
+          }
+        },
+        {
+          "label": "min-mod",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "r",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "0"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "r",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              }
+            ],
+            "rows": [
+              [
+                "0"
+              ]
+            ]
+          }
+        },
+        {
+          "label": "mod-function",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "m",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "-1"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "m",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              }
+            ],
+            "rows": [
+              [
+                "-1"
+              ]
+            ]
+          }
+        },
+        {
+          "label": "prepared",
+          "reference": {
+            "prepared": true,
+            "columns": [
+              {
+                "name": "d",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "m",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "3",
+                "1"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": true,
+            "columns": [
+              {
+                "name": "d",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "m",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              }
+            ],
+            "rows": [
+              [
+                "3",
+                "1"
+              ]
+            ]
+          }
+        },
+        {
+          "label": "set-mode-empty",
+          "reference": {
+            "prepared": false,
+            "affected": 0
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 1235,
+              "state": "0A000",
+              "message": "system variable assignment is not implemented"
+            }
+          }
+        },
+        {
+          "label": "select-inserted",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                null
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              }
+            ],
+            "rows": [
+              [
+                null
+              ]
+            ]
+          }
+        },
+        {
+          "label": "set-mode-strict",
+          "reference": {
+            "prepared": false,
+            "affected": 0
+          },
+          "mors": {
+            "prepared": false,
+            "error": {
+              "code": 1235,
+              "state": "0A000",
+              "message": "system variable assignment is not implemented"
+            }
+          }
+        },
+        {
+          "label": "insert-zero-strict",
+          "reference": {
+            "prepared": false,
+            "error": {
+              "code": 1365,
+              "state": "22001",
+              "message": "Data truncation: division by zero"
+            }
+          },
+          "mors": {
+            "prepared": false,
+            "affected": 1
+          }
+        },
+        {
+          "label": "strict-zero-query",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "d",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                null
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "d",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              }
+            ],
+            "rows": [
+              [
+                null
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    "ArithmeticTypesProbe": {
+      "source_report_sha256": "79e7eeb57753bfb0882bae63da6c413454a786afec472446609ae2ee6e23d6c6",
+      "probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\npublic class ArithmeticTypesProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&useLocalSessionState=true\"\n      + \"&alwaysSendSetIsolation=false&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      VectorMetricProbe.query(c, \"setup-db\", \"CREATE DATABASE arithmetic_types\");\n      VectorMetricProbe.query(c, \"setup-use\", \"USE arithmetic_types\");\n      VectorMetricProbe.query(c, \"setup-table\", \"CREATE TABLE t(i INT, j INT, s SMALLINT, u INT UNSIGNED, f FLOAT, g FLOAT, d DOUBLE)\");\n      VectorMetricProbe.query(c, \"setup-data\", \"INSERT INTO t VALUES(7,2,3,6,7,2,3)\");\n      VectorMetricProbe.query(c, \"int-cols\", \"SELECT i % j AS a, i DIV j AS b, i / j AS c FROM t\");\n      VectorMetricProbe.query(c, \"int-mixed\", \"SELECT i % s AS a, i % 2 AS b, 2 % i AS c FROM t\");\n      VectorMetricProbe.query(c, \"unsigned-int\", \"SELECT u % u AS a,u DIV u AS b,u / u AS c FROM t\");\n      VectorMetricProbe.query(c, \"float-cols\", \"SELECT f % g AS a, f DIV g AS b, f / g AS c FROM t\");\n      VectorMetricProbe.query(c, \"float-mixed\", \"SELECT f % i AS a, f DIV i AS b, f / i AS c FROM t\");\n      VectorMetricProbe.query(c, \"null-scalar\", \"SELECT NULL % 2 AS a, NULL DIV 2 AS b, NULL / 2 AS c\");\n      VectorMetricProbe.query(c, \"large-signed\", \"SELECT CAST('9223372036854775807' AS SIGNED) / 3 AS q\");\n      VectorMetricProbe.query(c, \"bool\", \"SELECT true / 2 AS q, true % 2 AS r, true DIV 2 AS d\");\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+      "probe_sha256": "0503b171252bcf93ae5ec22aae3f9ea77365a2a4f60a153953ef8780cdb6ecc7",
+      "reference": [
+        {
+          "label": "setup-db",
+          "sql": "CREATE DATABASE arithmetic_types",
+          "prepared": false,
+          "affected": 1
+        },
+        {
+          "label": "setup-use",
+          "sql": "USE arithmetic_types",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-table",
+          "sql": "CREATE TABLE t(i INT, j INT, s SMALLINT, u INT UNSIGNED, f FLOAT, g FLOAT, d DOUBLE)",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-data",
+          "sql": "INSERT INTO t VALUES(7,2,3,6,7,2,3)",
+          "prepared": false,
+          "affected": 1
+        },
+        {
+          "label": "int-cols",
+          "sql": "SELECT i % j AS a, i DIV j AS b, i / j AS c FROM t",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": 4,
+              "scale": 0,
+              "precision": 32,
+              "wire": 3,
+              "charset": 63,
+              "length": 32,
+              "flags": 0
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "c",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "3",
+              "3.5"
+            ]
+          ]
+        },
+        {
+          "label": "int-mixed",
+          "sql": "SELECT i % s AS a, i % 2 AS b, 2 % i AS c FROM t",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": 4,
+              "scale": 0,
+              "precision": 32,
+              "wire": 3,
+              "charset": 63,
+              "length": 32,
+              "flags": 0
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "c",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "1",
+              "2"
+            ]
+          ]
+        },
+        {
+          "label": "unsigned-int",
+          "sql": "SELECT u % u AS a,u DIV u AS b,u / u AS c FROM t",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": 4,
+              "scale": 0,
+              "precision": 32,
+              "wire": 3,
+              "charset": 63,
+              "length": 32,
+              "flags": 32
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "c",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "0",
+              "1",
+              "1.0"
+            ]
+          ]
+        },
+        {
+          "label": "float-cols",
+          "sql": "SELECT f % g AS a, f DIV g AS b, f / g AS c FROM t",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": 7,
+              "scale": 0,
+              "precision": 24,
+              "wire": 4,
+              "charset": 63,
+              "length": 23,
+              "flags": 0
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "c",
+              "jdbc": 7,
+              "scale": 0,
+              "precision": 24,
+              "wire": 4,
+              "charset": 63,
+              "length": 23,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1.0",
+              "3",
+              "3.5"
+            ]
+          ]
+        },
+        {
+          "label": "float-mixed",
+          "sql": "SELECT f % i AS a, f DIV i AS b, f / i AS c FROM t",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "c",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "0.0",
+              "1",
+              "1.0"
+            ]
+          ]
+        },
+        {
+          "label": "null-scalar",
+          "sql": "SELECT NULL % 2 AS a, NULL DIV 2 AS b, NULL / 2 AS c",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": 0,
+              "scale": 0,
+              "precision": 2147483647,
+              "wire": 6,
+              "charset": 63,
+              "length": 4294967295,
+              "flags": 0
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": 0
+            },
+            {
+              "name": "c",
+              "jdbc": 0,
+              "scale": 0,
+              "precision": 2147483647,
+              "wire": 6,
+              "charset": 63,
+              "length": 4294967295,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              null,
+              null,
+              null
+            ]
+          ]
+        },
+        {
+          "label": "large-signed",
+          "sql": "SELECT CAST('9223372036854775807' AS SIGNED) / 3 AS q",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "q",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "3.0744573456182584E18"
+            ]
+          ]
+        },
+        {
+          "label": "bool",
+          "sql": "SELECT true / 2 AS q, true % 2 AS r, true DIV 2 AS d",
+          "prepared": false,
+          "error": {
+            "code": 20203,
+            "state": "HY000",
+            "message": "invalid argument operator /, bad value [BOOL BIGINT]"
+          }
+        }
+      ],
+      "baseline": null,
+      "candidate": [
+        {
+          "label": "setup-db",
+          "sql": "CREATE DATABASE arithmetic_types",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-use",
+          "sql": "USE arithmetic_types",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-table",
+          "sql": "CREATE TABLE t(i INT, j INT, s SMALLINT, u INT UNSIGNED, f FLOAT, g FLOAT, d DOUBLE)",
+          "prepared": false,
+          "affected": 0
+        },
+        {
+          "label": "setup-data",
+          "sql": "INSERT INTO t VALUES(7,2,3,6,7,2,3)",
+          "prepared": false,
+          "affected": 1
+        },
+        {
+          "label": "int-cols",
+          "sql": "SELECT i % j AS a, i DIV j AS b, i / j AS c FROM t",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": 4,
+              "scale": 0,
+              "precision": 32,
+              "wire": 3,
+              "charset": 63,
+              "length": 32,
+              "flags": -32640
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "c",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "3",
+              "3.5"
+            ]
+          ]
+        },
+        {
+          "label": "int-mixed",
+          "sql": "SELECT i % s AS a, i % 2 AS b, 2 % i AS c FROM t",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": 4,
+              "scale": 0,
+              "precision": 32,
+              "wire": 3,
+              "charset": 63,
+              "length": 32,
+              "flags": -32640
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "c",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            }
+          ],
+          "rows": [
+            [
+              "1",
+              "1",
+              "2"
+            ]
+          ]
+        },
+        {
+          "label": "unsigned-int",
+          "sql": "SELECT u % u AS a,u DIV u AS b,u / u AS c FROM t",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": 4,
+              "scale": 0,
+              "precision": 32,
+              "wire": 3,
+              "charset": 63,
+              "length": 32,
+              "flags": -32608
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "c",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "0",
+              "1",
+              "1.0"
+            ]
+          ]
+        },
+        {
+          "label": "float-cols",
+          "sql": "SELECT f % g AS a, f DIV g AS b, f / g AS c FROM t",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": 7,
+              "scale": 0,
+              "precision": 24,
+              "wire": 4,
+              "charset": 63,
+              "length": 23,
+              "flags": 0
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "c",
+              "jdbc": 7,
+              "scale": 0,
+              "precision": 24,
+              "wire": 4,
+              "charset": 63,
+              "length": 23,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "1.0",
+              "3",
+              "3.5"
+            ]
+          ]
+        },
+        {
+          "label": "float-mixed",
+          "sql": "SELECT f % i AS a, f DIV i AS b, f / i AS c FROM t",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "c",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "0.0",
+              "1",
+              "1.0"
+            ]
+          ]
+        },
+        {
+          "label": "null-scalar",
+          "sql": "SELECT NULL % 2 AS a, NULL DIV 2 AS b, NULL / 2 AS c",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "a",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "b",
+              "jdbc": -5,
+              "scale": 0,
+              "precision": 64,
+              "wire": 8,
+              "charset": 63,
+              "length": 64,
+              "flags": -32640
+            },
+            {
+              "name": "c",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              null,
+              null,
+              null
+            ]
+          ]
+        },
+        {
+          "label": "large-signed",
+          "sql": "SELECT CAST('9223372036854775807' AS SIGNED) / 3 AS q",
+          "prepared": false,
+          "columns": [
+            {
+              "name": "q",
+              "jdbc": 8,
+              "scale": 0,
+              "precision": 54,
+              "wire": 5,
+              "charset": 63,
+              "length": 53,
+              "flags": 0
+            }
+          ],
+          "rows": [
+            [
+              "3.0744573456182584E18"
+            ]
+          ]
+        },
+        {
+          "label": "bool",
+          "sql": "SELECT true / 2 AS q, true % 2 AS r, true DIV 2 AS d",
+          "prepared": false,
+          "error": {
+            "code": 20203,
+            "state": "HY000",
+            "message": "invalid argument operator /, bad value [BOOL BIGINT]"
+          }
+        }
+      ],
+      "differences": [
+        {
+          "label": "setup-db",
+          "reference": {
+            "prepared": false,
+            "affected": 1
+          },
+          "mors": {
+            "prepared": false,
+            "affected": 0
+          }
+        },
+        {
+          "label": "int-cols",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": 4,
+                "scale": 0,
+                "precision": 32,
+                "wire": 3,
+                "charset": 63,
+                "length": 32,
+                "flags": 0
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "c",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "1",
+                "3",
+                "3.5"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": 4,
+                "scale": 0,
+                "precision": 32,
+                "wire": 3,
+                "charset": 63,
+                "length": 32,
+                "flags": -32640
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "c",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "1",
+                "3",
+                "3.5"
+              ]
+            ]
+          }
+        },
+        {
+          "label": "int-mixed",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": 4,
+                "scale": 0,
+                "precision": 32,
+                "wire": 3,
+                "charset": 63,
+                "length": 32,
+                "flags": 0
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "c",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "1",
+                "1",
+                "2"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": 4,
+                "scale": 0,
+                "precision": 32,
+                "wire": 3,
+                "charset": 63,
+                "length": 32,
+                "flags": -32640
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "c",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              }
+            ],
+            "rows": [
+              [
+                "1",
+                "1",
+                "2"
+              ]
+            ]
+          }
+        },
+        {
+          "label": "unsigned-int",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": 4,
+                "scale": 0,
+                "precision": 32,
+                "wire": 3,
+                "charset": 63,
+                "length": 32,
+                "flags": 32
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "c",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "0",
+                "1",
+                "1.0"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": 4,
+                "scale": 0,
+                "precision": 32,
+                "wire": 3,
+                "charset": 63,
+                "length": 32,
+                "flags": -32608
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "c",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "0",
+                "1",
+                "1.0"
+              ]
+            ]
+          }
+        },
+        {
+          "label": "float-cols",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": 7,
+                "scale": 0,
+                "precision": 24,
+                "wire": 4,
+                "charset": 63,
+                "length": 23,
+                "flags": 0
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "c",
+                "jdbc": 7,
+                "scale": 0,
+                "precision": 24,
+                "wire": 4,
+                "charset": 63,
+                "length": 23,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "1.0",
+                "3",
+                "3.5"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": 7,
+                "scale": 0,
+                "precision": 24,
+                "wire": 4,
+                "charset": 63,
+                "length": 23,
+                "flags": 0
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "c",
+                "jdbc": 7,
+                "scale": 0,
+                "precision": 24,
+                "wire": 4,
+                "charset": 63,
+                "length": 23,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "1.0",
+                "3",
+                "3.5"
+              ]
+            ]
+          }
+        },
+        {
+          "label": "float-mixed",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "c",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "0.0",
+                "1",
+                "1.0"
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "c",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                "0.0",
+                "1",
+                "1.0"
+              ]
+            ]
+          }
+        },
+        {
+          "label": "null-scalar",
+          "reference": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": 0,
+                "scale": 0,
+                "precision": 2147483647,
+                "wire": 6,
+                "charset": 63,
+                "length": 4294967295,
+                "flags": 0
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": 0
+              },
+              {
+                "name": "c",
+                "jdbc": 0,
+                "scale": 0,
+                "precision": 2147483647,
+                "wire": 6,
+                "charset": 63,
+                "length": 4294967295,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                null,
+                null,
+                null
+              ]
+            ]
+          },
+          "mors": {
+            "prepared": false,
+            "columns": [
+              {
+                "name": "a",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "b",
+                "jdbc": -5,
+                "scale": 0,
+                "precision": 64,
+                "wire": 8,
+                "charset": 63,
+                "length": 64,
+                "flags": -32640
+              },
+              {
+                "name": "c",
+                "jdbc": 8,
+                "scale": 0,
+                "precision": 54,
+                "wire": 5,
+                "charset": 63,
+                "length": 53,
+                "flags": 0
+              }
+            ],
+            "rows": [
+              [
+                null,
+                null,
+                null
+              ]
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

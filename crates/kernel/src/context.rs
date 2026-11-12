@@ -23,6 +23,8 @@ pub(crate) struct EvalContext<'a> {
     pub view_security_invoker: bool,
     pub time_zone: &'a crate::time_zone::TimeZone,
     pub password_policy: crate::password_policy::Policy,
+    // The supported fixed SQL mode raises division-by-zero errors during DML.
+    pub division_by_zero_is_error: bool,
     pub cancel: &'a std::sync::atomic::AtomicBool,
     pub like_patterns: &'a crate::like::Patterns,
     pub subqueries: Option<&'a dyn Subqueries>,

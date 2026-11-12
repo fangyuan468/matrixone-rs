@@ -1,5 +1,36 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-13 标量除法二进制全量与隔离复跑
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和标量除法最终二进制 SHA-256 `6fcfcc4d5ba7625f6a5d6a61938d4f7c108c84f94a7715f13ab6060861520b18`，不修改原 case/result，开启元数据比较。72 个领域分别使用临时服务及 JVM，1009 份原文件均有领域报告；234 份含异常文件使用同一二进制逐份隔离复跑，全部有报告，没有超时或待复跑项。混合口径用隔离结果替换领域结果，**不是一次跨领域端到端运行**。
+
+| 口径 | 文件通过 | 失败 | 上游忽略 | 异常 | 未执行 | 语句匹配 / 不一致 / 上游忽略 / 异常 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 领域执行 | 29 | 745 | 7 | 227 | 1 | 28931 / 36751 / 1179 / 29441 |
+| 混合隔离报告 | 42 | 955 | 7 | 4 | 1 | 42768 / 50326 / 1179 / 2029 |
+
+此前 42 份通过项按原范围保持；文件失败优先于异常分类，混合口径仍有 23 份含异常语句，9 份无有效比较：7 份上游忽略、`function/udf.sql` 仅有注释、`git4data/clone/clone_dup.sql` 的系统身份连接失败。孤立的 `function/func_args_length.result` 没有对应 case。`system_variable/system_variables_same_acc.sql` 和 `optimistic/ww_conflict.sql` 清理时发生写事务冲突，基础设施错误与失败状态重叠。领域及隔离编排因不一致或清理错误均返回 1，不把异常、未执行及基础设施错误计为通过。
+
+另对 11 份可从原文件取得系统会话夹具的异常文件，按声明的 `root` 或 `dump` 身份逐份隔离补跑：均仍失败，合计 **1240 匹配、969 不一致、72 上游忽略、0 异常**。`git4data/clone/clone_dup.sql` 在补跑中为 8 匹配、4 不一致。补跑没有替换可比的混合口径；其他异常仍需处理。[补跑证据](../compatibility/results/2026-11-13-scalar-division-session-fixtures-macos-arm64.json)。
+
+从同一二进制、范围及夹具且经输入、tester、Java、元数据设置和产物摘要核验的报告复用 32 次 tester 结果；计时之和 246.85 秒是任务时间，不是墙钟节省。原 case/result 清单及资源树前后核对一致；运行后的完整 case 树 SHA-256 为 `7cf7cff80a125e9017f283bd395fc4163d667d05ae79062d7af1aecaf8685975`。[逐文件、复用来源和编排源码](../compatibility/results/2026-11-13-scalar-division-full-suite-macos-arm64.json)。
+
+实际错误聚类中，函数未实现 **6252 条/333 份**、表达式未实现 **1615/149**、通用 SQL 未实现 **2318/209**、子句不支持 **1063/185**；类别与连锁错误可能重叠。函数未实现的 SQL 与 `YEAR`、`MONTH`、`WEEKDAY` 文本分别共现 **85/18、64/11、60/7**，与一组日期时间提取函数共现涉及 33 份文件。SQL 文本共现可能来自嵌套或前置失败，不等于已确认根因或预计收益；[聚类、范围及源码](../compatibility/results/2026-11-13-scalar-division-full-clusters-macos-arm64.json)。
+
+## 2026-11-13 标量除法阶段回归
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，不修改原 case/result，开启元数据比较。上一版全量报告中，标量除法直接拒绝涉及 84 条/19 份；运算符未实现与 `%`、`DIV` 共现 61/29、73/4，函数未实现与 `MOD(` 共现 3/1。这些分类可重叠，SQL 共现和前置失败不等于已确认根因或预计通过数。以此选取 45 份文件，并保留此前 42 份通过项的原执行范围；45 个目标与 28 个守护范围均使用临时服务和 JVM。
+
+| 去重后已选文件 | 通过 | 失败 | 上游忽略 | 异常 | 未执行 | 语句匹配 / 不一致 / 上游忽略 / 异常 |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 489 | 42 | 429 | 1 | 16 | 1 | 17898 / 17705 / 573 / 1500 |
+
+当次另有 **520 份未被选择**，本表不代表全量结果；该二进制后续的全量领域和异常文件隔离复跑见上文。文件失败优先于异常分类，17 份含异常语句：`zz_accesscontrol` 领域的 16 份文件全异常，另有 `account_restricted.sql` 含失败及 113 条异常，涉及账号或测试会话连接失败及后续语句。`function/func_datetime_todate.test` 全由上游忽略，`function/udf.sql` 仅有注释。所选范围无记录的基础设施错误、未报告文件或超时；领域和单文件混合范围不是跨领域端到端执行。[逐文件覆盖与未选清单](../compatibility/results/2026-11-13-scalar-division-final-coverage-macos-arm64.json)。
+
+此前 42 份通过项全部保持。45 份目标同一单文件夹具下的成功 SQL 多重集新增 **162** 次、丢失 **0** 次，45 份仍失败；匹配包括预期错误和清理，不等于新增能力数。`function/func_div_by_zero.sql` 从 **17 匹配/148 不一致**变为 **90/75**，`function/func_div_by_zero_prepare.sql` 从 **59/139** 变为 **105/93**，`function/func_div_by_zero_strict_mode.sql` 从 **9/35** 变为 **20/24**。45 份旧版结果经过二进制、输入、夹具、测试器及产物摘要核验后复用，45 个新版目标和 28 个新版守护范围均实际运行；原 case/result 清单及资源树运行前后摘要一致。[逐范围报告、同夹具比较及编排源码](../compatibility/results/2026-11-13-scalar-division-final-regression-macos-arm64.json)。
+
+最终二进制 SHA-256 `6fcfcc4d5ba7625f6a5d6a61938d4f7c108c84f94a7715f13ab6060861520b18`。隔离无挂载 MO 4.2.8 / Connector-J 的主探针 24 步中，旧版与最终版分别有 **21/17** 步完整输出不同；类型、写入、NULL 与嵌套十进制探针仍分别存在差异。[探针](../compatibility/results/2026-11-13-scalar-division-final-probe-macos-arm64.json)、[写入](../compatibility/results/2026-11-13-scalar-division-write-probe-macos-arm64.json)、[NULL](../compatibility/results/2026-11-13-scalar-division-null-probe-macos-arm64.json)和[嵌套十进制](../compatibility/results/2026-11-13-scalar-division-nested-decimal-final-macos-arm64.json)只作补充，不替代原 case；镜像与固定源码是否同版 **Unverified**。具体支持边界及设计取舍见 [ADR 0117](adr/0117-scalar-division.md)。
+
 ## 2026-11-13 数值 CAST 二进制全量与隔离复跑
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和数值 CAST 最终二进制 SHA-256 `1c381f839719fabe686c11c356bea23ec7ea85ccfc84fa3b6b86fb153a725ae0`，不修改原 case/result，开启元数据比较。72 个领域各用临时服务及 JVM，1009 份原文件均有报告；234 份含异常文件以同一二进制逐份隔离复跑，均有报告，没有超时或待复跑项。混合口径用隔离结果替换领域结果，**不是一次跨领域端到端运行**。
