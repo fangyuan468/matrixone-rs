@@ -1,4 +1,4 @@
-use crate::bind::validate_expr;
+use crate::bind::validate_expr_in;
 use crate::context::EvalContext;
 use crate::expr::{compare, eval, truth};
 use crate::schema::table_name;
@@ -67,7 +67,7 @@ where
         }
     };
     if crate::aggregate::needed(query) {
-        let (rewritten, output, plan) = crate::aggregate::plan(query, schema.as_ref())?;
+        let (rewritten, output, plan) = crate::aggregate::plan(query, schema.as_ref(), context)?;
         return select_rows(&rewritten, Some(output), context, cancel, prepare, || {
             plan.execute(
                 input()?,
@@ -119,8 +119,8 @@ where
                 }
             }
             SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => {
-                let kind = validate_expr(e, schema.as_ref())?;
-                let vector_predicate = vector_predicate(e, schema.as_ref())?;
+                let kind = validate_expr_in(e, schema.as_ref(), context)?;
+                let vector_predicate = vector_predicate(e, schema.as_ref(), context)?;
                 let variable = crate::variables::boolean_label(e);
                 let policy_variable = crate::variables::password_policy_label(e);
                 let name = match projection {
@@ -185,7 +185,7 @@ where
         }
     }
     if let Some(selection) = &select.selection {
-        crate::bind::validate_predicate(selection, schema.as_ref())?;
+        crate::bind::validate_predicate_in(selection, schema.as_ref(), context)?;
     }
     let mut orders = Vec::new();
     if let Some(order) = &query.order_by {
@@ -247,7 +247,7 @@ where
             } else {
                 item.expr.clone()
             };
-            if validate_expr(&expression, schema.as_ref())? == Kind::Json {
+            if validate_expr_in(&expression, schema.as_ref(), context)? == Kind::Json {
                 return Err(Error::unsupported("JSON ordering is not implemented"));
             }
             if distinct
@@ -266,7 +266,13 @@ where
         }
     }
     let limit = if let Some(e) = &query.limit {
-        match eval(e, None, &[], context)? {
+        // LIMIT is evaluated during preparation, so it must not execute a
+        // predicate subquery before the prepared statement runs.
+        let limit_context = EvalContext {
+            subqueries: None,
+            ..context
+        };
+        match eval(e, None, &[], limit_context)? {
             Cell::Int(n) if n >= 0 => usize::try_from(n).map_err(|_| bad("LIMIT out of range"))?,
             _ => return Err(bad("LIMIT must be a nonnegative integer")),
         }
@@ -294,6 +300,16 @@ where
     let mut bytes = 0;
     let mut seen = BTreeSet::new();
     let mut distinct_bytes = 0usize;
+    // DISTINCT still computes its keys. Until non-DISTINCT ordinal ordering
+    // resolves its projection position, retain the existing evaluation path.
+    let output_needed = !context.exists_only
+        || distinct
+        || query.order_by.as_ref().is_some_and(|order| {
+            order
+                .exprs
+                .iter()
+                .any(|item| matches!(&item.expr, Expr::Value(Value::Number(..))))
+        });
     for (_, input) in input {
         check_cancel(cancel)?;
         if let Some(selection) = &select.selection
@@ -301,10 +317,14 @@ where
         {
             continue;
         }
-        let row = expressions
-            .iter()
-            .map(|e| eval(e, schema.as_ref(), &input, context))
-            .collect::<Result<Row>>()?;
+        let row = if output_needed {
+            expressions
+                .iter()
+                .map(|e| eval(e, schema.as_ref(), &input, context))
+                .collect::<Result<Row>>()?
+        } else {
+            Vec::new()
+        };
         if distinct {
             let key = row
                 .iter()
@@ -449,7 +469,11 @@ fn like_label(expr: &Expr) -> Option<String> {
     ))
 }
 
-fn vector_predicate(expr: &Expr, schema: Option<&Schema>) -> Result<bool> {
+fn vector_predicate(
+    expr: &Expr,
+    schema: Option<&Schema>,
+    context: EvalContext<'_>,
+) -> Result<bool> {
     let Expr::BinaryOp { left, op, right } = expr else {
         return Ok(false);
     };
@@ -464,8 +488,10 @@ fn vector_predicate(expr: &Expr, schema: Option<&Schema>) -> Result<bool> {
     ) {
         return Ok(false);
     }
-    Ok(crate::vector_ops::is_vector(&validate_expr(left, schema)?)
-        || crate::vector_ops::is_vector(&validate_expr(right, schema)?))
+    Ok(
+        crate::vector_ops::is_vector(&validate_expr_in(left, schema, context)?)
+            || crate::vector_ops::is_vector(&validate_expr_in(right, schema, context)?),
+    )
 }
 
 fn vector_label(expr: &Expr) -> Option<String> {

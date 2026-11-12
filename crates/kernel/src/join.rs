@@ -85,18 +85,29 @@ impl Binder<'_> {
         ))
     }
     fn bind(&self, expr: &mut Expr) -> Result<()> {
-        struct VisitColumns<'a, 'b>(&'a Binder<'b>);
+        struct VisitColumns<'a, 'b> {
+            binder: &'a Binder<'b>,
+            depth: usize,
+        }
         impl VisitorMut for VisitColumns<'_, '_> {
             type Break = Error;
             fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
-                ControlFlow::Break(Error::unsupported("subqueries are not implemented"))
+                self.depth += 1;
+                ControlFlow::Continue(())
+            }
+            fn post_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
+                self.depth -= 1;
+                ControlFlow::Continue(())
             }
             fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+                if self.depth != 0 {
+                    return ControlFlow::Continue(());
+                }
                 let found = match expr {
                     Expr::Identifier(name)
                         if !(name.quote_style.is_none() && name.value.starts_with('@')) =>
                     {
-                        self.0.column(None, name)
+                        self.binder.column(None, name)
                     }
                     Expr::CompoundIdentifier(parts)
                         if !parts.first().is_some_and(|p| {
@@ -108,7 +119,7 @@ impl Binder<'_> {
                                 "qualified column is not implemented",
                             ));
                         }
-                        self.0
+                        self.binder
                             .column(Some(&parts[parts.len() - 2]), parts.last().unwrap())
                     }
                     _ => return ControlFlow::Continue(()),
@@ -121,7 +132,10 @@ impl Binder<'_> {
                 ControlFlow::Continue(())
             }
         }
-        if let ControlFlow::Break(error) = expr.visit(&mut VisitColumns(self)) {
+        if let ControlFlow::Break(error) = expr.visit(&mut VisitColumns {
+            binder: self,
+            depth: 0,
+        }) {
             return Err(error);
         }
         Ok(())
@@ -398,7 +412,11 @@ pub(crate) fn select(
                     alias_first: false,
                 }
                 .bind(&mut expr)?;
-                crate::bind::validate_predicate(&expr, Some(&schema(&sources[..visible])))?;
+                crate::bind::validate_predicate_in(
+                    &expr,
+                    Some(&schema(&sources[..visible])),
+                    context,
+                )?;
                 Some(expr)
             } else {
                 None
@@ -471,7 +489,7 @@ pub(crate) fn select(
         Ok(left.into_iter().map(|row| (String::new(), row)).collect())
     };
     if crate::aggregate::needed(&rewritten) {
-        let (grouped, output, plan) = crate::aggregate::plan(&rewritten, Some(&combined))?;
+        let (grouped, output, plan) = crate::aggregate::plan(&rewritten, Some(&combined), context)?;
         let SetExpr::Select(select) = rewritten.body.as_ref() else {
             unreachable!()
         };

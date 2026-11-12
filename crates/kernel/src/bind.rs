@@ -1,4 +1,5 @@
 use crate::conditional::null_literal;
+use crate::context::{EvalContext, Subqueries};
 use crate::schema::{field_index, vector_kind};
 use crate::types::*;
 use sqlparser::ast::*;
@@ -35,10 +36,15 @@ pub(crate) fn args(function: &Function) -> Result<Vec<&Expr>> {
     Ok(values)
 }
 
-fn metric_args(name: &str, values: &[&Expr], schema: Option<&Schema>) -> Result<()> {
+fn metric_args(
+    name: &str,
+    values: &[&Expr],
+    schema: Option<&Schema>,
+    subqueries: Option<&dyn Subqueries>,
+) -> Result<()> {
     let kinds = values
         .iter()
-        .map(|e| validate_expr(e, schema))
+        .map(|e| validate_expr_with(e, schema, subqueries))
         .collect::<Result<Vec<_>>>()?;
     if kinds.iter().any(Kind::is_number) {
         let labels = values
@@ -100,6 +106,14 @@ pub(crate) fn validate_predicate(expr: &Expr, schema: Option<&Schema>) -> Result
     reject_json(&validate_expr(expr, schema)?)
 }
 
+pub(crate) fn validate_predicate_in(
+    expr: &Expr,
+    schema: Option<&Schema>,
+    context: EvalContext<'_>,
+) -> Result<()> {
+    reject_json(&validate_expr_in(expr, schema, context)?)
+}
+
 fn comparable(left: &Kind, right: &Kind) -> bool {
     let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
     (left.is_number() && right.is_number())
@@ -142,6 +156,27 @@ fn decimal_comparison(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()
 }
 
 pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind> {
+    validate_expr_with(expr, schema, None)
+}
+
+pub(crate) fn validate_expr_in(
+    expr: &Expr,
+    schema: Option<&Schema>,
+    context: EvalContext<'_>,
+) -> Result<Kind> {
+    validate_expr_with(expr, schema, context.subqueries)
+}
+
+fn validate_expr_with(
+    expr: &Expr,
+    schema: Option<&Schema>,
+    subqueries: Option<&dyn Subqueries>,
+) -> Result<Kind> {
+    let validate_expr =
+        |expr: &Expr, schema: Option<&Schema>| validate_expr_with(expr, schema, subqueries);
+    let validate_predicate = |expr: &Expr, schema: Option<&Schema>| {
+        reject_json(&validate_expr_with(expr, schema, subqueries)?)
+    };
     if let Some(value) = crate::variables::read(
         expr,
         true,
@@ -279,6 +314,60 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                         "BETWEEN comparison between these types is not implemented",
                     ));
                 }
+            }
+            Ok(Kind::Bool)
+        }
+        Expr::Exists { subquery, .. } => {
+            subqueries
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
+                .schema(subquery)?;
+            Ok(Kind::Bool)
+        }
+        Expr::InSubquery { expr, subquery, .. } => {
+            if matches!(expr.as_ref(), Expr::Tuple(_)) {
+                return Err(Error::unsupported(
+                    "row-valued subqueries are not implemented",
+                ));
+            }
+            let left = validate_expr(expr, schema)?;
+            let right = subqueries
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
+                .schema(subquery)?;
+            let [field] = right.fields.as_slice() else {
+                return Err(bad("IN subquery must return one column"));
+            };
+            let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
+            let exact = (left.is_integer() && field.kind.is_integer())
+                || (left == Kind::Bool && field.kind == Kind::Bool)
+                || (text(&left) && text(&field.kind))
+                || matches!(
+                    (&left, &field.kind),
+                    (Kind::Float | Kind::Float32, Kind::Float | Kind::Float32)
+                )
+                || matches!((&left, &field.kind), (Kind::Decimal(..), Kind::Decimal(..)))
+                || matches!(
+                    (&left, &field.kind),
+                    (Kind::Date, Kind::Date)
+                        | (Kind::DateTime(_), Kind::DateTime(_))
+                        | (Kind::Timestamp(_), Kind::Timestamp(_))
+                );
+            let null_subquery = matches!(subquery.body.as_ref(), SetExpr::Select(select)
+                if matches!(select.projection.as_slice(), [SelectItem::UnnamedExpr(value) | SelectItem::ExprWithAlias { expr: value, .. }] if null_literal(value)));
+            let scalar = |kind: &Kind| {
+                kind.is_number()
+                    || text(kind)
+                    || matches!(
+                        kind,
+                        Kind::Bool | Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_)
+                    )
+            };
+            if !scalar(&left)
+                || !scalar(&field.kind)
+                || (!null_literal(expr) && !null_subquery && !exact)
+            {
+                return Err(Error::unsupported(
+                    "IN subquery comparison between these types is not implemented",
+                ));
             }
             Ok(Kind::Bool)
         }
@@ -470,15 +559,15 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                 name @ ("inner_product" | "cosine_similarity" | "cosine_distance")
                     if values.len() == 2 =>
                 {
-                    metric_args(name, &values, schema)?;
+                    metric_args(name, &values, schema, subqueries)?;
                     Ok(Kind::Float)
                 }
                 name @ ("summation" | "l1_norm" | "l2_norm") if values.len() == 1 => {
-                    metric_args(name, &values, schema)?;
+                    metric_args(name, &values, schema, subqueries)?;
                     Ok(Kind::Float)
                 }
                 "normalize_l2" if values.len() == 1 => {
-                    metric_args("normalize_l2", &values, schema)?;
+                    metric_args("normalize_l2", &values, schema, subqueries)?;
                     Ok(match validate_expr(values[0], schema)? {
                         kind @ (Kind::Vector(_) | Kind::Vector64(_)) => kind,
                         _ => Kind::Vector(65535),

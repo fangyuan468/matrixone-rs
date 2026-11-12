@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-12 — 独立谓词子查询
+
+- Added：SELECT 中不引用外层列的 `EXISTS` / `NOT EXISTS` 和单列 `IN` / `NOT IN`，复用现有事务视图、来源绑定和逐对象鉴权，支持 NULL、空集合、部分嵌套与聚合。普通 `EXISTS` 在校验原查询后跳过未使用的输出值，保留去重、排序及分组所需求值；聚合/HAVING 消除及序号排序存在差异。相关、行值、标量及量词子查询、写入和持久视图仍未实现；逻辑资源上限和参考见 [ADR 0106](docs/adr/0106-independent-predicate-subqueries.md)。无新增依赖、ABI 或存储格式。
+- 官方阶段回归：125 份相关及守护原文件为 **40 通过、85 失败**，语句匹配/不一致/上游忽略/异常为 **6332/4892/259/66**；此前 40 份通过项保持，其余 884 份未在本阶段重跑。66 条异常来自三个原文件中租户会话连接失败后的未执行语句；同夹具 54 份目标新增 142 次匹配、丢失 0 次，匹配包含预期错误和清理。[逐文件及口径](docs/mo-regression.md#2026-11-12-独立谓词子查询阶段回归)。
+- 开发验证：`cargo test --locked -p mors-kernel --test predicate_subqueries` 初次因视图预处理未拒绝子查询失败；修复中一次因 visitor 调用不匹配而编译失败。投影修复后，首次编译因另一个会话上下文缺字段失败，补齐后 5 项定向测试通过。发现投影差异时主动中止了一次 `make check`，不计通过。隔离 MO 4.2.8 / Connector-J 的 29 步探针中候选 15 步完整输出不同，三处数据行差异为明确拒绝的相关、行值和跨类型空集合查询；另一个 29 步投影探针有 24 步完整输出不同，聚合/HAVING 另有一处行与错误差异。镜像与固定源码是否同版 **Unverified**。
+- 最终验证：`make check` 返回 0；Rust 323 项通过、40 项按条件忽略，Python 检查、格式、Clippy、Go race/vet、真实客户端及恢复检查通过。`make inventory` 返回 0，记录 [312 个代码文件的物理行数](docs/code-size-report.md)；`git diff --check` 通过。最终构建与官方阶段回归的二进制 SHA-256 均为 `e4955a22d670f126654cf02ba0dd2fb696f1ae211697828fd62aafe57f5b315d`。
+
 ### 2026-11-12 — 数据库与表目录过滤
 
 - Added：`SHOW DATABASES`、`SHOW TABLES` 支持 `LIKE` 和有限 `WHERE`，`SHOW TABLES FROM/IN` 可查询指定库；沿用租户事务视图、过滤表达式和指定库的权限检查。`SHOW FULL TABLES`、参数化过滤、快照及发布订阅等仍未实现，目录元数据与参考存在差异；无新依赖、ABI 或存储格式，见 [ADR 0105](docs/adr/0105-show-catalog-filters.md)。

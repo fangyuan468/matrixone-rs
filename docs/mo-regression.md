@@ -1,5 +1,15 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-12 独立谓词子查询阶段回归
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，开启元数据比较，原 case/result 和资源树的运行前后摘要一致。重新扫描上一份 DISTINCT 全量混合报告，直接报 `subqueries are not implemented` 的有 1065 条/54 份；其中 `IN (SELECT ...)` 文本共现 454 条/19 份，`EXISTS` 共现 159 条/8 份，类别可重叠，其他前置失败可能存在，不能按此预测收益。选取全部 54 份，并守护之前的 40 份通过文件；benchmark 保留领域顺序。比较基线是其后的 `SHOW` 二进制，而非 DISTINCT 二进制。
+
+去重后 **125 份为 40 通过、85 失败**，文件级上游忽略、异常及未执行均为 0；语句匹配/不一致/上游忽略/异常为 **6332/4892/259/66**。此前 40 份通过项全部保持，其余 **884 份未在本阶段重跑**。66 条异常均来自 `tenant/clustertable.sql`、`clustertable2.sql`、`clustertable3.sql`：三份均有 CREATE ACCOUNT 选项未实现，随后原文件声明的租户会话无法连接，tester 分别将 7、46、13 条后续语句标为异常且未执行；相关集群表等也有独立缺口。没有 tester 启动、超时或准备/清理基础设施错误；异常不等于 SQL 对照通过，也不能逐条当作子查询缺陷。
+
+在同一单文件隔离夹具下，54 份目标的成功 SQL 多重集新增 **142** 次匹配、丢失 **0** 次；匹配包含预期错误和清理，不等于新增能力数。`subquery/subquery-with-in.sql` 从 **486/228/21/0** 变为 **550/164/21/0**，`subquery/subquery-with-exists.sql` 从 **174/61/14/0** 变为 **185/50/14/0**（匹配/不一致/上游忽略/异常），两份仍失败；相关 tester 按不一致返回 1。此前候选的对照曾启动 142 次 tester；修复 `EXISTS` 投影后，最终候选重新启动 **88** 次，54 份旧二进制基线经输入树、工具、夹具及各产物摘要校验后复用。目标与非 benchmark 守护分别使用临时服务和 JVM，结果不是一次跨领域端到端运行。
+
+候选二进制 SHA-256 `e4955a22d670f126654cf02ba0dd2fb696f1ae211697828fd62aafe57f5b315d`；[机器证据](../compatibility/results/2026-11-12-predicate-subquery-regression-macos-arm64.json)记录选择、逐文件状态、对照、输入摘要和编排源码。隔离、无挂载 MO 4.2.8 / Connector-J 的 29 步探针中，候选有 **15 步完整输出不同**，旧版为 24 步；数据行差异是相关子查询、行值子查询和不同类型的空集合比较均被候选拒绝。另一个 29 步投影探针有 24 步完整输出不同，其中聚合/HAVING 求值有一处行与错误差异。其余差异涉及元数据、错误或既有建库影响行数；镜像与固定源码是否同版 **Unverified**。[逐步证据](../compatibility/results/2026-11-12-predicate-subquery-probe-macos-arm64.json)及[投影差分](../compatibility/results/2026-11-12-predicate-subquery-projection-probe-macos-arm64.json)不替代官方原 case，权限、事务及资源边界见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。
+
 ## 2026-11-12 数据库与表目录过滤阶段回归
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，元数据比较开启，原 case/result 和资源树的运行前后摘要一致。上一版全量混合报告中，137 条 `SHOW DATABASES` 或 `SHOW TABLES` 直接报 SQL 未实现，涉及 21 份文件；其中也有不支持的修饰词和前置失败，不能按共现数计算收益。本阶段选择这 21 份并守护此前 40 份通过文件，benchmark 保留领域顺序。

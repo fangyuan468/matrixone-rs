@@ -82,7 +82,7 @@ fn comparison_value_cached(
         *cached = Some(result.clone());
         Ok(result)
     };
-    let other_kind = crate::bind::validate_expr(other, schema)?;
+    let other_kind = crate::bind::validate_expr_in(other, schema, context)?;
     if matches!(other_kind, Kind::Bool) {
         return crate::boolean::comparison(value()?);
     }
@@ -134,11 +134,12 @@ fn compare_expr(
     mut a: Cell,
     mut b: Cell,
     schema: Option<&Schema>,
+    context: EvalContext<'_>,
 ) -> Result<Ordering> {
     if schema.is_some()
         && floating_literal(right)
         && let Cell::Float(value) = &mut b
-        && crate::bind::validate_expr(left, schema)? == Kind::Float32
+        && crate::bind::validate_expr_in(left, schema, context)? == Kind::Float32
     {
         let rounded = *value as f32;
         if !rounded.is_finite() {
@@ -148,7 +149,7 @@ fn compare_expr(
     } else if schema.is_some()
         && floating_literal(left)
         && let Cell::Float(value) = &mut a
-        && crate::bind::validate_expr(right, schema)? == Kind::Float32
+        && crate::bind::validate_expr_in(right, schema, context)? == Kind::Float32
     {
         let rounded = *value as f32;
         if !rounded.is_finite() {
@@ -210,7 +211,7 @@ pub(crate) fn eval(
             results,
             else_result,
         } => {
-            let kind = crate::bind::validate_expr(expr, schema)?;
+            let kind = crate::bind::validate_expr_in(expr, schema, context)?;
             let mut cached = None;
             for (condition, result) in conditions.iter().zip(results) {
                 let matches = if let Some(operand) = operand {
@@ -225,7 +226,7 @@ pub(crate) fn eval(
                     let right = comparison_value(condition, operand, schema, row, context)?;
                     left != Cell::Null
                         && right != Cell::Null
-                        && compare_expr(operand, condition, left, right, schema)?.is_eq()
+                        && compare_expr(operand, condition, left, right, schema, context)?.is_eq()
                 } else {
                     truth(recurse(condition)?)? == Some(true)
                 };
@@ -296,7 +297,7 @@ pub(crate) fn eval(
                 if value == Cell::Null || bound_value == Cell::Null {
                     Ok(None)
                 } else {
-                    compare_expr(expr, bound, value, bound_value, schema).map(Some)
+                    compare_expr(expr, bound, value, bound_value, schema, context).map(Some)
                 }
             };
             let lower = compare_bound(low)?.map(|order| !order.is_lt());
@@ -311,6 +312,40 @@ pub(crate) fn eval(
             Ok(result
                 .map(|value| Cell::Int(i64::from(value ^ negated)))
                 .unwrap_or(Cell::Null))
+        }
+        Expr::Exists { subquery, negated } => {
+            let executor = context
+                .subqueries
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
+            Ok(Cell::Int(i64::from(executor.exists(subquery)? ^ negated)))
+        }
+        Expr::InSubquery {
+            expr,
+            subquery,
+            negated,
+        } => {
+            let executor = context
+                .subqueries
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
+            let value = recurse(expr)?;
+            let rows = executor.rows(subquery)?;
+            let mut unknown = false;
+            for row in rows.iter() {
+                executor.compare_row()?;
+                let [other] = row.as_slice() else {
+                    return Err(bad("IN subquery must return one column"));
+                };
+                if value == Cell::Null || *other == Cell::Null {
+                    unknown = true;
+                } else if compare(&value, other)?.is_eq() {
+                    return Ok(Cell::Int(i64::from(!negated)));
+                }
+            }
+            if unknown {
+                Ok(Cell::Null)
+            } else {
+                Ok(Cell::Int(i64::from(*negated)))
+            }
         }
         Expr::InList {
             expr,
@@ -331,7 +366,7 @@ pub(crate) fn eval(
                     let other = comparison_value(right, left, schema, row, context)?;
                     if value == Cell::Null || other == Cell::Null {
                         row_unknown = true;
-                    } else if !compare_expr(left, right, value, other, schema)?.is_eq() {
+                    } else if !compare_expr(left, right, value, other, schema, context)?.is_eq() {
                         equal = false;
                     }
                 }
@@ -448,8 +483,8 @@ pub(crate) fn eval(
                 }
                 let single_precision = matches!((&a, &b), (Cell::Float(_), Cell::Float(_)))
                     && schema.is_some()
-                    && crate::bind::validate_expr(left, schema)? == Kind::Float32
-                    && crate::bind::validate_expr(right, schema)? == Kind::Float32;
+                    && crate::bind::validate_expr_in(left, schema, context)? == Kind::Float32
+                    && crate::bind::validate_expr_in(right, schema, context)? == Kind::Float32;
                 let number = |v: f64| {
                     let v = if single_precision {
                         f64::from(v as f32)
@@ -499,7 +534,7 @@ pub(crate) fn eval(
                     )),
                 };
             }
-            let cmp = compare_expr(left, right, a, b, schema)?;
+            let cmp = compare_expr(left, right, a, b, schema, context)?;
             Ok(Cell::Int(i64::from(match op {
                 BinaryOperator::Eq => cmp.is_eq(),
                 BinaryOperator::NotEq => !cmp.is_eq(),
@@ -514,7 +549,7 @@ pub(crate) fn eval(
             let values = args(f)?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
                 name @ ("if" | "ifnull" | "nullif" | "coalesce") => {
-                    let kind = crate::bind::validate_expr(expr, schema)?;
+                    let kind = crate::bind::validate_expr_in(expr, schema, context)?;
                     let value = match name {
                         "if" => {
                             let index = if crate::conditional::if_truth(recurse(values[0])?)? {
@@ -548,7 +583,8 @@ pub(crate) fn eval(
                                 comparison_value(values[1], values[0], schema, row, context)?;
                             if left != Cell::Null
                                 && right != Cell::Null
-                                && compare_expr(values[0], values[1], left, right, schema)?.is_eq()
+                                && compare_expr(values[0], values[1], left, right, schema, context)?
+                                    .is_eq()
                             {
                                 Cell::Null
                             } else {

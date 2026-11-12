@@ -28,6 +28,7 @@ mod roles;
 mod session_prepare;
 mod session_roles;
 mod session_vars;
+mod subquery;
 mod sync_commit;
 mod system_catalog;
 mod user_locks;
@@ -436,6 +437,8 @@ impl Session {
             password_policy,
             cancel: &self.cancel,
             like_patterns: &like_patterns,
+            subqueries: None,
+            exists_only: false,
         };
         let drops_current = !prepare
             && matches!(&command, crate::sql::Command::DropDatabase(name, _) if name == &self.database);
@@ -551,6 +554,11 @@ impl Session {
                     reply
                 } else {
                     self.with_view_epoch(|view, epoch| {
+                        let subqueries = subquery::Execution::new(self, &view, context);
+                        let context = EvalContext {
+                            subqueries: Some(&subqueries),
+                            ..context
+                        };
                         if crate::sql::derived(&query).is_some() {
                             return derived_query::select(self, &query, &view, context, prepare)
                                 .map(|(reply, _)| reply);

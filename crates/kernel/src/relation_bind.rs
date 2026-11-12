@@ -65,20 +65,34 @@ impl Source {
         Ok(column.clone())
     }
 
-    fn expression(&self, expression: &mut Expr) -> Result<bool> {
+    fn expression(&self, expression: &mut Expr, allow_subqueries: bool) -> Result<bool> {
         struct Binder<'a> {
             source: &'a Source,
             changed: bool,
+            allow_subqueries: bool,
+            depth: usize,
         }
         impl VisitorMut for Binder<'_> {
             type Break = Error;
 
             fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
-                ControlFlow::Break(Error::unsupported("subqueries are not implemented"))
+                if !self.allow_subqueries {
+                    return ControlFlow::Break(Error::unsupported(
+                        "subqueries are not implemented",
+                    ));
+                }
+                self.depth += 1;
+                ControlFlow::Continue(())
+            }
+
+            fn post_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
+                self.depth -= 1;
+                ControlFlow::Continue(())
             }
 
             fn pre_visit_expr(&mut self, expression: &mut Expr) -> ControlFlow<Error> {
-                if let Expr::CompoundIdentifier(parts) = expression
+                if self.depth == 0
+                    && let Expr::CompoundIdentifier(parts) = expression
                     && !parts.first().is_some_and(|part| {
                         part.quote_style.is_none() && part.value.starts_with('@')
                     })
@@ -97,6 +111,8 @@ impl Source {
         let mut binder = Binder {
             source: self,
             changed: false,
+            allow_subqueries,
+            depth: 0,
         };
         if let ControlFlow::Break(error) = expression.visit(&mut binder) {
             return Err(error);
@@ -140,7 +156,9 @@ pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
             }
             SelectItem::UnnamedExpr(expr) => {
                 let original = expr.clone();
-                if source.expression(expr)? && !matches!(original, Expr::CompoundIdentifier(_)) {
+                if source.expression(expr, !remove_alias)?
+                    && !matches!(original, Expr::CompoundIdentifier(_))
+                {
                     *projection = SelectItem::ExprWithAlias {
                         expr: expr.clone(),
                         alias: Ident::with_quote('`', original.to_string()),
@@ -148,26 +166,26 @@ pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
                 }
             }
             SelectItem::ExprWithAlias { expr, .. } => {
-                source.expression(expr)?;
+                source.expression(expr, !remove_alias)?;
             }
             _ => (),
         }
     }
     if let Some(expr) = &mut select.selection {
-        source.expression(expr)?;
+        source.expression(expr, !remove_alias)?;
     }
     if let GroupByExpr::Expressions(keys, _) = &mut select.group_by {
         for expr in keys {
-            source.expression(expr)?;
+            source.expression(expr, !remove_alias)?;
         }
     }
     if let Some(expr) = &mut select.having {
-        source.expression(expr)?;
+        source.expression(expr, !remove_alias)?;
     }
     if let Some(order) = &mut query.order_by {
         for item in &mut order.exprs {
             let qualified_column = matches!(&item.expr, Expr::CompoundIdentifier(_));
-            if source.expression(&mut item.expr)? && qualified_column {
+            if source.expression(&mut item.expr, !remove_alias)? && qualified_column {
                 // ORDER BY x.a must refer to the source even if the projection
                 // also defines an output alias named a.
                 item.expr = Expr::Nested(Box::new(item.expr.clone()));
@@ -175,7 +193,7 @@ pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
         }
     }
     if let Some(expr) = &mut query.limit {
-        source.expression(expr)?;
+        source.expression(expr, !remove_alias)?;
     }
     if remove_alias
         && let Some(TableWithJoins {
@@ -190,6 +208,11 @@ pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
 
 pub(crate) fn write(mut command: Command) -> Result<Command> {
     match &mut command {
+        // CREATE VIEW uses this same binding before persistence. Reject its
+        // unsupported subqueries at prepare time as well as at execution.
+        Command::CreateView(_, view) => {
+            query(view, true)?;
+        }
         Command::Update(
             Statement::Update {
                 table,
@@ -221,10 +244,10 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
                     }
                     name.0 = vec![column.clone()];
                 }
-                source.expression(&mut assignment.value)?;
+                source.expression(&mut assignment.value, false)?;
             }
             if let Some(selection) = selection {
-                source.expression(selection)?;
+                source.expression(selection, false)?;
             }
         }
         Command::Delete(delete, _) => {
@@ -233,7 +256,7 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
             };
             let source = Source::new(from.first())?;
             if let Some(selection) = &mut delete.selection {
-                source.expression(selection)?;
+                source.expression(selection, false)?;
             }
         }
         _ => (),

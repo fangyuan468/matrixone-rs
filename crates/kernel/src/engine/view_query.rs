@@ -135,6 +135,7 @@ fn execute(
             };
             let inner_context = EvalContext {
                 database: &definition.database,
+                exists_only: false,
                 ..context
             };
             let security = if definition.invoker {

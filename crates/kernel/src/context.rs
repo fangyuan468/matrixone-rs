@@ -1,5 +1,16 @@
 //! Session state needed while evaluating a statement.
 
+use crate::types::{Result, Row, Schema};
+use sqlparser::ast::Query;
+use std::rc::Rc;
+
+pub(crate) trait Subqueries {
+    fn schema(&self, query: &Query) -> Result<Schema>;
+    fn rows(&self, query: &Query) -> Result<Rc<Vec<Row>>>;
+    fn exists(&self, query: &Query) -> Result<bool>;
+    fn compare_row(&self) -> Result<()>;
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct EvalContext<'a> {
     pub database: &'a str,
@@ -14,4 +25,7 @@ pub(crate) struct EvalContext<'a> {
     pub password_policy: crate::password_policy::Policy,
     pub cancel: &'a std::sync::atomic::AtomicBool,
     pub like_patterns: &'a crate::like::Patterns,
+    pub subqueries: Option<&'a dyn Subqueries>,
+    // Applies only to the current SELECT, never to its derived/view sources.
+    pub exists_only: bool,
 }

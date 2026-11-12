@@ -1,5 +1,5 @@
 //! Bounded grouping on the caller's rows; scalar projection/order stays in query.
-use crate::bind::validate_expr;
+use crate::bind::validate_expr_in;
 use crate::context::EvalContext;
 use crate::expr::{compare, eval, truth};
 use crate::types::*;
@@ -210,12 +210,14 @@ pub(crate) fn scalar_key(kind: &Kind) -> Result<()> {
     Ok(())
 }
 
-struct Binder<'a> {
+struct Binder<'a, 'c> {
     plan: Plan,
     source: Option<&'a Schema>,
     fields: Vec<Field>,
+    context: EvalContext<'c>,
+    depth: usize,
 }
-impl Binder<'_> {
+impl Binder<'_, '_> {
     fn field(&mut self, kind: Kind) -> Expr {
         let name = format!("__mors_group_{}", self.fields.len());
         self.fields.push(Field {
@@ -234,9 +236,20 @@ impl Binder<'_> {
         Ok(())
     }
 }
-impl VisitorMut for Binder<'_> {
+impl VisitorMut for Binder<'_, '_> {
     type Break = Error;
+    fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
+        self.depth += 1;
+        ControlFlow::Continue(())
+    }
+    fn post_visit_query(&mut self, _: &mut Query) -> ControlFlow<Error> {
+        self.depth -= 1;
+        ControlFlow::Continue(())
+    }
     fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+        if self.depth != 0 {
+            return ControlFlow::Continue(());
+        }
         if let Some(index) = self
             .plan
             .groups
@@ -302,7 +315,7 @@ impl VisitorMut for Binder<'_> {
             };
             let mut kind = argument
                 .as_ref()
-                .map(|a| validate_expr(a, self.source))
+                .map(|a| validate_expr_in(a, self.source, self.context))
                 .transpose()?;
             let mut constant = None;
             if matches!(operation, Operation::Sum | Operation::Avg) {
@@ -370,12 +383,16 @@ impl VisitorMut for Binder<'_> {
     }
 }
 
-pub(crate) fn plan(query: &Query, source: Option<&Schema>) -> Result<(Query, Schema, Plan)> {
+pub(crate) fn plan(
+    query: &Query,
+    source: Option<&Schema>,
+    context: EvalContext<'_>,
+) -> Result<(Query, Schema, Plan)> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         unreachable!()
     };
     if let Some(selection) = &select.selection {
-        crate::bind::validate_predicate(selection, source)?;
+        crate::bind::validate_predicate_in(selection, source, context)?;
     }
     let GroupByExpr::Expressions(keys, modifiers) = &select.group_by else {
         return Err(Error::unsupported("GROUP BY ALL is not implemented"));
@@ -390,6 +407,8 @@ pub(crate) fn plan(query: &Query, source: Option<&Schema>) -> Result<(Query, Sch
         },
         source,
         fields: Vec::new(),
+        context,
+        depth: 0,
     };
     for key in keys {
         // Ordinals and aliases must be resolved before any input is consumed.
@@ -429,7 +448,7 @@ pub(crate) fn plan(query: &Query, source: Option<&Schema>) -> Result<(Query, Sch
             }
             _ => key.clone(),
         };
-        let kind = validate_expr(&resolved, source)?;
+        let kind = validate_expr_in(&resolved, source, context)?;
         scalar_key(&kind)?;
         binder.field(kind);
         binder.plan.groups.push(resolved);

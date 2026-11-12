@@ -202,6 +202,8 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                                 .with_view(|view| super::password_policy::read(&view))?,
                             cancel: &session.cancel,
                             like_patterns: &like_patterns,
+                            subqueries: None,
+                            exists_only: false,
                         },
                     )?,
                 };

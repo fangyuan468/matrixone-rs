@@ -368,6 +368,25 @@ pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Comma
     compile_with_legacy_strings(sql, params, prepare, false)
 }
 
+pub(crate) fn validate_subquery(query: &Query) -> Result<()> {
+    // As in compile(), validate a sanitized shape: string contents must never
+    // be reconstructed as SQL, and unsupported inner clauses must not vanish.
+    let mut shape = Statement::Query(Box::new(query.clone()));
+    let mut bind = Bind {
+        params: &[],
+        count: 0,
+        prepare: true,
+        shape: true,
+    };
+    if let ControlFlow::Break(error) = VisitMut::visit(&mut shape, &mut bind) {
+        return Err(error);
+    }
+    match classify(shape, bind.count, true)? {
+        Command::Select(_, _) => Ok(()),
+        _ => Err(Error::unsupported("subquery is not implemented")),
+    }
+}
+
 pub(crate) fn compile_stored(sql: &str, prepare: bool) -> Result<Command> {
     compile_with_legacy_strings(sql, &[], prepare, true)
 }

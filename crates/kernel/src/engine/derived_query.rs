@@ -32,7 +32,10 @@ fn execute(
             session,
             inner,
             view,
-            context,
+            EvalContext {
+                exists_only: false,
+                ..context
+            },
             prepare,
             depth + 1,
             materialized,
@@ -70,7 +73,7 @@ fn execute(
             .collect();
         let bound = crate::relation_bind::query(query, false)?;
         if crate::aggregate::needed(&bound) {
-            let (rewritten, output, plan) = crate::aggregate::plan(&bound, Some(&schema))?;
+            let (rewritten, output, plan) = crate::aggregate::plan(&bound, Some(&schema), context)?;
             let SetExpr::Select(select) = bound.body.as_ref() else {
                 unreachable!()
             };
