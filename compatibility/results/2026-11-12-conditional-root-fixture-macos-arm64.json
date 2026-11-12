@@ -1,0 +1,42 @@
+{
+  "description": "Supplementary unchanged official case in a disposable server using the file-declared system session. This uses a different fixture and does not replace the domain or mixed result.",
+  "record": {
+    "scope": "git4data/clone/clone_dup.sql",
+    "case_result_sha256": "dc828769c6e41fc06a447126df8cf29541e4c109f40ba4322c10909d0a955411",
+    "binary_sha256": "c41b1e5e291cb7c64546da898e3301a486f42a638cb039737378f67a38c846b8",
+    "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+    "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+    "fixture_user": "root",
+    "fixture_password_source": "case-session",
+    "timed_out": false,
+    "tester_exit_code": 1,
+    "seconds": 0.2856630841270089,
+    "status": "failed",
+    "summary": {
+      "file": "SUMMARY",
+      "total": 12,
+      "success": 8,
+      "failed": 4,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "metadata_compared": true,
+    "known_issue_blocks_ignored": true,
+    "unreported_files": [],
+    "unexecuted_files": [],
+    "upstream_skipped_files": [],
+    "file_infrastructure_errors": {},
+    "global_infrastructure_errors": [],
+    "result_parser_diagnostics": [],
+    "evidence": "cj-conditional-root-clone-20261112",
+    "artifact_sha256": {
+      "summary.json": "e0994ca0529621661d27bc7756460fd9d9e2220517d1202cd6f6d4e8aeaac5d1",
+      "report.txt": "7b9665102df184311b1b603584a0309ebb411d9dddc6446a7ac690a09dca6122",
+      "tester.log": "ec4db1f10b505b086c4f148eb2fd275ce974ba55a88864fd09d11b8e716cf98f",
+      "error.txt": "6b11c659eb3b1c0d2663c7bd6f5b06b23554587bb65d9dab6235dd2c9d276f90",
+      "success.txt": "40c41fcfc922f8e4b8aee63db4a35a77dd8ebedaf8ecd5f850b64daa68fe7789",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+      "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+    }
+  }
+}

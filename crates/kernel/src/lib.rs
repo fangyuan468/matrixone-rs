@@ -5,6 +5,7 @@ mod aggregate;
 mod bind;
 mod boolean;
 mod catalog_query;
+mod conditional;
 mod context;
 mod database_privileges;
 mod date;

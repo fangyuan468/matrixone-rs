@@ -96,6 +96,8 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 
 `LIKE` / `NOT LIKE` 支持有限文本模式、NULL、过滤、连接和写入谓词、预处理参数；普通 SQL 字符串保留 `\_`、`\%`。单次模式及匹配资源有上限，旧视图按旧语义读取；显式 ESCAPE、非 ASCII ILIKE、完整类型转换和排序规则仍未对齐，范围与参考见 [ADR 0101](adr/0101-like-and-string-escapes.md)。
 
+`CASE`、`IF`、`IFNULL`、`COALESCE` 和 `NULLIF` 支持有限整数、文本、布尔及 NULL 表达式；先绑定所有分支，再求值选中分支。混合有符号/无符号结果、布尔与整数的简单 CASE/NULLIF 比较、完整类型转换和持久视图定义等尚未支持；`CASE WHEN ?` 预处理形状也有缺口。具体边界与参考见 [ADR 0102](adr/0102-conditional-expressions.md)，官方结果见[回归记录](mo-regression.md)。
+
 `LENGTH`/`OCTET_LENGTH`、`CHAR_LENGTH`/`LENGTHUTF8` 和 `CONCAT`/`CONCAT_WS` 已实现有界字符串、整数、BOOL、DATE 与 NULL 子集；浮点和其他转换、持久视图、完整字段标签与字符集仍有缺口。为防止解析线程栈溢出，所有 SQL 的解析递归上限从 64 降至 24，过深 SQL 会返回解析错误；参考及 NULL 差异见 [ADR 0097](adr/0097-string-functions.md)。
 
 | 范围 | 证据 | 已知 Gap / 后续阶段 |

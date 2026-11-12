@@ -125,6 +125,7 @@ where
                         })
                         .or_else(|| between_label(e))
                         .or_else(|| like_label(e))
+                        .or_else(|| crate::conditional::label(e))
                         .or_else(|| string_function_label(e))
                         .or_else(|| metric_label(e))
                         .or_else(|| unary_vector_label(e))

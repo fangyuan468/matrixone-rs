@@ -1,0 +1,7780 @@
+{
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_source_version_equal": "Unverified",
+  "baseline_sha256": "ea8fe5ad6a9a6bc06255428d4eb19d612da2103df5e20f15527b0c5d4b48df45",
+  "binary_sha256": "c41b1e5e291cb7c64546da898e3301a486f42a638cb039737378f67a38c846b8",
+  "probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class ConditionalProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      String[][] queries = {\n        {\"searched-true\", \"SELECT CASE WHEN 1 THEN 11 ELSE 22 END AS x\"},\n        {\"searched-false\", \"SELECT CASE WHEN 0 THEN 11 ELSE 22 END AS x\"},\n        {\"searched-null\", \"SELECT CASE WHEN NULL THEN 11 ELSE 22 END AS x\"},\n        {\"searched-no-else\", \"SELECT CASE WHEN 0 THEN 11 END AS x\"},\n        {\"simple-first\", \"SELECT CASE 1 WHEN 1 THEN 11 WHEN 2 THEN 22 ELSE 33 END AS x\"},\n        {\"simple-null\", \"SELECT CASE NULL WHEN NULL THEN 11 ELSE 22 END AS x\"},\n        {\"simple-text\", \"SELECT CASE 'b' WHEN 'a' THEN 11 WHEN 'b' THEN 22 ELSE 33 END AS x\"},\n        {\"if-true\", \"SELECT IF(1, 11, 22) AS x\"},\n        {\"if-false\", \"SELECT IF(0, 11, 22) AS x\"},\n        {\"if-null\", \"SELECT IF(NULL, 11, 22) AS x\"},\n        {\"if-string\", \"SELECT IF(0, 'first', 'second') AS x\"},\n        {\"if-mixed\", \"SELECT IF(0, 'a', 22) AS x\"},\n        {\"ifnull-null\", \"SELECT IFNULL(NULL, 22) AS x\"},\n        {\"ifnull-value\", \"SELECT IFNULL(11, 22) AS x\"},\n        {\"coalesce-all-null\", \"SELECT COALESCE(NULL, NULL) AS x\"},\n        {\"coalesce-one\", \"SELECT COALESCE(11) AS x\"},\n        {\"coalesce-numeric\", \"SELECT COALESCE(NULL, 11, 22) AS x\"},\n        {\"coalesce-text\", \"SELECT COALESCE(NULL, 'first', 'second') AS x\"},\n        {\"coalesce-mixed\", \"SELECT COALESCE(NULL, 11, 'second') AS x\"},\n        {\"nullif-equal\", \"SELECT NULLIF(11, 11) AS x\"},\n        {\"nullif-different\", \"SELECT NULLIF(11, 22) AS x\"},\n        {\"nullif-null-first\", \"SELECT NULLIF(NULL, 11) AS x\"},\n        {\"nullif-null-second\", \"SELECT NULLIF(11, NULL) AS x\"},\n        {\"if-dead-branch\", \"SELECT IF(0, CAST('oops' AS SIGNED), 7) AS x\"},\n        {\"case-dead-branch\", \"SELECT CASE WHEN 0 THEN CAST('oops' AS SIGNED) ELSE 7 END AS x\"},\n        {\"coalesce-later\", \"SELECT COALESCE(7, CAST('oops' AS SIGNED)) AS x\"},\n        {\"table-db\", \"CREATE DATABASE mors_conditional_probe\"},\n        {\"table-use\", \"USE mors_conditional_probe\"},\n        {\"table-create\", \"CREATE TABLE t (i INT, s VARCHAR(10))\"},\n        {\"table-data\", \"INSERT INTO t VALUES (1, NULL), (2, 'two'), (NULL, 'three')\"},\n        {\"case-column\", \"SELECT i, CASE WHEN i = 1 THEN 'one' ELSE s END AS x FROM t ORDER BY s\"},\n        {\"coalesce-column\", \"SELECT i, COALESCE(s, 'missing') AS x FROM t ORDER BY s\"},\n        {\"if-column\", \"SELECT i, IF(i = 1, 'one', 'other') AS x FROM t ORDER BY s\"}\n      };\n      for (String[] q : queries) VectorMetricProbe.query(c, q[0], q[1]);\n      VectorMetricProbe.query(c, \"prepared-case\", \"SELECT CASE WHEN 1 THEN 11 ELSE 22 END AS x\", true);\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+  "extra_probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\npublic class ConditionalExtra {\n public static void main(String[] args) throws Exception {\n  String url=\"jdbc:mysql://127.0.0.1:\"+args[0]+\"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n  try(Connection c=DriverManager.getConnection(url,args[1],System.getenv(\"PROBE_PASSWORD\"))) {\n   String[][] qs={\n    {\"searched-float-cond\",\"SELECT CASE WHEN 1.5 THEN 1 ELSE 2 END AS x\"},\n    {\"searched-string-cond\",\"SELECT CASE WHEN '1' THEN 1 ELSE 2 END AS x\"},\n    {\"searched-null-branch\",\"SELECT CASE WHEN 1 THEN NULL ELSE 3 END AS x\"},\n    {\"searched-both-null\",\"SELECT CASE WHEN 1 THEN NULL ELSE NULL END AS x\"},\n    {\"case-mixed\",\"SELECT CASE WHEN 0 THEN 'a' ELSE 22 END AS x\"},\n    {\"if-float-cond\",\"SELECT IF(0.5, 1, 2) AS x\"},\n    {\"if-string-cond\",\"SELECT IF('1', 1, 2) AS x\"},\n    {\"if-numeric-mix\",\"SELECT IF(1, 11, 2.5) AS x\"},\n    {\"if-null-null\",\"SELECT IF(1, NULL, NULL) AS x\"},\n    {\"if-null-result\",\"SELECT IF(1, NULL, 2) AS x\"},\n    {\"if-too-few\",\"SELECT IF(1,2) AS x\"},\n    {\"ifnull-too-few\",\"SELECT IFNULL(1) AS x\"},\n    {\"coalesce-zero\",\"SELECT COALESCE() AS x\"},\n    {\"nullif-string-numeric\",\"SELECT NULLIF('11',11) AS x\"},\n    {\"case-text-numeric\",\"SELECT CASE 11 WHEN '11' THEN 1 ELSE 2 END AS x\"},\n    {\"case-null-operand\",\"SELECT CASE NULL WHEN NULL THEN 1 END AS x\"},\n    {\"table-db\",\"CREATE DATABASE mors_condition_extra\"},\n    {\"table-use\",\"USE mors_condition_extra\"},\n    {\"table-create\",\"CREATE TABLE t (i INT, j BIGINT, u INT UNSIGNED, v VARCHAR(10), b BOOL, f DOUBLE)\"},\n    {\"table-data\",\"INSERT INTO t VALUES (1,2,3,'hi',true,2.5),(NULL,NULL,NULL,NULL,NULL,NULL)\"},\n    {\"coalesce-col\",\"SELECT COALESCE(i, 1) AS x FROM t ORDER BY i\"},\n    {\"coalesce-same-col\",\"SELECT COALESCE(i,i) AS x FROM t ORDER BY i\"},\n    {\"coalesce-mixed-int\",\"SELECT COALESCE(i,j) AS x FROM t ORDER BY i\"},\n    {\"coalesce-uint\",\"SELECT COALESCE(u,0) AS x FROM t ORDER BY i\"},\n    {\"coalesce-mixed-float\",\"SELECT COALESCE(i,f) AS x FROM t ORDER BY i\"},\n    {\"coalesce-text-col\",\"SELECT COALESCE(v,v) AS x FROM t ORDER BY i\"},\n    {\"case-int-cols\",\"SELECT CASE WHEN i=1 THEN i ELSE j END AS x FROM t ORDER BY i\"},\n    {\"case-col-null\",\"SELECT CASE WHEN i=1 THEN i ELSE NULL END AS x FROM t ORDER BY i\"},\n    {\"case-bool-col\",\"SELECT CASE WHEN b THEN i ELSE j END AS x FROM t ORDER BY i\"},\n    {\"if-int-col\",\"SELECT IF(i=1,i,0) AS x FROM t ORDER BY i\"},\n    {\"ifnull-int-col\",\"SELECT IFNULL(i,0) AS x FROM t ORDER BY i\"},\n    {\"nullif-int-col\",\"SELECT NULLIF(i,1) AS x FROM t ORDER BY i\"},\n    {\"case-name\",\"SELECT CASE WHEN 1 THEN 'a' ELSE 'b' END\"},\n    {\"if-name\",\"SELECT IF(1,1,2)\"},\n    {\"coalesce-name\",\"SELECT COALESCE(NULL,1)\"},\n    {\"nested\",\"SELECT IF(1,COALESCE(NULL,IFNULL(NULL,3)),4) AS x\"},\n    {\"case-predicate\",\"SELECT i FROM t WHERE CASE WHEN i=1 THEN 1 ELSE 0 END=1\"},\n    {\"if-no-rows\",\"SELECT IF(i=1,1,2) AS x FROM t WHERE i=99\"},\n   };\n   for(String[] q:qs) VectorMetricProbe.query(c,q[0],q[1]);\n  }\n  System.out.println(new Gson().toJson(VectorMetricProbe.output));\n }\n}\n",
+  "type_probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\npublic class ConditionalTypes {\n public static void main(String[] args) throws Exception {\n  String url=\"jdbc:mysql://127.0.0.1:\"+args[0]+\"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n  try(Connection c=DriverManager.getConnection(url,args[1],System.getenv(\"PROBE_PASSWORD\"))) {\n   String[][] qs={\n    {\"db\",\"CREATE DATABASE mors_conditional_types\"},\n    {\"use\",\"USE mors_conditional_types\"},\n    {\"table\",\"CREATE TABLE t (i TINYINT, j SMALLINT, k INT, n BIGINT, a TINYINT UNSIGNED, b SMALLINT UNSIGNED, c INT UNSIGNED, d BIGINT UNSIGNED)\"},\n    {\"data\",\"INSERT INTO t VALUES (1,2,3,4,5,6,7,8)\"},\n    {\"tiny-small\",\"SELECT COALESCE(i,j) AS x FROM t\"},\n    {\"small-int\",\"SELECT COALESCE(j,k) AS x FROM t\"},\n    {\"int-big\",\"SELECT COALESCE(k,n) AS x FROM t\"},\n    {\"tiny-u8\",\"SELECT COALESCE(i,a) AS x FROM t\"},\n    {\"small-u8\",\"SELECT COALESCE(j,a) AS x FROM t\"},\n    {\"small-u16\",\"SELECT COALESCE(j,b) AS x FROM t\"},\n    {\"int-u16\",\"SELECT COALESCE(k,b) AS x FROM t\"},\n    {\"int-u32\",\"SELECT COALESCE(k,c) AS x FROM t\"},\n    {\"big-u32\",\"SELECT COALESCE(n,c) AS x FROM t\"},\n    {\"uint8-uint16\",\"SELECT COALESCE(a,b) AS x FROM t\"},\n    {\"uint16-uint32\",\"SELECT COALESCE(b,c) AS x FROM t\"},\n    {\"uint32-uint64\",\"SELECT COALESCE(c,d) AS x FROM t\"},\n    {\"big-u64\",\"SELECT COALESCE(n,d) AS x FROM t\"},\n    {\"u64-small\",\"SELECT COALESCE(d,a) AS x FROM t\"},\n    {\"bool-text\",\"SELECT IF(1,true,'a') AS x FROM t\"},\n    {\"uint8-lit\",\"SELECT COALESCE(a,0) AS x FROM t\"},\n   };\n   for(String[] q:qs) VectorMetricProbe.query(c,q[0],q[1]);\n  }\n  System.out.println(new Gson().toJson(VectorMetricProbe.output));\n }\n}\n",
+  "boolean_probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class ConditionalBoolean {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      String[][] queries = {\n        {\"case-bool-int\", \"SELECT CASE TRUE WHEN 2 THEN 'hit' ELSE 'miss' END AS x\"},\n        {\"case-int-bool\", \"SELECT CASE 2 WHEN TRUE THEN 'hit' ELSE 'miss' END AS x\"},\n        {\"case-bool-bool\", \"SELECT CASE TRUE WHEN TRUE THEN 'hit' ELSE 'miss' END AS x\"},\n        {\"nullif-int-bool\", \"SELECT NULLIF(2,TRUE) AS x\"},\n        {\"nullif-bool-int\", \"SELECT NULLIF(TRUE,2) AS x\"},\n        {\"if-comparison\", \"SELECT IF(1,1=1,1=0) AS x\"},\n        {\"case-comparison\", \"SELECT CASE WHEN 1 THEN 1=1 ELSE 1=0 END AS x\"},\n        {\"coalesce-comparison\", \"SELECT COALESCE(NULL,1=1,1=0) AS x\"},\n        {\"if-and\", \"SELECT IF(1,1 AND 1,1 AND 0) AS x\"},\n        {\"if-not\", \"SELECT IF(1,NOT 0,NOT 1) AS x\"},\n        {\"if-is-null\", \"SELECT IF(1,1 IS NULL,1 IS NOT NULL) AS x\"},\n        {\"if-in\", \"SELECT IF(1,1 IN (1),1 IN (2)) AS x\"},\n        {\"if-between\", \"SELECT IF(1,1 BETWEEN 0 AND 2,1 BETWEEN 2 AND 3) AS x\"},\n        {\"if-like\", \"SELECT IF(1,'a' LIKE 'a','a' LIKE 'b') AS x\"},\n        {\"if-bool-literal\", \"SELECT IF(1,TRUE,FALSE) AS x\"},\n        {\"db\", \"CREATE DATABASE mors_conditional_bool\"},\n        {\"use\", \"USE mors_conditional_bool\"},\n        {\"table\", \"CREATE TABLE t(b BOOL, i INT)\"},\n        {\"data\", \"INSERT INTO t VALUES(TRUE,2),(FALSE,0),(NULL,NULL)\"},\n        {\"case-col-bool-int\", \"SELECT CASE b WHEN i THEN 1 ELSE 0 END AS x FROM t ORDER BY i\"},\n        {\"case-col-int-bool\", \"SELECT CASE i WHEN b THEN 1 ELSE 0 END AS x FROM t ORDER BY i\"},\n        {\"nullif-col-int-bool\", \"SELECT NULLIF(i,b) AS x FROM t ORDER BY i\"},\n        {\"nullif-col-bool-int\", \"SELECT NULLIF(b,i) AS x FROM t ORDER BY i\"}\n      };\n      for (String[] q : queries) VectorMetricProbe.query(c, q[0], q[1]);\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "records": {
+    "candidate": [
+      {
+        "label": "searched-true",
+        "sql": "SELECT CASE WHEN 1 THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "searched-false",
+        "sql": "SELECT CASE WHEN 0 THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "searched-null",
+        "sql": "SELECT CASE WHEN NULL THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument operator case, bad value [ANY BIGINT BIGINT]"
+        }
+      },
+      {
+        "label": "searched-no-else",
+        "sql": "SELECT CASE WHEN 0 THEN 11 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "simple-first",
+        "sql": "SELECT CASE 1 WHEN 1 THEN 11 WHEN 2 THEN 22 ELSE 33 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "simple-null",
+        "sql": "SELECT CASE NULL WHEN NULL THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "simple-text",
+        "sql": "SELECT CASE 'b' WHEN 'a' THEN 11 WHEN 'b' THEN 22 ELSE 33 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "if-true",
+        "sql": "SELECT IF(1, 11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "if-false",
+        "sql": "SELECT IF(0, 11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "if-null",
+        "sql": "SELECT IF(NULL, 11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "if-string",
+        "sql": "SELECT IF(0, 'first', 'second') AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "second"
+          ]
+        ]
+      },
+      {
+        "label": "if-mixed",
+        "sql": "SELECT IF(0, 'a', 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "ifnull-null",
+        "sql": "SELECT IFNULL(NULL, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "ifnull-value",
+        "sql": "SELECT IFNULL(11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-all-null",
+        "sql": "SELECT COALESCE(NULL, NULL) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-one",
+        "sql": "SELECT COALESCE(11) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-numeric",
+        "sql": "SELECT COALESCE(NULL, 11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-text",
+        "sql": "SELECT COALESCE(NULL, 'first', 'second') AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "first"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-mixed",
+        "sql": "SELECT COALESCE(NULL, 11, 'second') AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "nullif-equal",
+        "sql": "SELECT NULLIF(11, 11) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "nullif-different",
+        "sql": "SELECT NULLIF(11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "nullif-null-first",
+        "sql": "SELECT NULLIF(NULL, 11) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "nullif-null-second",
+        "sql": "SELECT NULLIF(11, NULL) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "if-dead-branch",
+        "sql": "SELECT IF(0, CAST('oops' AS SIGNED), 7) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      },
+      {
+        "label": "case-dead-branch",
+        "sql": "SELECT CASE WHEN 0 THEN CAST('oops' AS SIGNED) ELSE 7 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      },
+      {
+        "label": "coalesce-later",
+        "sql": "SELECT COALESCE(7, CAST('oops' AS SIGNED)) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      },
+      {
+        "label": "table-db",
+        "sql": "CREATE DATABASE mors_conditional_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-use",
+        "sql": "USE mors_conditional_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-create",
+        "sql": "CREATE TABLE t (i INT, s VARCHAR(10))",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-data",
+        "sql": "INSERT INTO t VALUES (1, NULL), (2, 'two'), (NULL, 'three')",
+        "prepared": false,
+        "affected": 3
+      },
+      {
+        "label": "case-column",
+        "sql": "SELECT i, CASE WHEN i = 1 THEN 'one' ELSE s END AS x FROM t ORDER BY s",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "one"
+          ],
+          [
+            null,
+            "three"
+          ],
+          [
+            "2",
+            "two"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-column",
+        "sql": "SELECT i, COALESCE(s, 'missing') AS x FROM t ORDER BY s",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "missing"
+          ],
+          [
+            null,
+            "three"
+          ],
+          [
+            "2",
+            "two"
+          ]
+        ]
+      },
+      {
+        "label": "if-column",
+        "sql": "SELECT i, IF(i = 1, 'one', 'other') AS x FROM t ORDER BY s",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "one"
+          ],
+          [
+            null,
+            "other"
+          ],
+          [
+            "2",
+            "other"
+          ]
+        ]
+      },
+      {
+        "label": "prepared-case",
+        "sql": "SELECT CASE WHEN 1 THEN 11 ELSE 22 END AS x",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      }
+    ],
+    "candidate_extra": [
+      {
+        "label": "searched-float-cond",
+        "sql": "SELECT CASE WHEN 1.5 THEN 1 ELSE 2 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument operator case, bad value [DECIMAL64 BIGINT BIGINT]"
+        }
+      },
+      {
+        "label": "searched-string-cond",
+        "sql": "SELECT CASE WHEN '1' THEN 1 ELSE 2 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument operator case, bad value [VARCHAR BIGINT BIGINT]"
+        }
+      },
+      {
+        "label": "searched-null-branch",
+        "sql": "SELECT CASE WHEN 1 THEN NULL ELSE 3 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "searched-both-null",
+        "sql": "SELECT CASE WHEN 1 THEN NULL ELSE NULL END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "case-mixed",
+        "sql": "SELECT CASE WHEN 0 THEN 'a' ELSE 22 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "if-float-cond",
+        "sql": "SELECT IF(0.5, 1, 2) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-string-cond",
+        "sql": "SELECT IF('1', 1, 2) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-numeric-mix",
+        "sql": "SELECT IF(1, 11, 2.5) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "conditional result type conversion is not implemented"
+        }
+      },
+      {
+        "label": "if-null-null",
+        "sql": "SELECT IF(1, NULL, NULL) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "if-null-result",
+        "sql": "SELECT IF(1, NULL, 2) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "if-too-few",
+        "sql": "SELECT IF(1,2) AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function if, bad value [BIGINT BIGINT]"
+        }
+      },
+      {
+        "label": "ifnull-too-few",
+        "sql": "SELECT IFNULL(1) AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument ifnull function need two args, bad value 1"
+        }
+      },
+      {
+        "label": "coalesce-zero",
+        "sql": "SELECT COALESCE() AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function coalesce, bad value []"
+        }
+      },
+      {
+        "label": "nullif-string-numeric",
+        "sql": "SELECT NULLIF('11',11) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "NULLIF comparison type is not implemented"
+        }
+      },
+      {
+        "label": "case-text-numeric",
+        "sql": "SELECT CASE 11 WHEN '11' THEN 1 ELSE 2 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "CASE comparison type is not implemented"
+        }
+      },
+      {
+        "label": "case-null-operand",
+        "sql": "SELECT CASE NULL WHEN NULL THEN 1 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "table-db",
+        "sql": "CREATE DATABASE mors_condition_extra",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-use",
+        "sql": "USE mors_condition_extra",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-create",
+        "sql": "CREATE TABLE t (i INT, j BIGINT, u INT UNSIGNED, v VARCHAR(10), b BOOL, f DOUBLE)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-data",
+        "sql": "INSERT INTO t VALUES (1,2,3,'hi',true,2.5),(NULL,NULL,NULL,NULL,NULL,NULL)",
+        "prepared": false,
+        "affected": 2
+      },
+      {
+        "label": "coalesce-col",
+        "sql": "SELECT COALESCE(i, 1) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-same-col",
+        "sql": "SELECT COALESCE(i,i) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-mixed-int",
+        "sql": "SELECT COALESCE(i,j) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-uint",
+        "sql": "SELECT COALESCE(u,0) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      },
+      {
+        "label": "coalesce-mixed-float",
+        "sql": "SELECT COALESCE(i,f) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "conditional result type conversion is not implemented"
+        }
+      },
+      {
+        "label": "coalesce-text-col",
+        "sql": "SELECT COALESCE(v,v) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "hi"
+          ]
+        ]
+      },
+      {
+        "label": "case-int-cols",
+        "sql": "SELECT CASE WHEN i=1 THEN i ELSE j END AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "case-col-null",
+        "sql": "SELECT CASE WHEN i=1 THEN i ELSE NULL END AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "case-bool-col",
+        "sql": "SELECT CASE WHEN b THEN i ELSE j END AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-int-col",
+        "sql": "SELECT IF(i=1,i,0) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "ifnull-int-col",
+        "sql": "SELECT IFNULL(i,0) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "nullif-int-col",
+        "sql": "SELECT NULLIF(i,1) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "case-name",
+        "sql": "SELECT CASE WHEN 1 THEN 'a' ELSE 'b' END",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "case when 1 then a else b end",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a"
+          ]
+        ]
+      },
+      {
+        "label": "if-name",
+        "sql": "SELECT IF(1,1,2)",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "IF(1, 1, 2)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-name",
+        "sql": "SELECT COALESCE(NULL,1)",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "COALESCE(null, 1)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "nested",
+        "sql": "SELECT IF(1,COALESCE(NULL,IFNULL(NULL,3)),4) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "case-predicate",
+        "sql": "SELECT i FROM t WHERE CASE WHEN i=1 THEN 1 ELSE 0 END=1",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-no-rows",
+        "sql": "SELECT IF(i=1,1,2) AS x FROM t WHERE i=99",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": []
+      }
+    ],
+    "candidate_types": [
+      {
+        "label": "db",
+        "sql": "CREATE DATABASE mors_conditional_types",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "use",
+        "sql": "USE mors_conditional_types",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table",
+        "sql": "CREATE TABLE t (i TINYINT, j SMALLINT, k INT, n BIGINT, a TINYINT UNSIGNED, b SMALLINT UNSIGNED, c INT UNSIGNED, d BIGINT UNSIGNED)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "data",
+        "sql": "INSERT INTO t VALUES (1,2,3,4,5,6,7,8)",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "tiny-small",
+        "sql": "SELECT COALESCE(i,j) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 5,
+            "scale": 0,
+            "precision": 16,
+            "wire": 2,
+            "charset": 63,
+            "length": 16,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "small-int",
+        "sql": "SELECT COALESCE(j,k) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "int-big",
+        "sql": "SELECT COALESCE(k,n) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "tiny-u8",
+        "sql": "SELECT COALESCE(i,a) AS x FROM t",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      },
+      {
+        "label": "small-u8",
+        "sql": "SELECT COALESCE(j,a) AS x FROM t",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      },
+      {
+        "label": "small-u16",
+        "sql": "SELECT COALESCE(j,b) AS x FROM t",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      },
+      {
+        "label": "int-u16",
+        "sql": "SELECT COALESCE(k,b) AS x FROM t",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      },
+      {
+        "label": "int-u32",
+        "sql": "SELECT COALESCE(k,c) AS x FROM t",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      },
+      {
+        "label": "big-u32",
+        "sql": "SELECT COALESCE(n,c) AS x FROM t",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      },
+      {
+        "label": "uint8-uint16",
+        "sql": "SELECT COALESCE(a,b) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 5,
+            "scale": 0,
+            "precision": 16,
+            "wire": 2,
+            "charset": 63,
+            "length": 16,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "5"
+          ]
+        ]
+      },
+      {
+        "label": "uint16-uint32",
+        "sql": "SELECT COALESCE(b,c) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "6"
+          ]
+        ]
+      },
+      {
+        "label": "uint32-uint64",
+        "sql": "SELECT COALESCE(c,d) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "7"
+          ]
+        ]
+      },
+      {
+        "label": "big-u64",
+        "sql": "SELECT COALESCE(n,d) AS x FROM t",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      },
+      {
+        "label": "u64-small",
+        "sql": "SELECT COALESCE(d,a) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "8"
+          ]
+        ]
+      },
+      {
+        "label": "bool-text",
+        "sql": "SELECT IF(1,true,'a') AS x FROM t",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "conditional result type conversion is not implemented"
+        }
+      },
+      {
+        "label": "uint8-lit",
+        "sql": "SELECT COALESCE(a,0) AS x FROM t",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      }
+    ],
+    "candidate_boolean": [
+      {
+        "label": "case-bool-int",
+        "sql": "SELECT CASE TRUE WHEN 2 THEN 'hit' ELSE 'miss' END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "CASE comparison type is not implemented"
+        }
+      },
+      {
+        "label": "case-int-bool",
+        "sql": "SELECT CASE 2 WHEN TRUE THEN 'hit' ELSE 'miss' END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "CASE comparison type is not implemented"
+        }
+      },
+      {
+        "label": "case-bool-bool",
+        "sql": "SELECT CASE TRUE WHEN TRUE THEN 'hit' ELSE 'miss' END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "hit"
+          ]
+        ]
+      },
+      {
+        "label": "nullif-int-bool",
+        "sql": "SELECT NULLIF(2,TRUE) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "NULLIF comparison type is not implemented"
+        }
+      },
+      {
+        "label": "nullif-bool-int",
+        "sql": "SELECT NULLIF(TRUE,2) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "NULLIF comparison type is not implemented"
+        }
+      },
+      {
+        "label": "if-comparison",
+        "sql": "SELECT IF(1,1=1,1=0) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "case-comparison",
+        "sql": "SELECT CASE WHEN 1 THEN 1=1 ELSE 1=0 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-comparison",
+        "sql": "SELECT COALESCE(NULL,1=1,1=0) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-and",
+        "sql": "SELECT IF(1,1 AND 1,1 AND 0) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-not",
+        "sql": "SELECT IF(1,NOT 0,NOT 1) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-is-null",
+        "sql": "SELECT IF(1,1 IS NULL,1 IS NOT NULL) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "if-in",
+        "sql": "SELECT IF(1,1 IN (1),1 IN (2)) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-between",
+        "sql": "SELECT IF(1,1 BETWEEN 0 AND 2,1 BETWEEN 2 AND 3) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-like",
+        "sql": "SELECT IF(1,'a' LIKE 'a','a' LIKE 'b') AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-bool-literal",
+        "sql": "SELECT IF(1,TRUE,FALSE) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "db",
+        "sql": "CREATE DATABASE mors_conditional_bool",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "use",
+        "sql": "USE mors_conditional_bool",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table",
+        "sql": "CREATE TABLE t(b BOOL, i INT)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "data",
+        "sql": "INSERT INTO t VALUES(TRUE,2),(FALSE,0),(NULL,NULL)",
+        "prepared": false,
+        "affected": 3
+      },
+      {
+        "label": "case-col-bool-int",
+        "sql": "SELECT CASE b WHEN i THEN 1 ELSE 0 END AS x FROM t ORDER BY i",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "CASE comparison type is not implemented"
+        }
+      },
+      {
+        "label": "case-col-int-bool",
+        "sql": "SELECT CASE i WHEN b THEN 1 ELSE 0 END AS x FROM t ORDER BY i",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "CASE comparison type is not implemented"
+        }
+      },
+      {
+        "label": "nullif-col-int-bool",
+        "sql": "SELECT NULLIF(i,b) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "NULLIF comparison type is not implemented"
+        }
+      },
+      {
+        "label": "nullif-col-bool-int",
+        "sql": "SELECT NULLIF(b,i) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "NULLIF comparison type is not implemented"
+        }
+      }
+    ],
+    "baseline": [
+      {
+        "label": "searched-true",
+        "sql": "SELECT CASE WHEN 1 THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "searched-false",
+        "sql": "SELECT CASE WHEN 0 THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "searched-null",
+        "sql": "SELECT CASE WHEN NULL THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "searched-no-else",
+        "sql": "SELECT CASE WHEN 0 THEN 11 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "simple-first",
+        "sql": "SELECT CASE 1 WHEN 1 THEN 11 WHEN 2 THEN 22 ELSE 33 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "simple-null",
+        "sql": "SELECT CASE NULL WHEN NULL THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "simple-text",
+        "sql": "SELECT CASE 'b' WHEN 'a' THEN 11 WHEN 'b' THEN 22 ELSE 33 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "if-true",
+        "sql": "SELECT IF(1, 11, 22) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "if-false",
+        "sql": "SELECT IF(0, 11, 22) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "if-null",
+        "sql": "SELECT IF(NULL, 11, 22) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "if-string",
+        "sql": "SELECT IF(0, 'first', 'second') AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "if-mixed",
+        "sql": "SELECT IF(0, 'a', 22) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "ifnull-null",
+        "sql": "SELECT IFNULL(NULL, 22) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "ifnull-value",
+        "sql": "SELECT IFNULL(11, 22) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "coalesce-all-null",
+        "sql": "SELECT COALESCE(NULL, NULL) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "coalesce-one",
+        "sql": "SELECT COALESCE(11) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "coalesce-numeric",
+        "sql": "SELECT COALESCE(NULL, 11, 22) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "coalesce-text",
+        "sql": "SELECT COALESCE(NULL, 'first', 'second') AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "coalesce-mixed",
+        "sql": "SELECT COALESCE(NULL, 11, 'second') AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "nullif-equal",
+        "sql": "SELECT NULLIF(11, 11) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "nullif-different",
+        "sql": "SELECT NULLIF(11, 22) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "nullif-null-first",
+        "sql": "SELECT NULLIF(NULL, 11) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "nullif-null-second",
+        "sql": "SELECT NULLIF(11, NULL) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "if-dead-branch",
+        "sql": "SELECT IF(0, CAST('oops' AS SIGNED), 7) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      },
+      {
+        "label": "case-dead-branch",
+        "sql": "SELECT CASE WHEN 0 THEN CAST('oops' AS SIGNED) ELSE 7 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "coalesce-later",
+        "sql": "SELECT COALESCE(7, CAST('oops' AS SIGNED)) AS x",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      },
+      {
+        "label": "table-db",
+        "sql": "CREATE DATABASE mors_conditional_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-use",
+        "sql": "USE mors_conditional_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-create",
+        "sql": "CREATE TABLE t (i INT, s VARCHAR(10))",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-data",
+        "sql": "INSERT INTO t VALUES (1, NULL), (2, 'two'), (NULL, 'three')",
+        "prepared": false,
+        "affected": 3
+      },
+      {
+        "label": "case-column",
+        "sql": "SELECT i, CASE WHEN i = 1 THEN 'one' ELSE s END AS x FROM t ORDER BY s",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      },
+      {
+        "label": "coalesce-column",
+        "sql": "SELECT i, COALESCE(s, 'missing') AS x FROM t ORDER BY s",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "if-column",
+        "sql": "SELECT i, IF(i = 1, 'one', 'other') AS x FROM t ORDER BY s",
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      },
+      {
+        "label": "prepared-case",
+        "sql": "SELECT CASE WHEN 1 THEN 11 ELSE 22 END AS x",
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    ],
+    "reference": [
+      {
+        "label": "searched-true",
+        "sql": "SELECT CASE WHEN 1 THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "searched-false",
+        "sql": "SELECT CASE WHEN 0 THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "searched-null",
+        "sql": "SELECT CASE WHEN NULL THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument operator case, bad value [ANY BIGINT BIGINT]"
+        }
+      },
+      {
+        "label": "searched-no-else",
+        "sql": "SELECT CASE WHEN 0 THEN 11 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "simple-first",
+        "sql": "SELECT CASE 1 WHEN 1 THEN 11 WHEN 2 THEN 22 ELSE 33 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "simple-null",
+        "sql": "SELECT CASE NULL WHEN NULL THEN 11 ELSE 22 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "simple-text",
+        "sql": "SELECT CASE 'b' WHEN 'a' THEN 11 WHEN 'b' THEN 22 ELSE 33 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "if-true",
+        "sql": "SELECT IF(1, 11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "if-false",
+        "sql": "SELECT IF(0, 11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "if-null",
+        "sql": "SELECT IF(NULL, 11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "if-string",
+        "sql": "SELECT IF(0, 'first', 'second') AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "second"
+          ]
+        ]
+      },
+      {
+        "label": "if-mixed",
+        "sql": "SELECT IF(0, 'a', 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "ifnull-null",
+        "sql": "SELECT IFNULL(NULL, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "ifnull-value",
+        "sql": "SELECT IFNULL(11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-all-null",
+        "sql": "SELECT COALESCE(NULL, NULL) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-one",
+        "sql": "SELECT COALESCE(11) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-numeric",
+        "sql": "SELECT COALESCE(NULL, 11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-text",
+        "sql": "SELECT COALESCE(NULL, 'first', 'second') AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "first"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-mixed",
+        "sql": "SELECT COALESCE(NULL, 11, 'second') AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "nullif-equal",
+        "sql": "SELECT NULLIF(11, 11) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "nullif-different",
+        "sql": "SELECT NULLIF(11, 22) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "nullif-null-first",
+        "sql": "SELECT NULLIF(NULL, 11) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "nullif-null-second",
+        "sql": "SELECT NULLIF(11, NULL) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      {
+        "label": "if-dead-branch",
+        "sql": "SELECT IF(0, CAST('oops' AS SIGNED), 7) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "7"
+          ]
+        ]
+      },
+      {
+        "label": "case-dead-branch",
+        "sql": "SELECT CASE WHEN 0 THEN CAST('oops' AS SIGNED) ELSE 7 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "7"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-later",
+        "sql": "SELECT COALESCE(7, CAST('oops' AS SIGNED)) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "7"
+          ]
+        ]
+      },
+      {
+        "label": "table-db",
+        "sql": "CREATE DATABASE mors_conditional_probe",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "table-use",
+        "sql": "USE mors_conditional_probe",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-create",
+        "sql": "CREATE TABLE t (i INT, s VARCHAR(10))",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-data",
+        "sql": "INSERT INTO t VALUES (1, NULL), (2, 'two'), (NULL, 'three')",
+        "prepared": false,
+        "affected": 3
+      },
+      {
+        "label": "case-column",
+        "sql": "SELECT i, CASE WHEN i = 1 THEN 'one' ELSE s END AS x FROM t ORDER BY s",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "one"
+          ],
+          [
+            null,
+            "three"
+          ],
+          [
+            "2",
+            "two"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-column",
+        "sql": "SELECT i, COALESCE(s, 'missing') AS x FROM t ORDER BY s",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "missing"
+          ],
+          [
+            null,
+            "three"
+          ],
+          [
+            "2",
+            "two"
+          ]
+        ]
+      },
+      {
+        "label": "if-column",
+        "sql": "SELECT i, IF(i = 1, 'one', 'other') AS x FROM t ORDER BY s",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "one"
+          ],
+          [
+            null,
+            "other"
+          ],
+          [
+            "2",
+            "other"
+          ]
+        ]
+      },
+      {
+        "label": "prepared-case",
+        "sql": "SELECT CASE WHEN 1 THEN 11 ELSE 22 END AS x",
+        "prepared": true,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      }
+    ],
+    "reference_extra": [
+      {
+        "label": "searched-float-cond",
+        "sql": "SELECT CASE WHEN 1.5 THEN 1 ELSE 2 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument operator case, bad value [DECIMAL64 BIGINT BIGINT]"
+        }
+      },
+      {
+        "label": "searched-string-cond",
+        "sql": "SELECT CASE WHEN '1' THEN 1 ELSE 2 END AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument operator case, bad value [VARCHAR BIGINT BIGINT]"
+        }
+      },
+      {
+        "label": "searched-null-branch",
+        "sql": "SELECT CASE WHEN 1 THEN NULL ELSE 3 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "searched-both-null",
+        "sql": "SELECT CASE WHEN 1 THEN NULL ELSE NULL END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "case-mixed",
+        "sql": "SELECT CASE WHEN 0 THEN 'a' ELSE 22 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      {
+        "label": "if-float-cond",
+        "sql": "SELECT IF(0.5, 1, 2) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-string-cond",
+        "sql": "SELECT IF('1', 1, 2) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-numeric-mix",
+        "sql": "SELECT IF(1, 11, 2.5) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 3,
+            "scale": 1,
+            "precision": 20,
+            "wire": 0,
+            "charset": 63,
+            "length": 22,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11.0"
+          ]
+        ]
+      },
+      {
+        "label": "if-null-null",
+        "sql": "SELECT IF(1, NULL, NULL) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "if-null-result",
+        "sql": "SELECT IF(1, NULL, 2) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "if-too-few",
+        "sql": "SELECT IF(1,2) AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function if, bad value [BIGINT BIGINT]"
+        }
+      },
+      {
+        "label": "ifnull-too-few",
+        "sql": "SELECT IFNULL(1) AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument ifnull function need two args, bad value 1"
+        }
+      },
+      {
+        "label": "coalesce-zero",
+        "sql": "SELECT COALESCE() AS x",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function coalesce, bad value []"
+        }
+      },
+      {
+        "label": "nullif-string-numeric",
+        "sql": "SELECT NULLIF('11',11) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "case-text-numeric",
+        "sql": "SELECT CASE 11 WHEN '11' THEN 1 ELSE 2 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "case-null-operand",
+        "sql": "SELECT CASE NULL WHEN NULL THEN 1 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "table-db",
+        "sql": "CREATE DATABASE mors_condition_extra",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "table-use",
+        "sql": "USE mors_condition_extra",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-create",
+        "sql": "CREATE TABLE t (i INT, j BIGINT, u INT UNSIGNED, v VARCHAR(10), b BOOL, f DOUBLE)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table-data",
+        "sql": "INSERT INTO t VALUES (1,2,3,'hi',true,2.5),(NULL,NULL,NULL,NULL,NULL,NULL)",
+        "prepared": false,
+        "affected": 2
+      },
+      {
+        "label": "coalesce-col",
+        "sql": "SELECT COALESCE(i, 1) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-same-col",
+        "sql": "SELECT COALESCE(i,i) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-mixed-int",
+        "sql": "SELECT COALESCE(i,j) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-uint",
+        "sql": "SELECT COALESCE(u,0) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-mixed-float",
+        "sql": "SELECT COALESCE(i,f) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1.0"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-text-col",
+        "sql": "SELECT COALESCE(v,v) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "hi"
+          ]
+        ]
+      },
+      {
+        "label": "case-int-cols",
+        "sql": "SELECT CASE WHEN i=1 THEN i ELSE j END AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "case-col-null",
+        "sql": "SELECT CASE WHEN i=1 THEN i ELSE NULL END AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "case-bool-col",
+        "sql": "SELECT CASE WHEN b THEN i ELSE j END AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-int-col",
+        "sql": "SELECT IF(i=1,i,0) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "ifnull-int-col",
+        "sql": "SELECT IFNULL(i,0) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "nullif-int-col",
+        "sql": "SELECT NULLIF(i,1) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "case-name",
+        "sql": "SELECT CASE WHEN 1 THEN 'a' ELSE 'b' END",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "case when 1 then a else b end",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a"
+          ]
+        ]
+      },
+      {
+        "label": "if-name",
+        "sql": "SELECT IF(1,1,2)",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "IF(1, 1, 2)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-name",
+        "sql": "SELECT COALESCE(NULL,1)",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "COALESCE(null, 1)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "nested",
+        "sql": "SELECT IF(1,COALESCE(NULL,IFNULL(NULL,3)),4) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "case-predicate",
+        "sql": "SELECT i FROM t WHERE CASE WHEN i=1 THEN 1 ELSE 0 END=1",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-no-rows",
+        "sql": "SELECT IF(i=1,1,2) AS x FROM t WHERE i=99",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      }
+    ],
+    "reference_types": [
+      {
+        "label": "db",
+        "sql": "CREATE DATABASE mors_conditional_types",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "use",
+        "sql": "USE mors_conditional_types",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table",
+        "sql": "CREATE TABLE t (i TINYINT, j SMALLINT, k INT, n BIGINT, a TINYINT UNSIGNED, b SMALLINT UNSIGNED, c INT UNSIGNED, d BIGINT UNSIGNED)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "data",
+        "sql": "INSERT INTO t VALUES (1,2,3,4,5,6,7,8)",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "tiny-small",
+        "sql": "SELECT COALESCE(i,j) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 5,
+            "scale": 0,
+            "precision": 16,
+            "wire": 2,
+            "charset": 63,
+            "length": 16,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "small-int",
+        "sql": "SELECT COALESCE(j,k) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "int-big",
+        "sql": "SELECT COALESCE(k,n) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "tiny-u8",
+        "sql": "SELECT COALESCE(i,a) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1.0"
+          ]
+        ]
+      },
+      {
+        "label": "small-u8",
+        "sql": "SELECT COALESCE(j,a) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2.0"
+          ]
+        ]
+      },
+      {
+        "label": "small-u16",
+        "sql": "SELECT COALESCE(j,b) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2.0"
+          ]
+        ]
+      },
+      {
+        "label": "int-u16",
+        "sql": "SELECT COALESCE(k,b) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3.0"
+          ]
+        ]
+      },
+      {
+        "label": "int-u32",
+        "sql": "SELECT COALESCE(k,c) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "big-u32",
+        "sql": "SELECT COALESCE(n,c) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ]
+        ]
+      },
+      {
+        "label": "uint8-uint16",
+        "sql": "SELECT COALESCE(a,b) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 5,
+            "scale": 0,
+            "precision": 16,
+            "wire": 2,
+            "charset": 63,
+            "length": 16,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "5"
+          ]
+        ]
+      },
+      {
+        "label": "uint16-uint32",
+        "sql": "SELECT COALESCE(b,c) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "6"
+          ]
+        ]
+      },
+      {
+        "label": "uint32-uint64",
+        "sql": "SELECT COALESCE(c,d) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "7"
+          ]
+        ]
+      },
+      {
+        "label": "big-u64",
+        "sql": "SELECT COALESCE(n,d) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ]
+        ]
+      },
+      {
+        "label": "u64-small",
+        "sql": "SELECT COALESCE(d,a) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "8"
+          ]
+        ]
+      },
+      {
+        "label": "bool-text",
+        "sql": "SELECT IF(1,true,'a') AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "uint8-lit",
+        "sql": "SELECT COALESCE(a,0) AS x FROM t",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "5.0"
+          ]
+        ]
+      }
+    ],
+    "reference_boolean": [
+      {
+        "label": "case-bool-int",
+        "sql": "SELECT CASE TRUE WHEN 2 THEN 'hit' ELSE 'miss' END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "hit"
+          ]
+        ]
+      },
+      {
+        "label": "case-int-bool",
+        "sql": "SELECT CASE 2 WHEN TRUE THEN 'hit' ELSE 'miss' END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "hit"
+          ]
+        ]
+      },
+      {
+        "label": "case-bool-bool",
+        "sql": "SELECT CASE TRUE WHEN TRUE THEN 'hit' ELSE 'miss' END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "hit"
+          ]
+        ]
+      },
+      {
+        "label": "nullif-int-bool",
+        "sql": "SELECT NULLIF(2,TRUE) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "nullif-bool-int",
+        "sql": "SELECT NULLIF(TRUE,2) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "if-comparison",
+        "sql": "SELECT IF(1,1=1,1=0) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "case-comparison",
+        "sql": "SELECT CASE WHEN 1 THEN 1=1 ELSE 1=0 END AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "coalesce-comparison",
+        "sql": "SELECT COALESCE(NULL,1=1,1=0) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-and",
+        "sql": "SELECT IF(1,1 AND 1,1 AND 0) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-not",
+        "sql": "SELECT IF(1,NOT 0,NOT 1) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-is-null",
+        "sql": "SELECT IF(1,1 IS NULL,1 IS NOT NULL) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "if-in",
+        "sql": "SELECT IF(1,1 IN (1),1 IN (2)) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-between",
+        "sql": "SELECT IF(1,1 BETWEEN 0 AND 2,1 BETWEEN 2 AND 3) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-like",
+        "sql": "SELECT IF(1,'a' LIKE 'a','a' LIKE 'b') AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "if-bool-literal",
+        "sql": "SELECT IF(1,TRUE,FALSE) AS x",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "db",
+        "sql": "CREATE DATABASE mors_conditional_bool",
+        "prepared": false,
+        "affected": 1
+      },
+      {
+        "label": "use",
+        "sql": "USE mors_conditional_bool",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "table",
+        "sql": "CREATE TABLE t(b BOOL, i INT)",
+        "prepared": false,
+        "affected": 0
+      },
+      {
+        "label": "data",
+        "sql": "INSERT INTO t VALUES(TRUE,2),(FALSE,0),(NULL,NULL)",
+        "prepared": false,
+        "affected": 3
+      },
+      {
+        "label": "case-col-bool-int",
+        "sql": "SELECT CASE b WHEN i THEN 1 ELSE 0 END AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ],
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "case-col-int-bool",
+        "sql": "SELECT CASE i WHEN b THEN 1 ELSE 0 END AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ],
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "nullif-col-int-bool",
+        "sql": "SELECT NULLIF(i,b) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            null
+          ],
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "nullif-col-bool-int",
+        "sql": "SELECT NULLIF(b,i) AS x FROM t ORDER BY i",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      }
+    ]
+  },
+  "differences": [
+    {
+      "label": "searched-true",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "searched-false",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "searched-no-else",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "simple-first",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "simple-null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "simple-text",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-true",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-false",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "ifnull-null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "22"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "ifnull-value",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "coalesce-one",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "coalesce-numeric",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "nullif-equal",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "nullif-different",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "nullif-null-first",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "nullif-null-second",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-dead-branch",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "7"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "case-dead-branch",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "7"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "coalesce-later",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "7"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "type SIGNED is not implemented"
+        }
+      }
+    },
+    {
+      "label": "table-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "case-column",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "one"
+          ],
+          [
+            null,
+            "three"
+          ],
+          [
+            "2",
+            "two"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "one"
+          ],
+          [
+            null,
+            "three"
+          ],
+          [
+            "2",
+            "two"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "coalesce-column",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "missing"
+          ],
+          [
+            null,
+            "three"
+          ],
+          [
+            "2",
+            "two"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "missing"
+          ],
+          [
+            null,
+            "three"
+          ],
+          [
+            "2",
+            "two"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-column",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "one"
+          ],
+          [
+            null,
+            "other"
+          ],
+          [
+            "2",
+            "other"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "one"
+          ],
+          [
+            null,
+            "other"
+          ],
+          [
+            "2",
+            "other"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "prepared-case",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "11"
+          ]
+        ]
+      }
+    }
+  ],
+  "extra_differences": [
+    {
+      "label": "searched-null-branch",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "searched-both-null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-float-cond",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-string-cond",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-numeric-mix",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 3,
+            "scale": 1,
+            "precision": 20,
+            "wire": 0,
+            "charset": 63,
+            "length": 22,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "11.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "conditional result type conversion is not implemented"
+        }
+      }
+    },
+    {
+      "label": "if-null-null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -6,
+            "scale": 0,
+            "precision": 8,
+            "wire": 1,
+            "charset": 63,
+            "length": 8,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-null-result",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "nullif-string-numeric",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "NULLIF comparison type is not implemented"
+        }
+      }
+    },
+    {
+      "label": "case-text-numeric",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "CASE comparison type is not implemented"
+        }
+      }
+    },
+    {
+      "label": "case-null-operand",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "table-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "coalesce-col",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "coalesce-same-col",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "coalesce-mixed-int",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "coalesce-uint",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "3"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      }
+    },
+    {
+      "label": "coalesce-mixed-float",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "conditional result type conversion is not implemented"
+        }
+      }
+    },
+    {
+      "label": "case-int-cols",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "case-col-null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "case-bool-col",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-int-col",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "ifnull-int-col",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "nullif-int-col",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-name",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "IF(1, 1, 2)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "IF(1, 1, 2)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "coalesce-name",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "COALESCE(null, 1)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "COALESCE(null, 1)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "nested",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "case-predicate",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "i",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "if-no-rows",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": []
+      }
+    }
+  ],
+  "type_differences": [
+    {
+      "label": "db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "tiny-small",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 5,
+            "scale": 0,
+            "precision": 16,
+            "wire": 2,
+            "charset": 63,
+            "length": 16,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 5,
+            "scale": 0,
+            "precision": 16,
+            "wire": 2,
+            "charset": 63,
+            "length": 16,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "small-int",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "int-big",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "tiny-u8",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      }
+    },
+    {
+      "label": "small-u8",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      }
+    },
+    {
+      "label": "small-u16",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 7,
+            "scale": 0,
+            "precision": 24,
+            "wire": 4,
+            "charset": 63,
+            "length": 23,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      }
+    },
+    {
+      "label": "int-u16",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      }
+    },
+    {
+      "label": "int-u32",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      }
+    },
+    {
+      "label": "big-u32",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      }
+    },
+    {
+      "label": "uint8-uint16",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 5,
+            "scale": 0,
+            "precision": 16,
+            "wire": 2,
+            "charset": 63,
+            "length": 16,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "5"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 5,
+            "scale": 0,
+            "precision": 16,
+            "wire": 2,
+            "charset": 63,
+            "length": 16,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "5"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "uint16-uint32",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "6"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "6"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "uint32-uint64",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "7"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "7"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "big-u64",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      }
+    },
+    {
+      "label": "u64-small",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 32
+          }
+        ],
+        "rows": [
+          [
+            "8"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32608
+          }
+        ],
+        "rows": [
+          [
+            "8"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "bool-text",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "conditional result type conversion is not implemented"
+        }
+      }
+    },
+    {
+      "label": "uint8-lit",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "5.0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "mixed signed and unsigned conditional results are not implemented"
+        }
+      }
+    }
+  ],
+  "boolean_differences": [
+    {
+      "label": "case-bool-int",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "hit"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "CASE comparison type is not implemented"
+        }
+      }
+    },
+    {
+      "label": "case-int-bool",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "hit"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "CASE comparison type is not implemented"
+        }
+      }
+    },
+    {
+      "label": "nullif-int-bool",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "NULLIF comparison type is not implemented"
+        }
+      }
+    },
+    {
+      "label": "nullif-bool-int",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "NULLIF comparison type is not implemented"
+        }
+      }
+    },
+    {
+      "label": "db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "case-col-bool-int",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ],
+          [
+            "0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "CASE comparison type is not implemented"
+        }
+      }
+    },
+    {
+      "label": "case-col-int-bool",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ],
+          [
+            "1"
+          ],
+          [
+            "0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "CASE comparison type is not implemented"
+        }
+      }
+    },
+    {
+      "label": "nullif-col-int-bool",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            null
+          ],
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "NULLIF comparison type is not implemented"
+        }
+      }
+    },
+    {
+      "label": "nullif-col-bool-int",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -7,
+            "scale": 0,
+            "precision": 1,
+            "wire": 1,
+            "charset": 63,
+            "length": 1,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "NULLIF comparison type is not implemented"
+        }
+      }
+    }
+  ]
+}

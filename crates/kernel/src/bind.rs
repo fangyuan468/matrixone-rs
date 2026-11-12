@@ -1,3 +1,4 @@
+use crate::conditional::null_literal;
 use crate::schema::{field_index, vector_kind};
 use crate::types::*;
 use sqlparser::ast::*;
@@ -88,14 +89,6 @@ pub(crate) fn row_values(expr: &Expr) -> &[Expr] {
     }
 }
 
-fn null_literal(expr: &Expr) -> bool {
-    match expr {
-        Expr::Value(Value::Null) => true,
-        Expr::Nested(inner) => null_literal(inner),
-        _ => false,
-    }
-}
-
 fn reject_json(kind: &Kind) -> Result<()> {
     if *kind == Kind::Json {
         return Err(Error::unsupported("JSON operation is not implemented"));
@@ -181,6 +174,18 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
         }
         Expr::Value(Value::Boolean(_)) => Ok(Kind::Int),
         Expr::Nested(inner) => validate_expr(inner, schema),
+        Expr::Case {
+            operand,
+            conditions,
+            results,
+            else_result,
+        } => crate::conditional::validate_case(
+            operand.as_deref(),
+            conditions,
+            results,
+            else_result.as_deref(),
+            |child| validate_expr(child, schema),
+        ),
         Expr::Cast {
             kind: CastKind::Cast,
             expr,
@@ -426,6 +431,9 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
                 })
                 .collect::<Result<Vec<_>>>()?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                name @ ("if" | "ifnull" | "nullif" | "coalesce") => {
+                    crate::conditional::validate_function(name, &values, &kinds)
+                }
                 name @ ("length" | "octet_length" | "char_length" | "lengthutf8" | "concat"
                 | "concat_ws") => crate::string_functions::validate(name, &values, &kinds),
                 "subvector" if (2..=3).contains(&values.len()) => {

@@ -302,6 +302,11 @@ pub(crate) fn schema(
             "stored views using string functions are not implemented",
         ));
     }
+    if crate::conditional::in_query(query) {
+        return Err(Error::unsupported(
+            "stored views using conditional expressions are not implemented",
+        ));
+    }
     // Older readers must still understand every persisted view definition.
     // A format-gated aggregate view is a separate storage capability.
     if crate::aggregate::needed(query) {

@@ -204,6 +204,42 @@ pub(crate) fn eval(
             }
         }
         Expr::Nested(e) => recurse(e),
+        Expr::Case {
+            operand,
+            conditions,
+            results,
+            else_result,
+        } => {
+            let kind = crate::bind::validate_expr(expr, schema)?;
+            let mut cached = None;
+            for (condition, result) in conditions.iter().zip(results) {
+                let matches = if let Some(operand) = operand {
+                    let left = comparison_value_cached(
+                        operand,
+                        condition,
+                        schema,
+                        row,
+                        context,
+                        &mut cached,
+                    )?;
+                    let right = comparison_value(condition, operand, schema, row, context)?;
+                    left != Cell::Null
+                        && right != Cell::Null
+                        && compare_expr(operand, condition, left, right, schema)?.is_eq()
+                } else {
+                    truth(recurse(condition)?)? == Some(true)
+                };
+                if matches {
+                    return crate::conditional::coerce(recurse(result)?, &kind);
+                }
+            }
+            let result = else_result
+                .as_deref()
+                .map(recurse)
+                .transpose()?
+                .unwrap_or(Cell::Null);
+            crate::conditional::coerce(result, &kind)
+        }
         Expr::Cast {
             kind: CastKind::Cast,
             expr,
@@ -477,6 +513,52 @@ pub(crate) fn eval(
         Expr::Function(f) => {
             let values = args(f)?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                name @ ("if" | "ifnull" | "nullif" | "coalesce") => {
+                    let kind = crate::bind::validate_expr(expr, schema)?;
+                    let value = match name {
+                        "if" => {
+                            let index = if crate::conditional::if_truth(recurse(values[0])?)? {
+                                1
+                            } else {
+                                2
+                            };
+                            recurse(values[index])?
+                        }
+                        "ifnull" | "coalesce" => {
+                            let mut found = Cell::Null;
+                            for value in &values {
+                                found = recurse(value)?;
+                                if found != Cell::Null {
+                                    break;
+                                }
+                            }
+                            found
+                        }
+                        "nullif" => {
+                            let mut cached = None;
+                            let left = comparison_value_cached(
+                                values[0],
+                                values[1],
+                                schema,
+                                row,
+                                context,
+                                &mut cached,
+                            )?;
+                            let right =
+                                comparison_value(values[1], values[0], schema, row, context)?;
+                            if left != Cell::Null
+                                && right != Cell::Null
+                                && compare_expr(values[0], values[1], left, right, schema)?.is_eq()
+                            {
+                                Cell::Null
+                            } else {
+                                cached.unwrap_or(Cell::Null)
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    crate::conditional::coerce(value, &kind)
+                }
                 name @ ("length" | "octet_length" | "char_length" | "lengthutf8" | "concat"
                 | "concat_ws") => crate::string_functions::evaluate(name, &values, recurse),
                 "version" => Ok(Cell::Text(format!(
