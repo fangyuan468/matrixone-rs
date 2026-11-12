@@ -1,5 +1,18 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-13 TIME 二进制全量与隔离复跑
+
+冻结 `9eee1dc` 阶段所验二进制 SHA-256 `d02093e925092dc445bf63e5c6e84a350de408dd24ee711e249b8548ab98bc5c`，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 和官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，不改原 case/result，开启元数据比较。72 个领域各用临时服务与 JVM，1009 份原文件均有报告；234 份含异常文件用同一冻结二进制逐份隔离复跑，均有报告，无超时及待复跑项。混合口径用隔离结果替换领域报告，**不是一次跨领域端到端运行**。
+
+| 口径 | 文件通过 | 失败 | 上游忽略 | 异常 | 未执行 | 语句匹配 / 不一致 / 上游忽略 / 异常 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 领域执行 | 28 | 746 | 7 | 227 | 1 | 28235 / 37447 / 1179 / 29441 |
+| 混合隔离报告 | 41 | 956 | 7 | 4 | 1 | 41880 / 51214 / 1179 / 2029 |
+
+此前 41 份通过项全部保持。失败文件优先于异常分类；混合口径仍有 23 份含异常语句，9 份无有效比较：7 份上游忽略、`function/udf.sql` 只有注释、`git4data/clone/clone_dup.sql` 的声明系统身份连接失败。孤立的 `function/func_args_length.result` 没有对应 case。两份基础设施错误与失败状态重叠：领域中的 `system_variable/system_variables_same_acc.sql` 和隔离的 `optimistic/ww_conflict.sql` 清理时发生写事务冲突；不计为通过。领域及隔离编排都因失败返回 1。
+
+逐份报告核对用例和 result 摘要、冻结二进制及 tester；运行前的 TIME 阶段检查和运行后的输入树摘要一致，case/result 树 2023 个文件、资源树 296 个文件。[逐文件证据](../compatibility/results/2026-11-13-time-full-suite-macos-arm64.json)与[错误聚类](../compatibility/results/2026-11-13-time-full-clusters-macos-arm64.json)记录状态和产物摘要。实际错误中函数未实现涉及 331 份文件，SQL 未实现涉及 209 份；直接拒绝 `only INSERT VALUES is implemented` 有 1071 条、205 份，其中 331 条含未实现的 `generate_series`。错误类别、文件和连锁失败可能重叠，不能按数量预测修复后通过数；完整函数、SQL、类型、事务等仍在全能力范围内。
+
 ## 2026-11-12 TIME 列阶段回归
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，原 case/result 不改且比较元数据；原 case/result 和资源树的摘要与上一版全量运行一致。上一版全量混合报告中各精度 TIME 类型的直接拒绝涉及 41 份文件；类别可能重叠和连锁，不等于预计修复文件数。本阶段选取这 41 份、守护此前 41 份通过项，benchmark 保持领域原有顺序。
