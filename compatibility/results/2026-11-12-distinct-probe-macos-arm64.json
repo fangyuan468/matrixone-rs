@@ -1,0 +1,2474 @@
+{
+  "description": "Synthetic Connector/J comparison against a fresh no-mount disposable reference image and a temporary mors. Not an official case replacement.",
+  "source": "import java.sql.*;\nimport com.google.gson.Gson;\npublic class DistinctProbe {\n public static void main(String[] args) throws Exception {\n  String url=\"jdbc:mysql://127.0.0.1:\"+args[0]+\"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n  try(Connection c=DriverManager.getConnection(url,args[1],System.getenv(\"PROBE_PASSWORD\"))) {\n   String[][] qs={\n    {\"setup-db\",\"CREATE DATABASE mors_distinct_fixture\"},\n    {\"setup-use\",\"USE mors_distinct_fixture\"},\n    {\"setup-table\",\"CREATE TABLE t(a INT, b INT, s VARCHAR(16), f DOUBLE, d DECIMAL(8,2))\"},\n    {\"setup-data\",\"INSERT INTO t VALUES (1,5,'a',0.0,1.00),(1,2,'a',-0.0,1.0),(2,4,'A',2.0,2.00),(NULL,3,NULL,NULL,NULL),(NULL,3,NULL,NULL,NULL)\"},\n    {\"single-sorted\",\"SELECT DISTINCT a FROM t ORDER BY a\"},\n    {\"multi-sorted\",\"SELECT DISTINCT a,b FROM t ORDER BY a,b\"},\n    {\"nonproject-asc\",\"SELECT DISTINCT a FROM t ORDER BY b\"},\n    {\"nonproject-desc\",\"SELECT DISTINCT a FROM t ORDER BY b DESC\"},\n    {\"limit\",\"SELECT DISTINCT a FROM t ORDER BY a LIMIT 2\"},\n    {\"limit0\",\"SELECT DISTINCT a FROM t LIMIT 0\"},\n    {\"alias\",\"SELECT DISTINCT a AS x FROM t ORDER BY x\"},\n    {\"expr\",\"SELECT DISTINCT a+1 AS x FROM t ORDER BY x\"},\n    {\"nested\",\"SELECT * FROM (SELECT DISTINCT a FROM t) d ORDER BY a\"},\n    {\"aggregate\",\"SELECT DISTINCT COUNT(*) AS n FROM t GROUP BY b ORDER BY n\"},\n    {\"string\",\"SELECT DISTINCT s FROM t ORDER BY s\"},\n    {\"float\",\"SELECT DISTINCT f FROM t ORDER BY f\"},\n    {\"decimal\",\"SELECT DISTINCT d FROM t ORDER BY d\"},\n    {\"null\",\"SELECT DISTINCT NULL AS x FROM t\"},\n    {\"all\",\"SELECT DISTINCT * FROM t ORDER BY a,b\"},\n    {\"scalar\",\"SELECT DISTINCT 1 AS x\"},\n    {\"empty\",\"SELECT DISTINCT a FROM t WHERE 1=0\"},\n    {\"unknown\",\"SELECT DISTINCT missing FROM t LIMIT 0\"}\n   };\n   for(String[] q:qs) VectorMetricProbe.query(c,q[0],q[1]);\n   VectorMetricProbe.query(c,\"prepare\",\"SELECT DISTINCT a FROM t ORDER BY a\",true);\n  }\n  System.out.println(new Gson().toJson(VectorMetricProbe.output));\n }\n}\n",
+  "helper_sources": [
+    "scripts/VectorMetricProbe.java",
+    "scripts/CheckConnect.java",
+    "scripts/autocommit_probe.py"
+  ],
+  "helper_sha256": {
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190"
+  },
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_sha256": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "image_source_version_equal": "Unverified",
+  "binary_sha256": "8d1df216266e161b9ffee3174b2a50b4053a6e63fa29b794a5f59e3282c48ad2",
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "reference": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_distinct_fixture",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_distinct_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(a INT, b INT, s VARCHAR(16), f DOUBLE, d DECIMAL(8,2))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES (1,5,'a',0.0,1.00),(1,2,'a',-0.0,1.0),(2,4,'A',2.0,2.00),(NULL,3,NULL,NULL,NULL),(NULL,3,NULL,NULL,NULL)",
+      "prepared": false,
+      "affected": 5
+    },
+    {
+      "label": "single-sorted",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY a",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "multi-sorted",
+      "sql": "SELECT DISTINCT a,b FROM t ORDER BY a,b",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          "3"
+        ],
+        [
+          "1",
+          "2"
+        ],
+        [
+          "1",
+          "5"
+        ],
+        [
+          "2",
+          "4"
+        ]
+      ]
+    },
+    {
+      "label": "nonproject-asc",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY b",
+      "prepared": false,
+      "error": {
+        "code": 1149,
+        "state": "42000",
+        "message": "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list"
+      }
+    },
+    {
+      "label": "nonproject-desc",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY b DESC",
+      "prepared": false,
+      "error": {
+        "code": 1149,
+        "state": "42000",
+        "message": "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list"
+      }
+    },
+    {
+      "label": "limit",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY a LIMIT 2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "limit0",
+      "sql": "SELECT DISTINCT a FROM t LIMIT 0",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "alias",
+      "sql": "SELECT DISTINCT a AS x FROM t ORDER BY x",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "expr",
+      "sql": "SELECT DISTINCT a+1 AS x FROM t ORDER BY x",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "2"
+        ],
+        [
+          "3"
+        ]
+      ]
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT * FROM (SELECT DISTINCT a FROM t) d ORDER BY a",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "aggregate",
+      "sql": "SELECT DISTINCT COUNT(*) AS n FROM t GROUP BY b ORDER BY n",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "n",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "string",
+      "sql": "SELECT DISTINCT s FROM t ORDER BY s",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "A"
+        ],
+        [
+          "a"
+        ]
+      ]
+    },
+    {
+      "label": "float",
+      "sql": "SELECT DISTINCT f FROM t ORDER BY f",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "0.0"
+        ],
+        [
+          "2.0"
+        ]
+      ]
+    },
+    {
+      "label": "decimal",
+      "sql": "SELECT DISTINCT d FROM t ORDER BY d",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "d",
+          "jdbc": 3,
+          "scale": 2,
+          "precision": 8,
+          "wire": 0,
+          "charset": 63,
+          "length": 10,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1.00"
+        ],
+        [
+          "2.00"
+        ]
+      ]
+    },
+    {
+      "label": "null",
+      "sql": "SELECT DISTINCT NULL AS x FROM t",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 4,
+          "wire": 252,
+          "charset": 33,
+          "length": 12,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "all",
+      "sql": "SELECT DISTINCT * FROM t ORDER BY a,b",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "f",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 3,
+          "scale": 2,
+          "precision": 8,
+          "wire": 0,
+          "charset": 63,
+          "length": 10,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          "3",
+          null,
+          null,
+          null
+        ],
+        [
+          "1",
+          "2",
+          "a",
+          "-0.0",
+          "1.00"
+        ],
+        [
+          "1",
+          "5",
+          "a",
+          "0.0",
+          "1.00"
+        ],
+        [
+          "2",
+          "4",
+          "A",
+          "2.0",
+          "2.00"
+        ]
+      ]
+    },
+    {
+      "label": "scalar",
+      "sql": "SELECT DISTINCT 1 AS x",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "empty",
+      "sql": "SELECT DISTINCT a FROM t WHERE 1=0",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "unknown",
+      "sql": "SELECT DISTINCT missing FROM t LIMIT 0",
+      "prepared": false,
+      "error": {
+        "code": 20301,
+        "state": "HY000",
+        "message": "invalid input: column missing does not exist"
+      }
+    },
+    {
+      "label": "prepare",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY a",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    }
+  ],
+  "candidate": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_distinct_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_distinct_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(a INT, b INT, s VARCHAR(16), f DOUBLE, d DECIMAL(8,2))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES (1,5,'a',0.0,1.00),(1,2,'a',-0.0,1.0),(2,4,'A',2.0,2.00),(NULL,3,NULL,NULL,NULL),(NULL,3,NULL,NULL,NULL)",
+      "prepared": false,
+      "affected": 5
+    },
+    {
+      "label": "single-sorted",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY a",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "multi-sorted",
+      "sql": "SELECT DISTINCT a,b FROM t ORDER BY a,b",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null,
+          "3"
+        ],
+        [
+          "1",
+          "2"
+        ],
+        [
+          "1",
+          "5"
+        ],
+        [
+          "2",
+          "4"
+        ]
+      ]
+    },
+    {
+      "label": "nonproject-asc",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY b",
+      "prepared": false,
+      "error": {
+        "code": 1149,
+        "state": "42000",
+        "message": "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list"
+      }
+    },
+    {
+      "label": "nonproject-desc",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY b DESC",
+      "prepared": false,
+      "error": {
+        "code": 1149,
+        "state": "42000",
+        "message": "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list"
+      }
+    },
+    {
+      "label": "limit",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY a LIMIT 2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "limit0",
+      "sql": "SELECT DISTINCT a FROM t LIMIT 0",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "alias",
+      "sql": "SELECT DISTINCT a AS x FROM t ORDER BY x",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "expr",
+      "sql": "SELECT DISTINCT a+1 AS x FROM t ORDER BY x",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "2"
+        ],
+        [
+          "3"
+        ]
+      ]
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT * FROM (SELECT DISTINCT a FROM t) d ORDER BY a",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "aggregate",
+      "sql": "SELECT DISTINCT COUNT(*) AS n FROM t GROUP BY b ORDER BY n",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "n",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "string",
+      "sql": "SELECT DISTINCT s FROM t ORDER BY s",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "A"
+        ],
+        [
+          "a"
+        ]
+      ]
+    },
+    {
+      "label": "float",
+      "sql": "SELECT DISTINCT f FROM t ORDER BY f",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "0.0"
+        ],
+        [
+          "2.0"
+        ]
+      ]
+    },
+    {
+      "label": "decimal",
+      "sql": "SELECT DISTINCT d FROM t ORDER BY d",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "d",
+          "jdbc": 3,
+          "scale": 2,
+          "precision": 8,
+          "wire": 0,
+          "charset": 63,
+          "length": 10,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1.00"
+        ],
+        [
+          "2.00"
+        ]
+      ]
+    },
+    {
+      "label": "null",
+      "sql": "SELECT DISTINCT NULL AS x FROM t",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "all",
+      "sql": "SELECT DISTINCT * FROM t ORDER BY a,b",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "f",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 3,
+          "scale": 2,
+          "precision": 8,
+          "wire": 0,
+          "charset": 63,
+          "length": 10,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          "3",
+          null,
+          null,
+          null
+        ],
+        [
+          "1",
+          "2",
+          "a",
+          "-0.0",
+          "1.00"
+        ],
+        [
+          "1",
+          "5",
+          "a",
+          "0.0",
+          "1.00"
+        ],
+        [
+          "2",
+          "4",
+          "A",
+          "2.0",
+          "2.00"
+        ]
+      ]
+    },
+    {
+      "label": "scalar",
+      "sql": "SELECT DISTINCT 1 AS x",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "empty",
+      "sql": "SELECT DISTINCT a FROM t WHERE 1=0",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "unknown",
+      "sql": "SELECT DISTINCT missing FROM t LIMIT 0",
+      "prepared": false,
+      "error": {
+        "code": 1054,
+        "state": "42S22",
+        "message": "unknown column missing"
+      }
+    },
+    {
+      "label": "prepare",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY a",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "single-sorted",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "multi-sorted",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            "3"
+          ],
+          [
+            "1",
+            "2"
+          ],
+          [
+            "1",
+            "5"
+          ],
+          [
+            "2",
+            "4"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null,
+            "3"
+          ],
+          [
+            "1",
+            "2"
+          ],
+          [
+            "1",
+            "5"
+          ],
+          [
+            "2",
+            "4"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "limit",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "limit0",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "alias",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "expr",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "2"
+          ],
+          [
+            "3"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "2"
+          ],
+          [
+            "3"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "nested",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "aggregate",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "n",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "n",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 4,
+            "wire": 252,
+            "charset": 33,
+            "length": 12,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 1048576,
+            "wire": 253,
+            "charset": 46,
+            "length": 4194304,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "all",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "f",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "d",
+            "jdbc": 3,
+            "scale": 2,
+            "precision": 8,
+            "wire": 0,
+            "charset": 63,
+            "length": 10,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            "3",
+            null,
+            null,
+            null
+          ],
+          [
+            "1",
+            "2",
+            "a",
+            "-0.0",
+            "1.00"
+          ],
+          [
+            "1",
+            "5",
+            "a",
+            "0.0",
+            "1.00"
+          ],
+          [
+            "2",
+            "4",
+            "A",
+            "2.0",
+            "2.00"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "f",
+            "jdbc": 8,
+            "scale": 0,
+            "precision": 54,
+            "wire": 5,
+            "charset": 63,
+            "length": 53,
+            "flags": 0
+          },
+          {
+            "name": "d",
+            "jdbc": 3,
+            "scale": 2,
+            "precision": 8,
+            "wire": 0,
+            "charset": 63,
+            "length": 10,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            "3",
+            null,
+            null,
+            null
+          ],
+          [
+            "1",
+            "2",
+            "a",
+            "-0.0",
+            "1.00"
+          ],
+          [
+            "1",
+            "5",
+            "a",
+            "0.0",
+            "1.00"
+          ],
+          [
+            "2",
+            "4",
+            "A",
+            "2.0",
+            "2.00"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "scalar",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "x",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "empty",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": []
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": []
+      }
+    },
+    {
+      "label": "unknown",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20301,
+          "state": "HY000",
+          "message": "invalid input: column missing does not exist"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1054,
+          "state": "42S22",
+          "message": "unknown column missing"
+        }
+      }
+    },
+    {
+      "label": "prepare",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ],
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      }
+    }
+  ],
+  "row_difference_labels": [],
+  "earlier_candidate_sha256": "1d4d5d7ed16348334309b49cccb25fd4c51259f47d5c0a45ee437e0902cdbdd5",
+  "earlier_candidate": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE mors_distinct_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE mors_distinct_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(a INT, b INT, s VARCHAR(16), f DOUBLE, d DECIMAL(8,2))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES (1,5,'a',0.0,1.00),(1,2,'a',-0.0,1.0),(2,4,'A',2.0,2.00),(NULL,3,NULL,NULL,NULL),(NULL,3,NULL,NULL,NULL)",
+      "prepared": false,
+      "affected": 5
+    },
+    {
+      "label": "single-sorted",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY a",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "multi-sorted",
+      "sql": "SELECT DISTINCT a,b FROM t ORDER BY a,b",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null,
+          "3"
+        ],
+        [
+          "1",
+          "2"
+        ],
+        [
+          "1",
+          "5"
+        ],
+        [
+          "2",
+          "4"
+        ]
+      ]
+    },
+    {
+      "label": "nonproject-asc",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY b",
+      "prepared": false,
+      "error": {
+        "code": 1149,
+        "state": "42000",
+        "message": "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list"
+      }
+    },
+    {
+      "label": "nonproject-desc",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY b DESC",
+      "prepared": false,
+      "error": {
+        "code": 1149,
+        "state": "42000",
+        "message": "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list"
+      }
+    },
+    {
+      "label": "limit",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY a LIMIT 2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "limit0",
+      "sql": "SELECT DISTINCT a FROM t LIMIT 0",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "alias",
+      "sql": "SELECT DISTINCT a AS x FROM t ORDER BY x",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "expr",
+      "sql": "SELECT DISTINCT a+1 AS x FROM t ORDER BY x",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "2"
+        ],
+        [
+          "3"
+        ]
+      ]
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT * FROM (SELECT DISTINCT a FROM t) d ORDER BY a",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "aggregate",
+      "sql": "SELECT DISTINCT COUNT(*) AS n FROM t GROUP BY b ORDER BY n",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "n",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "string",
+      "sql": "SELECT DISTINCT s FROM t ORDER BY s",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "A"
+        ],
+        [
+          "a"
+        ]
+      ]
+    },
+    {
+      "label": "float",
+      "sql": "SELECT DISTINCT f FROM t ORDER BY f",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "f",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "0.0"
+        ],
+        [
+          "2.0"
+        ]
+      ]
+    },
+    {
+      "label": "decimal",
+      "sql": "SELECT DISTINCT d FROM t ORDER BY d",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "d",
+          "jdbc": 3,
+          "scale": 2,
+          "precision": 8,
+          "wire": 0,
+          "charset": 63,
+          "length": 10,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1.00"
+        ],
+        [
+          "2.00"
+        ]
+      ]
+    },
+    {
+      "label": "null",
+      "sql": "SELECT DISTINCT NULL AS x FROM t",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 1048576,
+          "wire": 253,
+          "charset": 46,
+          "length": 4194304,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "all",
+      "sql": "SELECT DISTINCT * FROM t ORDER BY a,b",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "f",
+          "jdbc": 8,
+          "scale": 0,
+          "precision": 54,
+          "wire": 5,
+          "charset": 63,
+          "length": 53,
+          "flags": 0
+        },
+        {
+          "name": "d",
+          "jdbc": 3,
+          "scale": 2,
+          "precision": 8,
+          "wire": 0,
+          "charset": 63,
+          "length": 10,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          "3",
+          null,
+          null,
+          null
+        ],
+        [
+          "1",
+          "2",
+          "a",
+          "-0.0",
+          "1.00"
+        ],
+        [
+          "1",
+          "5",
+          "a",
+          "0.0",
+          "1.00"
+        ],
+        [
+          "2",
+          "4",
+          "A",
+          "2.0",
+          "2.00"
+        ]
+      ]
+    },
+    {
+      "label": "scalar",
+      "sql": "SELECT DISTINCT 1 AS x",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "x",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "empty",
+      "sql": "SELECT DISTINCT a FROM t WHERE 1=0",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": []
+    },
+    {
+      "label": "unknown",
+      "sql": "SELECT DISTINCT missing FROM t LIMIT 0",
+      "prepared": false,
+      "error": {
+        "code": 1054,
+        "state": "42S22",
+        "message": "unknown column missing"
+      }
+    },
+    {
+      "label": "prepare",
+      "sql": "SELECT DISTINCT a FROM t ORDER BY a",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    }
+  ],
+  "reference_reused": true,
+  "candidate_replay_source": "import hashlib, json, os, subprocess, sys, tempfile\nfrom pathlib import Path\nROOT=Path.cwd()\nsys.path.insert(0,str(ROOT/'scripts'))\nimport autocommit_probe as instances\np=ROOT/'compatibility/results/2026-11-12-distinct-probe-macos-arm64.json'\ndata=json.loads(p.read_text())\ndef digest(p): return hashlib.sha256(p.read_bytes()).hexdigest()\nprobe=ROOT/'target/cj-distinct-probe/DistinctProbe.java'\nif probe.read_text() != data['source']: raise ValueError('probe source changed')\nfor name,sha in data['helper_sha256'].items():\n if digest(ROOT/name)!=sha: raise ValueError(f'helper changed: {name}')\njars=[ROOT/'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',ROOT/'target/mo-tester/lib/gson-2.8.5.jar']\nif digest(jars[0]) != data['connector_sha256']: raise ValueError('connector changed')\nbinary=ROOT/'target/mo-regression/cj-distinct-final-20261112/mors'\ndef client(cp,port,user,password):\n r=instances.java(cp,'DistinctProbe',[str(port),user],password)\n if r.returncode: raise RuntimeError('JDBC probe failed: '+r.stderr[-1500:])\n return json.loads(r.stdout)\nwith tempfile.TemporaryDirectory(prefix='mors-distinct-classes-') as temp:\n cp=os.pathsep.join([temp,*(str(jar) for jar in jars)])\n subprocess.run(['javac','-d',temp,'-cp',cp,str(ROOT/'scripts/VectorMetricProbe.java'),str(ROOT/'scripts/CheckConnect.java'),str(probe)],check=True)\n actual=instances.run_mors(binary,cp,client=client)\nreference=data['reference']\ndata['earlier_candidate_sha256']=data['binary_sha256']\ndata['earlier_candidate']=data['candidate']\ndata['reference_reused']=True\ndata['binary_sha256']=digest(binary)\ndata['candidate']=actual\ndata['differences']=instances.differences(reference,actual)\ndata['row_difference_labels']=[a['label'] for a,b in zip(reference,actual,strict=True) if a.get('rows') != b.get('rows')]\ndata['candidate_replay_source']=Path(__file__).read_text()\ndata['candidate_replay_source_sha256']=digest(Path(__file__))\np.write_text(json.dumps(data,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps({'binary':data['binary_sha256'],'steps':len(actual),'different_steps':len(data['differences']),'row_difference_labels':data['row_difference_labels']}))\n",
+  "candidate_replay_source_sha256": "4187e382aba8dbd8d45253a9641a565fd79b53f5e84558d1274da8969b13fd35"
+}

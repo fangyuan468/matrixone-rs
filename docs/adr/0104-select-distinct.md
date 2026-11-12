@@ -1,0 +1,18 @@
+# ADR 0104：有界 SELECT DISTINCT
+
+## 决定
+
+在共享的 SELECT 投影执行路径加入有界去重，作用于已有单表、普通表连接、聚合和单来源派生表查询。去重位于投影之后、排序和 LIMIT 之前；复用分组的类型化键，NULL 相等，浮点正负零归为同一键。去重状态单独限制为 4 MiB，继承既有扫描、排序、物化和取消限制；它不是进程 RSS 的严格上限，也不提供 spill。准备和 `LIMIT 0` 仍执行绑定和类型检查。
+
+排序表达式必须与投影表达式或别名相匹配，有限支持正整数列位置；不匹配时显式拒绝。`ORDER BY NULL`（包括括号包裹的 NULL）不产生排序键。排序名与多个输出列重名时保守拒绝，避免错误选择第一列；这也拒绝 MO 可以接受的部分重复投影。向量和 JSON 去重、完整 collation、类型转换、复杂排序表达式和持久化 DISTINCT 视图仍未实现；持久视图先拒绝以避免旧读取器无法执行新定义。无新增外部依赖、ABI 或存储格式。
+
+## 参考
+
+- 固定 MO 源码 [`pkg/sql/plan/query_builder.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/query_builder.go#L3244) 按 PROJECT、DISTINCT、SORT、LIMIT 的次序构造计划，[排序绑定](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/query_builder.go#L3807)跳过括号内外的 NULL；[`order_binder.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/order_binder.go#L130) 对 DISTINCT 的非投影排序表达式报错。采用对外语义而非复制 MO 计划树。
+- 本机缓存的 [DataFusion 46.0.1 `replace_distinct_aggregate.rs`](https://github.com/apache/datafusion/blob/46.0.1/datafusion/optimizer/src/replace_distinct_aggregate.rs) 将普通 DISTINCT 转为全部投影列分组，验证了共用分组相等规则的方向；其 `DISTINCT ON` 转换涉及有序 FIRST_VALUE，本阶段没有实现。此前的 DataFusion 连接实验暴露了排序语义与依赖版本差异，事务快照、授权和预算适配尚未验证，见 [ADR 0099](0099-bounded-table-joins.md)，故不为本阶段引入该执行框架。
+- 内核已有 `aggregate.rs` 的有界分组和聚合 DISTINCT 类型键；复用同一相等规则和标准库树集合，不引入第二套 equality/hash 语义或新依赖。其字符串比较和类型限制不代表完整 MO collation。
+- 隔离无挂载 MO 4.2.8 / Connector-J 的合成数据探针确认 NULL 去重、浮点正负零去重、排序后 LIMIT、分组结果去重及派生表内部去重；非投影列排序报 1149。最终候选复用已记录的参考输出，重新在临时服务执行相同探针；该镜像与固定源码是否同版 **Unverified**，探针不包含后续修正的 `ORDER BY NULL` 和重复输出名。[逐步差异](../../compatibility/results/2026-11-12-distinct-probe-macos-arm64.json)记录了元数据等不一致。
+
+## 覆盖依据
+
+派生表二进制的全量混合报告中，207 条含 `SELECT DISTINCT` 的 SQL 因通用子句检查失败，分布于 75 份文件；SQL 可能还有其他未实现项或前置失败，不能将共现数量当成预计修复数。[聚类证据](../../compatibility/results/2026-11-12-distinct-clusters-macos-arm64.json)包含脚本和逐语句摘要。[派生表阶段回归](../mo-regression.md#2026-11-12-派生表阶段回归)中的 `from-subquery.sql` 也有两条 DISTINCT 子句受阻。官方原 case/result 为主要验收，隔离差分只是补充。

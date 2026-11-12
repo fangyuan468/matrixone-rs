@@ -431,6 +431,30 @@ fn compile_with_legacy_strings(
             "bare GROUP BY/ORDER BY parameters in aggregate queries are not implemented",
         ));
     }
+    struct DistinctOrderParameters(bool);
+    impl Visitor for DistinctOrderParameters {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            if matches!(query.body.as_ref(), SetExpr::Select(select) if select.distinct.is_some())
+                && query.order_by.as_ref().is_some_and(|order| {
+                    order
+                        .exprs
+                        .iter()
+                        .any(|item| matches!(item.expr, Expr::Value(Value::Placeholder(_))))
+                })
+            {
+                self.0 = true;
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut distinct_parameters = DistinctOrderParameters(false);
+    let _ = statement.visit(&mut distinct_parameters);
+    if distinct_parameters.0 {
+        return Err(Error::unsupported(
+            "bare ORDER BY parameters in DISTINCT queries are not implemented",
+        ));
+    }
     let mut shape = statement.clone();
     let mut shape_bind = Bind {
         params: &[],
@@ -822,7 +846,11 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
         Statement::CreateView { name, query, .. } if count == 0 => {
             supported(&statement, format!("CREATE VIEW {name} AS {query}"))?;
             match classify(Statement::Query(query.clone()), count, check_shape)? {
-                Command::Select(query, 0) if !is_multi(&query) && derived(&query).is_none() => {
+                Command::Select(query, 0)
+                    if !is_multi(&query)
+                        && derived(&query).is_none()
+                        && matches!(query.body.as_ref(), SetExpr::Select(select) if select.distinct.is_none()) =>
+                {
                     Ok(Command::CreateView(name.clone(), query))
                 }
                 _ => Err(Error::unsupported("view query is not implemented")),
@@ -962,7 +990,12 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             let SetExpr::Select(select) = query.body.as_ref() else {
                 return Err(Error::unsupported("only SELECT is implemented"));
             };
-            let mut canonical = format!("SELECT {}", join(&select.projection));
+            let modifier = match &select.distinct {
+                None => "",
+                Some(Distinct::Distinct) => "DISTINCT ",
+                _ => return Err(Error::unsupported("DISTINCT ON is not implemented")),
+            };
+            let mut canonical = format!("SELECT {modifier}{}", join(&select.projection));
             if !select.from.is_empty() {
                 if is_multi(query) {
                     validate_from(&select.from)?;

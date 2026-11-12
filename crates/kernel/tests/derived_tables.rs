@@ -73,7 +73,6 @@ fn derived_sources_preserve_binding_types_grouping_and_parameters() {
         "SELECT * FROM (SELECT id,id FROM t) x",
         "SELECT * FROM (SELECT id FROM t) x(a,b)",
         "SELECT t.id FROM (SELECT id FROM t) x",
-        "SELECT * FROM (SELECT DISTINCT id FROM t) x",
         "SELECT * FROM (SELECT id FROM t LIMIT 1 OFFSET 1) x",
         "SELECT * FROM LATERAL (SELECT id FROM t) x",
         "CREATE VIEW v AS SELECT x.id FROM (SELECT id FROM t) x",

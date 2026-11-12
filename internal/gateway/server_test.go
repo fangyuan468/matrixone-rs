@@ -134,7 +134,22 @@ func TestMySQLClientTransactionsVectorsAndRestart(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec("SELECT DISTINCT tenant FROM items")
+	rows, err = db.Query("SELECT DISTINCT tenant FROM items ORDER BY tenant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tenant int
+	if !rows.Next() {
+		t.Fatalf("missing DISTINCT result: %v", rows.Err())
+	}
+	if err := rows.Scan(&tenant); err != nil || tenant != 1 {
+		t.Fatalf("DISTINCT result: %d %v", tenant, err)
+	}
+	if rows.Next() || rows.Err() != nil {
+		t.Fatalf("duplicate DISTINCT result: %v", rows.Err())
+	}
+	_ = rows.Close()
+	_, err = db.Exec("SELECT DISTINCT embedding FROM items")
 	if !errors.As(err, &sqlError) || string(sqlError.SQLState[:]) != "0A000" {
 		t.Fatalf("unsupported SQL: %v", err)
 	}

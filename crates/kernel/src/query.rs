@@ -6,7 +6,7 @@ use crate::sql::relation;
 use crate::storage::View;
 use crate::types::*;
 use sqlparser::ast::*;
-use std::{cmp::Ordering, sync::atomic::AtomicBool};
+use std::{cmp::Ordering, collections::BTreeSet, sync::atomic::AtomicBool};
 
 pub(crate) fn select<F>(
     query: &Query,
@@ -95,6 +95,7 @@ where
     let SetExpr::Select(select) = query.body.as_ref() else {
         unreachable!()
     };
+    let distinct = select.distinct.is_some();
     let mut expressions = Vec::new();
     let mut columns = Vec::new();
     let mut fields = Vec::new();
@@ -178,6 +179,11 @@ where
             _ => return Err(Error::unsupported("projection is not implemented")),
         }
     }
+    if distinct {
+        for field in &fields {
+            crate::aggregate::scalar_key(&field.kind)?;
+        }
+    }
     if let Some(selection) = &select.selection {
         crate::bind::validate_predicate(selection, schema.as_ref())?;
     }
@@ -187,7 +193,52 @@ where
             if item.nulls_first.is_some() || item.with_fill.is_some() {
                 return Err(Error::unsupported("ORDER BY modifier is not implemented"));
             }
-            let expression = if let Expr::Identifier(name) = &item.expr {
+            // MO ignores a NULL sort key, including parenthesized NULL.
+            if distinct
+                && matches!(
+                    crate::aggregate::normalized(&item.expr),
+                    Expr::Value(Value::Null)
+                )
+            {
+                continue;
+            }
+            if distinct
+                && let Expr::Identifier(name) = &item.expr
+                && columns
+                    .iter()
+                    .filter(|column| column.name.eq_ignore_ascii_case(&name.value))
+                    .take(2)
+                    .count()
+                    > 1
+            {
+                return Err(Error::unsupported(
+                    "ORDER BY duplicate output names is not implemented",
+                ));
+            }
+            if distinct
+                && (matches!(&item.expr, Expr::Value(value) if !matches!(value, Value::Number(position, false) if position.bytes().all(|c| c.is_ascii_digit())))
+                    || matches!(&item.expr, Expr::UnaryOp { op: UnaryOperator::Minus | UnaryOperator::Plus, expr } if matches!(expr.as_ref(), Expr::Value(Value::Number(_, false)))))
+            {
+                return Err(Error::new(
+                    1149,
+                    "42000",
+                    "SQL syntax error: unsupported constant in ORDER BY",
+                ));
+            }
+            let expression = if distinct
+                && let Expr::Value(Value::Number(position, false)) = &item.expr
+                && position.bytes().all(|c| c.is_ascii_digit())
+            {
+                let index = position
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .filter(|&n| n < expressions.len())
+                    .ok_or_else(|| {
+                        Error::new(1149, "42000", "ORDER BY position is not in select list")
+                    })?;
+                expressions[index].clone()
+            } else if let Expr::Identifier(name) = &item.expr {
                 columns
                     .iter()
                     .position(|c| c.name.eq_ignore_ascii_case(&name.value))
@@ -198,6 +249,18 @@ where
             };
             if validate_expr(&expression, schema.as_ref())? == Kind::Json {
                 return Err(Error::unsupported("JSON ordering is not implemented"));
+            }
+            if distinct
+                && !expressions.iter().any(|projected| {
+                    crate::aggregate::normalized(projected)
+                        == crate::aggregate::normalized(&expression)
+                })
+            {
+                return Err(Error::new(
+                    1149,
+                    "42000",
+                    "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list",
+                ));
             }
             orders.push((expression, item.asc.unwrap_or(true)));
         }
@@ -229,6 +292,8 @@ where
     let input = input()?;
     let mut rows = Vec::new();
     let mut bytes = 0;
+    let mut seen = BTreeSet::new();
+    let mut distinct_bytes = 0usize;
     for (_, input) in input {
         check_cancel(cancel)?;
         if let Some(selection) = &select.selection
@@ -240,6 +305,26 @@ where
             .iter()
             .map(|e| eval(e, schema.as_ref(), &input, context))
             .collect::<Result<Row>>()?;
+        if distinct {
+            let key = row
+                .iter()
+                .map(crate::aggregate::key)
+                .collect::<Result<Vec<_>>>()?;
+            if seen.contains(&key) {
+                continue;
+            }
+            let payload = row.iter().fold(0usize, |sum, value| {
+                sum.saturating_add(crate::aggregate::payload(value))
+            });
+            distinct_bytes = distinct_bytes
+                .saturating_add(128)
+                .saturating_add(row.len().saturating_mul(128))
+                .saturating_add(payload);
+            if distinct_bytes > MAX_RESULT {
+                return Err(Error::resource("SELECT DISTINCT state exceeds 4 MiB"));
+            }
+            seen.insert(key);
+        }
         let keys = orders
             .iter()
             .map(|(e, _)| eval(e, schema.as_ref(), &input, context))

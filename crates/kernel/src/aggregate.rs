@@ -14,7 +14,7 @@ fn aggregate(expr: &Expr) -> bool {
     matches!(expr, Expr::Function(f) if matches!(f.name.to_string().to_ascii_lowercase().as_str(), "count" | "min" | "max" | "sum" | "avg"))
 }
 
-fn normalized(expr: &Expr) -> Expr {
+pub(crate) fn normalized(expr: &Expr) -> Expr {
     struct Normalize;
     impl VisitorMut for Normalize {
         type Break = ();
@@ -196,7 +196,7 @@ pub(crate) struct Plan {
     aggregates: Vec<Aggregate>,
 }
 
-fn scalar_key(kind: &Kind) -> Result<()> {
+pub(crate) fn scalar_key(kind: &Kind) -> Result<()> {
     if *kind == Kind::Json {
         return Err(Error::unsupported(
             "JSON grouping, DISTINCT and extrema are not implemented",
@@ -506,7 +506,7 @@ pub(crate) fn plan(query: &Query, source: Option<&Schema>) -> Result<(Query, Sch
 // A typed equality key avoids string conversion collisions and groups both zeros.
 // Input expression kinds are fixed by binding; mixed numeric coercion is not added here.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Key {
+pub(crate) enum Key {
     Null,
     Int(i64),
     UInt(u64),
@@ -517,7 +517,7 @@ enum Key {
     Timestamp(String),
     Text(String),
 }
-fn key(value: &Cell) -> Result<Key> {
+pub(crate) fn key(value: &Cell) -> Result<Key> {
     Ok(match value {
         Cell::Null => Key::Null,
         Cell::Int(v) => Key::Int(*v),
@@ -531,7 +531,7 @@ fn key(value: &Cell) -> Result<Key> {
         _ => return Err(Error::unsupported("aggregate key must be a finite scalar")),
     })
 }
-fn payload(value: &Cell) -> usize {
+pub(crate) fn payload(value: &Cell) -> usize {
     match value {
         Cell::Text(v)
         | Cell::Decimal(v)

@@ -307,6 +307,11 @@ pub(crate) fn schema(
             "stored views using conditional expressions are not implemented",
         ));
     }
+    if matches!(query.body.as_ref(), SetExpr::Select(select) if select.distinct.is_some()) {
+        return Err(Error::unsupported(
+            "stored views using SELECT DISTINCT are not implemented",
+        ));
+    }
     // Older readers must still understand every persisted view definition.
     // A format-gated aggregate view is a separate storage capability.
     if crate::aggregate::needed(query) {

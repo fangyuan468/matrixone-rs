@@ -1,0 +1,1348 @@
+{
+  "description": "SQL text co-occurrence with SELECT DISTINCT in unsupported-clause errors; nested queries or additional unsupported features can cause the error. It does not predict compatibility gains.",
+  "report": "compatibility/results/2026-11-12-derived-full-suite-macos-arm64.json",
+  "binary_sha256": "eaa7607394fb8b699bae77730e33d593d06f50bf2192ba69589eeeb50095d1a1",
+  "source": "import hashlib, json, re, sys\nfrom collections import Counter, defaultdict\nfrom pathlib import Path\nROOT=Path.cwd()\nsys.path.insert(0,str(ROOT/'scripts'))\nfrom mo_regression import case_name\nfrom mo_regression_report import ERROR_BLOCK\nreport_path=ROOT/'compatibility/results/2026-11-12-derived-full-suite-macos-arm64.json'\nreport=json.loads(report_path.read_text())\ngroups=defaultdict(set)\nfor item in report['files']:\n    if item['mixed'].get('evidence'):\n        groups[item['mixed']['evidence']].add(item['file'])\nrecords=[]\nfor evidence, files in groups.items():\n    path=ROOT/'target/mo-regression'/evidence/'error.txt'\n    if not path.exists(): continue\n    for block in path.read_text(errors='replace').split('[ERROR]\\n'):\n        match=ERROR_BLOCK.search(block)\n        if not match: continue\n        filename, sql, actual=match.groups()\n        name=case_name(filename)\n        if name in files and 'statement contains unsupported clauses' in actual and re.search(r'\\bselect\\s+distinct\\b',sql,re.I):\n            records.append({'file':name,'sql_sha256':hashlib.sha256(sql.encode()).hexdigest(),\n                            'actual':actual.strip().split('\\n',1)[0]})\nsource_path=Path(__file__)\nresult={'description':'SQL text co-occurrence with SELECT DISTINCT in unsupported-clause errors; nested queries or additional unsupported features can cause the error. It does not predict compatibility gains.',\n        'report':str(report_path.relative_to(ROOT)),'binary_sha256':report['binary_sha256'],\n        'source':source_path.read_text(),'source_sha256':hashlib.sha256(source_path.read_bytes()).hexdigest(),\n        'statements':len(records),'files':len({r['file'] for r in records}),\n        'file_counts':[{'file':n,'statements':c} for n,c in Counter(r['file'] for r in records).most_common()],\n        'records':records}\noutput=ROOT/'compatibility/results/2026-11-12-distinct-clusters-macos-arm64.json'\noutput.write_text(json.dumps(result,indent=2,ensure_ascii=False)+'\\n')\nprint(json.dumps({k:result[k] for k in ('statements','files','file_counts')},indent=2))\n",
+  "source_sha256": "9b3e4d455342f288d589459ef39ddca84a8ee1ac1dc7d962882c6b60f643c1e1",
+  "statements": 207,
+  "files": 75,
+  "file_counts": [
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "statements": 36
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "statements": 18
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "statements": 13
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "statements": 10
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "statements": 9
+    },
+    {
+      "file": "dml/select/select.test",
+      "statements": 8
+    },
+    {
+      "file": "mo_cloud/mo_cloud.sql",
+      "statements": 7
+    },
+    {
+      "file": "vector/vector_func.sql",
+      "statements": 6
+    },
+    {
+      "file": "function/func_math_abs.test",
+      "statements": 5
+    },
+    {
+      "file": "function/func_math_trig.test",
+      "statements": 5
+    },
+    {
+      "file": "function/func_anyvalue.test",
+      "statements": 4
+    },
+    {
+      "file": "view/view-from-subquery.sql",
+      "statements": 4
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_reader_filter.sql",
+      "statements": 3
+    },
+    {
+      "file": "function/builtin.sql",
+      "statements": 3
+    },
+    {
+      "file": "table/hive_partition_external_table.sql",
+      "statements": 3
+    },
+    {
+      "file": "array/array.sql",
+      "statements": 2
+    },
+    {
+      "file": "charset_collation/charset_collation_basic.sql",
+      "statements": 2
+    },
+    {
+      "file": "ddl/create_table_as_select.sql",
+      "statements": 2
+    },
+    {
+      "file": "dml/select/subquery.sql",
+      "statements": 2
+    },
+    {
+      "file": "dtype/bool.test",
+      "statements": 2
+    },
+    {
+      "file": "dtype/set.sql",
+      "statements": 2
+    },
+    {
+      "file": "function/func_aggr_bitwise.test",
+      "statements": 2
+    },
+    {
+      "file": "function/func_aggr_count.test",
+      "statements": 2
+    },
+    {
+      "file": "function/func_aggr_var_pop.test",
+      "statements": 2
+    },
+    {
+      "file": "function/func_datetime_extract.test",
+      "statements": 2
+    },
+    {
+      "file": "function/func_substr.sql",
+      "statements": 2
+    },
+    {
+      "file": "subquery/from-subquery.sql",
+      "statements": 2
+    },
+    {
+      "file": "table/temporary_table/various_test2.sql",
+      "statements": 2
+    },
+    {
+      "file": "dtype/char.test",
+      "statements": 1
+    },
+    {
+      "file": "dtype/date.test",
+      "statements": 1
+    },
+    {
+      "file": "dtype/double.test",
+      "statements": 1
+    },
+    {
+      "file": "dtype/float.test",
+      "statements": 1
+    },
+    {
+      "file": "dtype/time_1.sql",
+      "statements": 1
+    },
+    {
+      "file": "dtype/varchar.test",
+      "statements": 1
+    },
+    {
+      "file": "dtype/year.sql",
+      "statements": 1
+    },
+    {
+      "file": "expression/cte2.sql",
+      "statements": 1
+    },
+    {
+      "file": "function/func_aggr_max.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_aggr_std.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_aggr_var_samp.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_arrayagg.sql",
+      "statements": 1
+    },
+    {
+      "file": "function/func_coalesce.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_date.sql",
+      "statements": 1
+    },
+    {
+      "file": "function/func_datetime_date.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_datetime_date_add.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_datetime_dayofyear.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_datetime_month.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_datetime_weekday.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_datetime_year.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_json_agg.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_math_ceil.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_math_exp.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_math_floor.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_math_ln.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_math_log.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_math_log10.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_math_log2.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_math_pi.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_math_power.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_math_sinh.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_string_bin.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_string_char_length.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_string_findinset.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_string_length.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_string_lpad_rpad.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_string_oct.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_string_reverse.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_string_rtrim_ltrim.test",
+      "statements": 1
+    },
+    {
+      "file": "function/func_string_space.test",
+      "statements": 1
+    },
+    {
+      "file": "join/join.sql",
+      "statements": 1
+    },
+    {
+      "file": "prepare/prepare.test",
+      "statements": 1
+    },
+    {
+      "file": "recursive_cte/recursive_cte1.sql",
+      "statements": 1
+    },
+    {
+      "file": "subquery/subquery-with-exists.sql",
+      "statements": 1
+    },
+    {
+      "file": "temporary/temporary_table_basic.sql",
+      "statements": 1
+    },
+    {
+      "file": "view/view-subquery-with-exists.sql",
+      "statements": 1
+    },
+    {
+      "file": "view/view_all.sql",
+      "statements": 1
+    }
+  ],
+  "records": [
+    {
+      "file": "array/array.sql",
+      "sql_sha256": "9c5e576a5131943d365487f2ab0689cf35e65f82c5781cd607b72f09e0d172c6",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "array/array.sql",
+      "sql_sha256": "872ca4ca93111c89d4adebc6ac783dffa8883dff03eee4a76495fae032cff0ba",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "charset_collation/charset_collation_basic.sql",
+      "sql_sha256": "5dba66abe0c37f17da70ab93c5dde2b166db0bf01537806f9aa9a88689c5591c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "charset_collation/charset_collation_basic.sql",
+      "sql_sha256": "517a8610a2ef2c5581114edc44edcb3a888dc8ef8e097ff47d36c9f7b8574eaf",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "ddl/create_table_as_select.sql",
+      "sql_sha256": "86ca10b47344c31f7b5cb71cb8fbecfda68374fd255c559174147746522efbc0",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "ddl/create_table_as_select.sql",
+      "sql_sha256": "81070ccdf715d5f084058a44b4e0a5e485d6caa6034bcb5a23d2f855ee6b965d",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "877d36f6291e570fdf298b2fe39f62fc75a3990606d015ed90f63224452e81f1",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "7449e4a76ad289db9eb8e049cf7827a2c2453488d9a443dab7748134d72e1c60",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "55990549527aff5964067e9069ad7567f55a20a7d70b5c93b9b6d756b6bb1ffe",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "ca185395445024e48e2eb2f3badd0996e6bdc216b1c0db90345f4e3c03c7089e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "d31accebcb46ca47509f877dbf62e3a729dc5387eac8d127521d51d3be92afe3",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "8a1b2ea7844889ac016c3830172f9f5ea21d57141c604f043f2c0dfb79042085",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "fb7ce49c15c004a637b3ce4962014735d262617bf38f49535cb22e450425ed65",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "f3f43a4f350a7174e333ecaeb43e89f53a4a52a0793e25b103684faca269f14d",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "b5982000975cd42f76725177a6ad71c572f5d1f56a32fe735f7ab2011d5d7764",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "f5fceef8054f5360796fb2c2d39ab92d6db8b8f256a4fac086e562edea9badc2",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "a37c0865abeb763d7d4dd238117f241a4cfa4aa20991ee2a236c2207463d6a87",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "482a9f6e195cfb65082bae43f2c24157ae05e7a63a3f211a905fe7b151833509",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "distinct/distinct.sql",
+      "sql_sha256": "482a9f6e195cfb65082bae43f2c24157ae05e7a63a3f211a905fe7b151833509",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_reader_filter.sql",
+      "sql_sha256": "5896553d6f95048c96097c159ddb6680b408d1512908b8d811900fcb8bec902c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_reader_filter.sql",
+      "sql_sha256": "f1657283828830206153d29e7ba9a8ec8c8609842ffd7462680f2572e0d56a96",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "disttae/disttae_filters/reader_filters/block_reader/block_reader_filter.sql",
+      "sql_sha256": "85a7b6f486cbd7d0049c181d26165a6bdc65c34330eca99772f6749d61d808f9",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dml/select/select.test",
+      "sql_sha256": "397f0b0d52525fe5b335bc9a0c4db222a7ee089808842b4399d14eae5faf838e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dml/select/select.test",
+      "sql_sha256": "2c7aff96243152ef7a4acf05f29f7ea0181d0e767d6e289c0777cf428d961870",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dml/select/select.test",
+      "sql_sha256": "913835a081619c41405a519fa464ac8c293f5eead806a0403abbdbec248c346c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dml/select/select.test",
+      "sql_sha256": "2e9bdd6f4aafb4227540557461f024c4bea82e9f9d99b7172a7679694800d4ce",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dml/select/select.test",
+      "sql_sha256": "4f89873e8810ac9330ce4cebcb9e79ba6912c06c951f3abf8f9b70e80db90843",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dml/select/select.test",
+      "sql_sha256": "a6bc5eaf09daf3268838b3252dad391b3aaf65172142f52ec991ba30aaf22a31",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dml/select/select.test",
+      "sql_sha256": "d5688d11b2212b2617772993695fbe6f36984deea1bd98a29890cf8ee995bb93",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dml/select/select.test",
+      "sql_sha256": "171c3235d8cc3a4f6811f58c4da11657972eae72702f6c6844e08448c1ff8ce7",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dml/select/subquery.sql",
+      "sql_sha256": "158e442df2b92c3e83ed5a9d5bef38c28c60a7714fb6fe385e1b9e15462062ba",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dml/select/subquery.sql",
+      "sql_sha256": "602d7d29c76b5a7d2b2f264dc40120dcf5e94b8d987c817e8c33da29cec86be8",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dtype/bool.test",
+      "sql_sha256": "0f425dc6c966ada25c2b4ea80f1903be793de9f8a844bbaf784f7b5e8c07edd2",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dtype/bool.test",
+      "sql_sha256": "243ebd168b3490a8e10d51f1372d75f97e3bbf949f3a374630bb8205a0481977",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dtype/char.test",
+      "sql_sha256": "4204e7f0ee51633a2b6d6311458072272f4c85fe90607ab7087a3ff5956e5c6c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dtype/date.test",
+      "sql_sha256": "7dde44fa5e78909e9c39ccd7d092e77a7201128030c3399f3ae471639447c185",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dtype/double.test",
+      "sql_sha256": "1c4c1d14b426332092985f1aef9482f7184de2696860eb7ed79e72980858a442",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dtype/float.test",
+      "sql_sha256": "f9bee3476f496e29c1307fef9e249e1ad322ecf7a18ae8d4e81b69f1090fdef2",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dtype/set.sql",
+      "sql_sha256": "de8dda2eeaccefd34dd592e54b2763dd376a90a660f202b4f7a23e25d98963e9",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dtype/set.sql",
+      "sql_sha256": "58e807e839ffa5918fbe5da2f992e37ea434b5a1e8a7c2316260091389d10a36",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dtype/time_1.sql",
+      "sql_sha256": "1da70a6669af6a10da4b434cdec0e3005eecee13edd84c88f2698c9e5a17f227",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dtype/varchar.test",
+      "sql_sha256": "4204e7f0ee51633a2b6d6311458072272f4c85fe90607ab7087a3ff5956e5c6c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "dtype/year.sql",
+      "sql_sha256": "3efbc4f84ba53fc403e14639c13d564a025e104476cdc705f0f0a4b65cd25a0a",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "expression/cte2.sql",
+      "sql_sha256": "9f753b2107acd6908afcc78cbe05f253d96cf0e6a6da8dbd0483438140b211f4",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/builtin.sql",
+      "sql_sha256": "6c4eced1391d91f607465e178e220ea2bbfafbefff3d900e87fbf04dbdc8fb08",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/builtin.sql",
+      "sql_sha256": "5c017620c2714df1bb5cb8a5a23046b094c920a3174ad280a78534ba11b3ca64",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/builtin.sql",
+      "sql_sha256": "6291a304aa0018a9988fc5b9e6e2f7af4cd001a857204817aea8c81ff57481b1",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "sql_sha256": "3414795314759d9f4d5998bb0bc898d4971948927aa71ebaa9e34f726e904c70",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "sql_sha256": "0c745a43ff3b666a5052dc29e9d18cc5665ebefca28b376ed8d5123a86e9e411",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "sql_sha256": "4e30335f05d77c3955445e835522d55ac5c82afb42cbf313996352a812b35174",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "sql_sha256": "6fff5a8030b5c53348154825a99647499a2e4f6c582d1c79b805faa82b694b31",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "sql_sha256": "1c7141717719e4bd13cbf18d589938a8acfce9257e80397e77b77044ea2fca30",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "sql_sha256": "210be6086be1868b248de803b8ed276c56cfffee0930fbe0c2ca01bf8c71a887",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "sql_sha256": "279e19b4b471ad83bcc607efe73bb5883e3c6c1d1ed109f82429891a34fb3964",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "sql_sha256": "618d4bcde2bd4a4d8f25cf17f2262dfd2787edb4f842f2ebf4f62cfc9ca733dc",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "sql_sha256": "048924523b23fe502850e4f1e20b8d32c460631c92f9d2533db4af2648996469",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_bitwise.test",
+      "sql_sha256": "67973778dc89545c13991a02aca264ff48bd5212a121595563c691575f3b37e2",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_bitwise.test",
+      "sql_sha256": "67973778dc89545c13991a02aca264ff48bd5212a121595563c691575f3b37e2",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_count.test",
+      "sql_sha256": "618d4bcde2bd4a4d8f25cf17f2262dfd2787edb4f842f2ebf4f62cfc9ca733dc",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_count.test",
+      "sql_sha256": "048924523b23fe502850e4f1e20b8d32c460631c92f9d2533db4af2648996469",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_max.test",
+      "sql_sha256": "61bab02192eb3b78dc8acd7706ba72bba437994ee71281fe7175f0dbd5a7fecf",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_std.test",
+      "sql_sha256": "d3b3df9743e2ae99ec439fca03eb0df085f30a6d00026d25f60e1900a98f6528",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_var_pop.test",
+      "sql_sha256": "62b2b75a6d793361273d0e9b32b9a966ace49e32e0f1b482fcb261c94d881670",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_var_pop.test",
+      "sql_sha256": "b5aeec30df97d2354c220d6b79ac240bf696d6e94ec1abafa8def79d7b32a13e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_aggr_var_samp.test",
+      "sql_sha256": "c7084b212ad520830e56cb7ef2d86cdd6998db6e54b9b4df4249808443880d96",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_anyvalue.test",
+      "sql_sha256": "ccf1b00d3997a86888567fc785a2df5251ba826115a98584fdcb6d7b8b9ecea0",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_anyvalue.test",
+      "sql_sha256": "e28448eb1e93b7f1634ee53d7a43cb59fbb2fba4af623ac75502ace0f08d956a",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_anyvalue.test",
+      "sql_sha256": "e74c73b61e9d4910c2f0f2554e28a3e54ba74c28b796fca5c484c60b381c29e8",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_anyvalue.test",
+      "sql_sha256": "8dc3a3721d8a39e27764d78831ec22c9d789abb15e3cb30ca8f789db264632ad",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_arrayagg.sql",
+      "sql_sha256": "33e69817c5a80be17a3a31d3789c34360e2e50126add0883bcde3e8f7f7d277d",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_coalesce.test",
+      "sql_sha256": "96ebae825ef643614968236c1eab2a1b1b1db0e907efbb7cc0d1419810d0afe8",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_date.sql",
+      "sql_sha256": "1a0672e66da0203432c8c3107e61b79fe1e934d60e974f4f5c6d9bad5a85b2cf",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_datetime_date.test",
+      "sql_sha256": "c792575caa533b13432cfbe10260818c28307463f1afcb17230b6d8e3589c315",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_datetime_date_add.test",
+      "sql_sha256": "c792575caa533b13432cfbe10260818c28307463f1afcb17230b6d8e3589c315",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_datetime_dayofyear.test",
+      "sql_sha256": "471f689ba6fb5ab96bf27e2b2a99706a8e61a0c728a5a1dfa6b9e88a683fb710",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_datetime_extract.test",
+      "sql_sha256": "54289976e8262ebb626143fa420f0a261a329e45e47e6650b069df3c585eedbf",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_datetime_extract.test",
+      "sql_sha256": "54289976e8262ebb626143fa420f0a261a329e45e47e6650b069df3c585eedbf",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_datetime_month.test",
+      "sql_sha256": "6565a700f0034cf8169e9d3d07258d8fb7b4069b147dc75365bab33bac5214a5",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_datetime_weekday.test",
+      "sql_sha256": "5e6aa30e010c3563a93e0bdaf5d5445738ddbb8bea64f60c61dd5122ff8574f0",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_datetime_year.test",
+      "sql_sha256": "527562d389d40e73898abe7206b2b42173665fd5dbc954c5152b14e605997acb",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_json_agg.test",
+      "sql_sha256": "eac6d490ec66de6da0207ef156a9faf6ab3be1e5226bd3a621166cf4294b3c34",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_abs.test",
+      "sql_sha256": "3dd532bd8fb7b970cc37fdb2bbb7f3811eeebdb71583ae059560c1e58212c320",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_abs.test",
+      "sql_sha256": "d27b441499100d483f03a0f4248bbc69bdf53dc8c763e29d0b5c62515db25f55",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_abs.test",
+      "sql_sha256": "3a0aa5968365cc59b78226a032eea8f802a04d34bac56cdd9ba35189213d490a",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_abs.test",
+      "sql_sha256": "1039b1f0de0690bfc3902abaa17f3199db3b9f92dca151ddc0819dc81bdb3f33",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_abs.test",
+      "sql_sha256": "35b63fa0073459751b313e5e3a33ea42ad576d382494f4ee76a2706059826df0",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_ceil.test",
+      "sql_sha256": "4289a72050dbb0c30af76dff251ef758edfaafad60b18db348f3bb57be671ca3",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_exp.test",
+      "sql_sha256": "eb9a71f3887a0aa0b30930eeae489bfc2bdbae2cd3288697bc92242dc639a2c4",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_floor.test",
+      "sql_sha256": "023c4ea50abbf8186caec05941b50549383f83a1e1c09129b7ae6f8f435cba75",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_ln.test",
+      "sql_sha256": "fe5292ce67b164119d7ea7925bcaba5854da5f78a6e0e55e3bb5c3567557c9b5",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_log.test",
+      "sql_sha256": "e616222aa306948ee3ad887800377ce34374f1e7841796a1c994d7c278945a13",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_log10.test",
+      "sql_sha256": "907fc71847877fbd58060685710ed70b33794b4c8b2803e36ecd4c4e898c46a1",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_log2.test",
+      "sql_sha256": "3381ca0d6091af41ac2da8e96e213bf71a3759e6c117a1ecd3bdd0fad3d39f50",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_pi.test",
+      "sql_sha256": "bb3a7acdb6401608392e65f0cc48be77cf4b7f942139200b5430c7bc526f1a0c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_power.test",
+      "sql_sha256": "73d276b6b7927a95bcd187c464b511d4cf7efaf28c997f91ae92d13973aec9f4",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_sinh.test",
+      "sql_sha256": "c792575caa533b13432cfbe10260818c28307463f1afcb17230b6d8e3589c315",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_trig.test",
+      "sql_sha256": "aa7792358e8afebc936c6f96302ac625c137cd95a4736f4ddc97190043df1660",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_trig.test",
+      "sql_sha256": "d32147a0ef1fbd7f9373aedcf67e4e333c94165833e316f6815102ca3ac2666e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_trig.test",
+      "sql_sha256": "9bf0cbede16b45fbe37332f918ede8d88d803e9c190153bdcd781fc55b3b172c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_trig.test",
+      "sql_sha256": "2c608c4cde386a1efabeaea305d85b4e012aaa60a24820a2aa76eab988bab6df",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_math_trig.test",
+      "sql_sha256": "ca00dbf1b384a0b4baa575b09fc205e403c2deb13329bac5eaf50d982add14a8",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_bin.test",
+      "sql_sha256": "18d3a3dddadb1a88dddd26db720c31fea59487cf2f33dbcc09a5afdcc3513f37",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_char_length.test",
+      "sql_sha256": "820700adf72a480e0cf6d7e5c2828c393b88fd46b3b4ff0bb872fe6b60eeac49",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_findinset.test",
+      "sql_sha256": "d3537b6a46785b689701f4c04679d3dd605f3b9d1976ac80ecb8d7f2f299f2e5",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_length.test",
+      "sql_sha256": "27456454c82b4715bb42dc74eb8262c66591e0d52a01b1d2e1851e9f4c04b3bf",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_lpad_rpad.test",
+      "sql_sha256": "f7c76d960404605c341d2723d208d0c953c2d16395fa2ef42498022f6cdd803d",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_oct.test",
+      "sql_sha256": "48851f9ccf28d66a49297cdca2700e9f13d8b8c94e9f378173bb9df50b63f654",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_reverse.test",
+      "sql_sha256": "5e8852227c3874eb66ab9364c69a3a604129958f8d7e1e5e408c72488355c773",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_rtrim_ltrim.test",
+      "sql_sha256": "ba2a67916c375e088bdddab6ac13e4c08f6fd07b80e62d01c13dd91476b027da",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_space.test",
+      "sql_sha256": "cbd55144d6a0605cc1f71da23dc69adcf84b06a9fddced01f9b7e169e7f70a32",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "sql_sha256": "8d2ac912f0dd68da3ef9abcdb2af93f81b33d1c7a699f281f21dc1bc2843b531",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "sql_sha256": "427d2252fdc66b5f13c8521bfee448795bf7bec84e0bf0f6fe9391f18631ff7b",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "sql_sha256": "09b13aadd010ef76bf3553aa4c18964bd8575c36745a21c2741375d5be14ec61",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "sql_sha256": "7ef945a85befe455112f8fec7587fb6938d4441292406927d667fcd627c429da",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "sql_sha256": "da9f9932230f840d66d850ec76eb236efa7b3943f614e4de066fb32f3df6845f",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "sql_sha256": "882d9bcfd902d44198a2b902fdbc82006dcc746b6e5389ac8e4b19ee50aed7ac",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "sql_sha256": "b1916f3d12dbe10a6c3bf087cb321af8fb5fce2c7d9a5dba3bd021d08c77b47f",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "sql_sha256": "a21b70072fbc37015f10a3fc0f5ecf9218ecb105c25fce62bacf4f354dc64e70",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "sql_sha256": "61a86c59d1de3996fefc3828d0e358ff638c7a7f9a9971999aad91c88384840b",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "sql_sha256": "e88f3e16c51ad4133ac3c59524c69489c35241bd6831106fba5f8e7e40a05cf0",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_substr.sql",
+      "sql_sha256": "be517299d1892f5566108b741ceeef2958227d7b915ccfad6881dfa27d549b76",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "function/func_substr.sql",
+      "sql_sha256": "5bb3b8b80dfe43854b60703fd1ebf10f58b6e588252c4b7293fc456d58ad7b77",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "join/join.sql",
+      "sql_sha256": "357f418942dc2e44da908bf5c7f9adfb79d74641fef960695ace728af3773aec",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "mo_cloud/mo_cloud.sql",
+      "sql_sha256": "1e65bbadf083f5a15be9861ea4920f06725ef2518c5484a79b58011c4e43e2ad",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "mo_cloud/mo_cloud.sql",
+      "sql_sha256": "b127b71bf44356b289dbe5cebcfe531cd53a9ec43b7972fdcd63878316ace103",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "mo_cloud/mo_cloud.sql",
+      "sql_sha256": "ecd5f26d3b5011e878c6449beead786c5085d50ecc4e5dc231c288fada67349e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "mo_cloud/mo_cloud.sql",
+      "sql_sha256": "4c8b277463e4934075b63fdfdeda55d085a3d194dec4189c334898bd01baf5e2",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "mo_cloud/mo_cloud.sql",
+      "sql_sha256": "2ab216ce7a7f4ba22a8ee34cd236f752a87c417d6512610b8551e71c2d5c6923",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "mo_cloud/mo_cloud.sql",
+      "sql_sha256": "c92d4adae1360e262dc24ee49de511f287cb7a4da6d4b703e3f4b410fb1e3ba7",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "mo_cloud/mo_cloud.sql",
+      "sql_sha256": "7aa67ff598dffd68859f1073b6f1208715c660060884c40e491d698d1f8dafa1",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "prepare/prepare.test",
+      "sql_sha256": "f38fb922d271577eaf55b7c322568fe28cc1bd4b3dece9c9f29c7e70983124cd",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "recursive_cte/recursive_cte1.sql",
+      "sql_sha256": "8770abaf13414a91ae062c5ce23723db3be756cd31be0b747e51e9d9cb59fb6c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/from-subquery.sql",
+      "sql_sha256": "158e442df2b92c3e83ed5a9d5bef38c28c60a7714fb6fe385e1b9e15462062ba",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/from-subquery.sql",
+      "sql_sha256": "602d7d29c76b5a7d2b2f264dc40120dcf5e94b8d987c817e8c33da29cec86be8",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-exists.sql",
+      "sql_sha256": "5d2c6ff4e6e3159889ade10a35253eca2498c5900ca6942f38574d183c4a9ade",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "f0b7db1ebc7a936c4cc0fb7893279db31abdae5a74c1cf7e94930f9bde5c20ed",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "a0170b8acfbcefd2400885fba4750bb916f863c44d5287b376e06d21ee5fba8c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "bef2fa7623369595e2efb3d8174f080b4d89cede0f0caa82520f751b2ab58b4e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "193e08dc9a6656f97e0173dae1634410d0cb689f8d3b6f0f08776f63ce64b5ba",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "f32d4dae8432dd1027b209474e7a994434362f06b5aef0bb66c626e9aebfd57b",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "0befff5002da0d49489e8f0b9ed0a7648e477e8015ef68dd4aa59f250872bcfe",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "f0b7db1ebc7a936c4cc0fb7893279db31abdae5a74c1cf7e94930f9bde5c20ed",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "a0170b8acfbcefd2400885fba4750bb916f863c44d5287b376e06d21ee5fba8c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "bef2fa7623369595e2efb3d8174f080b4d89cede0f0caa82520f751b2ab58b4e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "193e08dc9a6656f97e0173dae1634410d0cb689f8d3b6f0f08776f63ce64b5ba",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "285dbb1625b3526fb63c8afcfc64660596ea9081fb235ff9548d87cfb989d6ed",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "ec98f05fe9870ca281ad1ad633828ba5982e730cd293b3f36d7d62efaa0d236c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "f0b7db1ebc7a936c4cc0fb7893279db31abdae5a74c1cf7e94930f9bde5c20ed",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "a0170b8acfbcefd2400885fba4750bb916f863c44d5287b376e06d21ee5fba8c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "bef2fa7623369595e2efb3d8174f080b4d89cede0f0caa82520f751b2ab58b4e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "193e08dc9a6656f97e0173dae1634410d0cb689f8d3b6f0f08776f63ce64b5ba",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "285dbb1625b3526fb63c8afcfc64660596ea9081fb235ff9548d87cfb989d6ed",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "subquery/subquery-with-in.sql",
+      "sql_sha256": "ec98f05fe9870ca281ad1ad633828ba5982e730cd293b3f36d7d62efaa0d236c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "table/temporary_table/various_test2.sql",
+      "sql_sha256": "877d36f6291e570fdf298b2fe39f62fc75a3990606d015ed90f63224452e81f1",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "table/temporary_table/various_test2.sql",
+      "sql_sha256": "7449e4a76ad289db9eb8e049cf7827a2c2453488d9a443dab7748134d72e1c60",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "table/hive_partition_external_table.sql",
+      "sql_sha256": "31a274c62528da1dbfa2a40be8f698b0174fd38986214adab4ede33c7013f38c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "table/hive_partition_external_table.sql",
+      "sql_sha256": "3ea46b6e28412088118e919b9ee28dd9284e8b2b88a5e4adb4d9af81113abedb",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "table/hive_partition_external_table.sql",
+      "sql_sha256": "e408bea7a05996edba3b9fb1b444ed5ef859699fe0967e93b9e7926d9ef38b45",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "temporary/temporary_table_basic.sql",
+      "sql_sha256": "99073f989fbc19f0cd7eefaa9155af616e0a01a4acad93fbc96fa2750bb965ca",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "vector/vector_func.sql",
+      "sql_sha256": "fc9ea6d6297e6f8a6d1d773ba7a331ab1adf4722f8881b5d1cfc8830328127de",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "vector/vector_func.sql",
+      "sql_sha256": "d3b65a381c2d1cecb84f13bc810f91da647a24b6bf78cb2b7be0e8bfcd84120c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "vector/vector_func.sql",
+      "sql_sha256": "d87d967e9c4c8324cc14c0edeceb2787c3d43f64f455f85d0ad09f6057e3bea3",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "vector/vector_func.sql",
+      "sql_sha256": "10796ccd4fd8f8aceb7b5820d063e435ac07cc801bb847c0759ccbd4e8a1507e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "vector/vector_func.sql",
+      "sql_sha256": "d7619747d84e8280a961097aa6e0c10d80dd8637371e59b3d355e49f427181b9",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "vector/vector_func.sql",
+      "sql_sha256": "df4ca7b99c39f76ce713ebc0d36588601e6bd6311cd8cf2e352d5ebeb30b8ca7",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-from-subquery.sql",
+      "sql_sha256": "158e442df2b92c3e83ed5a9d5bef38c28c60a7714fb6fe385e1b9e15462062ba",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-from-subquery.sql",
+      "sql_sha256": "602d7d29c76b5a7d2b2f264dc40120dcf5e94b8d987c817e8c33da29cec86be8",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-from-subquery.sql",
+      "sql_sha256": "cb71d82095fd43e4b9ee4f2b97408d1864bb6ca83ee5615fdf5643ce6aea34b2",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-from-subquery.sql",
+      "sql_sha256": "3e0159a1face9a96505154970f0bc77eec57cfe06b1541d24c09b9a9af524224",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-exists.sql",
+      "sql_sha256": "5d2c6ff4e6e3159889ade10a35253eca2498c5900ca6942f38574d183c4a9ade",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "f0b7db1ebc7a936c4cc0fb7893279db31abdae5a74c1cf7e94930f9bde5c20ed",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "a0170b8acfbcefd2400885fba4750bb916f863c44d5287b376e06d21ee5fba8c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "bef2fa7623369595e2efb3d8174f080b4d89cede0f0caa82520f751b2ab58b4e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "193e08dc9a6656f97e0173dae1634410d0cb689f8d3b6f0f08776f63ce64b5ba",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "f32d4dae8432dd1027b209474e7a994434362f06b5aef0bb66c626e9aebfd57b",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "0befff5002da0d49489e8f0b9ed0a7648e477e8015ef68dd4aa59f250872bcfe",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "f0b7db1ebc7a936c4cc0fb7893279db31abdae5a74c1cf7e94930f9bde5c20ed",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "a0170b8acfbcefd2400885fba4750bb916f863c44d5287b376e06d21ee5fba8c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "bef2fa7623369595e2efb3d8174f080b4d89cede0f0caa82520f751b2ab58b4e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "193e08dc9a6656f97e0173dae1634410d0cb689f8d3b6f0f08776f63ce64b5ba",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "285dbb1625b3526fb63c8afcfc64660596ea9081fb235ff9548d87cfb989d6ed",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "ec98f05fe9870ca281ad1ad633828ba5982e730cd293b3f36d7d62efaa0d236c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "f0b7db1ebc7a936c4cc0fb7893279db31abdae5a74c1cf7e94930f9bde5c20ed",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "a0170b8acfbcefd2400885fba4750bb916f863c44d5287b376e06d21ee5fba8c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "bef2fa7623369595e2efb3d8174f080b4d89cede0f0caa82520f751b2ab58b4e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "193e08dc9a6656f97e0173dae1634410d0cb689f8d3b6f0f08776f63ce64b5ba",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "285dbb1625b3526fb63c8afcfc64660596ea9081fb235ff9548d87cfb989d6ed",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "ec98f05fe9870ca281ad1ad633828ba5982e730cd293b3f36d7d62efaa0d236c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "2eaccfb733ee8af5a1df9ca931b909aebb012ad93b43b84cb91dc9957aadc0fb",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "0fa8a3dbbb5b004190ad394dba6f0e4cb33b8c4f4ef9a00235362db3c7c81259",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "0c6aa586123e53322c9aab80e857eaaea6da22a618c615ba4a3bcf3b2356d2dd",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "b47a80c67422bf605b41b3c91caf3ee8cf223a5516226b64486e562cad52703e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "3eb2388f28bdb03781c477d1aa883ce52b42efd00bf0e4ea23dc7af02da600ad",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "7e20d0860752f213720e152d7c62cf905e1f8fea89d9ae7c5c5dd39ef00b896c",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "266949c99f0454df8a8c22c92571e29cd7ff881dbe5e40232eb5def9faa31e1b",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "1e4ced1b90bf83cc230013c5b0a3b3e454d7508af4e4f5abd71003304e69786e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "743b1db74bd5d9697a312128ffe7f95f7834e89ebcae8b5fdae217f581fac29b",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "a23f5a5ed6c7868c284f676e254185864fb3b21dace2e0ea05fc0e1e24b47467",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "00b0c1c32a9caf78c77af3126de50747e09cea5f1b0a701bca0e5824dd8f08d6",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "2457ed96d62a93b0a0020821e3154d28ed872c6112a1ccdb6e375002fb2ba0e8",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "39907374ebd39440d305bb4c3138ed83dc68c05bea7323fb79728290ecb0f014",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "72791913c3e886d8c8cdd08f6e28c92fd3f506e1afb8310118bcbb6adc325d5b",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "7772b9ae43f7c2e64311d4fd40b9da37b16b5d7ec6416a8461c7d79e04f3c6fb",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "63751c3e250a93a6063b18b07cb6f9a9087a0ee5a45ecb25a320c101109e406e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "cc5d12c6d246ea25f2c7710c2e89f6b6b7ba2f849f4bfa71650b797dc2078900",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view-subquery-with-in.sql",
+      "sql_sha256": "26a584913935c65de31e80324388436443e90bda71c38ed71042aed21b1a934e",
+      "actual": "statement contains unsupported clauses"
+    },
+    {
+      "file": "view/view_all.sql",
+      "sql_sha256": "b98ab7ca48b3c1e8da6236b01f550311a8ae024d7529a48b50240098b1ef25ed",
+      "actual": "statement contains unsupported clauses"
+    }
+  ]
+}

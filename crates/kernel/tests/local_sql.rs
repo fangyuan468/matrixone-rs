@@ -160,7 +160,6 @@ fn rejected_features_nulls_and_exact_integer_parameters() {
     for text in [
         "CREATE TABLE x(id BIGINT PRIMARY KEY) ENGINE=InnoDB",
         "CREATE TABLE x(id DECIMAL(10,2) PRIMARY KEY)",
-        "SELECT DISTINCT id FROM t",
         "SELECT id FROM t GROUP BY id WITH ROLLUP",
         "SELECT * FROM t FOR UPDATE",
         "INSERT IGNORE INTO t VALUES(1,1,'[0,0]')",
