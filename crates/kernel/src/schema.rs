@@ -203,6 +203,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             kind,
             nullable,
             auto_increment,
+            sequence_slot: None,
             default: None,
         };
         if let Some(expr) = default_expr {

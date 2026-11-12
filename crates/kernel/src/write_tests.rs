@@ -624,6 +624,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
         "boolean",
         "json",
         "default",
+        "sequence",
     ] {
         for transaction in [false, true] {
             let stages: &[&str] = if transaction {
@@ -646,7 +647,15 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                     let engine = Engine::open(&path).unwrap();
                     let mut session = engine.session();
                     session
-                        .execute("CREATE TABLE t(id INT PRIMARY KEY)", &[], false)
+                        .execute(
+                            if kind == "sequence" {
+                                "CREATE TABLE t(id INT PRIMARY KEY AUTO_INCREMENT)"
+                            } else {
+                                "CREATE TABLE t(id INT PRIMARY KEY)"
+                            },
+                            &[],
+                            false,
+                        )
                         .unwrap();
                     session
                         .execute("INSERT INTO t VALUES(42)", &[], false)
@@ -760,6 +769,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "json" => "json",
                                     "hyphen" => "int32",
                                     "default" => "int32",
+                                    "sequence" => "int32",
                                     _ => unreachable!(),
                                 }
                             );
@@ -828,6 +838,30 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                             1054
                         );
                     }
+                    if kind == "sequence" {
+                        session
+                            .execute(
+                                if committed {
+                                    "INSERT INTO t(n) VALUES(6)"
+                                } else {
+                                    "INSERT INTO t VALUES()"
+                                },
+                                &[],
+                                false,
+                            )
+                            .unwrap();
+                        assert_eq!(
+                            session
+                                .execute("SELECT id FROM t ORDER BY id", &[], false)
+                                .unwrap()
+                                .rows,
+                            if committed {
+                                vec![vec![Cell::Int(7)], vec![Cell::Int(42)], vec![Cell::Int(43)]]
+                            } else {
+                                vec![vec![Cell::Int(42)], vec![Cell::Int(43)]]
+                            }
+                        );
+                    }
                     drop((session, engine));
                     if kind != "int" {
                         use redb::ReadableDatabase;
@@ -851,6 +885,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "json" => 57,
                                     "hyphen" => 50,
                                     "default" => 53,
+                                    "sequence" => 59,
                                     _ => unreachable!(),
                                 }
                             } else {

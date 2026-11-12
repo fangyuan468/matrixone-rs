@@ -126,6 +126,7 @@ impl View<'_> {
                         kind: Kind::Varchar(300),
                         nullable: true,
                         auto_increment: false,
+                        sequence_slot: None,
                         default: None,
                     },
                     Field {
@@ -133,6 +134,7 @@ impl View<'_> {
                         kind: Kind::Varchar(8),
                         nullable: true,
                         auto_increment: false,
+                        sequence_slot: None,
                         default: None,
                     },
                     Field {
@@ -140,6 +142,7 @@ impl View<'_> {
                         kind: Kind::Int,
                         nullable: true,
                         auto_increment: false,
+                        sequence_slot: None,
                         default: None,
                     },
                     Field {
@@ -147,6 +150,7 @@ impl View<'_> {
                         kind: Kind::Varchar(100),
                         nullable: true,
                         auto_increment: false,
+                        sequence_slot: None,
                         default: None,
                     },
                 ],
@@ -160,6 +164,7 @@ impl View<'_> {
                     kind: Kind::Varchar(300),
                     nullable: true,
                     auto_increment: false,
+                    sequence_slot: None,
                     default: None,
                 }],
                 SystemTable::Database | SystemTable::Tables => {
@@ -168,6 +173,7 @@ impl View<'_> {
                         kind: Kind::Int32,
                         nullable: true,
                         auto_increment: false,
+                        sequence_slot: None,
                         default: None,
                     }];
                     let names: &[&str] = if table == SystemTable::Database {
@@ -180,6 +186,7 @@ impl View<'_> {
                         kind: Kind::Varchar(5000),
                         nullable: true,
                         auto_increment: false,
+                        sequence_slot: None,
                         default: None,
                     }));
                     fields

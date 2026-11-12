@@ -114,6 +114,7 @@ where
                         kind: field.kind.clone(),
                         nullable: field.nullable,
                         auto_increment: false,
+                        sequence_slot: None,
                         default: None,
                     });
                 }
@@ -171,6 +172,7 @@ where
                     kind,
                     nullable: true,
                     auto_increment: false,
+                    sequence_slot: None,
                     default: None,
                 });
                 columns.push(column);

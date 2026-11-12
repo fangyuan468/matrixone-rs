@@ -225,6 +225,7 @@ impl Binder<'_, '_> {
             kind,
             nullable: true,
             auto_increment: false,
+            sequence_slot: None,
             default: None,
         });
         Expr::Identifier(Ident::new(name))

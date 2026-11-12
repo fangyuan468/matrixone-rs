@@ -432,6 +432,14 @@ pub(crate) fn execute(
                     field_index(&schema, &column.value)? + 1
                 }
             };
+            // Keep the autonomous counter identity stable when positions move.
+            let mut shifted_sequences = false;
+            for (old_index, old) in schema.fields.iter_mut().enumerate().skip(index) {
+                if old.auto_increment && old.sequence_slot.is_none() {
+                    old.sequence_slot = Some(old_index);
+                    shifted_sequences = true;
+                }
+            }
             let required = match field.kind {
                 Kind::Json => 57,
                 Kind::Uint64 => 56,
@@ -448,7 +456,8 @@ pub(crate) fn execute(
                 Kind::Vector64(_) => 2,
                 _ => 1,
             }
-            .max(if field.default.is_some() { 53 } else { 1 });
+            .max(if field.default.is_some() { 53 } else { 1 })
+            .max(if shifted_sequences { 59 } else { 1 });
             let affected_views = crate::views::added_column_schemas(
                 &view,
                 context.tenant,
@@ -498,6 +507,9 @@ pub(crate) fn execute(
             check_cancel(cancel)?;
             if required >= 46 {
                 initialize_format(tx, FormatFeature::PersistedType)?;
+            }
+            if required >= 59 {
+                crate::indexes::initialize(tx)?;
             }
             if required > 1 {
                 let mut format = tx.open_table(FORMAT).map_err(storage)?;

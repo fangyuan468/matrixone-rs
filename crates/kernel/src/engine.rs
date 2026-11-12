@@ -96,7 +96,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=58) {
+            if !matches!(version, 1..=59) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -125,6 +125,7 @@ impl Engine {
         password_history::validate(&tx, version)?;
         let privilege_cache_globals = privilege_cache::load(&tx, version)?;
         tx.open_table(CATALOG).map_err(storage)?;
+        crate::sequences::validate_slots(&tx, version)?;
         tx.open_table(ROWS).map_err(storage)?;
         tx.open_table(DATABASES)
             .map_err(storage)?

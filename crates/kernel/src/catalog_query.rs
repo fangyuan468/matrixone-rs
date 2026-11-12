@@ -17,6 +17,7 @@ pub(crate) fn show_names(
             kind: Kind::Text,
             nullable: false,
             auto_increment: false,
+            sequence_slot: None,
             default: None,
         }],
         primary: None,

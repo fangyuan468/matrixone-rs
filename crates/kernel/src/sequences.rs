@@ -13,6 +13,25 @@ const COUNTERS: TableDefinition<&str, u64> = TableDefinition::new("counters_v1")
 const META: TableDefinition<&str, u64> = TableDefinition::new("meta_v1");
 type Identity = (u64, u64);
 
+/// Reject ambiguous or incorrectly versioned counter identities at open.
+pub(crate) fn validate_slots(tx: &WriteTransaction, version: u64) -> Result<()> {
+    let catalog = tx.open_table(CATALOG).map_err(storage)?;
+    for entry in catalog.iter().map_err(storage)? {
+        let (_, data) = entry.map_err(storage)?;
+        let schema: Schema = serde_json::from_slice(data.value()).map_err(storage)?;
+        let mut slots = HashSet::new();
+        for (index, field) in schema.fields.iter().enumerate() {
+            if field.sequence_slot.is_some_and(|slot| {
+                version < 59 || !field.auto_increment || schema.sequence.is_none() || slot >= 64
+            }) || (field.auto_increment && !slots.insert(field.sequence_slot.unwrap_or(index)))
+            {
+                return Err(storage("invalid auto-increment counter slot"));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct Sequences {
     path: PathBuf,
     db: Mutex<Option<Database>>,
@@ -110,7 +129,10 @@ impl Sequences {
                     return Err(out_of_range());
                 }
                 counters
-                    .insert(format!("{object}/{index}").as_str(), start)
+                    .insert(
+                        format!("{object}/{}", field.sequence_slot.unwrap_or(index)).as_str(),
+                        start,
+                    )
                     .map_err(storage)?;
             }
         }
@@ -154,7 +176,7 @@ impl Sequences {
                 .filter(|(_, f)| f.auto_increment)
             {
                 last = 0;
-                let key = format!("{object}/{index}");
+                let key = format!("{object}/{}", field.sequence_slot.unwrap_or(index));
                 let mut next = required(&counters, &key)?;
                 if field.kind == Kind::Uint64 {
                     #[cfg(test)]

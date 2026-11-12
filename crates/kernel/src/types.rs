@@ -122,6 +122,9 @@ pub(crate) struct Field {
     pub nullable: bool,
     #[serde(default)]
     pub auto_increment: bool,
+    // Legacy schemas use the column position as their sidecar counter key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_slot: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<ColumnDefault>,
 }
