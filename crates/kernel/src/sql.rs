@@ -1,7 +1,13 @@
 use crate::bind::validate_expr;
 use crate::schema::{ident, schema};
 use crate::types::*;
-use sqlparser::{ast::*, dialect::MySqlDialect, parser::Parser};
+use sqlparser::{
+    ast::*,
+    dialect::MySqlDialect,
+    keywords::Keyword,
+    parser::Parser,
+    tokenizer::{Token, Tokenizer, Whitespace},
+};
 use std::ops::ControlFlow;
 
 pub(crate) enum Command {
@@ -14,6 +20,7 @@ pub(crate) enum Command {
     ExplainTable(ObjectName),
     Describe(ObjectName, bool),
     ShowCreate(ObjectName),
+    ShowIndex(ObjectName),
     Create(CreateTable),
     AlterAddColumn(ObjectName, Field, Option<MySQLColumnPosition>),
     CreateView(ObjectName, Query),
@@ -209,6 +216,16 @@ pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Comma
         return Err(Error::resource("SQL exceeds 64 KiB"));
     }
     let mut statement = parse(sql)?;
+    if matches!(&statement, Statement::ShowVariable { variable }
+        if variable.first().is_some_and(|name| ["INDEX", "INDEXES", "KEYS"]
+            .iter().any(|index| name.value.eq_ignore_ascii_case(index))))
+        && let Some(name) = show_index(sql)?
+    {
+        if !params.is_empty() {
+            return Err(bad("parameter count mismatch"));
+        }
+        return Ok(Command::ShowIndex(name));
+    }
     // Binding replaces parameters with values. A bare grouping/sort parameter
     // must not become a positional column reference after that replacement.
     if let Statement::Query(query) = &statement
@@ -252,6 +269,95 @@ pub(crate) fn compile(sql: &str, params: &[Cell], prepare: bool) -> Result<Comma
     }
     classify(statement, count, false)
 }
+
+// Reserved identifier words adapted from MatrixOne's Apache-2.0-licensed
+// mysql/keywords.go and mysql_sql.y (f964de9bf3494da9afed7e001f0b44ba23b6f8eb).
+// These are lexer words whose tokens are neither ID nor in the grammar's
+// non_reserved_keyword / not_keyword productions. Other SQL parsing still has
+// its existing identifier policy.
+const MO_RESERVED_IDENTIFIERS: &str = "
+_binary add all alter analyze and apply as asc auto_update between binary both by call case ccpr
+cdc centroidx change char character check collate column config constraint convert coverage
+create cross cume_dist current_date current_role current_time current_timestamp current_user
+database databases datalink day_hour day_microsecond day_minute day_second declare dedup default
+delayed delete dense_rank desc describe distinct div drop else elseif enclosed end escape
+escaped except exists explain false for force force_sync foreign from full fulltext function
+group groups having high_priority hour_microsecond hour_minute hour_second if ignore ilike in
+index infile inner inout insert int1 int2 int3 int4 int8 intersect interval into is iterate join
+key kill leading leave left like limit lines load localtime localtimestamp lock loop
+low_priority match maxvalue minus minute_microsecond minute_second mod natural not ntile null of
+on optionally or order out outer outfile over partition percent_rank phyplan primary quick rank
+recursive references regexp reindex remove rename repeat replace require retention right rlike
+row row_number rows schema schemas second_microsecond select separator set show sql_big_result
+sql_buffer_result sql_calc_found_rows sql_no_cache sql_small_result ssl starting straight_join
+strict subscription sync sync_interval table temporary terminated then to trailing true union
+unique until update upgrade usage use using utc_date utc_time utc_timestamp values when where
+while with xor year_month
+";
+
+// sqlparser treats SHOW INDEX as ShowVariable and silently discards punctuation.
+// Parse this small grammar strictly so filters and extra statements are never ignored.
+fn show_index(sql: &str) -> Result<Option<ObjectName>> {
+    let dialect = MySqlDialect {};
+    let mut parser = Parser::new(&dialect)
+        .try_with_sql(sql)
+        .map_err(|error| bad(error.to_string()))?;
+    if !parser.parse_keyword(Keyword::SHOW) {
+        return Ok(None);
+    }
+    let index = matches!(parser.next_token().token, Token::Word(word)
+        if word.quote_style.is_none()
+            && ["INDEX", "INDEXES", "KEYS"].iter().any(|name| word.value.eq_ignore_ascii_case(name)));
+    if !index {
+        return Ok(None);
+    }
+    // MySQL executable comments are not ordinary whitespace. Until their
+    // semantics are implemented, do not silently ignore them here.
+    if Tokenizer::new(&dialect, sql)
+        .tokenize()
+        .map_err(|error| bad(error.to_string()))?
+        .iter()
+        .any(|token| matches!(token, Token::Whitespace(Whitespace::MultiLineComment(comment)) if comment.starts_with('!')))
+    {
+        return Err(Error::unsupported("executable comments are not implemented"));
+    }
+    if !(parser.parse_keyword(Keyword::FROM) || parser.parse_keyword(Keyword::IN)) {
+        return Err(bad("expected FROM or IN after SHOW INDEX"));
+    }
+    fn identifier(parser: &mut Parser<'_>) -> Result<Ident> {
+        if !matches!(parser.peek_token().token, Token::Word(word)
+            if word.quote_style == Some('`')
+                || (word.quote_style.is_none() && !MO_RESERVED_IDENTIFIERS.split_ascii_whitespace()
+                    .any(|reserved| word.value.eq_ignore_ascii_case(reserved))))
+        {
+            return Err(Error::unsupported(
+                "SHOW INDEX requires an identifier or quoted reserved word",
+            ));
+        }
+        parser
+            .parse_identifier(false)
+            .map_err(|error| bad(error.to_string()))
+    }
+    let first = identifier(&mut parser)?;
+    let mut parts = if parser.consume_token(&Token::Period) {
+        vec![first, identifier(&mut parser)?]
+    } else {
+        vec![first]
+    };
+    if parser.parse_keyword(Keyword::FROM) || parser.parse_keyword(Keyword::IN) {
+        let database = identifier(&mut parser)?;
+        let table = parts.pop().expect("table identifier exists");
+        parts = vec![database, table];
+    }
+    let _ = parser.consume_token(&Token::SemiColon);
+    if parser.peek_token().token != Token::EOF {
+        return Err(Error::unsupported(
+            "SHOW INDEX filter or clause is not implemented",
+        ));
+    }
+    Ok(Some(ObjectName(parts)))
+}
+
 fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Command> {
     let supported = |statement: &Statement, canonical: String| {
         if check_shape {

@@ -35,6 +35,74 @@ fn description_columns(names: &[&str]) -> Vec<Column> {
         .collect()
 }
 
+pub(crate) fn show_index(
+    view: &View<'_>,
+    name: &ObjectName,
+    database: &str,
+    prepare: bool,
+) -> Result<Reply> {
+    let (table, schema) = resolve(view, name, database)?;
+    let columns = [
+        ("Table", Kind::Varchar(65535)),
+        ("Non_unique", Kind::Int),
+        ("Key_name", Kind::Varchar(65535)),
+        ("Seq_in_index", Kind::Uint32),
+        ("Column_name", Kind::Varchar(65535)),
+        ("Collation", Kind::Varchar(65535)),
+        ("Cardinality", Kind::Int),
+        ("Sub_part", Kind::Varchar(65535)),
+        ("Packed", Kind::Varchar(65535)),
+        ("Null", Kind::Varchar(65535)),
+        ("Index_type", Kind::Varchar(65535)),
+        ("Comment", Kind::Char(0)),
+        ("Index_comment", Kind::Varchar(65535)),
+        ("Index_params", Kind::Varchar(65535)),
+        ("Visible", Kind::Varchar(65535)),
+        ("Expression", Kind::Varchar(65535)),
+    ]
+    .into_iter()
+    .map(|(name, kind)| Column::new(name.into(), &kind))
+    .collect();
+    let mut rows = Vec::new();
+    if !prepare {
+        let mut add = |index: &str, unique: bool, fields: &[usize]| {
+            for (position, &field) in fields.iter().enumerate() {
+                let field = &schema.fields[field];
+                let text = |value: &str| Cell::Text(value.into());
+                rows.push(vec![
+                    text(&table),
+                    Cell::Int(i64::from(!unique)),
+                    text(index),
+                    Cell::Int((position + 1) as i64),
+                    text(&field.name),
+                    text("A"),
+                    Cell::Int(0),
+                    text("NULL"),
+                    text("NULL"),
+                    text(if field.nullable { "YES" } else { "" }),
+                    text(""),
+                    text(""),
+                    text(""),
+                    text(""),
+                    text("YES"),
+                    text(&field.name),
+                ]);
+            }
+        };
+        for index in &schema.indexes {
+            add(&index.name, index.unique, &index.columns);
+        }
+        if let Some(primary) = schema.primary {
+            add("PRIMARY", true, &[primary]);
+        }
+    }
+    Ok(Reply {
+        columns,
+        rows,
+        ..Default::default()
+    })
+}
+
 fn type_name(kind: &Kind, show_create: bool) -> String {
     match (kind, show_create) {
         (Kind::Bool, true) => "bool".into(),

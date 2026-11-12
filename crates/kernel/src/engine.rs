@@ -545,6 +545,9 @@ impl Session {
                 }
                 crate::catalog_query::show_create(&view, &name, &self.database, prepare)
             }),
+            crate::sql::Command::ShowIndex(name) => self.with_view(|view| {
+                crate::catalog_query::show_index(&view, &name, &self.database, prepare)
+            }),
             crate::sql::Command::Select(query, parameters) => {
                 if let Some(reply) = sync_commit::execute(self, &query, parameters, prepare) {
                     reply

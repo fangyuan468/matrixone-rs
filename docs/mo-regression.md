@@ -1,5 +1,13 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-12 SHOW INDEX 子集阶段回归
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，原 case/result 未改且元数据比较开启，冻结新二进制 SHA-256 `e30c7f2ed683634363bac40168454904f78c90b45c2c999cd2e0b8d6b68467e6`。按原文件内容选出 36 份含 SHOW INDEX/INDEXES/KEYS 的文件，并守护此前 31 份通过项：24 份以单文件运行，另 7 份随 benchmark 领域的 39 份按原顺序运行。合计 99 份不同文件中 **32 通过、66 失败、0 上游忽略、1 异常**，其余 **910 份未在本阶段重跑**；语句匹配/不一致/上游忽略/异常 **4260/4939/70/425**。文件状态优先记录不一致，因此有异常语句的文件可能同时计入失败。
+
+没有启动、超时或准备/清理错误；另有 `join/fulljoin_tables.sql`、`optimistic/transaction_enhance.sql` 和 `zz_accesscontrol/account_restricted.sql` 三份因请求的测试身份认证失败，后续连接不可用，共 **425 条**被 tester 记录为异常；这些阻塞与文件状态重叠，不能计作已比较的 SQL。31 份历史通过项全部保持；`dml/show/show6.sql` 在同一夹具和单文件上下文中由 **4/5** 变为 **5/5**。36 份相关文件按完整 SQL 多重集比较新增 **41** 条匹配、丢失 **0** 条；匹配数包含预期错误和清理，不等同新增功能数。旧二进制的 13 份单文件报告在核对二进制、case/result、测试器、夹具和元数据摘要后复用，另实际启动 84 次运行。现有 `scripts/mo_regression.py` 每次运行都会完整复制 case 和 resources 目录；本机实数分别为 2023 个文件/19783181 字节、296 个文件/12664331 字节，复用避免了这 13 次重复复制及 JVM 启动；未测量墙钟收益。
+
+逐文件报告、两种阻塞标记、前后对照和输入摘要见[机器证据](../compatibility/results/2026-11-12-show-index-regression-macos-arm64.json)。这些隔离结果与下方全量领域结果不是同一次跨领域执行，也不表示完整 SHOW INDEX 已对齐。隔离 MO/Connector-J 的 37 步中 24 步一致，参考版本及其余限制见 [ADR 0092](adr/0092-show-index.md)。
+
 ## 2026-11-12 二级索引子集及全量回归
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 mo-tester `309a0ca650e0c55e90292767fd61e4976818d66d`，元数据比较开启；最终二进制 SHA-256 `58d9dce7dddbe4f754fa4a0e71a7c9cb3b3a7f0a91ecc192d264bde8b6c4ffcf`。1009 对原 case/result 前后摘要一致；72 领域分别使用独立临时服务和 JVM，均有报告且无超时；再将 234 份含异常文件以同一二进制逐份隔离复跑，均有报告、无超时或漏报。混合口径用隔离报告替换对应领域文件，**不是一次跨领域端到端执行**。
@@ -13,7 +21,7 @@
 
 上一版 31 份通过项全部按原领域或隔离上下文保持，包括保留 benchmark 领域前置状态的 7 份；没有新增整文件通过。同一输入、测试器、夹具和执行上下文下，按文件及完整 SQL 多重集比较，新增 **1594** 条匹配、丢失 **2** 条，计数包含预期错误及清理。`dml/delete/delete_index.test` 的匹配/不一致由 **59/289 → 271/77**，`dml/update/update_index.test` 由 **19/129 → 101/47**，两份仍失败。丢失的 `pessimistic_transaction/ddl_atomicity.sql:118` 与 `ddl/rename_to_table.sql:148` 均返回同名表已存在：此前含索引表的建表失败，现在建表成功，而后续删库事务或重命名仍不支持；这是跨语句状态差异，不隐藏为全无回退。
 
-逐文件状态、摘要及准备/清理错误见[全量证据](../compatibility/results/2026-11-12-secondary-index-full-suite-macos-arm64.json)，前后多重集及 SQL 摘要见[对比证据](../compatibility/results/2026-11-12-secondary-index-full-suite-comparison-macos-arm64.json)。实际未实现错误按 sqlparser 0.53 AST 聚类：函数错误 **6361 条/356 份**、表达式错误 **2587 条/210 份**、连接/别名/表函数合并错误 **1692 条/247 份**；后者细分为连接 626 条/155 份、派生表或表函数 756 条/98 份、单表别名 129 条/30 份。`SHOW` 的 `ShowVariable` AST 1295 条/137 份，外键约束 344 条/66 份，独立 `CREATE INDEX` 219 条/37 份。分类和文件可重叠、语句可连锁失败，不能换算为预期通过数；函数名统计只是 SQL 中的共现，不能认定每个共现函数都是失败原因。[聚类证据](../compatibility/results/2026-11-12-secondary-index-full-suite-clusters-macos-arm64.json)保留分类器、逐语句摘要和计数。后续应结合失败语句与现有 owner 验证共同根因，再成块实现，而不是逐条处理首错。
+逐文件状态、摘要及准备/清理错误见[全量证据](../compatibility/results/2026-11-12-secondary-index-full-suite-macos-arm64.json)，前后多重集及 SQL 摘要见[对比证据](../compatibility/results/2026-11-12-secondary-index-full-suite-comparison-macos-arm64.json)。实际未实现错误按 sqlparser 0.53 AST 聚类：函数错误 **6361 条/356 份**、表达式错误 **2587 条/210 份**、连接/别名/表函数合并错误 **1692 条/247 份**；后者细分为连接 626 条/155 份、派生表或表函数 756 条/98 份、单表别名 129 条/30 份。`SHOW` 的 `ShowVariable` AST 1295 条/137 份，不能视作单一系统变量根因：其中实际含 `SHOW SUBSCRIPTIONS` 251 条/23 份、`SHOW SNAPSHOTS` 243 条/58 份、`SHOW INDEX` 215 条/28 份、`SHOW PUBLICATIONS` 203 条/26 份。外键约束 344 条/66 份，独立 `CREATE INDEX` 219 条/37 份。分类和文件可重叠、语句可连锁失败，不能换算为预期通过数；函数名统计只是 SQL 中的共现，不能认定每个共现函数都是失败原因。[聚类证据](../compatibility/results/2026-11-12-secondary-index-full-suite-clusters-macos-arm64.json)保留分类器、逐语句摘要和计数。后续应结合失败语句与现有 owner 验证共同根因，再成块实现，而不是逐条处理首错。
 
 索引的事务、权限、旧版本读取器门禁和隔离 MO 差分见 [ADR 0091](adr/0091-secondary-indexes.md)。本轮复用全量领域及必要隔离结果守护历史通过项，没有额外重复启动守护 JVM；此前测得的 72 次无效 JVM 等待和编排改进见下方历史记录，不据此推断未测的墙钟收益。
 
