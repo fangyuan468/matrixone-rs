@@ -6,9 +6,10 @@ use crate::storage::{CATALOG, FORMAT, View, tenant_key};
 use crate::types::*;
 use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use serde::{Deserialize, Serialize};
-use sqlparser::ast::{Expr, Query, SelectItem, SetExpr, WildcardAdditionalOptions};
+use sqlparser::ast::{Expr, Query, SelectItem, SetExpr, Visit, Visitor, WildcardAdditionalOptions};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    ops::ControlFlow,
     sync::atomic::AtomicBool,
 };
 
@@ -262,6 +263,23 @@ pub(crate) fn schema(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Schema> {
+    struct Between;
+    impl Visitor for Between {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if matches!(expr, Expr::Between { .. }) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    // An older reader cannot execute BETWEEN in a persisted SQL definition.
+    if query.visit(&mut Between).is_break() {
+        return Err(Error::unsupported(
+            "stored views using BETWEEN are not implemented",
+        ));
+    }
     if crate::sql::is_multi(query) {
         return Err(Error::unsupported("multi-source views are not implemented"));
     }

@@ -61,10 +61,32 @@ fn comparison_value(
     row: &[Cell],
     context: EvalContext<'_>,
 ) -> Result<Cell> {
-    if matches!(crate::bind::validate_expr(other, schema)?, Kind::Bool) {
-        return crate::boolean::comparison(eval(expr, schema, row, context)?);
+    comparison_value_cached(expr, other, schema, row, context, &mut None)
+}
+
+// BETWEEN compares its input against two bounds. Cache the raw value, while
+// retaining the existing per-comparison coercion for dates and decimals.
+fn comparison_value_cached(
+    expr: &Expr,
+    other: &Expr,
+    schema: Option<&Schema>,
+    row: &[Cell],
+    context: EvalContext<'_>,
+    cached: &mut Option<Cell>,
+) -> Result<Cell> {
+    let mut value = || -> Result<Cell> {
+        if let Some(value) = cached.as_ref() {
+            return Ok(value.clone());
+        }
+        let result = eval(expr, schema, row, context)?;
+        *cached = Some(result.clone());
+        Ok(result)
+    };
+    let other_kind = crate::bind::validate_expr(other, schema)?;
+    if matches!(other_kind, Kind::Bool) {
+        return crate::boolean::comparison(value()?);
     }
-    if matches!(crate::bind::validate_expr(other, schema)?, Kind::Uint64)
+    if matches!(other_kind, Kind::Uint64)
         && let Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) =
             expr
     {
@@ -72,23 +94,16 @@ fn comparison_value(
             Error::unsupported("unsigned integer text comparison is not implemented")
         });
     }
-    if matches!(crate::bind::validate_expr(other, schema)?, Kind::Date) {
-        return crate::date::comparison(eval(expr, schema, row, context)?);
+    if matches!(other_kind, Kind::Date) {
+        return crate::date::comparison(value()?);
     }
-    if let Kind::DateTime(scale) = crate::bind::validate_expr(other, schema)? {
-        return crate::datetime::comparison(eval(expr, schema, row, context)?, scale);
+    if let Kind::DateTime(scale) = other_kind {
+        return crate::datetime::comparison(value()?, scale);
     }
-    if let Kind::Timestamp(scale) = crate::bind::validate_expr(other, schema)? {
-        return crate::timestamp::comparison(
-            eval(expr, schema, row, context)?,
-            scale,
-            context.time_zone,
-        );
+    if let Kind::Timestamp(scale) = other_kind {
+        return crate::timestamp::comparison(value()?, scale, context.time_zone);
     }
-    if matches!(
-        crate::bind::validate_expr(other, schema)?,
-        Kind::Decimal(..)
-    ) {
+    if matches!(other_kind, Kind::Decimal(..)) {
         if let Some(value) = crate::decimal::comparison_literal(expr)? {
             return Ok(Cell::Decimal(value));
         }
@@ -98,7 +113,7 @@ fn comparison_value(
             return Ok(Cell::Decimal(value.clone()));
         }
     }
-    eval(expr, schema, row, context)
+    value()
 }
 
 fn floating_literal(expr: &Expr) -> bool {
@@ -207,6 +222,36 @@ pub(crate) fn eval(
         }
         Expr::IsNull(e) => Ok(Cell::Int(i64::from(recurse(e)? == Cell::Null))),
         Expr::IsNotNull(e) => Ok(Cell::Int(i64::from(recurse(e)? != Cell::Null))),
+        Expr::Between {
+            expr,
+            low,
+            high,
+            negated,
+        } => {
+            let mut cached = None;
+            let mut compare_bound = |bound: &Expr| -> Result<Option<Ordering>> {
+                let value =
+                    comparison_value_cached(expr, bound, schema, row, context, &mut cached)?;
+                let bound_value = comparison_value(bound, expr, schema, row, context)?;
+                if value == Cell::Null || bound_value == Cell::Null {
+                    Ok(None)
+                } else {
+                    compare_expr(expr, bound, value, bound_value, schema).map(Some)
+                }
+            };
+            let lower = compare_bound(low)?.map(|order| !order.is_lt());
+            let upper = compare_bound(high)?.map(|order| !order.is_gt());
+            let result = if lower == Some(false) || upper == Some(false) {
+                Some(false)
+            } else if lower.is_none() || upper.is_none() {
+                None
+            } else {
+                Some(true)
+            };
+            Ok(result
+                .map(|value| Cell::Int(i64::from(value ^ negated)))
+                .unwrap_or(Cell::Null))
+        }
         Expr::InList {
             expr,
             list,

@@ -1,0 +1,258 @@
+{
+  "description": "Connector/J against isolated synthetic instances; metadata and first result values as printed by the probe. Reference image and fixed source may differ in version.",
+  "mo_source_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_digest": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "reference_image_source_version_equal": "Unverified",
+  "reference_run": "independent no-mount container, loopback random port, synthetic data, 2 GiB and 1 CPU",
+  "reference_output_sha256": "677e0430579846af832c0e1243ea76fc8fe2636edad374dd723cce45dbc76f4e",
+  "mors_binary_sha256": "ad54556cf2c42422b794366961216da2f749acfb7d966642db4b79a89c1052f1",
+  "mors_output_sha256": "6dbcf8b08f1d80759cd446789f11d98aae9d903e79f28d32ff0e00c6394ba0e7",
+  "jdbc_driver": "mysql-connector-java 8.0.15",
+  "probe_source_sha256": "626c9ad66efba4fae21ae1037a66624999d698e4b081497f7ee040f718c22995",
+  "probe_source": "import java.sql.*;\npublic class BetweenProbe {\n  public static void main(String[] args) throws Exception {\n    try (Connection c=DriverManager.getConnection(\"jdbc:mysql://127.0.0.1:\"+args[0]+\"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true\",args[1],System.getenv(\"PROBE_PASSWORD\"))) {\n      String[] q = {\n        \"CREATE DATABASE betweenprobe\", \"USE betweenprobe\",\n        \"CREATE TABLE t(id INT, x INT, lo INT, hi INT, s VARCHAR(20), d DATE)\",\n        \"INSERT INTO t VALUES(1,1,2,NULL,'b','2022-06-01'),(2,4,NULL,3,'a','2022-07-01'),(3,4,2,5,'c','2022-06-30'),(4,NULL,2,5,NULL,NULL)\",\n        \"SELECT 2 BETWEEN 1 AND 3 AS p\", \"SELECT 2 BETWEEN 3 AND 1 AS p\", \"SELECT 'b' BETWEEN 'a' AND 'c' AS p\", \"SELECT 2 BETWEEN 2 AND '3' AS p\",\n        \"SELECT 1 BETWEEN 2 AND NULL AS p\", \"SELECT 4 BETWEEN NULL AND 3 AS p\", \"SELECT 1 NOT BETWEEN 2 AND NULL AS p\", \"SELECT 4 NOT BETWEEN NULL AND 3 AS p\",\n        \"SELECT NULL BETWEEN 1 AND 3 AS p\", \"SELECT 1 BETWEEN NULL AND 3 AS p\", \"SELECT TRUE BETWEEN FALSE AND TRUE AS p\", \"SELECT 1 BETWEEN 0.5 AND 1.2 AS p\",\n        \"SELECT id, x BETWEEN lo AND hi AS p FROM t ORDER BY id\", \"SELECT id, x NOT BETWEEN lo AND hi AS p FROM t ORDER BY id\",\n        \"SELECT id FROM t WHERE x BETWEEN 2 AND 5 ORDER BY id\", \"SELECT id FROM t WHERE s BETWEEN 'a' AND 'b' ORDER BY id\", \"SELECT id FROM t WHERE d BETWEEN '2022-06-01' AND '2022-06-30' ORDER BY id\",\n        \"SELECT id FROM t WHERE x BETWEEN ? AND 5 ORDER BY id\", \"SELECT 1 BETWEEN 3 AND 5 AS p\", \"SELECT 1 NOT BETWEEN 3 AND 5 AS p\",\n        \"SELECT (1,2) BETWEEN (1,1) AND (1,3) AS p\", \"SELECT 1 BETWEEN 'bad' AND 'also' AS p\"\n      };\n      for(int i=0;i<q.length;i++) {System.out.print(\"q\"+i+\" | \"); NarrowIntegerProbe.run(c,q[i],i==21);}\n    }\n  }\n}\n",
+  "equal_steps": 23,
+  "different_steps": [
+    7,
+    24,
+    25
+  ],
+  "steps": [
+    {
+      "index": 0,
+      "sql": "CREATE DATABASE betweenprobe",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text CREATE DATABASE betweenprobe\tok",
+      "mors": "text CREATE DATABASE betweenprobe\tok",
+      "equal": true
+    },
+    {
+      "index": 1,
+      "sql": "USE betweenprobe",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text USE betweenprobe\tok",
+      "mors": "text USE betweenprobe\tok",
+      "equal": true
+    },
+    {
+      "index": 2,
+      "sql": "CREATE TABLE t(id INT, x INT, lo INT, hi INT, s VARCHAR(20), d DATE)",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text CREATE TABLE t(id INT, x INT, lo INT, hi INT, s VARCHAR(20), d DATE)\tok",
+      "mors": "text CREATE TABLE t(id INT, x INT, lo INT, hi INT, s VARCHAR(20), d DATE)\tok",
+      "equal": true
+    },
+    {
+      "index": 3,
+      "sql": "INSERT INTO t VALUES(1,1,2,NULL,'b','2022-06-01'),(2,4,NULL,3,'a','2022-07-01'),(3,4,2,5,'c','2022-06-30'),(4,NULL,2,5,NULL,NULL)",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text INSERT INTO t VALUES(1,1,2,NULL,'b','2022-06-01'),(2,4,NULL,3,'a','2022-07-01'),(3,4,2,5,'c','2022-06-30'),(4,NULL,2,5,NULL,NULL)\tok",
+      "mors": "text INSERT INTO t VALUES(1,1,2,NULL,'b','2022-06-01'),(2,4,NULL,3,'a','2022-07-01'),(3,4,2,5,'c','2022-06-30'),(4,NULL,2,5,NULL,NULL)\tok",
+      "equal": true
+    },
+    {
+      "index": 4,
+      "sql": "SELECT 2 BETWEEN 1 AND 3 AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 2 BETWEEN 1 AND 3 AS p\t[p,-7,1,false]{1}",
+      "mors": "text SELECT 2 BETWEEN 1 AND 3 AS p\t[p,-7,1,false]{1}",
+      "equal": true
+    },
+    {
+      "index": 5,
+      "sql": "SELECT 2 BETWEEN 3 AND 1 AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 2 BETWEEN 3 AND 1 AS p\t[p,-7,1,false]{0}",
+      "mors": "text SELECT 2 BETWEEN 3 AND 1 AS p\t[p,-7,1,false]{0}",
+      "equal": true
+    },
+    {
+      "index": 6,
+      "sql": "SELECT 'b' BETWEEN 'a' AND 'c' AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 'b' BETWEEN 'a' AND 'c' AS p\t[p,-7,1,false]{1}",
+      "mors": "text SELECT 'b' BETWEEN 'a' AND 'c' AS p\t[p,-7,1,false]{1}",
+      "equal": true
+    },
+    {
+      "index": 7,
+      "sql": "SELECT 2 BETWEEN 2 AND '3' AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 2 BETWEEN 2 AND '3' AS p\t[p,-7,1,false]{1}",
+      "mors": "ERR 1235 0A000 BETWEEN comparison between these types is not implemented",
+      "equal": false
+    },
+    {
+      "index": 8,
+      "sql": "SELECT 1 BETWEEN 2 AND NULL AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 1 BETWEEN 2 AND NULL AS p\t[p,-7,1,false]{0}",
+      "mors": "text SELECT 1 BETWEEN 2 AND NULL AS p\t[p,-7,1,false]{0}",
+      "equal": true
+    },
+    {
+      "index": 9,
+      "sql": "SELECT 4 BETWEEN NULL AND 3 AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 4 BETWEEN NULL AND 3 AS p\t[p,-7,1,false]{0}",
+      "mors": "text SELECT 4 BETWEEN NULL AND 3 AS p\t[p,-7,1,false]{0}",
+      "equal": true
+    },
+    {
+      "index": 10,
+      "sql": "SELECT 1 NOT BETWEEN 2 AND NULL AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 1 NOT BETWEEN 2 AND NULL AS p\t[p,-7,1,false]{1}",
+      "mors": "text SELECT 1 NOT BETWEEN 2 AND NULL AS p\t[p,-7,1,false]{1}",
+      "equal": true
+    },
+    {
+      "index": 11,
+      "sql": "SELECT 4 NOT BETWEEN NULL AND 3 AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 4 NOT BETWEEN NULL AND 3 AS p\t[p,-7,1,false]{1}",
+      "mors": "text SELECT 4 NOT BETWEEN NULL AND 3 AS p\t[p,-7,1,false]{1}",
+      "equal": true
+    },
+    {
+      "index": 12,
+      "sql": "SELECT NULL BETWEEN 1 AND 3 AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT NULL BETWEEN 1 AND 3 AS p\t[p,-7,1,false]{null}",
+      "mors": "text SELECT NULL BETWEEN 1 AND 3 AS p\t[p,-7,1,false]{null}",
+      "equal": true
+    },
+    {
+      "index": 13,
+      "sql": "SELECT 1 BETWEEN NULL AND 3 AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 1 BETWEEN NULL AND 3 AS p\t[p,-7,1,false]{null}",
+      "mors": "text SELECT 1 BETWEEN NULL AND 3 AS p\t[p,-7,1,false]{null}",
+      "equal": true
+    },
+    {
+      "index": 14,
+      "sql": "SELECT TRUE BETWEEN FALSE AND TRUE AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT TRUE BETWEEN FALSE AND TRUE AS p\t[p,-7,1,false]{1}",
+      "mors": "text SELECT TRUE BETWEEN FALSE AND TRUE AS p\t[p,-7,1,false]{1}",
+      "equal": true
+    },
+    {
+      "index": 15,
+      "sql": "SELECT 1 BETWEEN 0.5 AND 1.2 AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 1 BETWEEN 0.5 AND 1.2 AS p\t[p,-7,1,false]{1}",
+      "mors": "text SELECT 1 BETWEEN 0.5 AND 1.2 AS p\t[p,-7,1,false]{1}",
+      "equal": true
+    },
+    {
+      "index": 16,
+      "sql": "SELECT id, x BETWEEN lo AND hi AS p FROM t ORDER BY id",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT id, x BETWEEN lo AND hi AS p FROM t ORDER BY id\t[id,4,32,true][p,-7,1,false]{1,0}{2,0}{3,1}{4,null}",
+      "mors": "text SELECT id, x BETWEEN lo AND hi AS p FROM t ORDER BY id\t[id,4,32,true][p,-7,1,false]{1,0}{2,0}{3,1}{4,null}",
+      "equal": true
+    },
+    {
+      "index": 17,
+      "sql": "SELECT id, x NOT BETWEEN lo AND hi AS p FROM t ORDER BY id",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT id, x NOT BETWEEN lo AND hi AS p FROM t ORDER BY id\t[id,4,32,true][p,-7,1,false]{1,1}{2,1}{3,0}{4,null}",
+      "mors": "text SELECT id, x NOT BETWEEN lo AND hi AS p FROM t ORDER BY id\t[id,4,32,true][p,-7,1,false]{1,1}{2,1}{3,0}{4,null}",
+      "equal": true
+    },
+    {
+      "index": 18,
+      "sql": "SELECT id FROM t WHERE x BETWEEN 2 AND 5 ORDER BY id",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT id FROM t WHERE x BETWEEN 2 AND 5 ORDER BY id\t[id,4,32,true]{2}{3}",
+      "mors": "text SELECT id FROM t WHERE x BETWEEN 2 AND 5 ORDER BY id\t[id,4,32,true]{2}{3}",
+      "equal": true
+    },
+    {
+      "index": 19,
+      "sql": "SELECT id FROM t WHERE s BETWEEN 'a' AND 'b' ORDER BY id",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT id FROM t WHERE s BETWEEN 'a' AND 'b' ORDER BY id\t[id,4,32,true]{1}{2}",
+      "mors": "text SELECT id FROM t WHERE s BETWEEN 'a' AND 'b' ORDER BY id\t[id,4,32,true]{1}{2}",
+      "equal": true
+    },
+    {
+      "index": 20,
+      "sql": "SELECT id FROM t WHERE d BETWEEN '2022-06-01' AND '2022-06-30' ORDER BY id",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT id FROM t WHERE d BETWEEN '2022-06-01' AND '2022-06-30' ORDER BY id\t[id,4,32,true]{1}{3}",
+      "mors": "text SELECT id FROM t WHERE d BETWEEN '2022-06-01' AND '2022-06-30' ORDER BY id\t[id,4,32,true]{1}{3}",
+      "equal": true
+    },
+    {
+      "index": 21,
+      "sql": "SELECT id FROM t WHERE x BETWEEN ? AND 5 ORDER BY id",
+      "mode": "server_prepared",
+      "parameters": [
+        1
+      ],
+      "reference": "prepared SELECT id FROM t WHERE x BETWEEN ? AND 5 ORDER BY id\t[id,4,32,true]{1}{2}{3}",
+      "mors": "prepared SELECT id FROM t WHERE x BETWEEN ? AND 5 ORDER BY id\t[id,4,32,true]{1}{2}{3}",
+      "equal": true
+    },
+    {
+      "index": 22,
+      "sql": "SELECT 1 BETWEEN 3 AND 5 AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 1 BETWEEN 3 AND 5 AS p\t[p,-7,1,false]{0}",
+      "mors": "text SELECT 1 BETWEEN 3 AND 5 AS p\t[p,-7,1,false]{0}",
+      "equal": true
+    },
+    {
+      "index": 23,
+      "sql": "SELECT 1 NOT BETWEEN 3 AND 5 AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT 1 NOT BETWEEN 3 AND 5 AS p\t[p,-7,1,false]{1}",
+      "mors": "text SELECT 1 NOT BETWEEN 3 AND 5 AS p\t[p,-7,1,false]{1}",
+      "equal": true
+    },
+    {
+      "index": 24,
+      "sql": "SELECT (1,2) BETWEEN (1,1) AND (1,3) AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "text SELECT (1,2) BETWEEN (1,1) AND (1,3) AS p\t[p,-7,1,false]{1}",
+      "mors": "ERR 1235 0A000 expression is not implemented",
+      "equal": false
+    },
+    {
+      "index": 25,
+      "sql": "SELECT 1 BETWEEN 'bad' AND 'also' AS p",
+      "mode": "text",
+      "parameters": [],
+      "reference": "ERR 20203 HY000 invalid argument cast to int, bad value bad",
+      "mors": "ERR 1235 0A000 BETWEEN comparison between these types is not implemented",
+      "equal": false
+    }
+  ]
+}

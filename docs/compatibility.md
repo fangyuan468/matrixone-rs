@@ -92,6 +92,8 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 
 当前可执行子集（Verified 仅指标明范围；部分样例的 MO 差分另行列出，不代表整领域通过）：
 
+`BETWEEN` / `NOT BETWEEN` 已接入现有标量比较、过滤、连接条件、写入谓词与参数子集；元组、完整混合类型转换和持久视图定义仍未支持，范围与参考见 [ADR 0100](adr/0100-bounded-between.md)。
+
 `LENGTH`/`OCTET_LENGTH`、`CHAR_LENGTH`/`LENGTHUTF8` 和 `CONCAT`/`CONCAT_WS` 已实现有界字符串、整数、BOOL、DATE 与 NULL 子集；浮点和其他转换、持久视图、完整字段标签与字符集仍有缺口。为防止解析线程栈溢出，所有 SQL 的解析递归上限从 64 降至 24，过深 SQL 会返回解析错误；参考及 NULL 差异见 [ADR 0097](adr/0097-string-functions.md)。
 
 | 范围 | 证据 | 已知 Gap / 后续阶段 |

@@ -234,6 +234,24 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
             validate_expr(e, schema)?;
             Ok(Kind::Int)
         }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            let kind = validate_expr(expr, schema)?;
+            reject_json(&kind)?;
+            for bound in [low, high] {
+                let bound_kind = validate_expr(bound, schema)?;
+                reject_json(&bound_kind)?;
+                decimal_comparison(&kind, bound, &bound_kind)?;
+                decimal_comparison(&bound_kind, expr, &kind)?;
+                if !null_literal(expr) && !null_literal(bound) && !comparable(&kind, &bound_kind) {
+                    return Err(Error::unsupported(
+                        "BETWEEN comparison between these types is not implemented",
+                    ));
+                }
+            }
+            Ok(Kind::Bool)
+        }
         Expr::InList { expr, list, .. } => {
             if list.is_empty() {
                 return Err(bad("IN requires a nonempty list"));

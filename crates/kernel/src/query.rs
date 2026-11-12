@@ -123,6 +123,7 @@ where
                             Expr::Identifier(name) => Some(name.value.clone()),
                             _ => None,
                         })
+                        .or_else(|| between_label(e))
                         .or_else(|| string_function_label(e))
                         .or_else(|| metric_label(e))
                         .or_else(|| unary_vector_label(e))
@@ -251,6 +252,33 @@ where
         rows: rows.into_iter().map(|(row, _)| row).collect(),
         ..Default::default()
     })
+}
+
+fn between_label(expr: &Expr) -> Option<String> {
+    let Expr::Between {
+        expr,
+        low,
+        high,
+        negated,
+    } = expr
+    else {
+        return None;
+    };
+    let operand = |value: &Expr| match value {
+        Expr::Value(Value::SingleQuotedString(v) | Value::DoubleQuotedString(v)) => Some(v.clone()),
+        Expr::Value(Value::Number(v, _)) => Some(v.clone()),
+        Expr::Value(Value::Boolean(v)) => Some(v.to_string()),
+        Expr::Value(Value::Null) => Some("null".into()),
+        Expr::Identifier(v) => Some(v.value.clone()),
+        _ => None,
+    };
+    Some(format!(
+        "{} {}between {} and {}",
+        operand(expr)?,
+        if *negated { "not " } else { "" },
+        operand(low)?,
+        operand(high)?
+    ))
 }
 
 fn vector_predicate(expr: &Expr, schema: Option<&Schema>) -> Result<bool> {
