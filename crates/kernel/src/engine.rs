@@ -561,7 +561,7 @@ impl Session {
                             subqueries: Some(&subqueries),
                             ..context
                         };
-                        if crate::sql::derived(&query).is_some() {
+                        if crate::sql::derived(&query).is_some() || crate::series::uses(&query) {
                             return derived_query::select(self, &query, &view, context, prepare)
                                 .map(|(reply, _)| reply);
                         }

@@ -1,0 +1,1908 @@
+{
+  "description": "Actual mixed-report error messages. Categories and SQL text co-occurrences overlap and can include cascading failures. The targeted successful SQL multiset includes expected errors and cleanup.",
+  "full_report": "compatibility/results/2026-11-13-integer-series-full-suite-macos-arm64.json",
+  "full_report_sha256": "c8d4a92f5ca8be852cfdb6bf68d3bc1643b322c2bb8aa3afd8eef71b2268b43c",
+  "error_groups": [
+    {
+      "message": "function is not implemented",
+      "statements": 6194,
+      "files": 333
+    },
+    {
+      "message": "SQL statement is not implemented",
+      "statements": 2318,
+      "files": 209
+    },
+    {
+      "message": "statement contains unsupported clauses",
+      "statements": 1047,
+      "files": 181
+    },
+    {
+      "message": "expression is not implemented",
+      "statements": 1605,
+      "files": 149
+    },
+    {
+      "message": "system variable assignment is not implemented",
+      "statements": 348,
+      "files": 83
+    },
+    {
+      "message": "table constraint is not implemented",
+      "statements": 363,
+      "files": 77
+    },
+    {
+      "message": "ALTER TABLE operation is not implemented",
+      "statements": 446,
+      "files": 62
+    },
+    {
+      "message": "column option is not implemented",
+      "statements": 123,
+      "files": 58
+    },
+    {
+      "message": "expression operator is not implemented",
+      "statements": 184,
+      "files": 45
+    },
+    {
+      "message": "not supported: command FLUSH not supported",
+      "statements": 111,
+      "files": 33
+    },
+    {
+      "message": "type BLOB is not implemented",
+      "statements": 61,
+      "files": 31
+    },
+    {
+      "message": "table function is not implemented",
+      "statements": 363,
+      "files": 25
+    },
+    {
+      "message": "view query is not implemented",
+      "statements": 144,
+      "files": 25
+    },
+    {
+      "message": "column default expression is not implemented",
+      "statements": 70,
+      "files": 25
+    },
+    {
+      "message": "joins, table aliases and table functions are not implemented",
+      "statements": 56,
+      "files": 25
+    },
+    {
+      "message": "JOIN operator or constraint is not implemented",
+      "statements": 58,
+      "files": 22
+    },
+    {
+      "message": "scalar division is not implemented",
+      "statements": 86,
+      "files": 21
+    },
+    {
+      "message": "type BINARY is not implemented",
+      "statements": 64,
+      "files": 21
+    },
+    {
+      "message": "function modifiers are not implemented",
+      "statements": 396,
+      "files": 19
+    },
+    {
+      "message": "scalar abs and sqrt are not implemented",
+      "statements": 49,
+      "files": 19
+    },
+    {
+      "message": "JSON operation is not implemented",
+      "statements": 193,
+      "files": 18
+    },
+    {
+      "message": "type UNSIGNED is not implemented",
+      "statements": 33,
+      "files": 17
+    },
+    {
+      "message": "subqueries are not implemented",
+      "statements": 275,
+      "files": 15
+    },
+    {
+      "message": "comparison between different types is not implemented",
+      "statements": 24,
+      "files": 15
+    },
+    {
+      "message": "type BINARY(10) is not implemented",
+      "statements": 40,
+      "files": 13
+    },
+    {
+      "message": "type INT is not implemented",
+      "statements": 36,
+      "files": 13
+    },
+    {
+      "message": "role or privilege statement is not implemented",
+      "statements": 68,
+      "files": 12
+    },
+    {
+      "message": "mixed account privilege is not implemented",
+      "statements": 22,
+      "files": 12
+    },
+    {
+      "message": "type ENUM('1', '2', '3', '4') is not implemented",
+      "statements": 12,
+      "files": 12
+    },
+    {
+      "message": "CREATE ACCOUNT option is not implemented",
+      "statements": 23,
+      "files": 11
+    },
+    {
+      "message": "type UUID is not implemented",
+      "statements": 18,
+      "files": 11
+    },
+    {
+      "message": "type datalink is not implemented",
+      "statements": 67,
+      "files": 10
+    },
+    {
+      "message": "conditional result type conversion is not implemented",
+      "statements": 47,
+      "files": 10
+    },
+    {
+      "message": "type unsigned is not implemented",
+      "statements": 22,
+      "files": 10
+    },
+    {
+      "message": "type BIGINT is not implemented",
+      "statements": 17,
+      "files": 10
+    },
+    {
+      "message": "DECIMAL arithmetic is not implemented",
+      "statements": 69,
+      "files": 9
+    },
+    {
+      "message": "primary-key/auto-increment updates or duplicate assignments are not implemented",
+      "statements": 20,
+      "files": 9
+    },
+    {
+      "message": "type DOUBLE is not implemented",
+      "statements": 20,
+      "files": 9
+    },
+    {
+      "message": "writes through views are not implemented",
+      "statements": 19,
+      "files": 9
+    },
+    {
+      "message": "BETWEEN comparison between these types is not implemented",
+      "statements": 16,
+      "files": 9
+    },
+    {
+      "message": "stored grouped/aggregate views are not implemented",
+      "statements": 16,
+      "files": 9
+    },
+    {
+      "message": "SHOW CREATE TABLE for views is not implemented",
+      "statements": 12,
+      "files": 9
+    },
+    {
+      "message": "type REAL is not implemented",
+      "statements": 10,
+      "files": 9
+    },
+    {
+      "message": "multi-table DELETE is not implemented",
+      "statements": 30,
+      "files": 8
+    },
+    {
+      "message": "type geometry is not implemented",
+      "statements": 29,
+      "files": 8
+    },
+    {
+      "message": "type signed is not implemented",
+      "statements": 26,
+      "files": 8
+    },
+    {
+      "message": "type ENUM('a', 'b', 'c') is not implemented",
+      "statements": 10,
+      "files": 8
+    },
+    {
+      "message": "type ENUM('red', 'blue', 'green') is not implemented",
+      "statements": 10,
+      "files": 8
+    },
+    {
+      "message": "type TIMESTAMP is not implemented",
+      "statements": 10,
+      "files": 8
+    },
+    {
+      "message": "type DECIMAL(10,2) is not implemented",
+      "statements": 28,
+      "files": 7
+    },
+    {
+      "message": "type FLOAT is not implemented",
+      "statements": 18,
+      "files": 7
+    },
+    {
+      "message": "mixed-type arithmetic is not implemented",
+      "statements": 15,
+      "files": 7
+    },
+    {
+      "message": "unsigned integer arithmetic is not implemented",
+      "statements": 15,
+      "files": 7
+    },
+    {
+      "message": "IN comparison between these types is not implemented",
+      "statements": 14,
+      "files": 7
+    },
+    {
+      "message": "SHOW modifier is not implemented",
+      "statements": 14,
+      "files": 7
+    },
+    {
+      "message": "string function conversion for this type is not implemented",
+      "statements": 14,
+      "files": 7
+    },
+    {
+      "message": "type LONGTEXT is not implemented",
+      "statements": 10,
+      "files": 7
+    },
+    {
+      "message": "type MEDIUMTEXT is not implemented",
+      "statements": 9,
+      "files": 7
+    },
+    {
+      "message": "type TINYTEXT is not implemented",
+      "statements": 7,
+      "files": 7
+    },
+    {
+      "message": "role name is not supported",
+      "statements": 19,
+      "files": 6
+    },
+    {
+      "message": "type VARBINARY(20) is not implemented",
+      "statements": 18,
+      "files": 6
+    },
+    {
+      "message": "type CHAR is not implemented",
+      "statements": 15,
+      "files": 6
+    },
+    {
+      "message": "type VARCHAR is not implemented",
+      "statements": 14,
+      "files": 6
+    },
+    {
+      "message": "type TEXT is not implemented",
+      "statements": 12,
+      "files": 6
+    },
+    {
+      "message": "type BIT(10) is not implemented",
+      "statements": 8,
+      "files": 6
+    },
+    {
+      "message": "type VARBINARY is not implemented",
+      "statements": 23,
+      "files": 5
+    },
+    {
+      "message": "joining views or system tables is not implemented",
+      "statements": 22,
+      "files": 5
+    },
+    {
+      "message": "type DECIMAL(38,0) is not implemented",
+      "statements": 22,
+      "files": 5
+    },
+    {
+      "message": "type DECIMAL is not implemented",
+      "statements": 18,
+      "files": 5
+    },
+    {
+      "message": "type TINYINT is not implemented",
+      "statements": 12,
+      "files": 5
+    },
+    {
+      "message": "type JSON is not implemented",
+      "statements": 11,
+      "files": 5
+    },
+    {
+      "message": "type SMALLINT is not implemented",
+      "statements": 11,
+      "files": 5
+    },
+    {
+      "message": "not supported: command CHECKPOINT not supported",
+      "statements": 7,
+      "files": 5
+    },
+    {
+      "message": "type year is not implemented",
+      "statements": 95,
+      "files": 4
+    },
+    {
+      "message": "role or user name is not supported",
+      "statements": 35,
+      "files": 4
+    },
+    {
+      "message": "not supported: command DISKCLEANER not supported",
+      "statements": 20,
+      "files": 4
+    },
+    {
+      "message": "user statement is not implemented",
+      "statements": 17,
+      "files": 4
+    },
+    {
+      "message": "user or role name is not supported",
+      "statements": 16,
+      "files": 4
+    },
+    {
+      "message": "type BIGINT UNSIGNED is not implemented",
+      "statements": 10,
+      "files": 4
+    },
+    {
+      "message": "stored views using conditional expressions are not implemented",
+      "statements": 8,
+      "files": 4
+    },
+    {
+      "message": "type ENUM('low', 'medium', 'high', 'critical') is not implemented",
+      "statements": 4,
+      "files": 4
+    },
+    {
+      "message": "DATETIME arithmetic is not implemented",
+      "statements": 24,
+      "files": 3
+    },
+    {
+      "message": "complete system table metadata is not implemented",
+      "statements": 21,
+      "files": 3
+    },
+    {
+      "message": "DATE arithmetic is not implemented",
+      "statements": 15,
+      "files": 3
+    },
+    {
+      "message": "mixed signed and unsigned conditional results are not implemented",
+      "statements": 12,
+      "files": 3
+    },
+    {
+      "message": "not supported: command GLOBALCHECKPOINT not supported",
+      "statements": 11,
+      "files": 3
+    },
+    {
+      "message": "not supported: command INSPECT not supported",
+      "statements": 11,
+      "files": 3
+    },
+    {
+      "message": "type VARBINARY(100) is not implemented",
+      "statements": 11,
+      "files": 3
+    },
+    {
+      "message": "SET ROLE for administrators is not implemented",
+      "statements": 9,
+      "files": 3
+    },
+    {
+      "message": "type TINYINT UNSIGNED is not implemented",
+      "statements": 7,
+      "files": 3
+    },
+    {
+      "message": "type geometry32 is not implemented",
+      "statements": 6,
+      "files": 3
+    },
+    {
+      "message": "type BINARY(2) is not implemented",
+      "statements": 5,
+      "files": 3
+    },
+    {
+      "message": "type BINARY(4) is not implemented",
+      "statements": 4,
+      "files": 3
+    },
+    {
+      "message": "type VARBINARY(4) is not implemented",
+      "statements": 4,
+      "files": 3
+    },
+    {
+      "message": "INSERT source is not implemented",
+      "statements": 3,
+      "files": 3
+    },
+    {
+      "message": "type BIT(8) is not implemented",
+      "statements": 3,
+      "files": 3
+    },
+    {
+      "message": "type ENUM('1', '2', '3', '4', '5') is not implemented",
+      "statements": 3,
+      "files": 3
+    },
+    {
+      "message": "type ENUM('a', 'b') is not implemented",
+      "statements": 3,
+      "files": 3
+    },
+    {
+      "message": "type ENUM('active', 'inactive') is not implemented",
+      "statements": 3,
+      "files": 3
+    },
+    {
+      "message": "type TIMESTAMP(6) is not implemented",
+      "statements": 3,
+      "files": 3
+    },
+    {
+      "message": "row-valued subqueries are not implemented",
+      "statements": 79,
+      "files": 2
+    },
+    {
+      "message": "TIMESTAMP arithmetic is not implemented",
+      "statements": 15,
+      "files": 2
+    },
+    {
+      "message": "not supported: command MOTABLESTATS not supported",
+      "statements": 13,
+      "files": 2
+    },
+    {
+      "message": "TIME arithmetic is not implemented",
+      "statements": 12,
+      "files": 2
+    },
+    {
+      "message": "role DDL options, transactions and prepare are not implemented",
+      "statements": 10,
+      "files": 2
+    },
+    {
+      "message": "type point is not implemented",
+      "statements": 10,
+      "files": 2
+    },
+    {
+      "message": "DECIMAL comparison with scientific numeric literals is not implemented",
+      "statements": 9,
+      "files": 2
+    },
+    {
+      "message": "type ENUM('T', 'E') is not implemented",
+      "statements": 9,
+      "files": 2
+    },
+    {
+      "message": "type VARBINARY(10) is not implemented",
+      "statements": 9,
+      "files": 2
+    },
+    {
+      "message": "wildcard aggregate projection is not implemented",
+      "statements": 9,
+      "files": 2
+    },
+    {
+      "message": "type TIMESTAMP(0) is not implemented",
+      "statements": 8,
+      "files": 2
+    },
+    {
+      "message": "not supported: command ADDFAULTPOINT not supported",
+      "statements": 6,
+      "files": 2
+    },
+    {
+      "message": "type DECIMAL(3,2) is not implemented",
+      "statements": 6,
+      "files": 2
+    },
+    {
+      "message": "type INT UNSIGNED is not implemented",
+      "statements": 6,
+      "files": 2
+    },
+    {
+      "message": "type SMALLINT UNSIGNED is not implemented",
+      "statements": 6,
+      "files": 2
+    },
+    {
+      "message": "type DECIMAL(5,2) is not implemented",
+      "statements": 5,
+      "files": 2
+    },
+    {
+      "message": "view privilege is not implemented",
+      "statements": 5,
+      "files": 2
+    },
+    {
+      "message": "function arguments are not implemented",
+      "statements": 3,
+      "files": 2
+    },
+    {
+      "message": "type DECIMAL(10,5) is not implemented",
+      "statements": 3,
+      "files": 2
+    },
+    {
+      "message": "vector grouping, DISTINCT and extrema are not implemented",
+      "statements": 3,
+      "files": 2
+    },
+    {
+      "message": "account DDL in a transaction is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "not supported: JSON column 'col3' cannot be in index",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "not supported: TEXT column 'col3' cannot be in index",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "qualified index names are not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "stored views using BETWEEN or LIKE are not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type BINARY(255) is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type BIT is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type DECIMAL(20,15) is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type DECIMAL(22,2) is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type DECIMAL(6) is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type ENUM('4', '3', '2', '1') is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type ENUM('A', 'B', 'C') is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type ENUM('Pending', 'Processing', 'Completed', 'Cancelled') is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type ENUM('apple', 'banana', 'orange') is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type FLOAT(23) is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type SIGNED is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type TIMESTAMP(1) is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type TIMESTAMP(2) is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type TIMESTAMP(3) is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "type VARBINARY(3) is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "aggregate modifier is not implemented",
+      "statements": 40,
+      "files": 1
+    },
+    {
+      "message": "ALTER ROLE option is not implemented",
+      "statements": 21,
+      "files": 1
+    },
+    {
+      "message": "ORDER BY modifier is not implemented",
+      "statements": 12,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(23,2) is not implemented",
+      "statements": 9,
+      "files": 1
+    },
+    {
+      "message": "not supported: command MERGEOBJECTS not supported",
+      "statements": 8,
+      "files": 1
+    },
+    {
+      "message": "type VARBINARY(1) is not implemented",
+      "statements": 8,
+      "files": 1
+    },
+    {
+      "message": "CASE comparison type is not implemented",
+      "statements": 6,
+      "files": 1
+    },
+    {
+      "message": "DATETIME comparison is not implemented for this type",
+      "statements": 6,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('egwjqebwq', 'qwewqewqeqewq', 'weueiwqeowqehwgqjhenw') is not implemented",
+      "statements": 6,
+      "files": 1
+    },
+    {
+      "message": "DECIMAL assignment type is not implemented",
+      "statements": 5,
+      "files": 1
+    },
+    {
+      "message": "TIMESTAMP comparison is not implemented for this type",
+      "statements": 5,
+      "files": 1
+    },
+    {
+      "message": "type BINARY(20) is not implemented",
+      "statements": 5,
+      "files": 1
+    },
+    {
+      "message": "AUTO_INCREMENT with a default is not implemented",
+      "statements": 4,
+      "files": 1
+    },
+    {
+      "message": "not supported: command PREFETCH-ON-SUBSCRIBED not supported",
+      "statements": 4,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(20,18) is not implemented",
+      "statements": 4,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(38,1) is not implemented",
+      "statements": 4,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('male', 'female') is not implemented",
+      "statements": 4,
+      "files": 1
+    },
+    {
+      "message": "type SET('red', 'green', 'blue') is not implemented",
+      "statements": 4,
+      "files": 1
+    },
+    {
+      "message": "JSON grouping, DISTINCT and extrema are not implemented",
+      "statements": 3,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(10,1) is not implemented",
+      "statements": 3,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(20,10) is not implemented",
+      "statements": 3,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(5,0) is not implemented",
+      "statements": 3,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(65,30) is not implemented",
+      "statements": 3,
+      "files": 1
+    },
+    {
+      "message": "type FLOAT(3) is not implemented",
+      "statements": 3,
+      "files": 1
+    },
+    {
+      "message": "ALTER USER option is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "DROP ACCOUNT option is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "column collation is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type BINARY(1) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type BINARY(100) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type BINARY(30) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(18,0) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(19,0) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(19,2) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(20,5) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(38) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(38,10) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(5,3) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(65,0) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(65,1) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('abc', 'def') is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('数据库', '数据库管理', '数据库管理软件') is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('数据库', '数据库系统', '数据库管理系统') is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type VARBINARY(30) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type VARBINARY(65535) is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "type linestring is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "DATE comparison is not implemented for this type",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "DROP INDEX clause is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "JSON ordering is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "SET GLOBAL time_zone is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "mixing comma sources and JOIN is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "preparing DROP ACCOUNT is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "stored views using string functions are not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table privilege is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table privilege statement is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type BINARY(0) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type BINARY(16) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type BINARY(200) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type BINARY(3) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type CHAR(1) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type CHAR(10) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type CHAR(20) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type CHAR(32) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(20) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(20,3) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(20,6) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(26) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(65,4) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type DECIMAL(7,2) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('  云原生数据库  ', '存储引擎 TAE', 'database system') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('123214', '*&*(234', 'database数据库') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('2133212312hsay899323--__', 'euijn2fde324', 'e32rew') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('38921384', 'abc', '', 'MOMOMO', '矩阵起源') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('Pending', 'Shipped', 'Delivered', 'Cancelled') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('Y', 'N') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('abc', 'def', 'database') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('active', 'disabled') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('active', 'inactive', '活动', '非活动') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('database', 'database management', 'database management system') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('ejwuijfew', 'ewrwrewretr', 'werwre') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('hfjsa', '123214321', '&**())_') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('qy4iujd3wi4fu4h3f', '323242r34df432432', '32e3ewfdewrew') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type ENUM('x-small', 'small', 'medium', 'large', 'x-large') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type FLOAT(20) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type FLOAT(34) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type Int32 is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type MEDIUMINT is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type NUMERIC(10,3) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type NUMERIC(5,2) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type SET('a', 'b') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type SET('a', 'b', 'c') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type SET('option1', 'option2', '选项1', '选项2') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type SET('x', 'y') is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type TIMESTAMP(4) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type TIMESTAMP(5) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type VARBINARY(16) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type VARBINARY(2) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type VARBINARY(200) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type VARBINARY(255) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type VARBINARY(6) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type VARBINARY(65536) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type VARCHAR(1) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type VARCHAR(10) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type VARCHAR(100) is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type fulltext is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type geography is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type geometrycollection is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type multilinestring is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type year(4) is not implemented",
+      "statements": 1,
+      "files": 1
+    }
+  ],
+  "series_sql_cooccurrence": [
+    {
+      "message": "generate_series exceeds local-alpha scan budget",
+      "statements": 37,
+      "files": 26
+    },
+    {
+      "message": "result/sort exceeds 4 MiB; reduce projection or data",
+      "statements": 30,
+      "files": 13
+    },
+    {
+      "message": "expression operator is not implemented",
+      "statements": 19,
+      "files": 12
+    },
+    {
+      "message": "table d1.t1 does not exist",
+      "statements": 16,
+      "files": 7
+    },
+    {
+      "message": "table d1.t2 does not exist",
+      "statements": 6,
+      "files": 5
+    },
+    {
+      "message": "table acc_test01.s3t does not exist",
+      "statements": 5,
+      "files": 3
+    },
+    {
+      "message": "table test.s3t does not exist",
+      "statements": 4,
+      "files": 3
+    },
+    {
+      "message": "INSERT source is not implemented",
+      "statements": 3,
+      "files": 3
+    },
+    {
+      "message": "The mo-tester can not get valid connection to mo",
+      "statements": 3,
+      "files": 3
+    },
+    {
+      "message": "table test.t2 does not exist",
+      "statements": 3,
+      "files": 3
+    },
+    {
+      "message": "table d1.t4 does not exist",
+      "statements": 4,
+      "files": 2
+    },
+    {
+      "message": "table test.t1 does not exist",
+      "statements": 4,
+      "files": 2
+    },
+    {
+      "message": "function is not implemented",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "statement contains unsupported clauses",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "table d1.t3 does not exist",
+      "statements": 2,
+      "files": 2
+    },
+    {
+      "message": "JOIN operator or constraint is not implemented",
+      "statements": 14,
+      "files": 1
+    },
+    {
+      "message": "invalid input: the type of generate_series start must be int32 or int64",
+      "statements": 12,
+      "files": 1
+    },
+    {
+      "message": "SQL statement is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "expression is not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "joins, table aliases and table functions are not implemented",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "table join.t2 does not exist",
+      "statements": 2,
+      "files": 1
+    },
+    {
+      "message": "invalid input: the type of generate_series end must be int32 or int64",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "invalid input: the type of generate_series step must be int32 or int64",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "missing table",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table block_or_cpk.cpk_int does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table block_or_cpk.cpk_varchar does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table block_or_spk.spk_decimal does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table block_or_spk.spk_double does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table block_or_spk.spk_uuid does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table block_or_spk.spk_varchar does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table d1.t6 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table db1.t1 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table db1.t4 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table delete.t7 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table fulltext.empty_fulltext does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table fulltext.t0 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table in_range_operator.test_large_decimal does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table in_range_operator.test_large_float does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table in_range_operator.test_large_varchar does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table insert.t1 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table qetest.t does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table test.t0 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table test.t4 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table test.t5 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table test01.s3t does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table test_generated_col.t42_churn does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table testdb.t2 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table testdb.t3 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table testdb.t4 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table testdb.t5 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "table vec_null_panic_db.t1 does not exist",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type BIGINT is not implemented",
+      "statements": 1,
+      "files": 1
+    },
+    {
+      "message": "type VARCHAR is not implemented",
+      "statements": 1,
+      "files": 1
+    }
+  ],
+  "targeted_original_case": {
+    "before": {
+      "scope": "function/table_func_generate_series.test",
+      "case_result_sha256": "b36f48906eddf155e5dbfb8a6d6a5e8e19240237413f058684f63ca7636b6071",
+      "binary_sha256": "f246bd3cc0fd42f1c3886b07a41e55edab29a5d245d914582468806ba1cc5557",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "fixture_password_source": "synthetic",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.28901379089802504,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 56,
+        "success": 5,
+        "failed": 51,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "upstream_skipped_files": [],
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "evidence": "cj-series-baseline-20261113",
+      "artifact_sha256": {
+        "summary.json": "2ec8ba86c951d67092fa021897edab1a685b84bb612327e7d1174252389f24e3",
+        "report.txt": "831347bef33ef3be7ebf244a4b722b5e1fae19d38e74f8b79ce48a3a81b65192",
+        "tester.log": "492b4408e406864321a234853278969b43c14a6c1aed940fcec00eaaa1067147",
+        "error.txt": "1de27da358acf610755c880d973fe172fb3922e2f3322c601f901801569ef630",
+        "success.txt": "c78e14a805060e77439fc9f5055ebdd4a721a641973da995967a5de9c6414d18",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    "after": {
+      "scope": "function/table_func_generate_series.test",
+      "case_result_sha256": "b36f48906eddf155e5dbfb8a6d6a5e8e19240237413f058684f63ca7636b6071",
+      "binary_sha256": "38c73a8bbeeb143c9b834975ff011f726f5d6fdae9b6620c9df981ff94ccfa08",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "fixture_password_source": "synthetic",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.4029441671445966,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 56,
+        "success": 26,
+        "failed": 30,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "upstream_skipped_files": [],
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "evidence": "cj-series-initial-20261113",
+      "artifact_sha256": {
+        "summary.json": "a02f919e7126deb976c5623855a161a516715176b1ef2431f995bc672b33da91",
+        "report.txt": "57c4f7fecec01c3859b18ccec62268d429c1cf89d1b94f75d7f57fe7d6627fe4",
+        "tester.log": "6072b2b4fecd6502867e7e82bb9251468c04af1e675a7bfec79952b8f4b799bf",
+        "error.txt": "33f146dc33cea235b0c02ba62ee520c18965f68cd5c1bad8959fae584dea28f9",
+        "success.txt": "09c0a1dda2b6a10354c62f762354f4a6e752af7c21bf9f692d403465d1d6a79f",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    "added_matches": [
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "a5e51838242aacca3fc2807867bae26b007290fea709b3256cc065370f734aaa",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "5a6510ac624b6a6b3133080eb676d86e926bd95e2314d256d8d6aeb0b29b65d7",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "2634a9d18004e0f6a1a3971abb2be3ea45d6c6e44bc093d8777f725fda8698bc",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "346341748cd98b1adf37805cbcc5fb64e7af052b0d0372a1482fa4ec72d1827e",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "dae48860526444c3036d2a4be5843a65681194f88b2030f6fff28c565e7617bf",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "03f86fbb91a2f25c2061dee0b7a2ac37802482a18d959710c2f2d10924576035",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "6a8699ce65c16ff0af95c0dbef927d2761795bf3e6d619367c3399e198ff3823",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "d7b49cc262f5d453d896529584a433b00bf02fe934ac279338bea3c60f8a5225",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "a9bbf705824f0ee3098cb6bb57eae6358036187704ab8ff2bc24de2dd50030e5",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "bcb42dd4aa82973d25d92a1ac5e717dddd2c5f7219ec74751fc6fca8a33cd507",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "aa1bc8c53e33b23e2e71c46200c2a114be16066a51f9317ca3bfc85a7a618f3d",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "ae83bbdff51be28b1b186fe49c8e4646b792f67d18b385de464975edd14432bc",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "372e6d3f243e35b9c25f0101f2e2bdc9e7be9289b3520d30195d29bc7f4d74d0",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "c01daa5825bc479793e7614ec3204c06b3aa09a7f12e1fbd6adf010d52a85dee",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "03ac94f9f2b213abd76ddcd8b8b28be43e0320324ff45b1c0ddb2834e0efb472",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "bd1f42fc81f5dae712b330a4bf3b161ccb9b6d0308024f1f3300b36be0e6f7c5",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "4fbeef5e9ea08a770d98eaaed95fae2bca757e97081ef8a70750550166b594ac",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "a281f9eda7b9c12c98615defec3d2a468073661e7051a491b75efb9b3569a5e1",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "ad7cbc0ede67f1b92d8a6ba19522729cfbb15e142ab94efe699f78c818706a74",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "975019105b32ae5d1c2784dd0d73102a1fed6555449f4c200bca0a6c7cf2b394",
+        "occurrences": 1
+      },
+      {
+        "file": "function/table_func_generate_series.test",
+        "sql_sha256": "3ad7f169c27dc1995f9b424b199824cf79ff63b97a54bf80f07c55986d472195",
+        "occurrences": 1
+      }
+    ],
+    "lost_matches": []
+  },
+  "orchestrator_source": "import collections\nimport hashlib\nimport json\nfrom pathlib import Path\nimport re\nimport sys\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / \"scripts\"))\nfrom mo_regression import case_name\nfrom mo_regression_report import ERROR_BLOCK, build_report, digest, scope_digest, slim\n\nartifacts = root / \"target/mo-regression\"\nsource = Path(\"/Users/fangyuan/code/matrixone/test/distributed\")\nprior_path = root / \"compatibility/results/2026-11-13-insert-select-full-suite-macos-arm64.json\"\nrecent_path = root / \"compatibility/results/2026-11-13-range-cleanup-regression-macos-arm64.json\"\nprior = json.loads(prior_path.read_text())\nrecent = json.loads(recent_path.read_text())\ncurrent = build_report(artifacts / \"cj-series-full-20261113\",\n                       artifacts / \"cj-series-isolated-20261113\", source / \"cases\", artifacts)\nif current[\"pending_isolated_reruns\"]:\n    raise ValueError(\"isolated reruns still pending\")\nif current[\"revisions\"] != prior[\"revisions\"]:\n    raise ValueError(\"upstream or tester revisions differ\")\n\ndef tree(path):\n    h = hashlib.sha256()\n    n = 0\n    for p in sorted(path.rglob(\"*\")):\n        if p.is_symlink():\n            raise ValueError(\"symlink in input tree\")\n        if p.is_file():\n            name = str(p.relative_to(path)).encode()\n            body = p.read_bytes()\n            h.update(len(name).to_bytes(8, \"big\") + name + len(body).to_bytes(8, \"big\") + body)\n            n += 1\n    return {\"files\": n, \"sha256\": h.hexdigest()}\n\nend = {name: tree(source / name) for name in (\"cases\", \"resources\")}\nif end != recent[\"official_input_trees_after\"]:\n    raise ValueError(\"official inputs differ from last recorded tree\")\nif [(x[\"file\"], x[\"case_sha256\"], x[\"result_sha256\"]) for x in current[\"files\"]] != [\n    (x[\"file\"], x[\"case_sha256\"], x[\"result_sha256\"]) for x in prior[\"files\"]\n]:\n    raise ValueError(\"case/result inventory differs from previous report\")\nold_pass = {x[\"file\"] for x in prior[\"files\"] if x[\"mixed\"][\"status\"] == \"passed\"}\nnew_pass = {x[\"file\"] for x in current[\"files\"] if x[\"mixed\"][\"status\"] == \"passed\"}\ncurrent[\"official_input_trees_at_previous_stage_end\"] = recent[\"official_input_trees_after\"]\ncurrent[\"official_input_trees_after\"] = end\ncurrent[\"previous_passed_not_passed\"] = sorted(old_pass - new_pass)\ncurrent[\"previous_report\"] = str(prior_path.relative_to(root))\ncurrent[\"previous_report_sha256\"] = digest(prior_path)\nout = root / \"compatibility/results/2026-11-13-integer-series-full-suite-macos-arm64.json\"\nif out.exists():\n    raise ValueError(\"refusing to overwrite full report\")\nout.write_text(json.dumps(current, indent=2, ensure_ascii=False) + \"\\n\")\n\nby = collections.defaultdict(set)\nfor x in current[\"files\"]:\n    if \"evidence\" in x[\"mixed\"]:\n        by[x[\"mixed\"][\"evidence\"]].add(x[\"file\"])\ngroups = collections.defaultdict(lambda: [0, set()])\nseries = collections.defaultdict(lambda: [0, set()])\nfor evidence, names in by.items():\n    path = artifacts / evidence / \"error.txt\"\n    if not path.is_file():\n        continue\n    for block in path.read_text(errors=\"replace\").split(\"[ERROR]\\n\"):\n        m = ERROR_BLOCK.search(block)\n        if not m or case_name(m[1]) not in names:\n            continue\n        message = m[3].strip().split(\"\\n\", 1)[0]\n        name = case_name(m[1])\n        if any(x in message.lower() for x in (\"not implemented\", \"not supported\", \"unsupported\")):\n            groups[message][0] += 1\n            groups[message][1].add(name)\n        if re.search(r\"\\bgenerate_series\\s*\\(\", m[2], re.I):\n            series[message][0] += 1\n            series[message][1].add(name)\n\ndef ranked(items):\n    result = [{\"message\": k, \"statements\": v[0], \"files\": len(v[1])} for k, v in items.items()]\n    return sorted(result, key=lambda x: (-x[\"files\"], -x[\"statements\"], x[\"message\"]))\n\npattern = re.compile(r\"(?ms)^\\[cases/(.*?)\\]:(.*?)(?=^\\[cases/|\\Z)\")\npair = []\nfor label in (\"cj-series-baseline-20261113\", \"cj-series-initial-20261113\"):\n    directory = artifacts / label\n    record = json.loads((directory / \"summary.json\").read_text())\n    count, case_digest = scope_digest(source / \"cases\", record[\"scope\"])\n    if count != 1 or case_digest != record[\"case_result_sha256\"] or not record[\"metadata_compared\"]:\n        raise ValueError(\"target case inputs differ\")\n    if record[\"timed_out\"] or record[\"infrastructure_errors\"] or record[\"unreported_files\"]:\n        raise ValueError(\"target case has an infrastructure error\")\n    counts = collections.Counter((case_name(f), s.rstrip()) for f, s in\n                                  pattern.findall((directory / \"success.txt\").read_text(errors=\"replace\")))\n    record[\"evidence\"] = label\n    pair.append((record, counts))\nfor key in (\"scope\", \"case_result_sha256\", \"tester_classes_and_jars_sha256\", \"tester_diff_sha256\",\n            \"fixture_user\", \"fixture_password_source\", \"driver_timezone\", \"socket_timeout_ms\"):\n    if pair[0][0][key] != pair[1][0][key]:\n        raise ValueError(\"target case differs in \" + key)\nif pair[1][0][\"binary_sha256\"] != current[\"binary_sha256\"]:\n    raise ValueError(\"target candidate binary differs from full suite\")\nif pair[0][0][\"binary_sha256\"] != recent[\"binary_sha256\"]:\n    raise ValueError(\"target baseline binary differs from the previous stage\")\n\ndef changes(counter):\n    return [{\"file\": file, \"sql_sha256\": hashlib.sha256(sql.encode()).hexdigest(), \"occurrences\": n}\n            for (file, sql), n in sorted(counter.items())]\n\ntargeted = {\"before\": slim(pair[0][0], artifacts), \"after\": slim(pair[1][0], artifacts),\n            \"added_matches\": changes(pair[1][1] - pair[0][1]),\n            \"lost_matches\": changes(pair[0][1] - pair[1][1])}\ncluster = {\"description\": \"Actual mixed-report error messages. Categories and SQL text co-occurrences overlap and can include cascading failures. The targeted successful SQL multiset includes expected errors and cleanup.\",\n           \"full_report\": str(out.relative_to(root)), \"full_report_sha256\": digest(out),\n           \"error_groups\": ranked(groups), \"series_sql_cooccurrence\": ranked(series),\n           \"targeted_original_case\": targeted, \"orchestrator_source\": Path(__file__).read_text()}\ndest = root / \"compatibility/results/2026-11-13-integer-series-clusters-macos-arm64.json\"\nif dest.exists():\n    raise ValueError(\"refusing to overwrite cluster report\")\ndest.write_text(json.dumps(cluster, indent=2, ensure_ascii=False) + \"\\n\")\nprint(json.dumps({\"domain_summary\": current[\"domain_summary\"], \"mixed_summary\": current[\"mixed_summary\"],\n                  \"previous_passed_not_passed\": current[\"previous_passed_not_passed\"],\n                  \"target_added\": sum(x[\"occurrences\"] for x in targeted[\"added_matches\"]),\n                  \"target_lost\": sum(x[\"occurrences\"] for x in targeted[\"lost_matches\"]),\n                  \"top_error_groups\": cluster[\"error_groups\"][:10],\n                  \"series_sql_cooccurrence\": cluster[\"series_sql_cooccurrence\"][:10]},\n                 indent=2, ensure_ascii=False))\n",
+  "numeric_cast_text_cooccurrence": {
+    "description": "Failures whose actual type error and SQL text containing CAST co-occur; multiple types and preceding failures can overlap.",
+    "statements": 175,
+    "files": [
+      "distinct/distinct.sql",
+      "disttae/disttae_filters/reader_filters/block_reader/block_or_no_pk.sql",
+      "dml/select/select.test",
+      "dtype/TimeToInt.sql",
+      "dtype/bigint.test",
+      "dtype/boundary_comprehensive.sql",
+      "dtype/char.test",
+      "dtype/decimal.test",
+      "dtype/float.test",
+      "dtype/int.test",
+      "dtype/smallint.test",
+      "dtype/text.test",
+      "dtype/text_1.sql",
+      "dtype/tinyint.test",
+      "dtype/varchar.test",
+      "expression/int_interval_arithmetic.sql",
+      "expression/set_variable.sql",
+      "function/func_aggr_sum.test",
+      "function/func_bit.sql",
+      "function/func_bit_count.test",
+      "function/func_cast.test",
+      "function/func_coalesce.test",
+      "function/func_datetime_maketime.test",
+      "function/func_datetime_period_add.test",
+      "function/func_datetime_period_diff.test",
+      "function/func_datetime_sec_to_time.test",
+      "function/func_div_by_zero.sql",
+      "function/func_hex_unhex.sql",
+      "function/func_if.test",
+      "function/func_load_file_datalink.sql",
+      "function/func_math_abs.test",
+      "function/func_math_ceil.test",
+      "function/func_math_round.test",
+      "function/func_math_sign.test",
+      "function/func_math_truncate.test",
+      "function/func_misc_inet.test",
+      "function/func_string_char.test",
+      "function/func_string_elt.test",
+      "function/func_string_make_set.test",
+      "function/table_func_generate_series.test",
+      "geo/geo_review_fixes.sql",
+      "prepare/prepare_all.sql",
+      "vector/vector_func.sql"
+    ],
+    "types": [
+      {
+        "type": "BIGINT",
+        "statements": 17,
+        "files": [
+          "dtype/boundary_comprehensive.sql",
+          "dtype/text_1.sql",
+          "function/func_bit_count.test",
+          "function/func_div_by_zero.sql",
+          "function/func_load_file_datalink.sql",
+          "function/func_math_sign.test",
+          "function/func_string_char.test",
+          "function/func_string_make_set.test",
+          "function/table_func_generate_series.test",
+          "geo/geo_review_fixes.sql"
+        ]
+      },
+      {
+        "type": "DOUBLE",
+        "statements": 20,
+        "files": [
+          "dml/select/select.test",
+          "dtype/decimal.test",
+          "dtype/text_1.sql",
+          "function/func_bit.sql",
+          "function/func_bit_count.test",
+          "function/func_div_by_zero.sql",
+          "function/func_load_file_datalink.sql",
+          "function/func_math_sign.test",
+          "function/func_math_truncate.test"
+        ]
+      },
+      {
+        "type": "FLOAT",
+        "statements": 18,
+        "files": [
+          "dtype/text_1.sql",
+          "function/func_bit.sql",
+          "function/func_bit_count.test",
+          "function/func_div_by_zero.sql",
+          "function/func_load_file_datalink.sql",
+          "function/func_math_sign.test",
+          "function/func_math_truncate.test"
+        ]
+      },
+      {
+        "type": "INT",
+        "statements": 36,
+        "files": [
+          "disttae/disttae_filters/reader_filters/block_reader/block_or_no_pk.sql",
+          "dtype/TimeToInt.sql",
+          "dtype/boundary_comprehensive.sql",
+          "dtype/text_1.sql",
+          "expression/int_interval_arithmetic.sql",
+          "function/func_div_by_zero.sql",
+          "function/func_load_file_datalink.sql",
+          "function/func_math_sign.test",
+          "function/func_misc_inet.test",
+          "function/func_string_char.test",
+          "function/func_string_elt.test",
+          "function/func_string_make_set.test",
+          "vector/vector_func.sql"
+        ]
+      },
+      {
+        "type": "REAL",
+        "statements": 1,
+        "files": [
+          "function/func_cast.test"
+        ]
+      },
+      {
+        "type": "SIGNED",
+        "statements": 28,
+        "files": [
+          "distinct/distinct.sql",
+          "dtype/bigint.test",
+          "dtype/float.test",
+          "dtype/int.test",
+          "dtype/smallint.test",
+          "dtype/tinyint.test",
+          "function/func_aggr_sum.test",
+          "function/func_cast.test",
+          "function/func_misc_inet.test"
+        ]
+      },
+      {
+        "type": "UNSIGNED",
+        "statements": 55,
+        "files": [
+          "dtype/bigint.test",
+          "dtype/char.test",
+          "dtype/float.test",
+          "dtype/int.test",
+          "dtype/smallint.test",
+          "dtype/text.test",
+          "dtype/tinyint.test",
+          "dtype/varchar.test",
+          "expression/set_variable.sql",
+          "function/func_cast.test",
+          "function/func_coalesce.test",
+          "function/func_datetime_maketime.test",
+          "function/func_datetime_period_add.test",
+          "function/func_datetime_period_diff.test",
+          "function/func_datetime_sec_to_time.test",
+          "function/func_hex_unhex.sql",
+          "function/func_if.test",
+          "function/func_math_abs.test",
+          "function/func_math_ceil.test",
+          "function/func_math_round.test",
+          "function/func_misc_inet.test",
+          "function/func_string_elt.test",
+          "prepare/prepare_all.sql"
+        ]
+      }
+    ],
+    "source": "import collections, json, re, sys\nfrom pathlib import Path\nroot = Path.cwd()\nsys.path.insert(0, str(root / \"scripts\"))\nfrom mo_regression import case_name\nfrom mo_regression_report import ERROR_BLOCK, digest, scope_digest, slim\nfull_path = root / \"compatibility/results/2026-11-13-integer-series-full-suite-macos-arm64.json\"\nclusters_path = root / \"compatibility/results/2026-11-13-integer-series-clusters-macos-arm64.json\"\nfull = json.loads(full_path.read_text())\nclusters = json.loads(clusters_path.read_text())\nartifacts = root / \"target/mo-regression\"\nby = collections.defaultdict(set)\nfor item in full[\"files\"]:\n    if \"evidence\" in item[\"mixed\"]:\n        by[item[\"mixed\"][\"evidence\"]].add(item[\"file\"])\ncounts = collections.Counter()\nfiles = collections.defaultdict(set)\nall_files = set()\ntotal = 0\nfor evidence, names in by.items():\n    path = artifacts / evidence / \"error.txt\"\n    if not path.is_file():\n        continue\n    for block in path.read_text(errors=\"replace\").split(\"[ERROR]\\n\"):\n        match = ERROR_BLOCK.search(block)\n        if not match or case_name(match[1]) not in names:\n            continue\n        message = match[3].strip().split(\"\\n\", 1)[0]\n        kind = re.fullmatch(r\"type (INT|INTEGER|BIGINT|UNSIGNED|DOUBLE|REAL|FLOAT|SIGNED) is not implemented\", message, re.I)\n        if kind and re.search(r\"\\bCAST\\s*\\(\", match[2], re.I):\n            name = case_name(match[1])\n            counts[kind[1].upper()] += 1\n            files[kind[1].upper()].add(name)\n            all_files.add(name)\n            total += 1\nlabel = \"cj-numeric-cast-baseline-20261113\"\nrecord = json.loads((artifacts / label / \"summary.json\").read_text())\ncount, case_digest = scope_digest(Path(\"/Users/fangyuan/code/matrixone/test/distributed/cases\"), record[\"scope\"])\nif count != 1 or record[\"case_result_sha256\"] != case_digest or not record[\"metadata_compared\"]:\n    raise ValueError(\"official baseline input or metadata mismatch\")\nif record[\"binary_sha256\"] != full[\"binary_sha256\"]:\n    raise ValueError(\"baseline binary differs from full-suite binary\")\nrecord[\"evidence\"] = label\nclusters[\"numeric_cast_text_cooccurrence\"] = {\n    \"description\": \"Failures whose actual type error and SQL text containing CAST co-occur; multiple types and preceding failures can overlap.\",\n    \"statements\": total, \"files\": sorted(all_files),\n    \"types\": [{\"type\": kind, \"statements\": counts[kind], \"files\": sorted(files[kind])}\n              for kind in sorted(counts)],\n    \"source\": Path(__file__).read_text(),\n    \"original_func_cast_baseline\": slim(record, artifacts),\n}\nclusters_path.write_text(json.dumps(clusters, indent=2, ensure_ascii=False) + \"\\n\")\nprint(\"numeric CAST text/error co-occurrence:\", total, \"statements,\", len(all_files), \"files\")\nprint(\"original baseline:\", record[\"summary\"], \"exit\", record[\"tester_exit_code\"])\n",
+    "original_func_cast_baseline": {
+      "scope": "function/func_cast.test",
+      "case_result_sha256": "98dcfb9bd71ec239ee74044be32deae191326cdee26cf485105bbae6655b7fa9",
+      "binary_sha256": "38c73a8bbeeb143c9b834975ff011f726f5d6fdae9b6620c9df981ff94ccfa08",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "fixture_user": "fixture",
+      "fixture_password_source": "synthetic",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.49999379087239504,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 122,
+        "success": 48,
+        "failed": 74,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "upstream_skipped_files": [],
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "evidence": "cj-numeric-cast-baseline-20261113",
+      "artifact_sha256": {
+        "summary.json": "80e4905fca494a3015abfe0bf040f8e3ea0674c60752e6611b038db768aee119",
+        "report.txt": "8c29d797aba37414a296726a5f772841a15b39aac830592572e6694441b4ec94",
+        "tester.log": "e8da1ee4d713724d1b08fff183fd19a599f100c49e3ad92d50df56a114fdb21c",
+        "error.txt": "9df1dde6020cb703d3c93de23e3bdc9c10bad99833f6c477ec9b4e177d622f95",
+        "success.txt": "1095a1ddb0477a3d1ddabc1af1918b69be94e0be3ee14e7c89c20a3c55dc87a0",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    }
+  }
+}

@@ -104,8 +104,69 @@ fn execute(
         );
     }
 
+    if !crate::sql::is_multi(query) && crate::series::uses(query) {
+        if let Some(principal) = &session.principal {
+            roles::check(
+                view,
+                principal,
+                false,
+                session.secondary_roles,
+                &session.cancel,
+            )?;
+        }
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            unreachable!()
+        };
+        let series = crate::series::source(&select.from[0])?.unwrap();
+        let range = series.plan(context, prepare)?;
+        let schema = crate::series::schema();
+        let bound = crate::relation_bind::query(query, false)?;
+        if crate::aggregate::needed(&bound) {
+            let (rewritten, output, plan) = crate::aggregate::plan(&bound, Some(&schema), context)?;
+            let SetExpr::Select(select) = bound.body.as_ref() else {
+                unreachable!()
+            };
+            return crate::query::select_rows(
+                &rewritten,
+                Some(output),
+                context,
+                &session.cancel,
+                prepare,
+                || {
+                    plan.execute(
+                        range.unwrap().rows(&session.cancel)?,
+                        Some(&schema),
+                        select.selection.as_ref(),
+                        context,
+                        &session.cancel,
+                    )
+                },
+            );
+        }
+        return crate::query::select_rows(
+            &bound,
+            Some(schema),
+            context,
+            &session.cancel,
+            prepare,
+            || range.unwrap().rows(&session.cancel),
+        );
+    }
+
     if crate::sql::is_multi(query) {
+        if let Some(principal) = &session.principal {
+            roles::check(
+                view,
+                principal,
+                false,
+                session.secondary_roles,
+                &session.cancel,
+            )?;
+        }
         for source in crate::sql::sources(query)? {
+            if crate::series::source(&source)?.is_some() {
+                continue;
+            }
             let name =
                 crate::schema::table_name(crate::sql::relation(&source)?, &session.database)?;
             view.check_system_table_visibility(&name)?;

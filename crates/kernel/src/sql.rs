@@ -225,7 +225,9 @@ fn one(factor: &TableFactor) -> Result<TableWithJoins> {
         relation: factor.clone(),
         joins: vec![],
     };
-    relation(&table)?;
+    if crate::series::source(&table)?.is_none() {
+        relation(&table)?;
+    }
     Ok(table)
 }
 
@@ -951,6 +953,7 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                 Command::Select(query, 0)
                     if !is_multi(&query)
                         && derived(&query).is_none()
+                        && !crate::series::uses(&query)
                         && matches!(query.body.as_ref(), SetExpr::Select(select) if select.distinct.is_none()) =>
                 {
                     Ok(Command::CreateView(name.clone(), query))
@@ -1140,7 +1143,7 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                         Command::Select(_, _) => (),
                         _ => return Err(Error::unsupported("derived query is not implemented")),
                     }
-                } else {
+                } else if crate::series::source(&select.from[0])?.is_none() {
                     relation(&select.from[0])?;
                 }
                 canonical += &format!(" FROM {}", join(&select.from));

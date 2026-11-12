@@ -31,7 +31,7 @@
 | [crates/kernel/src/engine/account_sql.rs](../crates/kernel/src/engine/account_sql.rs) | 211 |
 | [crates/kernel/src/engine/accounts.rs](../crates/kernel/src/engine/accounts.rs) | 756 |
 | [crates/kernel/src/engine/bootstrap.rs](../crates/kernel/src/engine/bootstrap.rs) | 222 |
-| [crates/kernel/src/engine/derived_query.rs](../crates/kernel/src/engine/derived_query.rs) | 153 |
+| [crates/kernel/src/engine/derived_query.rs](../crates/kernel/src/engine/derived_query.rs) | 214 |
 | [crates/kernel/src/engine/insert_select.rs](../crates/kernel/src/engine/insert_select.rs) | 64 |
 | [crates/kernel/src/engine/login_control.rs](../crates/kernel/src/engine/login_control.rs) | 523 |
 | [crates/kernel/src/engine/password_history.rs](../crates/kernel/src/engine/password_history.rs) | 219 |
@@ -54,18 +54,19 @@
 | [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 642 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 749 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 394 |
-| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 507 |
+| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 524 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 173 |
-| [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 52 |
+| [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 53 |
 | [crates/kernel/src/like.rs](../crates/kernel/src/like.rs) | 77 |
 | [crates/kernel/src/ownership.rs](../crates/kernel/src/ownership.rs) | 640 |
 | [crates/kernel/src/ownership/tests.rs](../crates/kernel/src/ownership/tests.rs) | 569 |
 | [crates/kernel/src/password_policy.rs](../crates/kernel/src/password_policy.rs) | 163 |
 | [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 647 |
-| [crates/kernel/src/relation_bind.rs](../crates/kernel/src/relation_bind.rs) | 265 |
+| [crates/kernel/src/relation_bind.rs](../crates/kernel/src/relation_bind.rs) | 269 |
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 732 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 336 |
-| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 1190 |
+| [crates/kernel/src/series.rs](../crates/kernel/src/series.rs) | 209 |
+| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 1193 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 369 |
 | [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 371 |
 | [crates/kernel/src/table_privileges.rs](../crates/kernel/src/table_privileges.rs) | 727 |
@@ -111,6 +112,7 @@
 | [crates/kernel/tests/drop_index.rs](../crates/kernel/tests/drop_index.rs) | 176 |
 | [crates/kernel/tests/drop_privileges.rs](../crates/kernel/tests/drop_privileges.rs) | 242 |
 | [crates/kernel/tests/explicit_ddl.rs](../crates/kernel/tests/explicit_ddl.rs) | 143 |
+| [crates/kernel/tests/generate_series.rs](../crates/kernel/tests/generate_series.rs) | 199 |
 | [crates/kernel/tests/hyphen_identifiers.rs](../crates/kernel/tests/hyphen_identifiers.rs) | 229 |
 | [crates/kernel/tests/in_list.rs](../crates/kernel/tests/in_list.rs) | 102 |
 | [crates/kernel/tests/insert_select.rs](../crates/kernel/tests/insert_select.rs) | 216 |
@@ -184,6 +186,7 @@
 | [internal/gateway/datetime_test.go](../internal/gateway/datetime_test.go) | 113 |
 | [internal/gateway/decimal_test.go](../internal/gateway/decimal_test.go) | 60 |
 | [internal/gateway/default_database_test.go](../internal/gateway/default_database_test.go) | 109 |
+| [internal/gateway/generate_series_test.go](../internal/gateway/generate_series_test.go) | 55 |
 | [internal/gateway/insert_select_test.go](../internal/gateway/insert_select_test.go) | 37 |
 | [internal/gateway/integer_32_test.go](../internal/gateway/integer_32_test.go) | 62 |
 | [internal/gateway/json_test.go](../internal/gateway/json_test.go) | 143 |
@@ -330,6 +333,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 323 个代码文件，68817 行。
+合计 326 个代码文件，69366 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

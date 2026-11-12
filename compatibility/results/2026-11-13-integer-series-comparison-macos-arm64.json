@@ -1,0 +1,3035 @@
+{
+  "description": "Comparison with the immediately preceding range-cleanup stage, using only original files with equal scope, input and fixture and no tester infrastructure errors. Success multisets include expected errors and cleanup and do not identify unique case lines.",
+  "baseline": "compatibility/results/2026-11-13-range-cleanup-regression-macos-arm64.json",
+  "baseline_sha256": "ec5257f7fd7d77d417a5538f679e10f1e7b169f63b1c7ad866aef67e2263a3a6",
+  "candidate": "compatibility/results/2026-11-13-integer-series-full-suite-macos-arm64.json",
+  "candidate_sha256": "c8d4a92f5ca8be852cfdb6bf68d3bc1643b322c2bb8aa3afd8eef71b2268b43c",
+  "comparable_pairs": 232,
+  "uncomparable": [
+    {
+      "file": "function/account_info_func.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/builtin.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_approx_count.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_avg.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_bitwise.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_count.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_group_concat.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_max.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_median.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_min.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_sample.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_std.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_sum.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_var_pop.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_aggr_var_samp.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_anyvalue.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_arrayagg.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_ascii.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_bit.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_bit_count.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_bitmap.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_bitmap2.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_cast.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_coalesce.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_coalesce_1.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_conv.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_convert_tz.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_crc32.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_cume_dist.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_date.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_date_format.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_date_format_1.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_addtime.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_curdate.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_curtime.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_date.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_date_add.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_datediff.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_dayname.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_dayofmonth.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_dayofweek.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_dayofyear.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_edge_cases.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_extract.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_from_days.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_get_format.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_hour.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_maketime.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_microsecond.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_minute.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_month.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_monthname.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_now.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_period_add.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_period_diff.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_quarter.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_scale.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_sec_to_time.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_second.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_subtime.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_time_format.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_time_to_sec.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_timediff.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_timestampadd.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_timestampadd_comprehensive.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_timestampadd_edge_cases.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_timestampadd_timestampdiff_integration.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_timestampdiff.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_timestampdiff_comprehensive.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_timestampdiff_edge_cases.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_timezone.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_todate.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_unixtime.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_utc_date.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_utc_time.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_utc_timestamp.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_weekday.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_weekofyear.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_year.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_datetime_yearweek.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_decode_encode.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_div_by_zero.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_div_by_zero_prepare.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_div_by_zero_strict_mode.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_encode_decode.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_field.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_geometry.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_hex.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_hex_unhex.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_hll.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_if.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_interval.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_jq.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_agg.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_array.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_array2.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_arrow.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_extract.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_extract_order.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_insert.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_keys.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_length.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_length2.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_object.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_object2.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_pretty.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_quote.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_replace.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_row.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_schema.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_set.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_type.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_unquote.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_valid.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_json_value.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_last_day.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_like.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_llm.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_load_file.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_load_file_datalink.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_locate.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_make_date.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_abs.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_asin.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_atan2.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_ceil.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_degrees.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_exp.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_floor.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_ln.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_log.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_log10.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_log2.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_pi.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_power.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_radians.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_round.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_sign.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_sinh.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_trig.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_math_truncate.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_md5.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_misc_inet.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_misc_inet6.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_misc_is_ipv4.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_misc_is_ipv4_variants.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_misc_is_ipv6.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_mo.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_mo_log_date.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_mo_tuple_expr.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_multi_field.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_ntile.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_null_safe_equal.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_other_conv.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_percent_rank.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_purge_log.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_regular_instr.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_regular_like.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_regular_replace.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_regular_substr.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_sha1.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_sleep.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_starlark.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_str_to_date.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_aes.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_bin.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_char.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_char_length.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_compress.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_concat_ws.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_elt.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_empty.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_export_set.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_findinset.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_format.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_insert.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_instr.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_left.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_length.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_lpad_rpad.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_make_set.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_oct.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_octet_length.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_ord.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_position.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_quote.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_repeat.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_replace.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_reverse.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_right.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_rtrim_ltrim.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_soundex.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_space.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_split_part.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_startsWith_endsWith.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_strcmp.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_substringindex.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_uuid.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_string_uuid2.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_substr.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_timestamp.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_timestamp_minus_interval.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_to_days.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_to_seconds.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_unhex.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_upper_lower.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/func_wasm.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/function_group_concat.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/function_instr.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/function_mid.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/function_sha2.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/function_split_part.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/function_substring_index.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/grouping_sets.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/left_function.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/mo_ctl/mo_ctl_manifest.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/mo_ctl/mo_ctl_merge.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/mo_ctl/mo_ctl_policy.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/mo_ctl/mo_ctl_sync_protection.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/mo_ctl/prefetch_on_subscribed.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/mo_log_date.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/table_func_generate_series.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/table_func_metadata_scan.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/table_func_metadata_scan_idx_tb.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/table_func_table_stats.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/table_func_unnest.test",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/tvf_parse_jsonl.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "function/udf.sql",
+      "reason": "timeout, missing output or infrastructure error"
+    },
+    {
+      "file": "zz_accesscontrol/account_restricted.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/alter_account.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/alter_account_prepare.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/create_account.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/create_role.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/create_user.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/drop_account.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/drop_role.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/drop_user.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/grant_privs_role.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/grant_privs_truncate.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/grant_view.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/grant_view_complex.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/inner_object.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/revoke_privs_role.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/role_rule.sql",
+      "reason": "scope or fixture differs"
+    },
+    {
+      "file": "zz_accesscontrol/use_role.sql",
+      "reason": "scope or fixture differs"
+    }
+  ],
+  "added_matches": 43,
+  "lost_matches": 10,
+  "pairs": [
+    {
+      "file": "benchmark/tpcds/01_issue_24208.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpcds/02_issue_24219.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [
+        {
+          "sql_sha256": "8766ac4bd964b372482f7cb9e8be8d2879f24874738cadbf5f4f6e87f40ce8c6",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/01_DDL/01_create_table.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/02_LOAD/02_insert_customer.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/02_LOAD/03_insert_lineitem.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/02_LOAD/04_insert_nation.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/02_LOAD/05_insert_orders.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/02_LOAD/06_insert_part.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/02_LOAD/07_insert_partsupp.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/02_LOAD/08_insert_region.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/02_LOAD/09_insert_supplier.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/02_LOAD/10_select_count.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/02_LOAD/11_select_count_snapshot.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q1.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q10.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q11.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q12.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q13.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q14.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q15.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q16.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q17.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q18.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q19.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q2.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q20.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q21.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q22.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q3.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q4.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q5.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q6.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q7.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q8.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/q9.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/03_QUERIES/test_tpch_query_cache.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/04_CLEANUP/00_COUNT.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/04_CLEANUP/01_DROP.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "benchmark/tpch/04_CLEANUP/02_Snapshot.sql",
+      "scope": "benchmark",
+      "before_evidence": "cj-range-cleanup-20261113-000",
+      "after_evidence": "cj-series-full-20261113-003",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dataXtest/dataXtest01.sql",
+      "scope": "dataXtest",
+      "before_evidence": "cj-range-cleanup-20261113-001",
+      "after_evidence": "cj-series-full-20261113-007",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "database/config_1.sql",
+      "scope": "database",
+      "before_evidence": "cj-range-cleanup-20261113-002",
+      "after_evidence": "cj-series-full-20261113-008",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "database/create_database.test",
+      "scope": "database",
+      "before_evidence": "cj-range-cleanup-20261113-002",
+      "after_evidence": "cj-series-full-20261113-008",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "database/create_table_like.sql",
+      "scope": "database",
+      "before_evidence": "cj-range-cleanup-20261113-002",
+      "after_evidence": "cj-series-full-20261113-008",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "database/drop_database.test",
+      "scope": "database",
+      "before_evidence": "cj-range-cleanup-20261113-002",
+      "after_evidence": "cj-series-full-20261113-008",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "database/new_database.test",
+      "scope": "database",
+      "before_evidence": "cj-range-cleanup-20261113-002",
+      "after_evidence": "cj-series-full-20261113-008",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "database/select_origin.sql",
+      "scope": "database",
+      "before_evidence": "cj-range-cleanup-20261113-002",
+      "after_evidence": "cj-series-full-20261113-008",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "database/system_table.sql",
+      "scope": "database",
+      "before_evidence": "cj-range-cleanup-20261113-002",
+      "after_evidence": "cj-series-full-20261113-008",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/checkpoint/checkpoint.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/checkpoint/connectlogtail.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/delete/delete.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [
+        {
+          "sql_sha256": "2722f11eb2a3f088b71d88ed03e2874292e35571a9f123e088b8c9c7d74afc5e",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "fde2843c1c5bd68bf074f536a87b4004a515ba913976f50429a9496114687f6b",
+          "occurrences": 6
+        }
+      ],
+      "lost": [
+        {
+          "sql_sha256": "e35e6773fb8bd804c7149b035f3a727e93e69e4ba26799d736952fa9f2d12a3f",
+          "occurrences": 2
+        },
+        {
+          "sql_sha256": "eec32b0db5e33d3fec0fa3d2059320a3af3ce0a2a22b5f7c0d934d3bfc367ec3",
+          "occurrences": 7
+        }
+      ]
+    },
+    {
+      "file": "dml/delete/delete_index.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/delete/delete_index_table.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/delete/delete_multiple_table.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/delete/delete_workspace.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_auto_pk.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_current_timestamp_precision.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_datetime_precision_edge_cases.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_duplicate.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_ignore.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [
+        {
+          "sql_sha256": "801654b218b035e7dde5b1f4fbee6048355ba0a5928f57c9bd4e3b1f0e087350",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_timestamp_scale_0.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/insert_with_function.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/not_null_check.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/on_duplicate_ignore.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/on_duplicate_key.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/insert/on_duplicate_key_edge.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/replace/replace.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/replace/replace_workspace.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/dual.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/limit.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/minus.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/order_by_clause.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/order_by_with_nulls.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/remap_hint.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/select.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/select_issue7858.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/sp_table.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/subquery.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/union_and_union_all.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/union_order_by_field.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/select/values.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/show/IndexMetadata.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/show/cdc.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/show/database_statistics.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/show/show.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/show/show2.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/show/show3.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/show/show4.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/show/show5.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/show/show6.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/show/show7.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/show/show_create_table.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/update/update.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/update/update_index.test",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/update/update_multiple_table.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/update/update_pg_style_from.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dml/update/update_workspace.sql",
+      "scope": "dml",
+      "before_evidence": "cj-range-cleanup-20261113-003",
+      "after_evidence": "cj-series-full-20261113-012",
+      "added": [
+        {
+          "sql_sha256": "e887aa9c67ce5693a61ba006bae500b221363e570e8479f95d98b2bbea080098",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a0ef7eaa049eb30f74c0e06235399c43a283be6ba80998b2399a6584ed2a9efc",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6df23d6c469b65e3e8547f3369817a7c6aad5b229325741a82e65e548239c384",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "4ce7c68e037a5e6919934e494e8f43403d9b01c58a6c8142ed2e825d792811af",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "dtype/TimeToInt.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/bigint.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/binary.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/bit.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/blob.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/bool.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/boundary_comprehensive.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/char.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/datalink.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/datatype.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/date.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/datetime.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/datetime_precision_comprehensive.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/decimal.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/decimal_256.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/decimal_scientific_notation.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/double.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/enum.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/enum_1.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/enum_2.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/float.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/int.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/jdbc-type-compatibility.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/json.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/numeric.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/set.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/smallint.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/text.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/text_1.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/text_blob.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/time.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/time_1.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/time_precision_comprehensive.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/timestamp.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/timestamp_precision_comprehensive.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/tinyint.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/uuid.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/uuid_type_and_uuid_func.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/varchar.test",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "dtype/year.sql",
+      "scope": "dtype",
+      "before_evidence": "cj-range-cleanup-20261113-004",
+      "after_evidence": "cj-series-full-20261113-013",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "join/rightjoin.sql",
+      "scope": "join/rightjoin.sql",
+      "before_evidence": "cj-range-cleanup-20261113-006",
+      "after_evidence": "cj-series-isolated-20261113-045",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "keyword/NoReservedKeyword.sql",
+      "scope": "keyword",
+      "before_evidence": "cj-range-cleanup-20261113-007",
+      "after_evidence": "cj-series-full-20261113-024",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "keyword/ReservedKeyword.sql",
+      "scope": "keyword",
+      "before_evidence": "cj-range-cleanup-20261113-007",
+      "after_evidence": "cj-series-full-20261113-024",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimistic/insert.test",
+      "scope": "optimistic/insert.test",
+      "before_evidence": "cj-range-cleanup-20261113-008",
+      "after_evidence": "cj-series-isolated-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/associative.sql",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/blockfilter.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/datetime.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/explain_check.sql",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [
+        {
+          "sql_sha256": "912fc550eacbe49b44b7a9ace276c9ffad9d6be972c48bfd047a69339b1ca550",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/explain_index.sql",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/group.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/in_domain.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [
+        {
+          "sql_sha256": "54400d278ba3153116c1cb816595baf6664694f7d37ae8c8949e64e43a124d55",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "20392b342ceaf02f714f4c35b353065a7301db9df544e226baa1f0b2a08bfd97",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "787dad9e337b8ba03a6bce6e9458343a43444d364bc0a62bcc18a8c943c814f2",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "bd79ac67be5382a721c2a116704763f179f8cf95ce7211cccd4dc45626ff02ad",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "e2038744789cb900fb94b4f493abbfbc4aba2e4e224f99b1bdabcdfec93504e1",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "0d8dd86e77299d88b76260cfa01066326b6b1461e1f354e18f34891f6a5729f8",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "417146b578977d0e30ab6a4416b30991829e3384998dac48bbdd73c1aaae895a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "64cd7a8c7997239b2be6b8e3dcd9df4b50d7544556e0e188036e8990694fef41",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "6a515a58b4cb0cfd6b6d8a61f73b468dbc4f4f33b1e3ea08f3bd0310f17155d4",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/index.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/index_cast_optimization.sql",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/inline_filter.sql",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/insert.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/joinorder.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/left_join_or_filter.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/like.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/pushdown.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [
+        {
+          "sql_sha256": "912fc550eacbe49b44b7a9ace276c9ffad9d6be972c48bfd047a69339b1ca550",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "8ea8decd272abbf2b9067b33bec165b25e093f6a513fbff2003500da321313b3",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/rightjoin.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/runtimefilter.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [
+        {
+          "sql_sha256": "ce47070cd1c70693c8e150f1bc904a12f85d07b66dbd1520193c6523d17fd25e",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/secondary_index_range.sql",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [
+        {
+          "sql_sha256": "2ab9f91930f7201d258ce56a4ba64ad3d75832652a3cf05ec80caff56b66c8be",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "a221a74fd0c858a3c4c13f8f63a880601f6ed1db83827ad44cc2ddbc97a6c35f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "fedcbad0d2378a991188e5c72f8efd958ca3154fa3f3aaed09f23cc3f8508e5f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "069817f03b07eda1df6b1588ee33eae5e11c4830717e5703498b7a54125f757a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "56c810afc02d849eac85b100fd54198a992bff2e3b8d9f4bdc91895473fae43c",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "f014be0b7ec2222412e1d94c2c086722d01046c61f377bb8893384d1c056fe8a",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "380c8872ec6630d8178217bc3613042b5400eb326ff4795f90c1cb74f33d15b4",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "2fda168e5623cdc55d307c177eea25c0790cc47290f346b64776e61004160f2b",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "d3e71976b91324fc5e3b789d9874f864acb465f3b066ab289c1762331a508b96",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "abd7d0016cc29dda7b6d0b8236441c35148ef3e499a3296eeae6f960d43c8070",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "c4129dd25777c7aff3d4012e9ab056422032ee5e4259e9719739f8c109aeece3",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "eb562e7858b67d76bd4f08aa8826365695ffdff4f2b856ef49ec2eb80a813f8f",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "96412949d8a63f0c4fa82a3e98ed66959dd3ec1ec1c1c13a78dbd362afa2bfae",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "247fd4707b385d38ed64dbacc4b8db836e7d9be2734a563f24ae0c771a2d7bfe",
+          "occurrences": 1
+        },
+        {
+          "sql_sha256": "aaa193482acc823f149397e48622820b38fbd47a4ab07c5aca38d259dea93c88",
+          "occurrences": 1
+        }
+      ],
+      "lost": []
+    },
+    {
+      "file": "optimizer/shuffle.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/top.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "optimizer/union.test",
+      "scope": "optimizer",
+      "before_evidence": "cj-range-cleanup-20261113-009",
+      "after_evidence": "cj-series-full-20261113-031",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "pessimistic_transaction/insert.test",
+      "scope": "pessimistic_transaction/insert.test",
+      "before_evidence": "cj-range-cleanup-20261113-010",
+      "after_evidence": "cj-series-isolated-20261113-086",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "prepare/prepare.test",
+      "scope": "prepare",
+      "before_evidence": "cj-range-cleanup-20261113-011",
+      "after_evidence": "cj-series-full-20261113-037",
+      "added": [
+        {
+          "sql_sha256": "de46fefc2f74d7339d990d0c8b16e1215ae49670ec95b33259f2023c2285b9a5",
+          "occurrences": 1
+        }
+      ],
+      "lost": [
+        {
+          "sql_sha256": "5c9cf443df3e2b5c6a792ed041e9266c86166df38471055f2ccc40d65c66ffb5",
+          "occurrences": 1
+        }
+      ]
+    },
+    {
+      "file": "prepare/prepare_all.sql",
+      "scope": "prepare",
+      "before_evidence": "cj-range-cleanup-20261113-011",
+      "after_evidence": "cj-series-full-20261113-037",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "prepare/prepare_autoincrement.sql",
+      "scope": "prepare",
+      "before_evidence": "cj-range-cleanup-20261113-011",
+      "after_evidence": "cj-series-full-20261113-037",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "prepare/prepare_like.sql",
+      "scope": "prepare",
+      "before_evidence": "cj-range-cleanup-20261113-011",
+      "after_evidence": "cj-series-full-20261113-037",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "prepare/prepare_transaction.sql",
+      "scope": "prepare",
+      "before_evidence": "cj-range-cleanup-20261113-011",
+      "after_evidence": "cj-series-full-20261113-037",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "set/set.sql",
+      "scope": "set",
+      "before_evidence": "cj-range-cleanup-20261113-012",
+      "after_evidence": "cj-series-full-20261113-049",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "set/set_keep_user_target.sql",
+      "scope": "set",
+      "before_evidence": "cj-range-cleanup-20261113-012",
+      "after_evidence": "cj-series-full-20261113-049",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "set/set_operator.test",
+      "scope": "set",
+      "before_evidence": "cj-range-cleanup-20261113-012",
+      "after_evidence": "cj-series-full-20261113-049",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "set/set_transaction.sql",
+      "scope": "set",
+      "before_evidence": "cj-range-cleanup-20261113-012",
+      "after_evidence": "cj-series-full-20261113-049",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "statement_query_type/aggr_error_stmt.sql",
+      "scope": "statement_query_type",
+      "before_evidence": "cj-range-cleanup-20261113-013",
+      "after_evidence": "cj-series-full-20261113-054",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "statement_query_type/prepare.sql",
+      "scope": "statement_query_type",
+      "before_evidence": "cj-range-cleanup-20261113-013",
+      "after_evidence": "cj-series-full-20261113-054",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "statement_query_type/regression.sql",
+      "scope": "statement_query_type",
+      "before_evidence": "cj-range-cleanup-20261113-013",
+      "after_evidence": "cj-series-full-20261113-054",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "statement_query_type/statement_query_type_1.sql",
+      "scope": "statement_query_type",
+      "before_evidence": "cj-range-cleanup-20261113-013",
+      "after_evidence": "cj-series-full-20261113-054",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "statement_query_type/statement_query_type_2.sql",
+      "scope": "statement_query_type",
+      "before_evidence": "cj-range-cleanup-20261113-013",
+      "after_evidence": "cj-series-full-20261113-054",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "statement_query_type/statement_query_type_3.sql",
+      "scope": "statement_query_type",
+      "before_evidence": "cj-range-cleanup-20261113-013",
+      "after_evidence": "cj-series-full-20261113-054",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/cluster_table/cluster_table.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/create_pub_table.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/create_table.test",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/drop_table.test",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/drop_table2.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/external_table.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/external_table_parquet.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/external_table_parquet_cross_type.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/external_table_parquet_fixed_size_list.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/external_table_parquet_json.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/external_table_show_create_hive.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/hive_partition_external_table.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/mix_csv_tae.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/new_table.test",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/parquet_external_table_bvt.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/system_table_cases.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/system_table_cases_2.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/temporary_table/simple_test.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/temporary_table/temp_alias_binding.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/temporary_table/temp_session_isolation.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/temporary_table/temp_table_index.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/temporary_table/various_test.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/temporary_table/various_test2.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/truncate_table.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/truncate_table_2.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/truncate_table_3.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "table/truncate_table_4.sql",
+      "scope": "table",
+      "before_evidence": "cj-range-cleanup-20261113-014",
+      "after_evidence": "cj-series-full-20261113-058",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenant/privilege/create_account_case_insensitive.sql",
+      "scope": "tenant/privilege/create_account_case_insensitive.sql",
+      "before_evidence": "cj-range-cleanup-20261113-015",
+      "after_evidence": "cj-series-isolated-20261113-187",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenant/privilege/create_account_case_sensitive.sql",
+      "scope": "tenant/privilege/create_account_case_sensitive.sql",
+      "before_evidence": "cj-range-cleanup-20261113-016",
+      "after_evidence": "cj-series-isolated-20261113-188",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenant/privilege/create_user_case_insensitive.sql",
+      "scope": "tenant/privilege/create_user_case_insensitive.sql",
+      "before_evidence": "cj-range-cleanup-20261113-017",
+      "after_evidence": "cj-series-isolated-20261113-192",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenant/privilege/create_user_case_sensitive.sql",
+      "scope": "tenant/privilege/create_user_case_sensitive.sql",
+      "before_evidence": "cj-range-cleanup-20261113-018",
+      "after_evidence": "cj-series-isolated-20261113-193",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenant/privilege/owner.sql",
+      "scope": "tenant/privilege/owner.sql",
+      "before_evidence": "cj-range-cleanup-20261113-019",
+      "after_evidence": "cj-series-isolated-20261113-197",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenant/privilege/owner1.sql",
+      "scope": "tenant/privilege/owner1.sql",
+      "before_evidence": "cj-range-cleanup-20261113-020",
+      "after_evidence": "cj-series-isolated-20261113-198",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenant/privilege/role5_inherit.sql",
+      "scope": "tenant/privilege/role5_inherit.sql",
+      "before_evidence": "cj-range-cleanup-20261113-021",
+      "after_evidence": "cj-series-isolated-20261113-204",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenant/privilege/role6_createuser.sql",
+      "scope": "tenant/privilege/role6_createuser.sql",
+      "before_evidence": "cj-range-cleanup-20261113-022",
+      "after_evidence": "cj-series-isolated-20261113-205",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenant/privilege/role_inherited_table_view_wgo.sql",
+      "scope": "tenant/privilege/role_inherited_table_view_wgo.sql",
+      "before_evidence": "cj-range-cleanup-20261113-023",
+      "after_evidence": "cj-series-isolated-20261113-207",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenant/role.test",
+      "scope": "tenant/role.test",
+      "before_evidence": "cj-range-cleanup-20261113-024",
+      "after_evidence": "cj-series-isolated-20261113-212",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenxcloud_xx/json_test.sql",
+      "scope": "tenxcloud_xx",
+      "before_evidence": "cj-range-cleanup-20261113-025",
+      "after_evidence": "cj-series-full-20261113-062",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "tenxcloud_xx/tenxcloudtest.sql",
+      "scope": "tenxcloud_xx",
+      "before_evidence": "cj-range-cleanup-20261113-025",
+      "after_evidence": "cj-series-full-20261113-062",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "window/cube.sql",
+      "scope": "window",
+      "before_evidence": "cj-range-cleanup-20261113-026",
+      "after_evidence": "cj-series-full-20261113-069",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "window/having_window_alias.sql",
+      "scope": "window",
+      "before_evidence": "cj-range-cleanup-20261113-026",
+      "after_evidence": "cj-series-full-20261113-069",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "window/rollup.sql",
+      "scope": "window",
+      "before_evidence": "cj-range-cleanup-20261113-026",
+      "after_evidence": "cj-series-full-20261113-069",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "window/stacked_window_filter.sql",
+      "scope": "window",
+      "before_evidence": "cj-range-cleanup-20261113-026",
+      "after_evidence": "cj-series-full-20261113-069",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "window/time_window.sql",
+      "scope": "window",
+      "before_evidence": "cj-range-cleanup-20261113-026",
+      "after_evidence": "cj-series-full-20261113-069",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "window/value_window_functions.sql",
+      "scope": "window",
+      "before_evidence": "cj-range-cleanup-20261113-026",
+      "after_evidence": "cj-series-full-20261113-069",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "window/window.sql",
+      "scope": "window",
+      "before_evidence": "cj-range-cleanup-20261113-026",
+      "after_evidence": "cj-series-full-20261113-069",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "zz_accesscontrol/connection_management/ip_whitelist.sql",
+      "scope": "zz_accesscontrol",
+      "before_evidence": "cj-range-cleanup-20261113-027",
+      "after_evidence": "cj-series-full-20261113-070",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "zz_accesscontrol/grant_view_nested_security.sql",
+      "scope": "zz_accesscontrol/grant_view_nested_security.sql",
+      "before_evidence": "cj-range-cleanup-20261113-028",
+      "after_evidence": "cj-series-isolated-20261113-228",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "zz_accesscontrol/grant_view_non_sys.sql",
+      "scope": "zz_accesscontrol/grant_view_non_sys.sql",
+      "before_evidence": "cj-range-cleanup-20261113-029",
+      "after_evidence": "cj-series-isolated-20261113-229",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "zz_accesscontrol/password_management/password_expired.sql",
+      "scope": "zz_accesscontrol",
+      "before_evidence": "cj-range-cleanup-20261113-027",
+      "after_evidence": "cj-series-full-20261113-070",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "zz_accesscontrol/password_management/password_management_alter_user.sql",
+      "scope": "zz_accesscontrol",
+      "before_evidence": "cj-range-cleanup-20261113-027",
+      "after_evidence": "cj-series-full-20261113-070",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "zz_accesscontrol/password_management/password_management_create_user.sql",
+      "scope": "zz_accesscontrol",
+      "before_evidence": "cj-range-cleanup-20261113-027",
+      "after_evidence": "cj-series-full-20261113-070",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "zz_accesscontrol/password_management/password_management_system_variable.sql",
+      "scope": "zz_accesscontrol",
+      "before_evidence": "cj-range-cleanup-20261113-027",
+      "after_evidence": "cj-series-full-20261113-070",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "zz_accesscontrol/password_management/password_retry.sql",
+      "scope": "zz_accesscontrol",
+      "before_evidence": "cj-range-cleanup-20261113-027",
+      "after_evidence": "cj-series-full-20261113-070",
+      "added": [],
+      "lost": []
+    },
+    {
+      "file": "zz_accesscontrol/password_management/password_reuse.sql",
+      "scope": "zz_accesscontrol",
+      "before_evidence": "cj-range-cleanup-20261113-027",
+      "after_evidence": "cj-series-full-20261113-070",
+      "added": [],
+      "lost": []
+    }
+  ],
+  "orchestrator_source": "import collections, hashlib, json, re, sys\nfrom pathlib import Path\nroot=Path.cwd()\nsys.path.insert(0,str(root/\"scripts\"))\nfrom mo_regression import case_name\nfrom mo_regression_report import digest, ERROR_BLOCK\nbasepath=root/\"compatibility/results/2026-11-13-range-cleanup-regression-macos-arm64.json\"\nnewpath=root/\"compatibility/results/2026-11-13-integer-series-full-suite-macos-arm64.json\"\nold=json.loads(basepath.read_text());new=json.loads(newpath.read_text())\nartifacts=root/\"target/mo-regression\"\nsummaries={}\ndef records(report):\n return {x[\"evidence\"]:x for x in report}\nold_records=records(old[\"records\"])\nnew_records=records(new[\"domains\"]+new[\"isolated_reruns\"])\nrx=re.compile(r\"(?ms)^\\[cases/(.*?)\\]:(.*?)(?=^\\[cases/|\\Z)\")\ndef get(record):\n ev=record[\"evidence\"]\n if ev in summaries:return summaries[ev]\n d=artifacts/ev\n for file in (\"summary.json\",\"success.txt\"):\n  expected=record.get(\"artifact_sha256\",{}).get(file)\n  if not expected or not (d/file).is_file() or digest(d/file)!=expected:\n   raise ValueError(f\"missing or changed artifact {ev}/{file}\")\n summary=json.loads((d/\"summary.json\").read_text())\n parsed=collections.defaultdict(collections.Counter)\n for f,sql in rx.findall((d/\"success.txt\").read_text(errors=\"replace\")):\n  parsed[case_name(f)][sql.rstrip()]+=1\n summaries[ev]=(summary,parsed)\n return summaries[ev]\nnew_files={f[\"file\"]:f for f in new[\"files\"]}\npairs=[]; unavailable=[]\nfor item in old[\"files\"]:\n name=item[\"file\"]\n a=item[\"outcome\"];b=new_files[name][\"mixed\"]\n if \"evidence\" not in a or \"evidence\" not in b:\n  unavailable.append({\"file\":name,\"reason\":\"no evidence\"});continue\n s1,p1=get(old_records[a[\"evidence\"]]);s2,p2=get(new_records[b[\"evidence\"]])\n keys=(\"scope\",\"case_result_sha256\",\"tester_classes_and_jars_sha256\",\"tester_diff_sha256\",\n       \"fixture_user\",\"fixture_password_source\",\"driver_timezone\",\"socket_timeout_ms\")\n if any(s1.get(k)!=s2.get(k) for k in keys):\n  unavailable.append({\"file\":name,\"reason\":\"scope or fixture differs\"});continue\n if any(s.get(\"timed_out\") or s.get(\"infrastructure_errors\") or s.get(\"unreported_files\") or\n        s.get(\"result_parser_diagnostics\") for s in (s1,s2)):\n  unavailable.append({\"file\":name,\"reason\":\"timeout, missing output or infrastructure error\"});continue\n def diff(counter):\n  return [{\"sql_sha256\":hashlib.sha256(sql.encode()).hexdigest(),\"occurrences\":n}\n          for sql,n in sorted(counter.items())]\n pairs.append({\"file\":name,\"scope\":s1[\"scope\"],\"before_evidence\":a[\"evidence\"],\"after_evidence\":b[\"evidence\"],\n               \"added\":diff(p2[name]-p1[name]),\"lost\":diff(p1[name]-p2[name])})\nreport={\"description\":\"Comparison with the immediately preceding range-cleanup stage, using only original files with equal scope, input and fixture and no tester infrastructure errors. Success multisets include expected errors and cleanup and do not identify unique case lines.\",\n \"baseline\":str(basepath.relative_to(root)),\"baseline_sha256\":digest(basepath),\n \"candidate\":str(newpath.relative_to(root)),\"candidate_sha256\":digest(newpath),\n \"comparable_pairs\":len(pairs),\"uncomparable\":unavailable,\n \"added_matches\":sum(x[\"occurrences\"] for p in pairs for x in p[\"added\"]),\n \"lost_matches\":sum(x[\"occurrences\"] for p in pairs for x in p[\"lost\"]),\n \"pairs\":pairs,\"orchestrator_source\":Path(__file__).read_text()}\nout=root/\"compatibility/results/2026-11-13-integer-series-comparison-macos-arm64.json\"\nif out.exists():raise ValueError(\"refusing to overwrite comparison\")\nout.write_text(json.dumps(report,indent=2,ensure_ascii=False)+\"\\n\")\nprint(json.dumps({k:report[k] for k in (\"comparable_pairs\",\"added_matches\",\"lost_matches\")}))\nprint(\"lost files\",[(p[\"file\"],sum(x[\"occurrences\"] for x in p[\"lost\"])) for p in pairs if p[\"lost\"]])\nprint(\"uncomparable\",len(unavailable))\n"
+}

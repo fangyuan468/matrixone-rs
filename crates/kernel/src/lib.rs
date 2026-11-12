@@ -23,6 +23,7 @@ mod query;
 mod relation_bind;
 mod schema;
 mod sequences;
+mod series;
 mod sql;
 mod storage;
 mod string_functions;

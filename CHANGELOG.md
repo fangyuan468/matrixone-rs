@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-13 — 有界整数 generate_series 与官方全量回归
+
+- Added：非相关整数 `generate_series` 接入既有来源绑定、逐表鉴权和事务路径，支持有限过滤、聚合、JOIN、预处理和 INSERT SELECT；生成前检查长度与预算，执行中检查取消。不新增依赖、ABI 或存储格式；日期时间系列、相关 APPLY、其他表函数和大结果流式执行仍未实现。[设计与参考](docs/adr/0115-integer-series.md)。
+- 官方原 case：72 个领域的 1009 份文件均有报告，234 份含异常文件逐份隔离复跑；混合口径 **42 通过、955 失败、7 上游忽略、4 异常、1 未执行**，语句 **42524/50570/1179/2029**，另有 2 份清理写冲突，既有 41 份通过项保持。原 `function/table_func_generate_series.test` 的同夹具对照从 5/51 到 26/30（匹配/不一致），文件仍失败；`dml/update/update_workspace.sql` 从 41/4 到 45/0。此前 480 份范围中，232 份同范围可比文件新增 43 次匹配、丢失 10 次；丢失涉及已有扫描和连接中间结果预算，另外 248 份不可比。混合结果不是跨领域端到端执行。[逐文件证据与聚类](docs/mo-regression.md#2026-11-13-整数系列二进制全量与隔离复跑)。
+- 验证：`make check` 返回 0，Rust 350 项通过、43 项按条件忽略，Python 18 项、格式、Clippy、Go race/vet、真实客户端和恢复检查通过；工程构建与官方回归二进制 SHA-256 均为 `38c73a8bbeeb143c9b834975ff011f726f5d6fdae9b6620c9df981ff94ccfa08`。`make inventory` 通过，记录 [326 个代码文件、69366 行](docs/code-size-report.md)；旧版读取器条件测试未单独运行。
+
 ### 2026-11-13 — 大对象事务范围清理
 
 - Fixed：`DROP TABLE`、`DROP DATABASE`、`TRUNCATE` 和 `DROP INDEX` 在现有 redb 写事务中按租户和对象范围删除行或索引，不再因预先物化对象键集而受到 16 MiB/10 万条扫描预算拒绝。显式事务仍可回滚，首次修改后不再响应取消；存储错误丢弃事务并停用引擎。redb 仍有资源成本，无新存储格式、ABI 或依赖；范围及参考见 [ADR 0114](docs/adr/0114-range-cleanup.md)。

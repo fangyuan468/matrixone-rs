@@ -11,26 +11,30 @@ struct Source {
 impl Source {
     fn new(table: Option<&TableWithJoins>) -> Result<Self> {
         let name = if let Some(table) = table {
-            match &table.relation {
-                TableFactor::Derived {
-                    lateral: false,
-                    alias: Some(alias),
-                    ..
-                } if table.joins.is_empty() => Some(alias.name.value.clone()),
-                _ => {
-                    let name = relation(table)?;
-                    let TableFactor::Table { alias, .. } = &table.relation else {
-                        unreachable!()
-                    };
-                    Some(
-                        alias
-                            .as_ref()
-                            .map(|alias| &alias.name)
-                            .or_else(|| name.0.last())
-                            .ok_or_else(|| Error::unsupported("empty relation name"))?
-                            .value
-                            .clone(),
-                    )
+            if let Some(series) = crate::series::source(table)? {
+                Some(series.alias)
+            } else {
+                match &table.relation {
+                    TableFactor::Derived {
+                        lateral: false,
+                        alias: Some(alias),
+                        ..
+                    } if table.joins.is_empty() => Some(alias.name.value.clone()),
+                    _ => {
+                        let name = relation(table)?;
+                        let TableFactor::Table { alias, .. } = &table.relation else {
+                            unreachable!()
+                        };
+                        Some(
+                            alias
+                                .as_ref()
+                                .map(|alias| &alias.name)
+                                .or_else(|| name.0.last())
+                                .ok_or_else(|| Error::unsupported("empty relation name"))?
+                                .value
+                                .clone(),
+                        )
+                    }
                 }
             }
         } else {

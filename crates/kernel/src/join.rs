@@ -199,10 +199,21 @@ fn push(rows: &mut Vec<Row>, row: Row, bytes: &mut usize) -> Result<()> {
     rows.push(row);
     Ok(())
 }
-fn scan(view: &View<'_>, name: &str, cancel: &AtomicBool) -> Result<Vec<Row>> {
+enum Input {
+    Stored(String),
+    Series(Option<crate::series::Range>),
+}
+
+fn scan(view: &View<'_>, input: &Input, cancel: &AtomicBool) -> Result<Vec<Row>> {
     let mut result = Vec::new();
     let mut bytes = 0;
-    for (_, row) in view.rows(name, cancel, None)? {
+    let rows = match input {
+        Input::Stored(name) => view.rows(name, cancel, None)?,
+        Input::Series(range) => range
+            .expect("series scan during preparation")
+            .rows(cancel)?,
+    };
+    for (_, row) in rows {
         check_cancel(cancel)?;
         push(&mut result, row, &mut bytes)?;
     }
@@ -218,27 +229,33 @@ pub(crate) fn select(
 ) -> Result<(Reply, Schema)> {
     let tables = crate::sql::sources(query)?;
     let mut sources = Vec::new();
-    let mut names = Vec::new();
+    let mut inputs = Vec::new();
     for table in &tables {
-        let name = table_name(crate::sql::relation(table)?, context.database)?;
-        let source_schema = view.schema(&name)?;
-        if source_schema.view || view.virtual_system_table(&name)?.is_some() {
-            return Err(Error::unsupported(
-                "joining views or system tables is not implemented",
-            ));
-        }
-        let TableFactor::Table {
-            name: object,
-            alias,
-            ..
-        } = &table.relation
-        else {
-            unreachable!()
+        let (alias, source_schema, input) = if let Some(series) = crate::series::source(table)? {
+            let range = series.plan(context, prepare)?;
+            (series.alias, crate::series::schema(), Input::Series(range))
+        } else {
+            let name = table_name(crate::sql::relation(table)?, context.database)?;
+            let source_schema = view.schema(&name)?;
+            if source_schema.view || view.virtual_system_table(&name)?.is_some() {
+                return Err(Error::unsupported(
+                    "joining views or system tables is not implemented",
+                ));
+            }
+            let TableFactor::Table {
+                name: object,
+                alias,
+                ..
+            } = &table.relation
+            else {
+                unreachable!()
+            };
+            let alias = alias
+                .as_ref()
+                .map(|a| a.name.value.clone())
+                .unwrap_or_else(|| object.0.last().unwrap().value.clone());
+            (alias, source_schema, Input::Stored(name))
         };
-        let alias = alias
-            .as_ref()
-            .map(|a| a.name.value.clone())
-            .unwrap_or_else(|| object.0.last().unwrap().value.clone());
         if sources
             .iter()
             .any(|s: &Source| s.alias.eq_ignore_ascii_case(&alias))
@@ -253,7 +270,7 @@ pub(crate) fn select(
             alias,
             fields: source_schema.fields,
         });
-        names.push(name);
+        inputs.push(input);
     }
     let combined = schema(&sources);
     let mut rewritten = query.clone();
@@ -428,12 +445,12 @@ pub(crate) fn select(
         }
     }
     let input = || -> Result<Vec<(String, Row)>> {
-        let mut left = scan(view, &names[0], cancel)?;
+        let mut left = scan(view, &inputs[0], cancel)?;
         let mut width = sources[0].fields.len();
         let mut pairs = 0usize;
         let mut pair_bytes = 0usize;
         for (index, step) in steps.iter().enumerate() {
-            let right = scan(view, &names[index + 1], cancel)?;
+            let right = scan(view, &inputs[index + 1], cancel)?;
             let mut matched = vec![false; right.len()];
             let mut output = Vec::new();
             let mut bytes = 0;
