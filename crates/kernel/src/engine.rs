@@ -17,6 +17,7 @@ use std::{
 mod account_sql;
 mod accounts;
 mod bootstrap;
+mod derived_query;
 mod login_control;
 mod password_history;
 mod password_policy;
@@ -556,6 +557,10 @@ impl Session {
                     reply
                 } else {
                     self.with_view_epoch(|view, epoch| {
+                        if crate::sql::derived(&query).is_some() {
+                            return derived_query::select(self, &query, &view, context, prepare)
+                                .map(|(reply, _)| reply);
+                        }
                         if crate::sql::is_multi(&query) {
                             for source in crate::sql::sources(&query)? {
                                 let name = crate::schema::table_name(
@@ -586,7 +591,8 @@ impl Session {
                                 context,
                                 &self.cancel,
                                 prepare,
-                            );
+                            )
+                            .map(|(reply, _)| reply);
                         }
                         let command = crate::sql::Command::Select(query.clone(), parameters);
                         if let Some((name, _)) =
@@ -644,6 +650,7 @@ impl Session {
                             self.principal.as_ref(),
                             self.secondary_roles,
                         )
+                        .map(|(reply, _)| reply)
                     })
                     .map(|mut r| {
                         r.parameters = parameters;

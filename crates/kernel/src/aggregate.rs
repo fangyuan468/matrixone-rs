@@ -34,20 +34,36 @@ fn normalized(expr: &Expr) -> Expr {
 }
 
 pub(crate) fn needed(query: &Query) -> bool {
-    struct Find(bool);
+    struct Find {
+        found: bool,
+        depth: usize,
+    }
     impl Visitor for Find {
         type Break = ();
+        fn pre_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+            self.depth += 1;
+            ControlFlow::Continue(())
+        }
+        fn post_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+            self.depth -= 1;
+            ControlFlow::Continue(())
+        }
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            self.0 |= aggregate(expr);
+            if self.depth == 1 {
+                self.found |= aggregate(expr);
+            }
             ControlFlow::Continue(())
         }
     }
-    let mut find = Find(false);
+    let mut find = Find {
+        found: false,
+        depth: 0,
+    };
     let _ = query.visit(&mut find);
     let SetExpr::Select(select) = query.body.as_ref() else {
         return false;
     };
-    find.0
+    find.found
         || select.having.is_some()
         || !matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if keys.is_empty())
 }

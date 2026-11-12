@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-12 — 有界单派生表来源
+
+- Added：SELECT 支持一个带别名的非 LATERAL 派生来源，包括嵌套、部分列别名、内层现有普通表连接及内外层已有聚合。共享调用会话的事务视图，准备和执行时检查真实对象权限，物化结果累计超过 4 MiB 拒绝；不新增依赖、ABI 或存储格式。外层 JOIN、相关及表达式子查询、CTE、UNION、DISTINCT 和持久派生视图尚未实现，元数据仍有差异；参考及边界见 [ADR 0103](docs/adr/0103-derived-table-sources.md)。
+- 官方阶段回归：163 份相关及守护原文件为 **40 通过、123 失败**，语句匹配/不一致/上游忽略/异常为 **8072/7091/201/0**，无基础设施错误；此前 40 份通过项保持，其余 846 份本阶段未重跑。98 份目标同夹具的成功 SQL 多重集新增 55 次、丢失 0 次，包含预期错误和清理；`from-subquery.sql` 从 39/75 增至 52/75 匹配，仍失败。[回归记录](docs/mo-regression.md#2026-11-12-派生表阶段回归)保留逐文件证据及口径。
+- 验证：`make check`、`make inventory`、派生表和相邻能力定向测试及 `git diff --check` 通过；包括真实客户端、Go race/vet 和恢复检查。隔离 MO 4.2.8 / Connector-J 主探针 24 步中 18 步完整输出不同，11 步布尔探针数据行相同但元数据均不同；镜像与固定源码是否同版 **Unverified**。[机器证据](compatibility/results/2026-11-12-derived-probe-macos-arm64.json)记录差异。工程构建及回归二进制 SHA-256 均为 `eaa7607394fb8b699bae77730e33d593d06f50bf2192ba69589eeeb50095d1a1`；[308 个代码文件物理行数](docs/code-size-report.md)。
+
 ### 2026-11-12 — 回归夹具私有复制优化
 
 - Changed：官方回归器在 macOS 优先使用 `cp -RcpL` 创建私有写时副本，复制失败时清理临时部分副本并回退 `copytree`；其他平台仍走原路径，不使用硬链接。Apple M5/macOS 26.6.2 上对固定 case 与资源树各交错复制 5 次，复制阶段中位数为 **0.437863 秒 / 0.310981 秒**；没有测量完整回归耗时。输入、样本、源码和同夹具结果见[证据](compatibility/results/2026-11-12-fixture-copy-benchmark-macos-arm64.json)。

@@ -201,6 +201,23 @@ pub(crate) fn is_multi(query: &Query) -> bool {
     matches!(query.body.as_ref(), SetExpr::Select(s) if s.from.len() > 1 || s.from.first().is_some_and(|f| !f.joins.is_empty()))
 }
 
+pub(crate) fn derived(query: &Query) -> Option<(&Query, &TableAlias)> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    let [table] = select.from.as_slice() else {
+        return None;
+    };
+    match &table.relation {
+        TableFactor::Derived {
+            lateral: false,
+            subquery,
+            alias: Some(alias),
+        } if table.joins.is_empty() => Some((subquery, alias)),
+        _ => None,
+    }
+}
+
 fn one(factor: &TableFactor) -> Result<TableWithJoins> {
     let table = TableWithJoins {
         relation: factor.clone(),
@@ -388,17 +405,28 @@ fn compile_with_legacy_strings(
     }
     // Binding replaces parameters with values. A bare grouping/sort parameter
     // must not become a positional column reference after that replacement.
-    if let Statement::Query(query) = &statement
-        && let SetExpr::Select(select) = query.body.as_ref()
-        && crate::aggregate::needed(query)
-        && (matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if keys.iter().any(|e| matches!(e, Expr::Value(Value::Placeholder(_)))))
-            || query.order_by.as_ref().is_some_and(|order| {
-                order
-                    .exprs
-                    .iter()
-                    .any(|e| matches!(e.expr, Expr::Value(Value::Placeholder(_))))
-            }))
-    {
+    struct AggregateParameters(bool);
+    impl Visitor for AggregateParameters {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            if let SetExpr::Select(select) = query.body.as_ref()
+                && crate::aggregate::needed(query)
+                && (matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if keys.iter().any(|e| matches!(e, Expr::Value(Value::Placeholder(_)))))
+                    || query.order_by.as_ref().is_some_and(|order| {
+                        order
+                            .exprs
+                            .iter()
+                            .any(|e| matches!(e.expr, Expr::Value(Value::Placeholder(_))))
+                    }))
+            {
+                self.0 = true;
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut aggregate_parameters = AggregateParameters(false);
+    let _ = statement.visit(&mut aggregate_parameters);
+    if aggregate_parameters.0 {
         return Err(Error::unsupported(
             "bare GROUP BY/ORDER BY parameters in aggregate queries are not implemented",
         ));
@@ -794,7 +822,7 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
         Statement::CreateView { name, query, .. } if count == 0 => {
             supported(&statement, format!("CREATE VIEW {name} AS {query}"))?;
             match classify(Statement::Query(query.clone()), count, check_shape)? {
-                Command::Select(query, 0) if !is_multi(&query) => {
+                Command::Select(query, 0) if !is_multi(&query) && derived(&query).is_none() => {
                     Ok(Command::CreateView(name.clone(), query))
                 }
                 _ => Err(Error::unsupported("view query is not implemented")),
@@ -938,6 +966,37 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             if !select.from.is_empty() {
                 if is_multi(query) {
                     validate_from(&select.from)?;
+                } else if let TableFactor::Derived {
+                    lateral,
+                    subquery,
+                    alias,
+                } = &select.from[0].relation
+                {
+                    if *lateral {
+                        return Err(Error::unsupported(
+                            "lateral derived tables are not implemented",
+                        ));
+                    }
+                    let Some(alias) = alias else {
+                        return Err(Error::new(
+                            1248,
+                            "42000",
+                            "Every derived table must have its own alias",
+                        ));
+                    };
+                    if alias
+                        .columns
+                        .iter()
+                        .any(|column| column.data_type.is_some())
+                    {
+                        return Err(Error::unsupported(
+                            "typed derived column aliases are not implemented",
+                        ));
+                    }
+                    match classify(Statement::Query(subquery.clone()), 0, check_shape)? {
+                        Command::Select(_, _) => (),
+                        _ => return Err(Error::unsupported("derived query is not implemented")),
+                    }
                 } else {
                     relation(&select.from[0])?;
                 }

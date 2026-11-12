@@ -19,7 +19,7 @@ pub(super) fn select(
     prepare: bool,
     principal: Option<&UserSessionIdentity>,
     secondary_roles: bool,
-) -> Result<Reply> {
+) -> Result<(Reply, Schema)> {
     let Some(identity) = principal else {
         return execute(
             query,
@@ -105,7 +105,7 @@ fn execute(
     prepare: bool,
     stack: &mut HashSet<String>,
     security: SecurityContext<'_>,
-) -> Result<Reply> {
+) -> Result<(Reply, Schema)> {
     check_cancel(cancel)?;
     if crate::sql::is_multi(query) {
         return Err(storage("invalid multi-source stored view query"));
@@ -164,7 +164,7 @@ fn execute(
                     cancel,
                 )?,
             }
-            let inner_reply = execute(
+            let (inner_reply, _) = execute(
                 &inner,
                 view,
                 inner_context,

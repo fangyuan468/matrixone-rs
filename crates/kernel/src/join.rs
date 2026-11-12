@@ -201,7 +201,7 @@ pub(crate) fn select(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     prepare: bool,
-) -> Result<Reply> {
+) -> Result<(Reply, Schema)> {
     let tables = crate::sql::sources(query)?;
     let mut sources = Vec::new();
     let mut names = Vec::new();

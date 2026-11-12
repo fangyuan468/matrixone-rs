@@ -54,6 +54,7 @@ crates/kernel/src/
   engine.rs                     引擎/会话、事务与内部租户生命周期、用例编排
   engine/accounts.rs            账号目录、创建/删除事务、校验与故障注入
   engine/account_sql.rs         有限账号 SQL 识别、管理员校验与摘要生成
+  engine/derived_query.rs       有界派生来源执行、真实来源鉴权与事务快照
   catalog_query.rs              从事务目录视图生成 DESC/SHOW 元数据和建表文本
   sql.rs                        单一 parser、参数绑定、支持范围校验
   bind.rs                       名称/表达式类型与函数形状校验
@@ -63,7 +64,7 @@ crates/kernel/src/
   expr.rs                       标量求值、NULL/比较、保守主键定位选择
   time_zone.rs                  会话时区解析、UTC 与本地日历转换
   timestamp.rs                  TIMESTAMP 赋值、比较、展示与主键编码
-  query.rs                      过滤、投影、排序、LIMIT
+  query.rs                      过滤、投影、排序、LIMIT 与内部输出类型
   aggregate.rs                  组键/聚合绑定、COUNT/MIN/MAX/SUM/AVG、分组与 DISTINCT 状态预算
   write.rs                      DDL/DML 校验、写集合与原子应用
   storage.rs                    redb 租户键与视图、目录读取、行定位/扫描

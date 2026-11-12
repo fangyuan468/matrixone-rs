@@ -1,0 +1,17 @@
+# ADR 0103：有界单派生表来源
+
+## 决定
+
+SELECT 的单个 FROM 来源可以是带别名、非 LATERAL 的派生查询，允许多层嵌套及部分列别名；内外层分别复用已实现的过滤、投影、排序、LIMIT 和聚合。内层可使用现有普通表连接或已有单来源视图；重复输出名、过多列别名及不支持的内层子句明确报错。派生查询的绑定输出在内部保留 `Kind`，不从线协议列元数据反推类型；外层绑定使用该输出 schema。参数的聚合位置检查逐层执行，聚合识别不跨越内层查询。
+
+整条查询只取得一个当前租户事务视图，逐个检查真实表的 SELECT 权限和系统目录可见性；单来源视图继续走原有定义者/调用者权限链。预处理和执行分别鉴权，派生路径不复用单表权限缓存。最多接受 8 层派生来源，另受 SQL 解析深度上限约束；各层物化结果的 JSON 编码字节累计超过 4 MiB 即拒绝，并继承底层扫描、连接和分组的现有预算及取消检查。这是逻辑预算，并非总 RSS 或精确分配上限。当前先计算内层再绑定外层，外层 `LIMIT 0` 也可能触发内层预算错误；不做优化下推或 spill。
+
+## 参考与实测
+
+- 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`pkg/sql/plan/query_builder.go::buildTable`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/query_builder.go#L4773) 和[派生结果绑定](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/query_builder.go#L5217)使用内层输出名和类型创建新的绑定环境，并处理列别名。本实现借鉴其查询边界及实际行为，适配已有 sqlparser、事务和权限执行路径，不复制 MO 计划树。
+- [PostgreSQL 表表达式文档](https://www.postgresql.org/docs/current/queries-table-expressions.html#QUERIES-SUBQUERIES)说明子查询输出作为外层关系、别名和作用域的关系；具体行为以 MO 原用例及隔离对照为准。此前 [ADR 0099](0099-bounded-table-joins.md) 实际运行 DataFusion 46.0.1 的连接样例；其事务快照、逐来源鉴权、取消、内存计费及 sqlparser 版本适配仍未验证，故本阶段不引入该依赖。
+- 前一冻结二进制的官方混合报告中，**756 条/98 份**的实际来源拒绝被 AST 粗分为派生表或表函数；其中也有其他 JOIN、函数或前置错误，文件和错误类别可重叠，不能据此预测通过数。官方 case/result 是主要验收，隔离无挂载 MO 4.2.8 / Connector-J 只作补充，镜像与固定源码是否同版 **Unverified**。[逐步差异](../../compatibility/results/2026-11-12-derived-probe-macos-arm64.json)包括 24 步主探针及 11 步布尔探针。
+
+## 尚未对齐
+
+派生来源作为外层 JOIN/逗号连接的一个成员、LATERAL、相关及表达式子查询、CTE、UNION、DISTINCT、优化、spill 和多来源持久视图仍未实现；为保证旧读取器能读取视图定义，含派生表的 CREATE VIEW 明确拒绝。预处理中的复杂参数类型仍继承现有绑定限制。列标签、错误码、类型转换、collation 和完整元数据未对齐：隔离参考中数值结果标志不同，布尔派生列的 JDBC 类型和 wire 类型也不同；11 组布尔探针的数据行一致，但完整输出均有差异。测试过的无别名派生表均以 1248 拒绝，不能推断所有版本的全部错误行为。

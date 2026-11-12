@@ -15,7 +15,7 @@ pub(crate) fn select<F>(
     cancel: &AtomicBool,
     prepare: bool,
     virtual_rows: F,
-) -> Result<Reply>
+) -> Result<(Reply, Schema)>
 where
     F: FnOnce(&str) -> Result<Option<Vec<(String, Row)>>>,
 {
@@ -88,7 +88,7 @@ pub(crate) fn select_rows<F>(
     cancel: &AtomicBool,
     prepare: bool,
     input: F,
-) -> Result<Reply>
+) -> Result<(Reply, Schema)>
 where
     F: FnOnce() -> Result<Vec<(String, Row)>>,
 {
@@ -97,6 +97,7 @@ where
     };
     let mut expressions = Vec::new();
     let mut columns = Vec::new();
+    let mut fields = Vec::new();
     for projection in &select.projection {
         match projection {
             SelectItem::Wildcard(options) if *options == WildcardAdditionalOptions::default() => {
@@ -107,6 +108,13 @@ where
                 {
                     expressions.push(Expr::Identifier(Ident::new(&field.name)));
                     columns.push(Column::new(field.name.clone(), &field.kind));
+                    fields.push(Field {
+                        name: field.name.clone(),
+                        kind: field.kind.clone(),
+                        nullable: field.nullable,
+                        auto_increment: false,
+                        default: None,
+                    });
                 }
             }
             SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => {
@@ -157,6 +165,13 @@ where
                 {
                     column.kind = "varchar".into();
                 }
+                fields.push(Field {
+                    name: column.name.clone(),
+                    kind,
+                    nullable: true,
+                    auto_increment: false,
+                    default: None,
+                });
                 columns.push(column);
                 expressions.push(e.clone());
             }
@@ -195,11 +210,21 @@ where
     } else {
         usize::MAX
     };
+    let output = Schema {
+        fields,
+        primary: None,
+        indexes: vec![],
+        sequence: None,
+        view: false,
+    };
     if prepare || limit == 0 {
-        return Ok(Reply {
-            columns,
-            ..Default::default()
-        });
+        return Ok((
+            Reply {
+                columns,
+                ..Default::default()
+            },
+            output,
+        ));
     }
     let input = input()?;
     let mut rows = Vec::new();
@@ -249,11 +274,14 @@ where
         return Err(error);
     }
     rows.truncate(limit);
-    Ok(Reply {
-        columns,
-        rows: rows.into_iter().map(|(row, _)| row).collect(),
-        ..Default::default()
-    })
+    Ok((
+        Reply {
+            columns,
+            rows: rows.into_iter().map(|(row, _)| row).collect(),
+            ..Default::default()
+        },
+        output,
+    ))
 }
 
 fn between_label(expr: &Expr) -> Option<String> {
