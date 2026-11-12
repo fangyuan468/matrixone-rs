@@ -128,6 +128,54 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
     Ok(number(a)?.cmp(&number(b)?))
 }
 
+// Aggregate state always has the input scale and a bounded 38/65 digit width.
+pub(crate) fn aggregate_add(
+    left: &str,
+    right: &str,
+    precision: usize,
+    scale: usize,
+) -> Result<Cell> {
+    let left = parse(left)?.ok_or_else(|| bad("invalid DECIMAL aggregate state"))?;
+    let right = parse(right)?.ok_or_else(|| bad("invalid DECIMAL aggregate input"))?;
+    coerce(Cell::Decimal((left + right).to_string()), precision, scale)
+}
+
+pub(crate) fn aggregate_avg(
+    value: &str,
+    count: i64,
+    precision: usize,
+    scale: usize,
+) -> Result<Cell> {
+    use bigdecimal::num_bigint::{BigInt, Sign};
+
+    let number = parse(value)?.ok_or_else(|| bad("invalid DECIMAL aggregate state"))?;
+    let (coefficient, input_scale) = number.as_bigint_and_exponent();
+    let shift = i64::try_from(scale).unwrap() - input_scale;
+    if shift < 0 || count <= 0 {
+        return Err(bad("invalid DECIMAL aggregate scale or count"));
+    }
+    let numerator = coefficient * BigInt::from(10u8).pow(shift as u32);
+    let divisor = BigInt::from(count);
+    let mut quotient = &numerator / &divisor;
+    let remainder = &numerator % &divisor;
+    let magnitude = match remainder.sign() {
+        Sign::Minus => -&remainder,
+        _ => remainder.clone(),
+    };
+    if magnitude * 2 >= divisor {
+        match remainder.sign() {
+            Sign::Minus => quotient -= 1,
+            Sign::Plus => quotient += 1,
+            Sign::NoSign => {}
+        }
+    }
+    coerce(
+        Cell::Decimal(BigDecimal::new(quotient, scale as i64).to_string()),
+        precision,
+        scale,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +217,20 @@ mod tests {
         assert_eq!(
             compare(&Cell::Decimal("1.00".into()), &Cell::Int(1)).unwrap(),
             Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn aggregate_avg_rounds_exact_half_away_from_zero() {
+        for (value, expected) in [("0.01", "0.00000001"), ("-0.01", "-0.00000001")] {
+            assert_eq!(
+                aggregate_avg(value, 2_000_000, 38, 8).unwrap(),
+                Cell::Decimal(expected.into())
+            );
+        }
+        assert_eq!(
+            aggregate_avg("1.00", 3, 38, 8).unwrap(),
+            Cell::Decimal("0.33333333".into())
         );
     }
 }

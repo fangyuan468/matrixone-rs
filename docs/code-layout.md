@@ -64,7 +64,7 @@ crates/kernel/src/
   time_zone.rs                  会话时区解析、UTC 与本地日历转换
   timestamp.rs                  TIMESTAMP 赋值、比较、展示与主键编码
   query.rs                      过滤、投影、排序、LIMIT
-  aggregate.rs                  组键/聚合绑定、COUNT/MIN/MAX、分组与 DISTINCT 状态预算
+  aggregate.rs                  组键/聚合绑定、COUNT/MIN/MAX/SUM/AVG、分组与 DISTINCT 状态预算
   write.rs                      DDL/DML 校验、写集合与原子应用
   storage.rs                    redb 租户键与视图、目录读取、行定位/扫描
   sequences.rs                  独立序号存储生命周期、格式身份、对象及批量分配

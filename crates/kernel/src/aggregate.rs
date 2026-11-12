@@ -11,7 +11,7 @@ use std::{
 };
 
 fn aggregate(expr: &Expr) -> bool {
-    matches!(expr, Expr::Function(f) if matches!(f.name.to_string().to_ascii_lowercase().as_str(), "count" | "min" | "max"))
+    matches!(expr, Expr::Function(f) if matches!(f.name.to_string().to_ascii_lowercase().as_str(), "count" | "min" | "max" | "sum" | "avg"))
 }
 
 fn normalized(expr: &Expr) -> Expr {
@@ -57,12 +57,122 @@ enum Operation {
     Count,
     Min,
     Max,
+    Sum,
+    Avg,
 }
 struct Aggregate {
     expression: Expr,
     argument: Option<Expr>,
+    argument_kind: Option<Kind>,
+    constant: Option<Cell>,
     operation: Operation,
     distinct: bool,
+}
+
+fn null_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(Value::Null) => true,
+        Expr::Nested(inner) => null_literal(inner),
+        _ => false,
+    }
+}
+
+fn aggregate_label(expr: &Expr) -> Option<String> {
+    if !aggregate(expr) {
+        return None;
+    }
+    let Expr::Function(function) = expr else {
+        unreachable!()
+    };
+    let FunctionArguments::List(args) = &function.args else {
+        return None;
+    };
+    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))] = args.args.as_slice() else {
+        return None;
+    };
+    if args.duplicate_treatment == Some(DuplicateTreatment::All) {
+        return None;
+    }
+    let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
+    if !distinct && !null_literal(argument) {
+        return None;
+    }
+    let argument = if null_literal(argument) {
+        "null".into()
+    } else {
+        argument.to_string()
+    };
+    Some(format!(
+        "{}({}{})",
+        function.name,
+        if distinct { "distinct " } else { "" },
+        argument
+    ))
+}
+
+// The current scalar binder represents these boolean expressions as integers.
+fn boolean_expression(expr: &Expr) -> bool {
+    match expr {
+        Expr::Nested(inner) => boolean_expression(inner),
+        Expr::Value(Value::Boolean(_))
+        | Expr::IsNull(_)
+        | Expr::IsNotNull(_)
+        | Expr::InList { .. }
+        | Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            ..
+        } => true,
+        Expr::BinaryOp { op, .. } => matches!(
+            op,
+            BinaryOperator::Eq
+                | BinaryOperator::NotEq
+                | BinaryOperator::Gt
+                | BinaryOperator::Lt
+                | BinaryOperator::GtEq
+                | BinaryOperator::LtEq
+                | BinaryOperator::And
+                | BinaryOperator::Or
+        ),
+        _ => false,
+    }
+}
+
+fn decimal_literal(expr: &Expr) -> Result<Option<(Kind, Cell)>> {
+    let Some(value) = crate::decimal::literal(expr) else {
+        return Ok(None);
+    };
+    if !value.contains('.') || value.contains(['e', 'E']) {
+        return Ok(None);
+    }
+    let scale = value.split_once('.').unwrap().1.len();
+    let precision = value.bytes().filter(u8::is_ascii_digit).count();
+    if precision == 0 || precision > 65 || scale > precision {
+        return Err(Error::unsupported(
+            "DECIMAL aggregate literal precision is not implemented",
+        ));
+    }
+    Ok(Some((
+        Kind::Decimal(precision, scale),
+        crate::decimal::coerce(Cell::Decimal(value), precision, scale)?,
+    )))
+}
+
+fn numeric_result(operation: Operation, kind: &Kind) -> Kind {
+    match kind {
+        Kind::Decimal(precision, scale) => {
+            let precision = if *precision <= 38 { 38 } else { 65 };
+            let scale = if matches!(operation, Operation::Avg) {
+                (*scale).max(12).min(scale + 6)
+            } else {
+                *scale
+            };
+            Kind::Decimal(precision, scale)
+        }
+        _ if matches!(operation, Operation::Avg) => Kind::Float,
+        Kind::Uint8 | Kind::Uint16 | Kind::Uint24 | Kind::Uint32 | Kind::Uint64 => Kind::Uint64,
+        Kind::Float | Kind::Float32 => Kind::Float,
+        _ => Kind::Int,
+    }
 }
 
 pub(crate) struct Plan {
@@ -155,6 +265,8 @@ impl VisitorMut for Binder<'_> {
                 "count" => Operation::Count,
                 "min" => Operation::Min,
                 "max" => Operation::Max,
+                "sum" => Operation::Sum,
+                "avg" => Operation::Avg,
                 _ => unreachable!(),
             };
             let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
@@ -172,10 +284,37 @@ impl VisitorMut for Binder<'_> {
                     ));
                 }
             };
-            let kind = argument
+            let mut kind = argument
                 .as_ref()
                 .map(|a| validate_expr(a, self.source))
                 .transpose()?;
+            let mut constant = None;
+            if matches!(operation, Operation::Sum | Operation::Avg) {
+                let arg = argument
+                    .as_ref()
+                    .ok_or_else(|| bad("invalid aggregate argument"))?;
+                if null_literal(arg) {
+                    // MO's any/null argument is cast for aggregate overload selection.
+                    kind = Some(Kind::Int);
+                } else if let Some((decimal_kind, value)) = decimal_literal(arg)? {
+                    kind = Some(decimal_kind);
+                    constant = Some(value);
+                } else if boolean_expression(arg) || !kind.as_ref().unwrap().is_number() {
+                    let type_name = if boolean_expression(arg) {
+                        "BOOL"
+                    } else {
+                        crate::vector_ops::type_name(kind.as_ref().unwrap(), arg)
+                    };
+                    return Err(Error::new(
+                        20203,
+                        "HY000",
+                        format!(
+                            "invalid argument aggregate function {}, bad value [{type_name}]",
+                            f.name.to_string().to_ascii_lowercase()
+                        ),
+                    ));
+                }
+            }
             if distinct || !matches!(operation, Operation::Count) {
                 scalar_key(
                     kind.as_ref()
@@ -186,20 +325,26 @@ impl VisitorMut for Binder<'_> {
                 argument,
                 operation,
                 distinct,
+                kind.clone(),
+                constant,
                 if matches!(operation, Operation::Count) {
                     Kind::Int
+                } else if matches!(operation, Operation::Sum | Operation::Avg) {
+                    numeric_result(operation, kind.as_ref().unwrap())
                 } else {
                     kind.unwrap()
                 },
             ))
         })();
         match result {
-            Ok((argument, operation, distinct, kind)) => {
+            Ok((argument, operation, distinct, argument_kind, constant, kind)) => {
                 self.plan.aggregates.push(Aggregate {
                     expression: expr.clone(),
                     argument,
+                    argument_kind,
+                    constant,
                     operation,
-                    distinct: distinct && matches!(operation, Operation::Count),
+                    distinct: distinct && !matches!(operation, Operation::Min | Operation::Max),
                 });
                 *expr = self.field(kind);
                 ControlFlow::Continue(())
@@ -282,7 +427,7 @@ pub(crate) fn plan(query: &Query, source: Option<&Schema>) -> Result<(Query, Sch
             SelectItem::UnnamedExpr(expr) => {
                 let label = match expr {
                     Expr::Identifier(name) => name.value.clone(),
-                    _ => expr.to_string(),
+                    _ => aggregate_label(expr).unwrap_or_else(|| expr.to_string()),
                 };
                 (expr.clone(), Ident::with_quote('`', label))
             }
@@ -387,9 +532,93 @@ fn charge(bytes: &mut usize, amount: usize) -> Result<()> {
     }
     Ok(())
 }
+
+fn numeric_add(kind: &Kind, slot: &Cell, value: &Cell) -> Result<Cell> {
+    let overflow = || Error::new(1264, "22003", "numeric aggregate overflow");
+    match kind {
+        Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32 => {
+            let current = match slot {
+                Cell::Null => 0,
+                Cell::Int(v) => *v,
+                _ => return Err(bad("invalid signed aggregate state")),
+            };
+            let Cell::Int(value) = value else {
+                return Err(bad("invalid signed aggregate input"));
+            };
+            Ok(Cell::Int(current.checked_add(*value).ok_or_else(overflow)?))
+        }
+        Kind::Uint8 | Kind::Uint16 | Kind::Uint24 | Kind::Uint32 | Kind::Uint64 => {
+            let current = match slot {
+                Cell::Null => 0,
+                Cell::UInt(v) => *v,
+                _ => return Err(bad("invalid unsigned aggregate state")),
+            };
+            let value = match value {
+                Cell::UInt(value) => *value,
+                Cell::Int(value) => {
+                    u64::try_from(*value).map_err(|_| bad("invalid unsigned aggregate input"))?
+                }
+                _ => return Err(bad("invalid unsigned aggregate input")),
+            };
+            Ok(Cell::UInt(current.checked_add(value).ok_or_else(overflow)?))
+        }
+        Kind::Float | Kind::Float32 => {
+            let current = match slot {
+                Cell::Null => 0.0,
+                Cell::Float(v) => *v,
+                _ => return Err(bad("invalid floating aggregate state")),
+            };
+            let Cell::Float(value) = value else {
+                return Err(bad("invalid floating aggregate input"));
+            };
+            let sum = current + value;
+            if !sum.is_finite() {
+                return Err(overflow());
+            }
+            Ok(Cell::Float(sum))
+        }
+        Kind::Decimal(precision, scale) => {
+            let current = match slot {
+                Cell::Null => "0",
+                Cell::Decimal(v) => v,
+                _ => return Err(bad("invalid DECIMAL aggregate state")),
+            };
+            let Cell::Decimal(value) = value else {
+                return Err(bad("invalid DECIMAL aggregate input"));
+            };
+            crate::decimal::aggregate_add(
+                current,
+                value,
+                if *precision <= 38 { 38 } else { 65 },
+                *scale,
+            )
+        }
+        _ => Err(bad("invalid numeric aggregate kind")),
+    }
+}
+
+fn finish_avg(kind: &Kind, value: &Cell, count: i64) -> Result<Cell> {
+    if count == 0 {
+        return Ok(Cell::Null);
+    }
+    Ok(match value {
+        Cell::Int(v) => Cell::Float(*v as f64 / count as f64),
+        Cell::UInt(v) => Cell::Float(*v as f64 / count as f64),
+        Cell::Float(v) => Cell::Float(*v / count as f64),
+        Cell::Decimal(v) => {
+            let Kind::Decimal(precision, scale) = numeric_result(Operation::Avg, kind) else {
+                unreachable!()
+            };
+            crate::decimal::aggregate_avg(v, count, precision, scale)?
+        }
+        _ => return Err(bad("invalid AVG state")),
+    })
+}
+
 struct Group {
     keys: Row,
     values: Row,
+    counts: Vec<i64>,
     seen: Vec<BTreeSet<Key>>,
 }
 impl Plan {
@@ -414,6 +643,7 @@ impl Plan {
                     }
                 })
                 .collect(),
+            counts: vec![0; self.aggregates.len()],
             seen: self.aggregates.iter().map(|_| BTreeSet::new()).collect(),
         })
     }
@@ -448,12 +678,16 @@ impl Plan {
                 Entry::Occupied(entry) => entry.into_mut(),
             };
             for (index, aggregate) in self.aggregates.iter().enumerate() {
-                let value = aggregate
-                    .argument
-                    .as_ref()
-                    .map(|a| eval(a, source, &row, context))
-                    .transpose()?
-                    .unwrap_or(Cell::Int(1));
+                let value = if let Some(value) = &aggregate.constant {
+                    value.clone()
+                } else {
+                    aggregate
+                        .argument
+                        .as_ref()
+                        .map(|a| eval(a, source, &row, context))
+                        .transpose()?
+                        .unwrap_or(Cell::Int(1))
+                };
                 if value == Cell::Null {
                     continue;
                 }
@@ -485,6 +719,17 @@ impl Plan {
                             *slot = value;
                         }
                     }
+                    Operation::Sum | Operation::Avg => {
+                        let kind = aggregate.argument_kind.as_ref().unwrap();
+                        let next = numeric_add(kind, slot, &value)?;
+                        charge(&mut bytes, payload(&next).saturating_sub(payload(slot)))?;
+                        *slot = next;
+                        if matches!(aggregate.operation, Operation::Avg) {
+                            group.counts[index] = group.counts[index]
+                                .checked_add(1)
+                                .ok_or_else(|| bad("AVG count overflow"))?;
+                        }
+                    }
                 }
             }
         }
@@ -492,6 +737,15 @@ impl Plan {
             .into_values()
             .map(|mut group| {
                 check_cancel(cancel)?;
+                for (index, aggregate) in self.aggregates.iter().enumerate() {
+                    if matches!(aggregate.operation, Operation::Avg) {
+                        group.values[index] = finish_avg(
+                            aggregate.argument_kind.as_ref().unwrap(),
+                            &group.values[index],
+                            group.counts[index],
+                        )?;
+                    }
+                }
                 group.keys.append(&mut group.values);
                 Ok((String::new(), group.keys))
             })

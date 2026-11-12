@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-12 — 有界 SUM/AVG 聚合
+
+- Added：复用单表聚合路径，增加整数、无符号整数、浮点、DECIMAL 列和直接十进制字面量的有限 SUM/AVG；支持 NULL、DISTINCT、分组、HAVING 和已有预处理形式。保留 4 MiB 分组状态预算与取消检查，不新增依赖或存储格式；完整类型转换、溢出语义和聚合视图仍有差异，见 [ADR 0098](docs/adr/0098-numeric-aggregates.md)。
+- 官方阶段回归：94 份相关及守护原文件为 **35 通过、59 失败**，语句匹配/不一致/上游忽略/异常 **4151/2421/134/0**，另外 915 份在此二进制阶段未重跑；原先 35 份通过项均保持。同夹具 27 份目标文件新增 68 次匹配、丢失 0 次；匹配包含预期错误和清理，不等于新增能力数。见[回归记录](docs/mo-regression.md#2026-11-12-数值聚合阶段回归)。
+- 验证：`make check` 和 `make inventory` 通过；Rust 294 项通过、40 项按条件忽略，Go race、vet、真实客户端和恢复检查通过。隔离 MO 4.2.8 / Connector-J 32 步有 21 步输出完全一致；镜像与固定源码是否同版 Unverified，差异见[探针](compatibility/results/2026-11-12-numeric-aggregation-probe-macos-arm64.json)。[298 个代码文件物理行数](docs/code-size-report.md)。
+
 ### 2026-11-12 — 有界字符串函数与关系别名全量回归
 
 - Added：`LENGTH`/`OCTET_LENGTH`、`CHAR_LENGTH`/`LENGTHUTF8` 和 `CONCAT`/`CONCAT_WS` 的有界字符串、整数、BOOL、DATE 和 NULL 子集；直接投影的简单标签按已测 MO 结果格式化。其他转换和持久视图明确拒绝，返回值、参考差异、4 MiB 预算和限制见 [ADR 0097](docs/adr/0097-string-functions.md)。

@@ -3,6 +3,163 @@ use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
 
 #[test]
+fn numeric_aggregates_bind_types_and_handle_empty_groups_and_distinct() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE n(g INT, i INT, u INT UNSIGNED, f DOUBLE, d DECIMAL(10,2))",
+    );
+    let empty = sql(
+        &mut session,
+        "SELECT SUM(i), AVG(i), SUM(u), AVG(u), SUM(f), AVG(f), SUM(d), AVG(d) FROM n",
+    );
+    assert_eq!(empty.rows, vec![vec![Cell::Null; 8]]);
+    assert_eq!(
+        empty
+            .columns
+            .iter()
+            .map(|c| c.kind.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "int", "float", "uint64", "float", "float", "float", "decimal", "decimal"
+        ]
+    );
+    assert_eq!(
+        (empty.columns[6].length, empty.columns[6].scale),
+        (Some(38), Some(2))
+    );
+    assert_eq!(
+        (empty.columns[7].length, empty.columns[7].scale),
+        (Some(38), Some(8))
+    );
+    let nulls = sql(
+        &mut session,
+        "SELECT SUM(NULL), AVG(NULL), SUM(1.2), AVG(1.2)",
+    );
+    assert_eq!(
+        nulls.rows,
+        vec![vec![
+            Cell::Null,
+            Cell::Null,
+            Cell::Decimal("1.2".into()),
+            Cell::Decimal("1.2000000".into())
+        ]]
+    );
+    assert_eq!(nulls.columns[0].kind, "int");
+    assert_eq!(nulls.columns[1].kind, "float");
+    assert_eq!(nulls.columns[0].name, "SUM(null)");
+    assert_eq!(nulls.columns[1].name, "AVG(null)");
+    sql(
+        &mut session,
+        "INSERT INTO n VALUES (1,1,1,1.25,0.01),(1,2,2,2.25,0.02),(1,2,2,2.25,0.02),(2,NULL,NULL,NULL,NULL)",
+    );
+    let result = sql(
+        &mut session,
+        "SELECT g,SUM(i),AVG(i),SUM(DISTINCT u),AVG(DISTINCT u),SUM(f),AVG(f),SUM(d),AVG(d) FROM n GROUP BY g HAVING COUNT(*)>0 ORDER BY g",
+    );
+    assert_eq!(result.columns[3].name, "SUM(distinct u)");
+    assert_eq!(
+        result.rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Int(5),
+                Cell::Float(5.0 / 3.0),
+                Cell::UInt(3),
+                Cell::Float(1.5),
+                Cell::Float(5.75),
+                Cell::Float(5.75 / 3.0),
+                Cell::Decimal("0.05".into()),
+                Cell::Decimal("0.01666667".into())
+            ],
+            vec![
+                Cell::Int(2),
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null
+            ],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT SUM(i+1),AVG(i) FROM n HAVING AVG(i)>1"
+        )
+        .rows,
+        vec![vec![Cell::Int(8), Cell::Float(5.0 / 3.0)]]
+    );
+    assert_eq!(
+        session
+            .execute("SELECT SUM(i),AVG(i) FROM n WHERE i>?", &[], true)
+            .unwrap()
+            .columns
+            .len(),
+        2
+    );
+    assert_eq!(
+        session
+            .execute(
+                "SELECT SUM(i),AVG(i) FROM n WHERE i>?",
+                &[Cell::Int(1)],
+                false
+            )
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(4), Cell::Float(2.0)]]
+    );
+}
+
+#[test]
+fn numeric_aggregates_reject_overflow_invalid_types_and_persisted_views() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE lim(i BIGINT, u BIGINT UNSIGNED, d DECIMAL(38,0), s VARCHAR(10), b BOOL)",
+    );
+    for text in [
+        "SELECT SUM(s) FROM lim",
+        "SELECT AVG(b) FROM lim",
+        "SELECT SUM(true)",
+        "SELECT AVG(1=1)",
+        "SELECT SUM(*) FROM lim",
+        "SELECT SUM(AVG(i)) FROM lim",
+        "CREATE VIEW v AS SELECT SUM(i) AS s FROM lim",
+    ] {
+        assert!(
+            session.execute(text, &[], false).is_err(),
+            "accepted {text}"
+        );
+    }
+    sql(
+        &mut session,
+        "INSERT INTO lim VALUES (9223372036854775807,18446744073709551615,99999999999999999999999999999999999999,'a',true),(1,1,1,'b',false)",
+    );
+    for text in [
+        "SELECT SUM(i) FROM lim",
+        "SELECT AVG(i) FROM lim",
+        "SELECT SUM(u) FROM lim",
+        "SELECT AVG(u) FROM lim",
+        "SELECT SUM(d) FROM lim",
+    ] {
+        assert!(
+            session.execute(text, &[], false).is_err(),
+            "overflow accepted: {text}"
+        );
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM lim").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+}
+
+#[test]
 fn empty_null_filtered_and_distinct_aggregates() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

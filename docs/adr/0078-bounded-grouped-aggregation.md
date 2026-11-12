@@ -20,7 +20,7 @@
 
 支持 COUNT(*)、COUNT(expr)、单参数 COUNT(DISTINCT expr)、MIN/MAX、标量组键、GROUP BY 别名/位置、ORDER BY 别名/位置、HAVING 中直接的组键及聚合表达式。无 FROM 的聚合输入是一行。NULL 同组；COUNT 跳过 NULL，浮点正负零为同一去重键。DISTINCT 极值不需要另存去重集合。分组、去重和极值使用当前标量比较与字节字符串规则，完整 MO collation 仍缺失。
 
-禁止嵌套聚合、WHERE/GROUP BY 内聚合、未分组列、向量组键/去重/极值、多个 COUNT DISTINCT 参数、窗口/FILTER/有序集合修饰符；未实现的 SUM/AVG 仍报错。HAVING 的投影别名和无分组/无聚合的 HAVING 尚未实现。裸 GROUP BY/ORDER BY 参数显式拒绝，防止现有字面量参数绑定把运行时值误当列序号；表达式内参数保持现有绑定。仅支持已实现的单表查询形状。
+禁止嵌套聚合、WHERE/GROUP BY 内聚合、未分组列、向量组键/去重/极值、多个 COUNT DISTINCT 参数、窗口/FILTER/有序集合修饰符；SUM/AVG 后续增加的有限路径见 [ADR 0098](0098-numeric-aggregates.md)。HAVING 的投影别名和无分组/无聚合的 HAVING 尚未实现。裸 GROUP BY/ORDER BY 参数显式拒绝，防止现有字面量参数绑定把运行时值误当列序号；表达式内参数保持现有绑定。仅支持已实现的单表查询形状。
 
 每个查询的组状态和 COUNT DISTINCT 树键按节点/容器保守费用及字符串长度限制至 4 MiB；扫描仍受原有 16 MiB/行数预算，结果/排序另有原有 4 MiB 预算。这些不是精确进程 RSS 上限。扫描、逐输入行和组输出均检查取消。超限返回 1037，不返回截断的成功结果；取消返回 1317。暂不 spill，本 ADR 明确登记有界拒绝的阶段行为，不提升为架构目标中完整 spill 的完成。
 
