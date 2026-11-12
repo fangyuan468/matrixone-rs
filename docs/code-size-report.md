@@ -76,8 +76,8 @@
 | [crates/kernel/src/vector_metrics.rs](../crates/kernel/src/vector_metrics.rs) | 192 |
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 218 |
 | [crates/kernel/src/views.rs](../crates/kernel/src/views.rs) | 744 |
-| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 1191 |
-| [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 1089 |
+| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 1262 |
+| [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 1124 |
 | [crates/kernel/tests/account_all.rs](../crates/kernel/tests/account_all.rs) | 233 |
 | [crates/kernel/tests/account_directory.rs](../crates/kernel/tests/account_directory.rs) | 400 |
 | [crates/kernel/tests/account_drop.rs](../crates/kernel/tests/account_drop.rs) | 194 |
@@ -122,6 +122,7 @@
 | [crates/kernel/tests/ownership_grants.rs](../crates/kernel/tests/ownership_grants.rs) | 224 |
 | [crates/kernel/tests/password_reuse.rs](../crates/kernel/tests/password_reuse.rs) | 277 |
 | [crates/kernel/tests/predicate_subqueries.rs](../crates/kernel/tests/predicate_subqueries.rs) | 266 |
+| [crates/kernel/tests/primary_key_update.rs](../crates/kernel/tests/primary_key_update.rs) | 199 |
 | [crates/kernel/tests/privilege_cache.rs](../crates/kernel/tests/privilege_cache.rs) | 132 |
 | [crates/kernel/tests/quoted_roles.rs](../crates/kernel/tests/quoted_roles.rs) | 92 |
 | [crates/kernel/tests/relation_binding.rs](../crates/kernel/tests/relation_binding.rs) | 122 |
@@ -204,6 +205,7 @@
 | [internal/gateway/packet_budget_test.go](../internal/gateway/packet_budget_test.go) | 135 |
 | [internal/gateway/password_login_test.go](../internal/gateway/password_login_test.go) | 251 |
 | [internal/gateway/password_policy_test.go](../internal/gateway/password_policy_test.go) | 65 |
+| [internal/gateway/primary_key_update_test.go](../internal/gateway/primary_key_update_test.go) | 44 |
 | [internal/gateway/result.go](../internal/gateway/result.go) | 401 |
 | [internal/gateway/role_login_test.go](../internal/gateway/role_login_test.go) | 232 |
 | [internal/gateway/scalar_float_test.go](../internal/gateway/scalar_float_test.go) | 77 |
@@ -321,6 +323,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 314 个代码文件，67107 行。
+合计 316 个代码文件，67456 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

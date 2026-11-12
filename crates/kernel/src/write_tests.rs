@@ -29,6 +29,8 @@ fn secondary_index_fault_child() {
         "drop" => "DROP INDEX ua ON t",
         "insert" => "INSERT INTO t VALUES(3,30)",
         "update" => "UPDATE t SET a=30 WHERE id=1",
+        "rekey" => "UPDATE t SET id=3-id",
+        "move" => "UPDATE t SET id=3 WHERE id=1",
         "delete" => "DELETE FROM t WHERE id=1",
         _ => panic!("unknown operation"),
     };
@@ -52,7 +54,9 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
     use redb::{ReadableDatabase, TableDefinition};
 
     let executable = std::env::current_exe().unwrap();
-    for operation in ["create", "backfill", "drop", "insert", "update", "delete"] {
+    for operation in [
+        "create", "backfill", "drop", "insert", "update", "rekey", "move", "delete",
+    ] {
         for transaction in ["auto", "implicit", "explicit"] {
             let stages: &[&str] = match (operation, transaction == "auto") {
                 ("create", true) => &[
@@ -296,6 +300,14 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                                 vec![Cell::Int(1), Cell::Int(30)],
                                 vec![Cell::Int(2), Cell::Int(20)],
                             ],
+                            ("rekey", true) => vec![
+                                vec![Cell::Int(1), Cell::Int(20)],
+                                vec![Cell::Int(2), Cell::Int(10)],
+                            ],
+                            ("move", true) => vec![
+                                vec![Cell::Int(2), Cell::Int(20)],
+                                vec![Cell::Int(3), Cell::Int(10)],
+                            ],
                             ("delete", true) => vec![vec![Cell::Int(2), Cell::Int(20)]],
                             _ => vec![
                                 vec![Cell::Int(1), Cell::Int(10)],
@@ -303,6 +315,29 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                             ],
                         };
                         assert_eq!(rows, expected, "{operation} {transaction} {stage} {mode}");
+                        if operation == "rekey" || operation == "move" {
+                            // Both updates check that the recovered index entry follows its row key.
+                            let old = if operation == "rekey" && committed {
+                                20
+                            } else {
+                                10
+                            };
+                            let key = if operation == "move" && committed {
+                                3
+                            } else {
+                                1
+                            };
+                            session
+                                .execute(&format!("UPDATE t SET a=40 WHERE id={key}"), &[], false)
+                                .unwrap();
+                            session
+                                .execute(
+                                    &format!("UPDATE t SET a={old} WHERE id={key}"),
+                                    &[],
+                                    false,
+                                )
+                                .unwrap();
+                        }
                         for value in [10, 20, 30] {
                             let present = rows.iter().any(|row| row[1] == Cell::Int(value));
                             let result = session.execute(

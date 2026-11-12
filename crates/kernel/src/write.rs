@@ -7,7 +7,10 @@ use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, View, next_row_id, row_ke
 use crate::types::*;
 use redb::{ReadableTable, WriteTransaction};
 use sqlparser::ast::*;
-use std::{collections::HashSet, sync::atomic::AtomicBool};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::atomic::AtomicBool,
+};
 
 fn protect_system_database(view: &View<'_>, database: &str) -> Result<()> {
     if view.virtual_system_database(database)? {
@@ -87,6 +90,40 @@ fn assignment(
         return Ok(Cell::Decimal(value));
     }
     eval(expr, schema, row, context)
+}
+
+fn primary_id(value: &Cell, field: &Field) -> Result<i64> {
+    match value {
+        Cell::Int(id) => Ok(*id),
+        Cell::UInt(id) if field.kind == Kind::Uint64 => Ok((id ^ (1 << 63)) as i64),
+        Cell::Date(value) => crate::date::primary(value),
+        Cell::DateTime(value) => crate::datetime::primary(value),
+        Cell::Timestamp(value) => crate::timestamp::primary(value),
+        _ => Err(bad("invalid primary key")),
+    }
+}
+
+fn duplicate_primary(value: &Cell, field: &Field) -> Result<Error> {
+    let value = match (value, &field.kind) {
+        (Cell::Int(value), Kind::Bool) => (value != &0).to_string(),
+        (Cell::Int(value), _) => value.to_string(),
+        (Cell::UInt(value), _) => value.to_string(),
+        (Cell::Date(value), _) => value.clone(),
+        (Cell::DateTime(value), Kind::DateTime(scale))
+        | (Cell::Timestamp(value), Kind::Timestamp(scale)) => {
+            let length = 19 + if *scale == 0 { 0 } else { 1 + scale };
+            value
+                .get(..length)
+                .ok_or_else(|| storage("invalid primary date/time"))?
+                .to_owned()
+        }
+        _ => return Err(storage("invalid primary value")),
+    };
+    Ok(Error::new(
+        1062,
+        "23000",
+        format!("Duplicate entry '{value}' for key '{}'", field.name),
+    ))
 }
 
 #[cfg(test)]
@@ -942,6 +979,7 @@ pub(crate) fn execute(
             let mut changes: Vec<(String, Option<Vec<u8>>)> = Vec::new();
             let mut changed_bytes = 0;
             let mut insert_id = 0;
+            let mut matched_update = None;
             let mut requires_variable_vectors = false;
             match &command {
                 Command::Insert(insert, _) => {
@@ -1014,16 +1052,7 @@ pub(crate) fn execute(
                     for row in rows {
                         check_cancel(cancel)?;
                         let id = if let Some(primary) = schema.primary {
-                            match &row[primary] {
-                                Cell::Int(id) => *id,
-                                Cell::UInt(id) if schema.fields[primary].kind == Kind::Uint64 => {
-                                    (id ^ (1 << 63)) as i64
-                                }
-                                Cell::Date(value) => crate::date::primary(value)?,
-                                Cell::DateTime(value) => crate::datetime::primary(value)?,
-                                Cell::Timestamp(value) => crate::timestamp::primary(value)?,
-                                _ => return Err(bad("invalid primary key")),
-                            }
+                            primary_id(&row[primary], &schema.fields[primary])?
                         } else {
                             let id = hidden
                                 .ok_or_else(|| Error::resource("hidden row identity exhausted"))?;
@@ -1075,7 +1104,7 @@ pub(crate) fn execute(
                                 ));
                             }
                             let index = field_index(&schema, &name.0[0].value)?;
-                            if Some(index) == schema.primary || schema.fields[index].auto_increment || !targets.insert(index) {
+                            if schema.fields[index].auto_increment || !targets.insert(index) {
                                 return Err(Error::unsupported(
                                     "primary-key/auto-increment updates or duplicate assignments are not implemented",
                                 ));
@@ -1094,6 +1123,10 @@ pub(crate) fn execute(
                             Ok((index, &a.value))
                         })
                         .collect::<Result<Vec<_>>>()?;
+                    let mut matched = 0u64;
+                    let mut staged = Vec::new();
+                    let mut old_keys = HashSet::new();
+                    let mut new_keys = HashSet::new();
                     for (key, row) in view.rows(
                         &name,
                         cancel,
@@ -1105,15 +1138,16 @@ pub(crate) fn execute(
                         {
                             continue;
                         }
+                        matched += 1;
                         let mut new = row.clone();
-                        // MySQL single-table assignments are evaluated left to right.
+                        // MO projects all assignments from the original row.
                         for (index, expr) in &assignments {
                             new[*index] = coerce_in_session(
                                 assignment(
                                     expr,
                                     &schema.fields[*index],
                                     Some(&schema),
-                                    &new,
+                                    &row,
                                     context,
                                 )?,
                                 &schema.fields[*index],
@@ -1127,9 +1161,46 @@ pub(crate) fn execute(
                             if changed_bytes > MAX_SCAN {
                                 return Err(Error::resource("write set exceeds 16 MiB"));
                             }
-                            changes.push((key, Some(bytes)));
+                            let new_key = if let Some(primary) = schema.primary {
+                                row_key(
+                                    &view.key(&name),
+                                    primary_id(&new[primary], &schema.fields[primary])?,
+                                )
+                            } else {
+                                key.clone()
+                            };
+                            if !new_keys.insert(new_key.clone()) {
+                                let primary = schema
+                                    .primary
+                                    .ok_or_else(|| storage("duplicate hidden row identity"))?;
+                                return Err(duplicate_primary(
+                                    &new[primary],
+                                    &schema.fields[primary],
+                                )?);
+                            }
+                            old_keys.insert(key.clone());
+                            staged.push((key, new_key, bytes, new));
                         }
                     }
+                    let data = tx.open_table(ROWS).map_err(storage)?;
+                    let mut replacements = BTreeMap::new();
+                    for key in &old_keys {
+                        replacements.insert(key.clone(), None);
+                    }
+                    for (_, key, bytes, row) in staged {
+                        check_cancel(cancel)?;
+                        if !old_keys.contains(&key)
+                            && data.get(key.as_str()).map_err(storage)?.is_some()
+                        {
+                            let primary = schema
+                                .primary
+                                .ok_or_else(|| storage("duplicate hidden row identity"))?;
+                            return Err(duplicate_primary(&row[primary], &schema.fields[primary])?);
+                        }
+                        replacements.insert(key, Some(bytes));
+                    }
+                    changes.extend(replacements);
+                    matched_update = Some(matched);
                 }
                 Command::Delete(_, _) => {
                     for (key, row) in view.rows(
@@ -1154,7 +1225,7 @@ pub(crate) fn execute(
             let index_changes =
                 crate::indexes::prepare(tx, &view.key(&name), &schema, &changes, cancel)?;
             check_cancel(cancel)?;
-            let affected = changes.len() as u64;
+            let affected = matched_update.unwrap_or(changes.len() as u64);
             if requires_variable_vectors {
                 let mut format = tx.open_table(FORMAT).map_err(storage)?;
                 let version = format

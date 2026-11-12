@@ -1,0 +1,9 @@
+# ADR 0111：单列非自增主键更新
+
+日期：2026-11-12。状态：已实施有限子集。
+
+固定 MO 源码 [`pkg/sql/plan/build_update.go::buildTableUpdate`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/build_update.go) 先建立更新的查询投影，再构造写计划；[`pkg/sql/plan/build_dml_util.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/build_dml_util.go#L3001) 为更新的旧主键和新主键分别构造锁。当前实现依赖 redb 单写事务而没有 MO 分布式锁或执行计划，复用已有行键编码、有限扫描、事务和二级索引写集，不复制其内部架构，也不添加依赖或存储格式。隔离 MO 4.2.8 / Connector-J 的实际对照显示，批量交换两个主键成功；新主键与未修改行或另一新键冲突、二级唯一键冲突时整条语句失败且保留旧数据；普通与预处理更新以及回滚均可用。所测多列赋值引用的是更新前行，匹配但值不变的更新仍报告影响行数。镜像与固定源码是否同版 **Unverified**。
+
+沿用锁定的 [redb 4.5.0 事务](https://docs.rs/redb/4.5.0/redb/struct.WriteTransaction.html)作为原子写入组件；行键与索引分别由现有存储和索引模块维护。已有 [redb / SQLite 实验](../../experiments/README.md#3-本地事务是否要先自研-wal)提供组件对比，但不证明完整故障模型。SQLite 3.53.3 的内存表实测 `UPDATE t SET id=3-id` 在两个主键交换时触发唯一约束，而上面的 MO 探针成功；因此不能直接以 SQLite 的默认约束行为替代 MO 的整句校验。[两侧输入输出](../../compatibility/results/2026-11-12-primary-key-update-probe-macos-arm64.json)记录该差分。
+
+以旧行集计算并暂存完整的新行集，在任何持久写入前验证所有新主键、未修改行和二级唯一索引；键交换允许，冲突保留语句先前状态。行和二级索引在同一事务中一起提交或回滚。所有单表 UPDATE 的赋值均从原始行求值，匹配但未改变的行也计入影响行数；这是对原先从左至右赋值和只计实际变化的行为的兼容修正。隔离 MO 在 `+08:00` 会话下对 TIMESTAMP 冲突显示 UTC 值，现有索引和主键路径均采用这一所测行为。语句取消、写集上限和错误注入仍服从现有边界。此次只实现已有 BOOL、整数、DATE、DATETIME、TIMESTAMP 单列主键中非自增字段的更新；自增列改值需要同时处理独立 sidecar 计数器，继续明确拒绝。复合主键、外键、UPDATE JOIN、完整转换、全部错误码、完整影响行数和分布式并发语义仍未完成；主键置 NULL 的错误码与所测 MO 不同。真实断电、满盘和完整迁移回退尚未验证。[原 case 和差分](../mo-regression.md#2026-11-12-非自增单列主键更新阶段回归)。

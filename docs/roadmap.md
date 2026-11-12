@@ -70,6 +70,8 @@ JSON 列读写、SQL NULL 区分和有限客户端路径已有[子集](adr/0090-
 
 DATE 列和单列主键已有[有限基础](adr/0084-date-columns.md)；整数比较及删除在官方 result 与隔离 MO 镜像之间有影响数据的差异，DATETIME 列和精度有[有限基础](adr/0085-datetime-columns.md)，TIMESTAMP 和会话时区有[有限基础](adr/0087-timestamp-session-time-zone.md)。完整日期运算、函数、转换及夏令时语义仍待对齐。
 
+非自增的 BOOL、整数和日期时间单列主键已有[更新子集](adr/0111-primary-key-update.md)，包括整句唯一性校验、键交换和事务回滚；自增列更新、复合主键、外键与完整错误仍待对齐。
+
 列字面量默认值已有[有限基础](adr/0086-literal-column-defaults.md)，包括插入、加列回填和目录展示；默认表达式、完整隐式转换和其他 ALTER 仍待对齐。持久化非空默认值会提升存储格式，不能据此认为迁移或回退已完成。
 
 精确 DECIMAL/NUMERIC 列已有[有限基础](adr/0082-decimal-columns.md)；完整算术、CAST、隐式转换、主键和其他类型语义仍待实现，不能把类型建表成功当作原始文件通过。
