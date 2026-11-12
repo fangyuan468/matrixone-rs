@@ -899,3 +899,191 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
         }
     }
 }
+
+#[test]
+fn alter_reshape_fault_child() {
+    let Ok(path) = std::env::var("MORS_TEST_RESHAPE_PATH") else {
+        return;
+    };
+    let engine = Engine::open(Path::new(&path)).unwrap();
+    let mut session = engine.session();
+    match std::env::var("MORS_TEST_RESHAPE_TRANSACTION").as_deref() {
+        Ok("implicit") => {
+            session.execute("SET autocommit=0", &[], false).unwrap();
+        }
+        Ok("explicit") => {
+            session.execute("BEGIN", &[], false).unwrap();
+        }
+        _ => {}
+    }
+    let statement = match std::env::var("MORS_TEST_RESHAPE_OPERATION")
+        .unwrap()
+        .as_str()
+    {
+        "drop" => "ALTER TABLE t DROP COLUMN id",
+        "rename" => "ALTER TABLE t RENAME COLUMN b TO z",
+        _ => panic!("unknown reshape operation"),
+    };
+    let stage = std::env::var("MORS_TEST_OWNERSHIP_FAIL")
+        .or_else(|_| std::env::var("MORS_TEST_OWNERSHIP_CRASH"))
+        .unwrap();
+    let error = if stage.starts_with("transaction_") {
+        session.execute(statement, &[], false).unwrap();
+        session.execute("COMMIT", &[], false).unwrap_err()
+    } else {
+        session.execute(statement, &[], false).unwrap_err()
+    };
+    assert!(
+        error.message.contains("injected ownership failure"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
+    use redb::{ReadableDatabase, TableDefinition};
+    let executable = std::env::current_exe().unwrap();
+    for operation in ["drop", "rename"] {
+        for transaction in ["auto", "implicit", "explicit"] {
+            let mut stages = vec!["alter_catalog_written"];
+            if operation == "drop" {
+                stages.extend(["alter_rows_written", "alter_indexes_written"]);
+            }
+            if transaction == "auto" {
+                stages.extend(["alter_before_commit", "alter_after_commit"]);
+            } else {
+                stages.extend(["transaction_before_commit", "transaction_after_commit"]);
+            }
+            for stage in stages {
+                for mode in ["fail", "crash"] {
+                    let path = std::env::temp_dir().join(format!(
+                        "mors-reshape-{}-{operation}-{transaction}-{stage}-{mode}",
+                        std::process::id()
+                    ));
+                    fs::create_dir(&path).unwrap();
+                    let engine = Engine::open(&path).unwrap();
+                    let mut session = engine.session();
+                    for sql in [
+                        "CREATE TABLE t(id BIGINT PRIMARY KEY,a INT AUTO_INCREMENT,b INT,UNIQUE KEY u(a,b),KEY kid(id))",
+                        "INSERT INTO t VALUES(9223372036854775807,7,9)",
+                        "CREATE VIEW v AS SELECT * FROM t",
+                        "CREATE VIEW v2 AS SELECT * FROM v",
+                    ] {
+                        session.execute(sql, &[], false).unwrap();
+                    }
+                    drop((session, engine));
+                    let log_path = path.join("child.log");
+                    let mut command = Command::new(&executable);
+                    command
+                        .args([
+                            "--exact",
+                            "write::tests::alter_reshape_fault_child",
+                            "--nocapture",
+                        ])
+                        .env("MORS_TEST_RESHAPE_PATH", &path)
+                        .env("MORS_TEST_RESHAPE_OPERATION", operation)
+                        .env("MORS_TEST_RESHAPE_TRANSACTION", transaction)
+                        .env(
+                            if mode == "fail" {
+                                "MORS_TEST_OWNERSHIP_FAIL"
+                            } else {
+                                "MORS_TEST_OWNERSHIP_CRASH"
+                            },
+                            stage,
+                        )
+                        .stdout(Stdio::from(fs::File::create(&log_path).unwrap()));
+                    let mut child = command.spawn().unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    loop {
+                        if mode == "crash"
+                            && fs::read_to_string(&log_path)
+                                .unwrap()
+                                .contains(&format!("ownership-checkpoint:{stage}"))
+                        {
+                            child.kill().unwrap();
+                            child.wait().unwrap();
+                            break;
+                        }
+                        if let Some(status) = child.try_wait().unwrap() {
+                            assert!(
+                                mode == "fail" && status.success(),
+                                "{}",
+                                fs::read_to_string(&log_path).unwrap()
+                            );
+                            break;
+                        }
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            panic!(
+                                "reshape checkpoint timed out: {operation} {transaction} {stage} {mode}"
+                            );
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    let committed = stage.ends_with("after_commit");
+                    let engine = Engine::open(&path).unwrap();
+                    let mut session = engine.session();
+                    let result = session.execute("SELECT * FROM v2", &[], false).unwrap();
+                    let dropped = operation == "drop" && committed;
+                    assert_eq!(
+                        result
+                            .columns
+                            .iter()
+                            .map(|c| c.name.as_str())
+                            .collect::<Vec<_>>(),
+                        if dropped {
+                            vec!["a", "b"]
+                        } else if operation == "rename" && committed {
+                            vec!["id", "a", "z"]
+                        } else {
+                            vec!["id", "a", "b"]
+                        }
+                    );
+                    assert_eq!(
+                        result.rows,
+                        if dropped {
+                            vec![vec![Cell::Int(7), Cell::Int(9)]]
+                        } else {
+                            vec![vec![Cell::Int(i64::MAX), Cell::Int(7), Cell::Int(9)]]
+                        }
+                    );
+                    let duplicate = if dropped {
+                        "INSERT INTO t VALUES(7,9)"
+                    } else {
+                        "INSERT INTO t VALUES(42,7,9)"
+                    };
+                    assert_eq!(
+                        session.execute(duplicate, &[], false).unwrap_err().code,
+                        1062
+                    );
+                    let insert = if dropped {
+                        "INSERT INTO t VALUES(NULL,10)"
+                    } else {
+                        "INSERT INTO t VALUES(42,NULL,10)"
+                    };
+                    session.execute(insert, &[], false).unwrap();
+                    assert_eq!(
+                        session
+                            .execute("SELECT a FROM t WHERE a=8", &[], false)
+                            .unwrap()
+                            .rows,
+                        vec![vec![Cell::Int(8)]]
+                    );
+                    drop((session, engine));
+                    let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                    let read = db.begin_read().unwrap();
+                    let format = read
+                        .open_table(TableDefinition::<&str, u64>::new("format"))
+                        .unwrap();
+                    assert_eq!(
+                        format.get("version").unwrap().unwrap().value(),
+                        if dropped { 59 } else { 58 }
+                    );
+                    drop((format, read, db));
+                    fs::remove_dir_all(path).unwrap();
+                }
+            }
+        }
+    }
+}

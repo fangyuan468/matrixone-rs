@@ -25,6 +25,8 @@ pub(crate) enum Command {
     CreateIndex(ObjectName, String, Vec<String>, bool),
     DropIndex(ObjectName, String, bool),
     AlterAddColumn(ObjectName, Field, Option<MySQLColumnPosition>),
+    AlterDropColumn(ObjectName, String),
+    AlterRenameColumn(ObjectName, String, String),
     CreateView(ObjectName, Query),
     CreateDatabase(String, bool),
     DropDatabase(String, bool),
@@ -883,18 +885,40 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             location: None,
             on_cluster: None,
         } if operations.len() == 1 && count == 0 => {
-            let AlterTableOperation::AddColumn {
-                if_not_exists: false,
-                column_def,
-                column_position,
-                ..
-            } = &operations[0]
-            else {
-                return Err(Error::unsupported(
-                    "ALTER TABLE operation is not implemented",
-                ));
-            };
             supported(&statement, format!("ALTER TABLE {name} {}", operations[0]))?;
+            let (column_def, column_position) = match &operations[0] {
+                AlterTableOperation::DropColumn {
+                    column_name,
+                    if_exists: false,
+                    cascade: false,
+                } => {
+                    return Ok(Command::AlterDropColumn(
+                        name.clone(),
+                        ident(&column_name.value)?,
+                    ));
+                }
+                AlterTableOperation::RenameColumn {
+                    old_column_name,
+                    new_column_name,
+                } => {
+                    return Ok(Command::AlterRenameColumn(
+                        name.clone(),
+                        ident(&old_column_name.value)?,
+                        ident(&new_column_name.value)?,
+                    ));
+                }
+                AlterTableOperation::AddColumn {
+                    if_not_exists: false,
+                    column_def,
+                    column_position,
+                    ..
+                } => (column_def, column_position),
+                _ => {
+                    return Err(Error::unsupported(
+                        "ALTER TABLE operation is not implemented",
+                    ));
+                }
+            };
             let Statement::CreateTable(mut create) =
                 parse("CREATE TABLE __mors_add (__mors_column INT)")?
             else {

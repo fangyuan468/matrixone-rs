@@ -1,0 +1,91 @@
+{
+  "description": "Original case replay with its declared dump session identity; not combined with default fixture counts.",
+  "runner_source": "import argparse, json, sys\nfrom concurrent.futures import ThreadPoolExecutor, as_completed\nfrom pathlib import Path\nROOT=Path.cwd()\nsys.path.insert(0, str(ROOT/'scripts'))\nsys.path.insert(0, str(ROOT/'target/cj-subquery-probe'))\nfrom mo_regression import run\nfrom mo_regression_report import digest, scope_digest, slim\nfrom sequence_regression_helper import check_inputs\n\nfiles=['ddl/create_table_as_select.sql']\nbinary=ROOT/'target/mo-regression/cj-reshape-selected-20261112/mors'\ntest=ROOT/'target/mo-regression'\nexpected='e96a2ee82144f23c1cf1f2f59319f5cdc098819608a06cfcf0eeae9088c11761'\ncheck_inputs()\nassert digest(binary)==expected\n\ndef one(task):\n i, scope=task\n label=f'cj-reshape-dump-20261112-{i:03d}'\n options=argparse.Namespace(mo_source=Path('/Users/fangyuan/code/matrixone'), tester_source=ROOT/'target/mo-tester',\n     binary=binary,scope=scope,label=label,timeout=300,quiet=True,fixture_user='dump',fixture_password_from_session=True)\n try:\n  run(options)\n  info=json.loads((test/label/'summary.json').read_text())\n  assert info['binary_sha256']==expected and info['case_result_sha256']==scope_digest(options.mo_source/'test/distributed/cases',scope)[1] and info['metadata_compared']\n  info['evidence']=label\n  return {'scope':scope, 'record':slim(info,test)}\n except Exception as err:\n  return {'scope':scope,'evidence':label,'error':f'{type(err).__name__}: {err}'}\n\nwith ThreadPoolExecutor(max_workers=2) as executor:\n results=[future.result() for future in as_completed([executor.submit(one,task) for task in enumerate(files)])]\ncheck_inputs()\nout=ROOT/'target/cj-subquery-probe/reshape-supplement.json'\nout.write_text(json.dumps(sorted(results,key=lambda x:x['scope']),indent=2)+'\\n')\nprint(json.dumps([{'scope':r['scope'],'summary':r.get('record',{}).get('summary'),'error':r.get('error')} for r in results],indent=2))\n",
+  "runner_source_sha256": "3c6cad772035fd264609fc665b53a931932ea12931b51f0559f6d49f1946299f",
+  "old": {
+    "scope": "ddl/create_table_as_select.sql",
+    "case_result_sha256": "cc98215e4195f29ee877112f70bddb58bc819dae184e710c2cd385641d5aca81",
+    "binary_sha256": "05fa41e0da759309860a428969914d974b7a8336896518eed3d835856e6569e3",
+    "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+    "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+    "fixture_user": "dump",
+    "fixture_password_source": "case-session",
+    "timed_out": false,
+    "tester_exit_code": 1,
+    "seconds": 2.6269324170425534,
+    "status": "failed",
+    "summary": {
+      "file": "SUMMARY",
+      "total": 958,
+      "success": 446,
+      "failed": 482,
+      "ignored": 30,
+      "abnormal": 0
+    },
+    "metadata_compared": true,
+    "known_issue_blocks_ignored": true,
+    "unreported_files": [],
+    "unexecuted_files": [],
+    "upstream_skipped_files": [],
+    "file_infrastructure_errors": {},
+    "global_infrastructure_errors": [],
+    "result_parser_diagnostics": [],
+    "evidence": "cj-sequence-dump-20261112-000",
+    "artifact_sha256": {
+      "summary.json": "efffe939dd334e2d2ee7b94dc02f599ea30951e087f22574a42209c1ec7908dd",
+      "report.txt": "043d7a35f628b1e8920612f0744bf199bba4d7b1daad4356b6c80b5ff0c56760",
+      "tester.log": "a7cbce4482fe48e761b1ed26b2f423aabc6279d51f911135e259b1dc5cc77c63",
+      "error.txt": "dc027cfcdd668f570a3c7474ef525827903c31ebb1b1864380d814fefdae34f9",
+      "success.txt": "d5705171423a71f117da03d67597dc3c0de7376b995d8b7cab6bd11395d63b7d",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+      "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+    }
+  },
+  "new": {
+    "scope": "ddl/create_table_as_select.sql",
+    "case_result_sha256": "cc98215e4195f29ee877112f70bddb58bc819dae184e710c2cd385641d5aca81",
+    "binary_sha256": "e96a2ee82144f23c1cf1f2f59319f5cdc098819608a06cfcf0eeae9088c11761",
+    "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+    "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+    "fixture_user": "dump",
+    "fixture_password_source": "case-session",
+    "timed_out": false,
+    "tester_exit_code": 1,
+    "seconds": 2.2634248342365026,
+    "status": "failed",
+    "summary": {
+      "file": "SUMMARY",
+      "total": 958,
+      "success": 447,
+      "failed": 481,
+      "ignored": 30,
+      "abnormal": 0
+    },
+    "metadata_compared": true,
+    "known_issue_blocks_ignored": true,
+    "unreported_files": [],
+    "unexecuted_files": [],
+    "upstream_skipped_files": [],
+    "file_infrastructure_errors": {},
+    "global_infrastructure_errors": [],
+    "result_parser_diagnostics": [],
+    "evidence": "cj-reshape-dump-20261112-000",
+    "artifact_sha256": {
+      "summary.json": "20b76d76df514138dc8c741bc917e2417a3f3c8f9124d871b04b177e6ce169a9",
+      "report.txt": "ed14c74884e1e55cc4e3d49884ea32816680fba05831c419d17afe88d3433f04",
+      "tester.log": "da113113717b3c73c2010754e827d127abbc8973f3675a3b4beb007e7a7d1d2f",
+      "error.txt": "71baf977f6781026c91ac7e4bc1102736974a9706817da487588f063a261896b",
+      "success.txt": "63e10704cb4c0170eb6d3e2dea7a411661dfdf90027bed112a2e83034a61a0a9",
+      "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+      "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+    }
+  },
+  "added": [
+    {
+      "file": "ddl/create_table_as_select.sql",
+      "sql_sha256": "04a7fe245ab23a3ff31fd033125dbaeb1afddd33ad17b78da40355b9a5d72336",
+      "occurrences": 1
+    }
+  ],
+  "lost": []
+}

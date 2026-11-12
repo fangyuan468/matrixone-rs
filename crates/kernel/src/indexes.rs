@@ -132,6 +132,79 @@ pub(crate) struct Changes {
     insert: Vec<String>,
 }
 
+/// Validate the complete old index set and stage its replacement before DDL mutates rows.
+pub(crate) fn prepare_reshape(
+    tx: &WriteTransaction,
+    table: &str,
+    old_schema: &Schema,
+    new_schema: &Schema,
+    old_rows: &[(String, Row)],
+    new_rows: &[(String, Row)],
+    cancel: &AtomicBool,
+) -> Result<Option<Changes>> {
+    if version(tx)? < VERSION {
+        if !old_schema.indexes.is_empty() || !new_schema.indexes.is_empty() {
+            return Err(storage("index definition predates its storage format"));
+        }
+        return Ok(None);
+    }
+    let entries = tx.open_table(ENTRIES).map_err(storage)?;
+    let mut remove = HashSet::new();
+    let mut insert = Vec::new();
+    let mut keys = HashSet::new();
+    let mut unique = HashSet::new();
+    let mut size = 0usize;
+    for (key, row) in old_rows {
+        for index in &old_schema.indexes {
+            check_cancel(cancel)?;
+            let entry = entry(table, index, old_schema, key, row)?;
+            size = size.saturating_add(entry.key.len());
+            if !remove.insert(entry.key.clone())
+                || entries.get(entry.key.as_str()).map_err(storage)?.is_none()
+            {
+                return Err(storage("missing or duplicate secondary index entry"));
+            }
+            if size > MAX_SCAN || remove.len() >= 100_000 {
+                return Err(Error::resource(
+                    "secondary index reshape exceeds local-alpha budget",
+                ));
+            }
+        }
+    }
+    let start = format!("{table}/");
+    let end = format!("{table}0");
+    for found in entries
+        .range(start.as_str()..end.as_str())
+        .map_err(storage)?
+    {
+        check_cancel(cancel)?;
+        let (key, _) = found.map_err(storage)?;
+        if !remove.contains(key.value()) {
+            return Err(storage("unexpected secondary index entry"));
+        }
+    }
+    for (key, row) in new_rows {
+        for index in &new_schema.indexes {
+            check_cancel(cancel)?;
+            let entry = entry(table, index, new_schema, key, row)?;
+            size = size.saturating_add(entry.key.len());
+            if !keys.insert(entry.key.clone()) {
+                return Err(storage("duplicate secondary index entry"));
+            }
+            if entry.unique && !unique.insert(entry.prefix) {
+                return Err(Error::new(1062, "23000", entry.duplicate));
+            }
+            insert.push(entry.key);
+            if size > MAX_SCAN || remove.len().saturating_add(insert.len()) >= 100_000 {
+                return Err(Error::resource(
+                    "secondary index reshape exceeds local-alpha budget",
+                ));
+            }
+        }
+    }
+    Ok(Some(Changes { remove, insert }))
+}
+
 /// Stage all new entries before changing the format, catalog, or an explicit transaction.
 pub(crate) fn prepare_backfill(
     tx: &WriteTransaction,

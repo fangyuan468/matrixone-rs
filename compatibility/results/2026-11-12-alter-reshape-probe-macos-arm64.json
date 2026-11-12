@@ -1,0 +1,4629 @@
+{
+  "reference_gson_identity": "Unverified in original result",
+  "gson_sha256": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81",
+  "reference_reused_from": "target/cj-subquery-probe/alter-reshape-edge-baseline.json",
+  "reference_source_sha256": "bd3acc4b234bafee18aaf927879fd8dea5a64e2fd6e0d8a33ff657a1ea1c0344",
+  "previous_binary_sha256": "05fa41e0da759309860a428969914d974b7a8336896518eed3d835856e6569e3",
+  "previous_differences": [
+    {
+      "label": "db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "unique-drop-conflict",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "state": "23000",
+          "message": "Duplicate entry '1' for key 'a'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "unique-rows-after",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "c",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "1",
+            "10"
+          ],
+          [
+            "1",
+            "2",
+            "20"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "c",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "1",
+            "10"
+          ],
+          [
+            "1",
+            "2",
+            "20"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "unique-index-after",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Non_unique",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "Key_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Seq_in_index",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 32
+          },
+          {
+            "name": "Column_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Collation",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Cardinality",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "Sub_part",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Packed",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Null",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_type",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc": 1,
+            "scale": 0,
+            "precision": 0,
+            "wire": 254,
+            "charset": 33,
+            "length": 0,
+            "flags": 0
+          },
+          {
+            "name": "Index_comment",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_params",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Visible",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Expression",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "u",
+            "0",
+            "ua",
+            "1",
+            "a",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "a"
+          ],
+          [
+            "u",
+            "0",
+            "ua",
+            "2",
+            "b",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Non_unique",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "Key_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Seq_in_index",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32608
+          },
+          {
+            "name": "Column_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Collation",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Cardinality",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "Sub_part",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Packed",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Null",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_type",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc": 1,
+            "scale": 0,
+            "precision": 0,
+            "wire": 254,
+            "charset": 33,
+            "length": 0,
+            "flags": 0
+          },
+          {
+            "name": "Index_comment",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_params",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Visible",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Expression",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "u",
+            "0",
+            "ua",
+            "1",
+            "a",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "a"
+          ],
+          [
+            "u",
+            "0",
+            "ua",
+            "2",
+            "b",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "unique-drop-success",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "unique-duplicate",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1062,
+          "state": "23000",
+          "message": "Duplicate entry '1' for key 'a'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1136,
+          "state": "21S01",
+          "message": "column count mismatch"
+        }
+      }
+    },
+    {
+      "label": "unique-index-success",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Non_unique",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "Key_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Seq_in_index",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 32
+          },
+          {
+            "name": "Column_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Collation",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Cardinality",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "Sub_part",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Packed",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Null",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_type",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc": 1,
+            "scale": 0,
+            "precision": 0,
+            "wire": 254,
+            "charset": 33,
+            "length": 0,
+            "flags": 0
+          },
+          {
+            "name": "Index_comment",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_params",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Visible",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Expression",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "u",
+            "0",
+            "ua",
+            "1",
+            "a",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "a"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Non_unique",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "Key_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Seq_in_index",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32608
+          },
+          {
+            "name": "Column_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Collation",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Cardinality",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "Sub_part",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Packed",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Null",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_type",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc": 1,
+            "scale": 0,
+            "precision": 0,
+            "wire": 254,
+            "charset": 33,
+            "length": 0,
+            "flags": 0
+          },
+          {
+            "name": "Index_comment",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_params",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Visible",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Expression",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "u",
+            "0",
+            "ua",
+            "1",
+            "a",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "a"
+          ],
+          [
+            "u",
+            "0",
+            "ua",
+            "2",
+            "b",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "rename",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "rename-duplicate",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1060,
+          "state": "42S21",
+          "message": "Duplicate column name 'c'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "rename-self",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "rename-case",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "rename-missing",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1054,
+          "state": "42S22",
+          "message": "Unknown column 'absent' in 'u'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "drop-missing",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1091,
+          "state": "42000",
+          "message": "Can't DROP 'absent'; check that column/key exists"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "drop-all-a",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "drop-all-b",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1113,
+          "state": "42000",
+          "message": "A table must have at least 1 column"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "view-rename",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "view-star-query",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4",
+            "8"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "4",
+            "8"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "view-explicit-query",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20301,
+          "state": "HY000",
+          "message": "invalid input: column a does not exist"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "4",
+            "8"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "view-drop",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "view-star-drop",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "4",
+            "8"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "maxpk-drop",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "maxpk-next",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1136,
+          "state": "21S01",
+          "message": "column count mismatch"
+        }
+      }
+    },
+    {
+      "label": "maxpk-rows",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ],
+          [
+            "5"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "9223372036854775807",
+            "4"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "auto-drop",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "auto-rename",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "auto-query",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 512
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "20"
+          ],
+          [
+            "10001",
+            "30"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1054,
+          "state": "42S22",
+          "message": "unknown column z"
+        }
+      }
+    },
+    {
+      "label": "txn-rename",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "txn-drop",
+      "reference": {
+        "prepared": false,
+        "affected": 0
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "ALTER TABLE operation is not implemented"
+        }
+      }
+    },
+    {
+      "label": "txn-visible",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "zz",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 512
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "10001"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1054,
+          "state": "42S22",
+          "message": "unknown column zz"
+        }
+      }
+    },
+    {
+      "label": "txn-restored",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 512
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "20"
+          ],
+          [
+            "10001",
+            "30"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1054,
+          "state": "42S22",
+          "message": "unknown column z"
+        }
+      }
+    }
+  ],
+  "source": "import java.sql.*;\nimport com.google.gson.Gson;\npublic class AlterReshapeEdgeProbe {\n  public static void main(String[] args) throws Exception {\n    String url=\"jdbc:mysql://127.0.0.1:\"+args[0]+\"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c=DriverManager.getConnection(url,args[1],System.getenv(\"PROBE_PASSWORD\"))) {\n      String[][] q={\n        {\"db\",\"CREATE DATABASE alter_edge_fixture\"},{\"use\",\"USE alter_edge_fixture\"},\n        {\"unique-create\",\"CREATE TABLE u(a INT,b INT,c INT,UNIQUE KEY ua(a,b))\"},\n        {\"unique-insert\",\"INSERT INTO u VALUES(1,1,10),(1,2,20)\"},\n        {\"unique-drop-conflict\",\"ALTER TABLE u DROP COLUMN b\"},\n        {\"unique-rows-after\",\"SELECT * FROM u ORDER BY b\"},\n        {\"unique-index-after\",\"SHOW INDEX FROM u\"},\n        {\"unique-clean\",\"DELETE FROM u WHERE b=2\"},\n        {\"unique-drop-success\",\"ALTER TABLE u DROP COLUMN b\"},\n        {\"unique-duplicate\",\"INSERT INTO u VALUES(1,50)\"},\n        {\"unique-index-success\",\"SHOW INDEX FROM u\"},\n        {\"rename\",\"ALTER TABLE u RENAME COLUMN a TO z\"},\n        {\"rename-duplicate\",\"ALTER TABLE u RENAME COLUMN z TO c\"},\n        {\"rename-self\",\"ALTER TABLE u RENAME COLUMN z TO z\"},\n        {\"rename-case\",\"ALTER TABLE u RENAME COLUMN z TO Z\"},\n        {\"rename-missing\",\"ALTER TABLE u RENAME COLUMN absent TO q\"},\n        {\"drop-missing\",\"ALTER TABLE u DROP COLUMN absent\"},\n        {\"drop-all-a\",\"ALTER TABLE u DROP COLUMN c\"},\n        {\"drop-all-b\",\"ALTER TABLE u DROP COLUMN z\"},\n        {\"view-create-table\",\"CREATE TABLE src(a INT,b INT)\"},\n        {\"view-insert\",\"INSERT INTO src VALUES(4,8)\"},\n        {\"view-star\",\"CREATE VIEW v AS SELECT * FROM src\"},\n        {\"view-nested\",\"CREATE VIEW v2 AS SELECT * FROM v\"},\n        {\"view-explicit\",\"CREATE VIEW vx AS SELECT a,b FROM src\"},\n        {\"view-rename\",\"ALTER TABLE src RENAME COLUMN a TO z\"},\n        {\"view-star-query\",\"SELECT * FROM v2\"},\n        {\"view-explicit-query\",\"SELECT * FROM vx\"},\n        {\"view-drop\",\"ALTER TABLE src DROP COLUMN b\"},\n        {\"view-star-drop\",\"SELECT * FROM v2\"},\n        {\"maxpk-create\",\"CREATE TABLE maxpk(id BIGINT PRIMARY KEY,v INT)\"},\n        {\"maxpk-insert\",\"INSERT INTO maxpk VALUES(9223372036854775807,4)\"},\n        {\"maxpk-drop\",\"ALTER TABLE maxpk DROP COLUMN id\"},\n        {\"maxpk-next\",\"INSERT INTO maxpk VALUES(5)\"},\n        {\"maxpk-rows\",\"SELECT * FROM maxpk ORDER BY v\"},\n        {\"auto-create\",\"CREATE TABLE ai(a INT,id INT AUTO_INCREMENT PRIMARY KEY,b INT)\"},\n        {\"auto-before\",\"INSERT INTO ai(a,b) VALUES(10,20)\"},\n        {\"auto-drop\",\"ALTER TABLE ai DROP COLUMN a\"},\n        {\"auto-after\",\"INSERT INTO ai(b) VALUES(30)\"},\n        {\"auto-rename\",\"ALTER TABLE ai RENAME COLUMN id TO z\"},\n        {\"auto-query\",\"SELECT * FROM ai ORDER BY z\"},\n        {\"txn-begin\",\"BEGIN\"}, {\"txn-rename\",\"ALTER TABLE ai RENAME COLUMN z TO zz\"},\n        {\"txn-drop\",\"ALTER TABLE ai DROP COLUMN b\"}, {\"txn-visible\",\"SELECT * FROM ai ORDER BY zz\"},\n        {\"txn-rollback\",\"ROLLBACK\"}, {\"txn-restored\",\"SELECT * FROM ai ORDER BY z\"}\n      };\n      for(String[] row:q) VectorMetricProbe.query(c,row[0],row[1]);\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+  "source_sha256": "2ef214e49ec41cba2c5784a6af31a529f07df02b6c40ff7568f1b45e0318bbf1",
+  "runner_source": "import hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / \"scripts\"))\nimport autocommit_probe as instances\n\nsource = root / \"target/cj-subquery-probe/AlterReshapeEdgeProbe.java\"\njars = [root / \"target/mo-tester/lib/mysql-connector-java-8.0.15.jar\",\n        root / \"target/mo-tester/lib/gson-2.8.5.jar\"]\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\ndef client(cp, port, user, password):\n    result = instances.java(cp, \"AlterReshapeEdgeProbe\", [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError(\"JDBC probe failed: \" + result.stderr[-1500:])\n    return json.loads(result.stdout)\n\nwith tempfile.TemporaryDirectory(prefix=\"mors-alter-classes-\") as temp:\n    cp = os.pathsep.join([temp, *(str(jar) for jar in jars)])\n    subprocess.run([\"javac\", \"-d\", temp, \"-cp\", cp, str(root / \"scripts/VectorMetricProbe.java\"),\n                    str(root / \"scripts/CheckConnect.java\"), str(source)], check=True)\n    baseline = instances.run_mors(root / \"bin/mors\", cp, client=client)\n    previous_path = root / \"target/cj-subquery-probe/alter-reshape-edge-baseline.json\"\n    previous = json.loads(previous_path.read_text())\n    if previous[\"source_sha256\"] != digest(source) or previous[\"connector_sha256\"] != digest(jars[0]):\n        raise ValueError(\"reference probe or connector differs\")\n    for name, expected in previous[\"helper_sha256\"].items():\n        if digest(root / name) != expected:\n            raise ValueError(\"reference helper differs: \" + name)\n    reference = previous[\"reference\"]\n\nimage_id = subprocess.check_output([\"docker\", \"image\", \"inspect\", \"matrixorigin/matrixone:4.2.8\",\n                                    \"--format\", \"{{.Id}}\"], text=True).strip()\nif image_id != previous[\"image_id\"]:\n    raise ValueError(\"reference image changed\")\nresult = {\"reference_gson_identity\": \"Unverified in original result\", \"gson_sha256\": digest(jars[1]),\n          \"reference_reused_from\": str(previous_path.relative_to(root)),\n          \"reference_source_sha256\": digest(previous_path), \"previous_binary_sha256\": previous[\"binary_sha256\"],\n          \"previous_differences\": instances.differences(reference, previous[\"baseline\"]),\n          \"source\": source.read_text(), \"source_sha256\": digest(source),\n          \"runner_source\": Path(__file__).read_text(), \"runner_source_sha256\": digest(Path(__file__)),\n          \"helper_sha256\": {str(p.relative_to(root)): digest(p) for p in\n                            [root / \"scripts/autocommit_probe.py\", root / \"scripts/VectorMetricProbe.java\",\n                             root / \"scripts/CheckConnect.java\"]},\n          \"connector_sha256\": digest(jars[0]), \"image\": \"matrixorigin/matrixone:4.2.8\",\n          \"image_id\": image_id, \"image_source_version_equal\": \"Unverified\",\n          \"binary_sha256\": digest(root / \"bin/mors\"), \"reference\": reference, \"baseline\": baseline,\n          \"differences\": instances.differences(reference, baseline)}\nout = root / \"target/cj-subquery-probe/alter-reshape-edge-final.json\"\nif out.exists():\n    raise ValueError(\"refusing to overwrite existing result\")\nout.write_text(json.dumps(result, indent=2, ensure_ascii=False) + \"\\n\")\nprint(json.dumps({\"steps\": len(reference), \"differences\": len(result[\"differences\"]),\n                  \"binary_sha256\": result[\"binary_sha256\"], \"image_id\": image_id}))\n",
+  "runner_source_sha256": "51ac2ab1f50042a79c7e9a00aafc721607bf9965757f56964af46941af4359ad",
+  "helper_sha256": {
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393"
+  },
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "image": "matrixorigin/matrixone:4.2.8",
+  "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "image_source_version_equal": "Unverified",
+  "binary_sha256": "e96a2ee82144f23c1cf1f2f59319f5cdc098819608a06cfcf0eeae9088c11761",
+  "reference": [
+    {
+      "label": "db",
+      "sql": "CREATE DATABASE alter_edge_fixture",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "use",
+      "sql": "USE alter_edge_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "unique-create",
+      "sql": "CREATE TABLE u(a INT,b INT,c INT,UNIQUE KEY ua(a,b))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "unique-insert",
+      "sql": "INSERT INTO u VALUES(1,1,10),(1,2,20)",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "unique-drop-conflict",
+      "sql": "ALTER TABLE u DROP COLUMN b",
+      "prepared": false,
+      "error": {
+        "code": 1062,
+        "state": "23000",
+        "message": "Duplicate entry '1' for key 'a'"
+      }
+    },
+    {
+      "label": "unique-rows-after",
+      "sql": "SELECT * FROM u ORDER BY b",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "c",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "1",
+          "10"
+        ],
+        [
+          "1",
+          "2",
+          "20"
+        ]
+      ]
+    },
+    {
+      "label": "unique-index-after",
+      "sql": "SHOW INDEX FROM u",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Table",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Non_unique",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "Key_name",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Seq_in_index",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 32
+        },
+        {
+          "name": "Column_name",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Collation",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Cardinality",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "Sub_part",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Packed",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Null",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Index_type",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Comment",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Index_comment",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Index_params",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Visible",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Expression",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "u",
+          "0",
+          "ua",
+          "1",
+          "a",
+          "A",
+          "0",
+          "NULL",
+          "NULL",
+          "YES",
+          "",
+          "",
+          "",
+          "",
+          "YES",
+          "a"
+        ],
+        [
+          "u",
+          "0",
+          "ua",
+          "2",
+          "b",
+          "A",
+          "0",
+          "NULL",
+          "NULL",
+          "YES",
+          "",
+          "",
+          "",
+          "",
+          "YES",
+          "b"
+        ]
+      ]
+    },
+    {
+      "label": "unique-clean",
+      "sql": "DELETE FROM u WHERE b=2",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "unique-drop-success",
+      "sql": "ALTER TABLE u DROP COLUMN b",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "unique-duplicate",
+      "sql": "INSERT INTO u VALUES(1,50)",
+      "prepared": false,
+      "error": {
+        "code": 1062,
+        "state": "23000",
+        "message": "Duplicate entry '1' for key 'a'"
+      }
+    },
+    {
+      "label": "unique-index-success",
+      "sql": "SHOW INDEX FROM u",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Table",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Non_unique",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "Key_name",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Seq_in_index",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 32
+        },
+        {
+          "name": "Column_name",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Collation",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Cardinality",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        },
+        {
+          "name": "Sub_part",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Packed",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Null",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Index_type",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Comment",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Index_comment",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Index_params",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Visible",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Expression",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "u",
+          "0",
+          "ua",
+          "1",
+          "a",
+          "A",
+          "0",
+          "NULL",
+          "NULL",
+          "YES",
+          "",
+          "",
+          "",
+          "",
+          "YES",
+          "a"
+        ]
+      ]
+    },
+    {
+      "label": "rename",
+      "sql": "ALTER TABLE u RENAME COLUMN a TO z",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "rename-duplicate",
+      "sql": "ALTER TABLE u RENAME COLUMN z TO c",
+      "prepared": false,
+      "error": {
+        "code": 1060,
+        "state": "42S21",
+        "message": "Duplicate column name 'c'"
+      }
+    },
+    {
+      "label": "rename-self",
+      "sql": "ALTER TABLE u RENAME COLUMN z TO z",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "rename-case",
+      "sql": "ALTER TABLE u RENAME COLUMN z TO Z",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "rename-missing",
+      "sql": "ALTER TABLE u RENAME COLUMN absent TO q",
+      "prepared": false,
+      "error": {
+        "code": 1054,
+        "state": "42S22",
+        "message": "Unknown column 'absent' in 'u'"
+      }
+    },
+    {
+      "label": "drop-missing",
+      "sql": "ALTER TABLE u DROP COLUMN absent",
+      "prepared": false,
+      "error": {
+        "code": 1091,
+        "state": "42000",
+        "message": "Can't DROP 'absent'; check that column/key exists"
+      }
+    },
+    {
+      "label": "drop-all-a",
+      "sql": "ALTER TABLE u DROP COLUMN c",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "drop-all-b",
+      "sql": "ALTER TABLE u DROP COLUMN z",
+      "prepared": false,
+      "error": {
+        "code": 1113,
+        "state": "42000",
+        "message": "A table must have at least 1 column"
+      }
+    },
+    {
+      "label": "view-create-table",
+      "sql": "CREATE TABLE src(a INT,b INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-insert",
+      "sql": "INSERT INTO src VALUES(4,8)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "view-star",
+      "sql": "CREATE VIEW v AS SELECT * FROM src",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-nested",
+      "sql": "CREATE VIEW v2 AS SELECT * FROM v",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-explicit",
+      "sql": "CREATE VIEW vx AS SELECT a,b FROM src",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-rename",
+      "sql": "ALTER TABLE src RENAME COLUMN a TO z",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-star-query",
+      "sql": "SELECT * FROM v2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "z",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "4",
+          "8"
+        ]
+      ]
+    },
+    {
+      "label": "view-explicit-query",
+      "sql": "SELECT * FROM vx",
+      "prepared": false,
+      "error": {
+        "code": 20301,
+        "state": "HY000",
+        "message": "invalid input: column a does not exist"
+      }
+    },
+    {
+      "label": "view-drop",
+      "sql": "ALTER TABLE src DROP COLUMN b",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-star-drop",
+      "sql": "SELECT * FROM v2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "z",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "4"
+        ]
+      ]
+    },
+    {
+      "label": "maxpk-create",
+      "sql": "CREATE TABLE maxpk(id BIGINT PRIMARY KEY,v INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "maxpk-insert",
+      "sql": "INSERT INTO maxpk VALUES(9223372036854775807,4)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "maxpk-drop",
+      "sql": "ALTER TABLE maxpk DROP COLUMN id",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "maxpk-next",
+      "sql": "INSERT INTO maxpk VALUES(5)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "maxpk-rows",
+      "sql": "SELECT * FROM maxpk ORDER BY v",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "4"
+        ],
+        [
+          "5"
+        ]
+      ]
+    },
+    {
+      "label": "auto-create",
+      "sql": "CREATE TABLE ai(a INT,id INT AUTO_INCREMENT PRIMARY KEY,b INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "auto-before",
+      "sql": "INSERT INTO ai(a,b) VALUES(10,20)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "auto-drop",
+      "sql": "ALTER TABLE ai DROP COLUMN a",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "auto-after",
+      "sql": "INSERT INTO ai(b) VALUES(30)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "auto-rename",
+      "sql": "ALTER TABLE ai RENAME COLUMN id TO z",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "auto-query",
+      "sql": "SELECT * FROM ai ORDER BY z",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "z",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 512
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "20"
+        ],
+        [
+          "10001",
+          "30"
+        ]
+      ]
+    },
+    {
+      "label": "txn-begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "txn-rename",
+      "sql": "ALTER TABLE ai RENAME COLUMN z TO zz",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "txn-drop",
+      "sql": "ALTER TABLE ai DROP COLUMN b",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "txn-visible",
+      "sql": "SELECT * FROM ai ORDER BY zz",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "zz",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 512
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ],
+        [
+          "10001"
+        ]
+      ]
+    },
+    {
+      "label": "txn-rollback",
+      "sql": "ROLLBACK",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "txn-restored",
+      "sql": "SELECT * FROM ai ORDER BY z",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "z",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 512
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "20"
+        ],
+        [
+          "10001",
+          "30"
+        ]
+      ]
+    }
+  ],
+  "baseline": [
+    {
+      "label": "db",
+      "sql": "CREATE DATABASE alter_edge_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "use",
+      "sql": "USE alter_edge_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "unique-create",
+      "sql": "CREATE TABLE u(a INT,b INT,c INT,UNIQUE KEY ua(a,b))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "unique-insert",
+      "sql": "INSERT INTO u VALUES(1,1,10),(1,2,20)",
+      "prepared": false,
+      "affected": 2
+    },
+    {
+      "label": "unique-drop-conflict",
+      "sql": "ALTER TABLE u DROP COLUMN b",
+      "prepared": false,
+      "error": {
+        "code": 1062,
+        "state": "23000",
+        "message": "Duplicate entry '1' for key 'a'"
+      }
+    },
+    {
+      "label": "unique-rows-after",
+      "sql": "SELECT * FROM u ORDER BY b",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "a",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "c",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "1",
+          "10"
+        ],
+        [
+          "1",
+          "2",
+          "20"
+        ]
+      ]
+    },
+    {
+      "label": "unique-index-after",
+      "sql": "SHOW INDEX FROM u",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Table",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Non_unique",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "Key_name",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Seq_in_index",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32608
+        },
+        {
+          "name": "Column_name",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Collation",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Cardinality",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "Sub_part",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Packed",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Null",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Index_type",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Comment",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Index_comment",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Index_params",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Visible",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Expression",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "u",
+          "0",
+          "ua",
+          "1",
+          "a",
+          "A",
+          "0",
+          "NULL",
+          "NULL",
+          "YES",
+          "",
+          "",
+          "",
+          "",
+          "YES",
+          "a"
+        ],
+        [
+          "u",
+          "0",
+          "ua",
+          "2",
+          "b",
+          "A",
+          "0",
+          "NULL",
+          "NULL",
+          "YES",
+          "",
+          "",
+          "",
+          "",
+          "YES",
+          "b"
+        ]
+      ]
+    },
+    {
+      "label": "unique-clean",
+      "sql": "DELETE FROM u WHERE b=2",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "unique-drop-success",
+      "sql": "ALTER TABLE u DROP COLUMN b",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "unique-duplicate",
+      "sql": "INSERT INTO u VALUES(1,50)",
+      "prepared": false,
+      "error": {
+        "code": 1062,
+        "state": "23000",
+        "message": "Duplicate entry '1' for key 'a'"
+      }
+    },
+    {
+      "label": "unique-index-success",
+      "sql": "SHOW INDEX FROM u",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "Table",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Non_unique",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "Key_name",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Seq_in_index",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32608
+        },
+        {
+          "name": "Column_name",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Collation",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Cardinality",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        },
+        {
+          "name": "Sub_part",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Packed",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Null",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Index_type",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Comment",
+          "jdbc": 1,
+          "scale": 0,
+          "precision": 0,
+          "wire": 254,
+          "charset": 33,
+          "length": 0,
+          "flags": 0
+        },
+        {
+          "name": "Index_comment",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Index_params",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Visible",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "Expression",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "u",
+          "0",
+          "ua",
+          "1",
+          "a",
+          "A",
+          "0",
+          "NULL",
+          "NULL",
+          "YES",
+          "",
+          "",
+          "",
+          "",
+          "YES",
+          "a"
+        ]
+      ]
+    },
+    {
+      "label": "rename",
+      "sql": "ALTER TABLE u RENAME COLUMN a TO z",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "rename-duplicate",
+      "sql": "ALTER TABLE u RENAME COLUMN z TO c",
+      "prepared": false,
+      "error": {
+        "code": 1060,
+        "state": "42S21",
+        "message": "duplicate column"
+      }
+    },
+    {
+      "label": "rename-self",
+      "sql": "ALTER TABLE u RENAME COLUMN z TO z",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "rename-case",
+      "sql": "ALTER TABLE u RENAME COLUMN z TO Z",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "rename-missing",
+      "sql": "ALTER TABLE u RENAME COLUMN absent TO q",
+      "prepared": false,
+      "error": {
+        "code": 1054,
+        "state": "42S22",
+        "message": "unknown column absent"
+      }
+    },
+    {
+      "label": "drop-missing",
+      "sql": "ALTER TABLE u DROP COLUMN absent",
+      "prepared": false,
+      "error": {
+        "code": 1091,
+        "state": "42000",
+        "message": "Can't DROP 'absent'; check that column/key exists"
+      }
+    },
+    {
+      "label": "drop-all-a",
+      "sql": "ALTER TABLE u DROP COLUMN c",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "drop-all-b",
+      "sql": "ALTER TABLE u DROP COLUMN z",
+      "prepared": false,
+      "error": {
+        "code": 1113,
+        "state": "42000",
+        "message": "A table must have at least 1 column"
+      }
+    },
+    {
+      "label": "view-create-table",
+      "sql": "CREATE TABLE src(a INT,b INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-insert",
+      "sql": "INSERT INTO src VALUES(4,8)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "view-star",
+      "sql": "CREATE VIEW v AS SELECT * FROM src",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-nested",
+      "sql": "CREATE VIEW v2 AS SELECT * FROM v",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-explicit",
+      "sql": "CREATE VIEW vx AS SELECT a,b FROM src",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-rename",
+      "sql": "ALTER TABLE src RENAME COLUMN a TO z",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-star-query",
+      "sql": "SELECT * FROM v2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "z",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "4",
+          "8"
+        ]
+      ]
+    },
+    {
+      "label": "view-explicit-query",
+      "sql": "SELECT * FROM vx",
+      "prepared": false,
+      "error": {
+        "code": 1054,
+        "state": "42S22",
+        "message": "unknown column a"
+      }
+    },
+    {
+      "label": "view-drop",
+      "sql": "ALTER TABLE src DROP COLUMN b",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "view-star-drop",
+      "sql": "SELECT * FROM v2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "z",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "4"
+        ]
+      ]
+    },
+    {
+      "label": "maxpk-create",
+      "sql": "CREATE TABLE maxpk(id BIGINT PRIMARY KEY,v INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "maxpk-insert",
+      "sql": "INSERT INTO maxpk VALUES(9223372036854775807,4)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "maxpk-drop",
+      "sql": "ALTER TABLE maxpk DROP COLUMN id",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "maxpk-next",
+      "sql": "INSERT INTO maxpk VALUES(5)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "maxpk-rows",
+      "sql": "SELECT * FROM maxpk ORDER BY v",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "v",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "4"
+        ],
+        [
+          "5"
+        ]
+      ]
+    },
+    {
+      "label": "auto-create",
+      "sql": "CREATE TABLE ai(a INT,id INT AUTO_INCREMENT PRIMARY KEY,b INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "auto-before",
+      "sql": "INSERT INTO ai(a,b) VALUES(10,20)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "auto-drop",
+      "sql": "ALTER TABLE ai DROP COLUMN a",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "auto-after",
+      "sql": "INSERT INTO ai(b) VALUES(30)",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "auto-rename",
+      "sql": "ALTER TABLE ai RENAME COLUMN id TO z",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "auto-query",
+      "sql": "SELECT * FROM ai ORDER BY z",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "z",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "20"
+        ],
+        [
+          "2",
+          "30"
+        ]
+      ]
+    },
+    {
+      "label": "txn-begin",
+      "sql": "BEGIN",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "txn-rename",
+      "sql": "ALTER TABLE ai RENAME COLUMN z TO zz",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "txn-drop",
+      "sql": "ALTER TABLE ai DROP COLUMN b",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "txn-visible",
+      "sql": "SELECT * FROM ai ORDER BY zz",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "zz",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ],
+        [
+          "2"
+        ]
+      ]
+    },
+    {
+      "label": "txn-rollback",
+      "sql": "ROLLBACK",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "txn-restored",
+      "sql": "SELECT * FROM ai ORDER BY z",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "z",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "b",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "20"
+        ],
+        [
+          "2",
+          "30"
+        ]
+      ]
+    }
+  ],
+  "differences": [
+    {
+      "label": "db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "unique-rows-after",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "c",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "1",
+            "10"
+          ],
+          [
+            "1",
+            "2",
+            "20"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "a",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "c",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "1",
+            "10"
+          ],
+          [
+            "1",
+            "2",
+            "20"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "unique-index-after",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Non_unique",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "Key_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Seq_in_index",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 32
+          },
+          {
+            "name": "Column_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Collation",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Cardinality",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "Sub_part",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Packed",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Null",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_type",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc": 1,
+            "scale": 0,
+            "precision": 0,
+            "wire": 254,
+            "charset": 33,
+            "length": 0,
+            "flags": 0
+          },
+          {
+            "name": "Index_comment",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_params",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Visible",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Expression",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "u",
+            "0",
+            "ua",
+            "1",
+            "a",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "a"
+          ],
+          [
+            "u",
+            "0",
+            "ua",
+            "2",
+            "b",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "b"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Non_unique",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "Key_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Seq_in_index",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32608
+          },
+          {
+            "name": "Column_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Collation",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Cardinality",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "Sub_part",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Packed",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Null",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_type",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc": 1,
+            "scale": 0,
+            "precision": 0,
+            "wire": 254,
+            "charset": 33,
+            "length": 0,
+            "flags": 0
+          },
+          {
+            "name": "Index_comment",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_params",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Visible",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Expression",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "u",
+            "0",
+            "ua",
+            "1",
+            "a",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "a"
+          ],
+          [
+            "u",
+            "0",
+            "ua",
+            "2",
+            "b",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "b"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "unique-index-success",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Non_unique",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "Key_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Seq_in_index",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 32
+          },
+          {
+            "name": "Column_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Collation",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Cardinality",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          },
+          {
+            "name": "Sub_part",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Packed",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Null",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_type",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc": 1,
+            "scale": 0,
+            "precision": 0,
+            "wire": 254,
+            "charset": 33,
+            "length": 0,
+            "flags": 0
+          },
+          {
+            "name": "Index_comment",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_params",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Visible",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Expression",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "u",
+            "0",
+            "ua",
+            "1",
+            "a",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "a"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "Table",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Non_unique",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "Key_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Seq_in_index",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32608
+          },
+          {
+            "name": "Column_name",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Collation",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Cardinality",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          },
+          {
+            "name": "Sub_part",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Packed",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Null",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_type",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Comment",
+            "jdbc": 1,
+            "scale": 0,
+            "precision": 0,
+            "wire": 254,
+            "charset": 33,
+            "length": 0,
+            "flags": 0
+          },
+          {
+            "name": "Index_comment",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Index_params",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Visible",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "Expression",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "u",
+            "0",
+            "ua",
+            "1",
+            "a",
+            "A",
+            "0",
+            "NULL",
+            "NULL",
+            "YES",
+            "",
+            "",
+            "",
+            "",
+            "YES",
+            "a"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "rename-duplicate",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1060,
+          "state": "42S21",
+          "message": "Duplicate column name 'c'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1060,
+          "state": "42S21",
+          "message": "duplicate column"
+        }
+      }
+    },
+    {
+      "label": "rename-missing",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1054,
+          "state": "42S22",
+          "message": "Unknown column 'absent' in 'u'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1054,
+          "state": "42S22",
+          "message": "unknown column absent"
+        }
+      }
+    },
+    {
+      "label": "view-star-query",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4",
+            "8"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "4",
+            "8"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "view-explicit-query",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20301,
+          "state": "HY000",
+          "message": "invalid input: column a does not exist"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1054,
+          "state": "42S22",
+          "message": "unknown column a"
+        }
+      }
+    },
+    {
+      "label": "view-star-drop",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "maxpk-rows",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ],
+          [
+            "5"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "v",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ],
+          [
+            "5"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "auto-query",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 512
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "20"
+          ],
+          [
+            "10001",
+            "30"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "20"
+          ],
+          [
+            "2",
+            "30"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "txn-visible",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "zz",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 512
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "10001"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "zz",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ],
+          [
+            "2"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "txn-restored",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 512
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "20"
+          ],
+          [
+            "10001",
+            "30"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "z",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "b",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "20"
+          ],
+          [
+            "2",
+            "30"
+          ]
+        ]
+      }
+    }
+  ]
+}

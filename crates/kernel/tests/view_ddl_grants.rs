@@ -254,6 +254,16 @@ fn view_ddl_grants_are_tenant_scoped_and_removed_with_roles_and_tenants() {
                 .is_ok(),
             account == "a"
         );
+        for statement in [
+            "ALTER TABLE d.t DROP COLUMN n",
+            "ALTER TABLE d.t RENAME COLUMN id TO renamed",
+        ] {
+            assert_eq!(
+                user.execute(statement, &[], false).is_ok(),
+                account == "a",
+                "{statement}"
+            );
+        }
         assert_eq!(
             user.execute("GRANT ALTER TABLE ON DATABASE d TO receiver", &[], false)
                 .is_ok(),

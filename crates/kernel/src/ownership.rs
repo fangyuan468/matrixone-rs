@@ -375,7 +375,9 @@ pub(crate) fn authorize(
         Command::DropDatabase(name, _) => name.clone(),
         Command::Show(false, ..) => database.to_owned(),
         Command::Create(create) => db_of(&table(&create.name)?),
-        Command::AlterAddColumn(name, ..) => db_of(&table(name)?),
+        Command::AlterAddColumn(name, ..)
+        | Command::AlterDropColumn(name, ..)
+        | Command::AlterRenameColumn(name, ..) => db_of(&table(name)?),
         Command::CreateView(name, _) => db_of(&table(name)?),
         Command::Drop(name, _) => {
             let table = table(name)?;

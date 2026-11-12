@@ -120,13 +120,18 @@ pub(crate) fn insert(
     Ok(())
 }
 
-/// Stage view schemas affected by a source column insertion. The caller writes
-/// these together with the source schema and rows in the same transaction.
-pub(crate) fn added_column_schemas(
+pub(crate) enum ColumnChange<'a> {
+    Add(&'a Field),
+    Drop,
+    Rename(&'a str),
+}
+
+/// Stage dependent wildcard schemas for the source's column change.
+pub(crate) fn altered_column_schemas(
     view: &View<'_>,
     tenant: u64,
     source: &str,
-    field: &Field,
+    change: ColumnChange<'_>,
     position: usize,
     cancel: &AtomicBool,
 ) -> Result<Vec<(String, Vec<u8>)>> {
@@ -233,17 +238,39 @@ pub(crate) fn added_column_schemas(
                     "view definition no longer matches its source columns",
                 ));
             }
-            if schema.fields.len() >= 64 || schema.fields.iter().any(|old| old.name == field.name) {
-                return Err(Error::unsupported(
-                    "added column conflicts with a dependent view",
-                ));
-            }
             let index = offset + position;
-            let mut view_field = field.clone();
-            view_field.auto_increment = false;
-            view_field.sequence_slot = None;
-            view_field.default = None;
-            schema.fields.insert(index, view_field);
+            match &change {
+                ColumnChange::Add(field) => {
+                    if schema.fields.len() >= 64
+                        || schema.fields.iter().any(|old| old.name == field.name)
+                    {
+                        return Err(Error::unsupported(
+                            "added column conflicts with a dependent view",
+                        ));
+                    }
+                    let mut view_field = (*field).clone();
+                    view_field.auto_increment = false;
+                    view_field.sequence_slot = None;
+                    view_field.default = None;
+                    schema.fields.insert(index, view_field);
+                }
+                ColumnChange::Drop => {
+                    schema.fields.remove(index);
+                }
+                ColumnChange::Rename(new_name) => {
+                    if schema
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .any(|(i, old)| i != index && old.name == *new_name)
+                    {
+                        return Err(Error::unsupported(
+                            "renamed column conflicts with a dependent view",
+                        ));
+                    }
+                    schema.fields[index].name = (*new_name).to_owned();
+                }
+            }
             let value = serde_json::to_vec(&schema).map_err(storage)?;
             bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
             if bytes > MAX_SCAN {

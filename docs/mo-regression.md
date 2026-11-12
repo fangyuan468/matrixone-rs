@@ -1,5 +1,17 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-12 删列与重命名阶段回归
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，开启元数据比较，原 case/result 和资源树前后摘要一致。上一版全量混合报告中，实际报 `ALTER TABLE operation is not implemented` 的 SQL 文本粗分为删列 **80 条/33 文件**、重命名列 **63 条/18 文件**；类别和文件重叠，也可能有前置失败，不能当预计修复数。选取两类涉及的 41 份原文件、守护此前 40 份通过项，并保留 benchmark 完整领域顺序。
+
+去重后的 **113 份为 40 通过、73 失败**；文件级上游忽略、异常、未执行及基础设施阻塞均为 0。语句匹配/不一致/上游忽略/异常 **6177/5680/147/214**，无测试器超时、漏报或预备/清理错误；另外 **896 份本阶段未重跑**。此前 40 份通过项保持。214 条异常均在 `ddl/create_table_as_select.sql` 中，由原文件声明的系统测试会话与默认夹具不符导致连接失败，后续语句未执行；该文件仍有其他不一致，不能将异常记为通过或逐条视为独立缺陷。
+
+41 份目标以同一单文件隔离夹具比较完整 SQL 成功多重集，新增 **147** 次、丢失 **0** 次；匹配含预期错误和清理，不等于新增能力数。`ddl/alter_table_rename_column.sql` 从 **111 匹配、158 不一致**变为 **163 匹配、106 不一致**，`ddl/alter_table_AddDrop_column.sql` 从 **234/232/6** 变为 **254/212/6**（匹配/不一致/上游忽略）；两份均仍失败。21 份旧版单文件结果经过原输入树、二进制、JVM、tester、夹具与产物摘要核对后复用，另执行 20 个旧版及 75 个新版 tester 范围。目标和非 benchmark 守护分别使用临时服务及 JVM，不是一次跨领域端到端运行。[逐文件、编排源码及产物摘要](../compatibility/results/2026-11-12-alter-reshape-regression-macos-arm64.json)。
+
+另以原文件声明的 `dump` 测试身份及同一冻结二进制独立回放 `ddl/create_table_as_select.sql`，得到 **447 匹配、481 不一致、30 上游忽略、0 异常**，文件仍失败；无超时或预备/清理错误。相同夹具下较旧版新增一次匹配、丢失零次；夹具不同，补充结果不混入上方主统计。[补充回放证据](../compatibility/results/2026-11-12-alter-reshape-dump-macos-arm64.json)。
+
+候选二进制 SHA-256 `e96a2ee82144f23c1cf1f2f59319f5cdc098819608a06cfcf0eeae9088c11761`。隔离、无挂载 MO 4.2.8 / Connector-J 的 46 步补充探针复用原参考输出；旧版/新版分别有 **30/13** 步完整输出不同。差异包括自增预分配、显式视图失效时的错误码、错误文案和客户端元数据；参考输出未记录当时 Gson 摘要，镜像与固定源码是否同版 **Unverified**。[逐步证据](../compatibility/results/2026-11-12-alter-reshape-probe-macos-arm64.json)不替代官方原 case，范围与持久化边界见 [ADR 0108](adr/0108-alter-column-reshape.md)。
+
 ## 2026-11-12 加列自增计数器阶段回归
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，启用元数据比较；原 case/result 和资源树在旧版及新版执行前后摘要一致。选取同时含 `AUTO_INCREMENT` 与 `ALTER TABLE ... ADD` 文本的 48 份原文件，以及 `auto_increment` 领域的两份，共 50 份；文本共现不证明语句触发此缺陷。另守护此前 40 份通过项，benchmark 保留完整领域顺序。

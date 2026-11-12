@@ -752,7 +752,12 @@ impl Session {
                     #[cfg(test)]
                     let truncate = matches!(command, crate::sql::Command::Truncate(_));
                     #[cfg(test)]
-                    let alter = matches!(command, crate::sql::Command::AlterAddColumn(..));
+                    let alter = matches!(
+                        command,
+                        crate::sql::Command::AlterAddColumn(..)
+                            | crate::sql::Command::AlterDropColumn(..)
+                            | crate::sql::Command::AlterRenameColumn(..)
+                    );
                     #[cfg(test)]
                     let index_create = matches!(
                         command,
