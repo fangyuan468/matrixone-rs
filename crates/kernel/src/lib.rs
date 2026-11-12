@@ -22,6 +22,7 @@ mod schema;
 mod sequences;
 mod sql;
 mod storage;
+mod string_functions;
 mod table_privileges;
 mod time_zone;
 mod timestamp;

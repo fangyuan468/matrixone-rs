@@ -18,7 +18,7 @@
 | [crates/kernel/src/bin/account_open_lab.rs](../crates/kernel/src/bin/account_open_lab.rs) | 72 |
 | [crates/kernel/src/bin/storage_lab.rs](../crates/kernel/src/bin/storage_lab.rs) | 299 |
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
-| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 444 |
+| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 451 |
 | [crates/kernel/src/boolean.rs](../crates/kernel/src/boolean.rs) | 46 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 309 |
 | [crates/kernel/src/context.rs](../crates/kernel/src/context.rs) | 15 |
@@ -48,19 +48,20 @@
 | [crates/kernel/src/engine/system_catalog.rs](../crates/kernel/src/engine/system_catalog.rs) | 252 |
 | [crates/kernel/src/engine/user_locks.rs](../crates/kernel/src/engine/user_locks.rs) | 159 |
 | [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 638 |
-| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 533 |
+| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 535 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 352 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 173 |
-| [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 47 |
+| [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 48 |
 | [crates/kernel/src/ownership.rs](../crates/kernel/src/ownership.rs) | 638 |
 | [crates/kernel/src/ownership/tests.rs](../crates/kernel/src/ownership/tests.rs) | 485 |
 | [crates/kernel/src/password_policy.rs](../crates/kernel/src/password_policy.rs) | 163 |
-| [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 359 |
+| [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 397 |
 | [crates/kernel/src/relation_bind.rs](../crates/kernel/src/relation_bind.rs) | 233 |
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 726 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 314 |
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 825 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 362 |
+| [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 146 |
 | [crates/kernel/src/table_privileges.rs](../crates/kernel/src/table_privileges.rs) | 722 |
 | [crates/kernel/src/time_zone.rs](../crates/kernel/src/time_zone.rs) | 109 |
 | [crates/kernel/src/timestamp.rs](../crates/kernel/src/timestamp.rs) | 71 |
@@ -69,7 +70,7 @@
 | [crates/kernel/src/vector.rs](../crates/kernel/src/vector.rs) | 355 |
 | [crates/kernel/src/vector_metrics.rs](../crates/kernel/src/vector_metrics.rs) | 192 |
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 218 |
-| [crates/kernel/src/views.rs](../crates/kernel/src/views.rs) | 661 |
+| [crates/kernel/src/views.rs](../crates/kernel/src/views.rs) | 666 |
 | [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 980 |
 | [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 866 |
 | [crates/kernel/tests/account_all.rs](../crates/kernel/tests/account_all.rs) | 233 |
@@ -123,6 +124,7 @@
 | [crates/kernel/tests/session_roles.rs](../crates/kernel/tests/session_roles.rs) | 233 |
 | [crates/kernel/tests/show_index.rs](../crates/kernel/tests/show_index.rs) | 204 |
 | [crates/kernel/tests/sql_prepare.rs](../crates/kernel/tests/sql_prepare.rs) | 240 |
+| [crates/kernel/tests/string_functions.rs](../crates/kernel/tests/string_functions.rs) | 128 |
 | [crates/kernel/tests/system_roles.rs](../crates/kernel/tests/system_roles.rs) | 177 |
 | [crates/kernel/tests/table_all.rs](../crates/kernel/tests/table_all.rs) | 271 |
 | [crates/kernel/tests/table_grant_options.rs](../crates/kernel/tests/table_grant_options.rs) | 267 |
@@ -302,6 +304,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 295 个代码文件，60411 行。
+合计 297 个代码文件，60738 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

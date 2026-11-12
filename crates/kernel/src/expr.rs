@@ -408,6 +408,8 @@ pub(crate) fn eval(
         Expr::Function(f) => {
             let values = args(f)?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                name @ ("length" | "octet_length" | "char_length" | "lengthutf8" | "concat"
+                | "concat_ws") => crate::string_functions::evaluate(name, &values, recurse),
                 "version" => Ok(Cell::Text(format!(
                     "mo-rust-{}-local-alpha",
                     crate::VERSION

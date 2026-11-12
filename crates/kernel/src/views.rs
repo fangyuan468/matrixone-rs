@@ -259,6 +259,11 @@ pub(crate) fn schema(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Schema> {
+    if crate::string_functions::in_query(query) {
+        return Err(Error::unsupported(
+            "stored views using string functions are not implemented",
+        ));
+    }
     // Older readers must still understand every persisted view definition.
     // A format-gated aggregate view is a separate storage capability.
     if crate::aggregate::needed(query) {

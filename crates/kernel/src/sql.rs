@@ -47,7 +47,7 @@ impl Command {
 
 pub(crate) fn parse(sql: &str) -> Result<Statement> {
     let mut statements = Parser::new(&MySqlDialect {})
-        .with_recursion_limit(64)
+        .with_recursion_limit(24)
         .try_with_sql(sql)
         .map_err(|e| bad(e.to_string()))?
         .parse_statements()

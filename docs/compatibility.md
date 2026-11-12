@@ -92,6 +92,8 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 
 当前可执行子集（Verified 仅指标明范围；部分样例的 MO 差分另行列出，不代表整领域通过）：
 
+`LENGTH`/`OCTET_LENGTH`、`CHAR_LENGTH`/`LENGTHUTF8` 和 `CONCAT`/`CONCAT_WS` 已实现有界字符串、整数、BOOL、DATE 与 NULL 子集；浮点和其他转换、持久视图、完整字段标签与字符集仍有缺口。为防止解析线程栈溢出，所有 SQL 的解析递归上限从 64 降至 24，过深 SQL 会返回解析错误；参考及 NULL 差异见 [ADR 0097](adr/0097-string-functions.md)。
+
 | 范围 | 证据 | 已知 Gap / 后续阶段 |
 |---|---|---|
 | MySQL 握手、密码拒绝、切库、文本/二进制参数结果 | internal/gateway/server_test.go、auth_native_test.go、account_login_test.go、autocommit_test.go；独立 mysql CLI；[隔离参考差分](../compatibility/results/2026-11-10-autocommit-macos-arm64.json) | 错误口令不会通过握手初始库错误码探测库是否存在，正确口令仍验证库；已接入启动身份及账号初始管理员的摘要认证和安全随机挑战。Connector/J 默认会话状态选项下基础事务通过，原始测试器使用 `useLocalSessionState=true`。无 TLS、完整 RBAC；未知用户错误码与 MO 的关系未验证；服务端预处理返回当前已支持列的初始 metadata，包装的 MySQL 错误保留错误码；结果列数或 signedness 改变时返回 1615 要求重新准备，其他 metadata 变化仍未完整处理；部分状态及结果字段仍不同；P2；见 [ADR 0015](adr/0015-authenticated-initial-database.md)、[ADR 0020](adr/0020-account-login-slice.md) |

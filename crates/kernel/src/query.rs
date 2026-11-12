@@ -118,6 +118,7 @@ where
                             Expr::Identifier(name) => Some(name.value.clone()),
                             _ => None,
                         })
+                        .or_else(|| string_function_label(e))
                         .or_else(|| metric_label(e))
                         .or_else(|| unary_vector_label(e))
                         .or_else(|| slice_label(e))
@@ -278,6 +279,43 @@ fn vector_label(expr: &Expr) -> Option<String> {
         _ => expr.to_string(),
     };
     Some(format!("{} {op} {}", operand(left), operand(right)))
+}
+
+fn string_function_label(expr: &Expr) -> Option<String> {
+    let Expr::Function(function) = expr else {
+        return None;
+    };
+    let name = function.name.to_string();
+    if !crate::string_functions::is_string_function(&name) {
+        return None;
+    }
+    let args = crate::bind::args(function).ok()?;
+    let args = args
+        .iter()
+        .map(|arg| string_function_argument(arg))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("{name}({args})"))
+}
+
+fn string_function_argument(expr: &Expr) -> String {
+    match expr {
+        Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
+            value.clone()
+        }
+        Expr::Value(Value::Null) => "null".into(),
+        Expr::Cast {
+            kind: CastKind::Cast,
+            expr,
+            data_type,
+            format: None,
+        } => format!(
+            "cast({} as {})",
+            string_function_argument(expr),
+            data_type.to_string().to_ascii_lowercase()
+        ),
+        _ => string_function_label(expr).unwrap_or_else(|| expr.to_string()),
+    }
 }
 
 fn unary_vector_label(expr: &Expr) -> Option<String> {

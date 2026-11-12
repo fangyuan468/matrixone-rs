@@ -374,10 +374,17 @@ pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind
         }
         Expr::Function(f) => {
             let values = args(f)?;
-            for value in &values {
-                reject_json(&validate_expr(value, schema)?)?;
-            }
+            let kinds = values
+                .iter()
+                .map(|value| {
+                    let kind = validate_expr(value, schema)?;
+                    reject_json(&kind)?;
+                    Ok(kind)
+                })
+                .collect::<Result<Vec<_>>>()?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                name @ ("length" | "octet_length" | "char_length" | "lengthutf8" | "concat"
+                | "concat_ws") => crate::string_functions::validate(name, &values, &kinds),
                 "subvector" if (2..=3).contains(&values.len()) => {
                     let kind = validate_expr(values[0], schema)?;
                     for value in &values[1..] {

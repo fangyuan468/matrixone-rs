@@ -1,0 +1,187 @@
+{
+  "description": "Supplemental disposable JDBC probe; reference is prior isolated MO 4.2.8 result and image/source revision identity remains unverified.",
+  "binary_sha256": "4ea5ff45a192d8f6625aa3200e882038c454079477617d295a84331a73856017",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "reference_source_version_match": "unverified",
+  "probe_source_sha256": "8c2f4fd77873841063adff3568a6f74ba66cad41b7618e5d1aa05137b4a2c8d5",
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "steps": [
+    {
+      "step": 0,
+      "reference": "q0 | text SELECT LENGTH('你好'),OCTET_LENGTH('é'),CHAR_LENGTH('你好'),LENGTHUTF8('é')\t[LENGTH(你好),-5,64,true][OCTET_LENGTH(é),-5,64,true][CHAR_LENGTH(你好),-5,64,false][LENGTHUTF8(é),-5,64,false]{6,2,2,1}",
+      "baseline": "q0 | ERR 1235 0A000 function is not implemented",
+      "actual": "q0 | text SELECT LENGTH('你好'),OCTET_LENGTH('é'),CHAR_LENGTH('你好'),LENGTHUTF8('é')\t[LENGTH(你好),-5,64,true][OCTET_LENGTH(é),-5,64,true][CHAR_LENGTH(你好),-5,64,false][LENGTHUTF8(é),-5,64,false]{6,2,2,1}",
+      "matches": true
+    },
+    {
+      "step": 1,
+      "reference": "q1 | text SELECT LENGTH(''),CHAR_LENGTH(''),LENGTH(NULL),CHAR_LENGTH(NULL)\t[LENGTH(),-5,64,true][CHAR_LENGTH(),-5,64,false][LENGTH(null),-5,64,true][CHAR_LENGTH(null),-5,64,false]{0,0,null,null}",
+      "baseline": "q1 | ERR 1235 0A000 function is not implemented",
+      "actual": "q1 | text SELECT LENGTH(''),CHAR_LENGTH(''),LENGTH(NULL),CHAR_LENGTH(NULL)\t[LENGTH(),-5,64,true][CHAR_LENGTH(),-5,64,false][LENGTH(null),-5,64,true][CHAR_LENGTH(null),-5,64,false]{0,0,null,null}",
+      "matches": true
+    },
+    {
+      "step": 2,
+      "reference": "q2 | text SELECT LENGTH(123),CHAR_LENGTH(-12),LENGTH(1.50)\t[LENGTH(123),-5,64,true][CHAR_LENGTH(-12),-5,64,false][LENGTH(1.50),-5,64,true]{3,3,4}",
+      "baseline": "q2 | ERR 1235 0A000 function is not implemented",
+      "actual": "q2 | ERR 1235 0A000 string function conversion for this type is not implemented",
+      "matches": false
+    },
+    {
+      "step": 3,
+      "reference": "q3 | text SELECT CONCAT('ab','cd'),CONCAT('a',NULL),CONCAT(NULL,NULL)\t[CONCAT(ab, cd),12,715827882,false][CONCAT(a, null),12,715827882,false][CONCAT(null, null),12,715827882,false]{abcd,null,null}",
+      "baseline": "q3 | ERR 1235 0A000 function is not implemented",
+      "actual": "q3 | text SELECT CONCAT('ab','cd'),CONCAT('a',NULL),CONCAT(NULL,NULL)\t[CONCAT(ab, cd),12,715827882,false][CONCAT(a, null),12,715827882,false][CONCAT(null, null),12,715827882,false]{abcd,null,null}",
+      "matches": true
+    },
+    {
+      "step": 4,
+      "reference": "q4 | ERR 20203 HY000 invalid argument function concat, bad value [VARCHAR]",
+      "baseline": "q4 | ERR 1235 0A000 function is not implemented",
+      "actual": "q4 | ERR 20203 HY000 invalid argument function concat, bad value [VARCHAR]",
+      "matches": true
+    },
+    {
+      "step": 5,
+      "reference": "q5 | text SELECT CONCAT_WS(',',NULL,NULL),CONCAT_WS(NULL,'a','b')\t[CONCAT_WS(,, null, null),12,715827882,false][CONCAT_WS(null, a, b),12,715827882,false]{,null}",
+      "baseline": "q5 | ERR 1235 0A000 function is not implemented",
+      "actual": "q5 | text SELECT CONCAT_WS(',',NULL,NULL),CONCAT_WS(NULL,'a','b')\t[CONCAT_WS(,, null, null),12,715827882,false][CONCAT_WS(null, a, b),12,715827882,false]{null,null}",
+      "matches": false
+    },
+    {
+      "step": 6,
+      "reference": "q6 | text SELECT CONCAT_WS(',','',NULL,'a'),CONCAT_WS('-',1,2,3)\t[CONCAT_WS(,, , null, a),12,715827882,false][CONCAT_WS(-, 1, 2, 3),12,715827882,false]{,a,1-2-3}",
+      "baseline": "q6 | ERR 1235 0A000 function is not implemented",
+      "actual": "q6 | text SELECT CONCAT_WS(',','',NULL,'a'),CONCAT_WS('-',1,2,3)\t[CONCAT_WS(,, , null, a),12,715827882,false][CONCAT_WS(-, 1, 2, 3),12,715827882,false]{,a,1-2-3}",
+      "matches": true
+    },
+    {
+      "step": 7,
+      "reference": "q7 | text SELECT LENGTH(CONCAT_WS('-',1,2,3)),CHAR_LENGTH(CONCAT('你好','é'))\t[LENGTH(CONCAT_WS(-, 1, 2, 3)),-5,64,true][CHAR_LENGTH(CONCAT(你好, é)),-5,64,false]{5,3}",
+      "baseline": "q7 | ERR 1235 0A000 function is not implemented",
+      "actual": "q7 | text SELECT LENGTH(CONCAT_WS('-',1,2,3)),CHAR_LENGTH(CONCAT('你好','é'))\t[LENGTH(CONCAT_WS(-, 1, 2, 3)),-5,64,true][CHAR_LENGTH(CONCAT(你好, é)),-5,64,false]{5,3}",
+      "matches": true
+    },
+    {
+      "step": 8,
+      "reference": "q8 | text SELECT CONCAT_WS('-',1.50,0.001,1e20)\t[CONCAT_WS(-, 1.50, 0.001, 1e20),12,715827882,false]{1.50-0.001-1E+20}",
+      "baseline": "q8 | ERR 1235 0A000 function is not implemented",
+      "actual": "q8 | ERR 1235 0A000 string function conversion for this type is not implemented",
+      "matches": false
+    },
+    {
+      "step": 9,
+      "reference": "q9 | text SELECT LENGTH(CAST('2020-01-01' AS DATE))\t[LENGTH(cast(2020-01-01 as date)),-5,64,true]{10}",
+      "baseline": "q9 | ERR 1235 0A000 function is not implemented",
+      "actual": "q9 | text SELECT LENGTH(CAST('2020-01-01' AS DATE))\t[LENGTH(cast(2020-01-01 as date)),-5,64,true]{10}",
+      "matches": true
+    },
+    {
+      "step": 10,
+      "reference": "q10 | text SELECT LENGTH(true),CHAR_LENGTH(false),CONCAT(true,false)\t[LENGTH(true),-5,64,true][CHAR_LENGTH(false),-5,64,false][CONCAT(true, false),12,715827882,false]{1,1,10}",
+      "baseline": "q10 | ERR 1235 0A000 function is not implemented",
+      "actual": "q10 | text SELECT LENGTH(true),CHAR_LENGTH(false),CONCAT(true,false)\t[LENGTH(true),-5,64,true][CHAR_LENGTH(false),-5,64,false][CONCAT(true, false),12,715827882,false]{1,1,10}",
+      "matches": true
+    },
+    {
+      "step": 11,
+      "reference": "q11 | text CREATE DATABASE stringprobe\tok",
+      "baseline": "q11 | text CREATE DATABASE stringprobe\tok",
+      "actual": "q11 | text CREATE DATABASE stringprobe\tok",
+      "matches": true
+    },
+    {
+      "step": 12,
+      "reference": "q12 | text USE stringprobe\tok",
+      "baseline": "q12 | text USE stringprobe\tok",
+      "actual": "q12 | text USE stringprobe\tok",
+      "matches": true
+    },
+    {
+      "step": 13,
+      "reference": "q13 | text CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(50),c CHAR(8),n INT)\tok",
+      "baseline": "q13 | text CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(50),c CHAR(8),n INT)\tok",
+      "actual": "q13 | text CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(50),c CHAR(8),n INT)\tok",
+      "matches": true
+    },
+    {
+      "step": 14,
+      "reference": "q14 | text INSERT INTO t VALUES(1,'你好','ab',123),(2,NULL,'é',-9),(3,'',NULL,NULL)\tok",
+      "baseline": "q14 | text INSERT INTO t VALUES(1,'你好','ab',123),(2,NULL,'é',-9),(3,'',NULL,NULL)\tok",
+      "actual": "q14 | text INSERT INTO t VALUES(1,'你好','ab',123),(2,NULL,'é',-9),(3,'',NULL,NULL)\tok",
+      "matches": true
+    },
+    {
+      "step": 15,
+      "reference": "q15 | text SELECT id,LENGTH(s),CHAR_LENGTH(s),LENGTH(c),CHAR_LENGTH(c),LENGTH(n) FROM t ORDER BY id\t[id,4,32,true][LENGTH(s),-5,64,true][CHAR_LENGTH(s),-5,64,false][LENGTH(c),-5,64,true][CHAR_LENGTH(c),-5,64,false][LENGTH(n),-5,64,true]{1,6,2,2,2,3}{2,null,null,2,1,2}{3,0,0,null,null,null}",
+      "baseline": "q15 | ERR 1235 0A000 function is not implemented",
+      "actual": "q15 | text SELECT id,LENGTH(s),CHAR_LENGTH(s),LENGTH(c),CHAR_LENGTH(c),LENGTH(n) FROM t ORDER BY id\t[id,4,32,true][LENGTH(s),-5,64,true][CHAR_LENGTH(s),-5,64,false][LENGTH(c),-5,64,true][CHAR_LENGTH(c),-5,64,false][LENGTH(n),-5,64,true]{1,6,2,2,2,3}{2,null,null,2,1,2}{3,0,0,null,null,null}",
+      "matches": true
+    },
+    {
+      "step": 16,
+      "reference": "q16 | text SELECT CONCAT_WS(':',id,s,c,n) FROM t ORDER BY id\t[CONCAT_WS(:, id, s, c, n),12,715827882,false]{1:你好:ab:123}{2:é:-9}{3:}",
+      "baseline": "q16 | ERR 1235 0A000 function is not implemented",
+      "actual": "q16 | text SELECT CONCAT_WS(':',id,s,c,n) FROM t ORDER BY id\t[CONCAT_WS(:, id, s, c, n),12,715827882,false]{1:你好:ab:123}{2:é:-9}{3:}",
+      "matches": true
+    },
+    {
+      "step": 17,
+      "reference": "q17 | text SELECT id FROM t WHERE LENGTH(s)>1 ORDER BY id\t[id,4,32,true]{1}",
+      "baseline": "q17 | ERR 1235 0A000 function is not implemented",
+      "actual": "q17 | text SELECT id FROM t WHERE LENGTH(s)>1 ORDER BY id\t[id,4,32,true]{1}",
+      "matches": true
+    },
+    {
+      "step": 18,
+      "reference": "q18 | text SELECT CHAR_LENGTH(s),COUNT(*) FROM t GROUP BY CHAR_LENGTH(s) ORDER BY CHAR_LENGTH(s)\t[CHAR_LENGTH(s),-5,64,false][COUNT(*),-5,64,true]{null,1}{0,1}{2,1}",
+      "baseline": "q18 | ERR 1235 0A000 function is not implemented",
+      "actual": "q18 | text SELECT CHAR_LENGTH(s),COUNT(*) FROM t GROUP BY CHAR_LENGTH(s) ORDER BY CHAR_LENGTH(s)\t[CHAR_LENGTH(s),-5,64,false][COUNT(*),-5,64,true]{null,1}{0,1}{2,1}",
+      "matches": true
+    },
+    {
+      "step": 19,
+      "reference": "q19 | text CREATE VIEW v AS SELECT CONCAT_WS('-',s,c) AS combined FROM t\tok",
+      "baseline": "q19 | ERR 1235 0A000 function is not implemented",
+      "actual": "q19 | ERR 1235 0A000 stored views using string functions are not implemented",
+      "matches": false
+    },
+    {
+      "step": 20,
+      "reference": "q20 | text SELECT * FROM v ORDER BY combined\t[combined,12,715827882,false]{}{é}{你好-ab}",
+      "baseline": "q20 | ERR 1146 42S02 table stringprobe.v does not exist",
+      "actual": "q20 | ERR 1146 42S02 table stringprobe.v does not exist",
+      "matches": false
+    },
+    {
+      "step": 21,
+      "reference": "q21 | prepared SELECT LENGTH(?)\t[LENGTH(?),-5,64,true]{1}",
+      "baseline": "q21 | ERR 1235 0A000 function is not implemented",
+      "actual": "q21 | prepared SELECT LENGTH(?)\t[LENGTH(1),-5,64,true]{1}",
+      "matches": false
+    },
+    {
+      "step": 22,
+      "reference": "q22 | prepared SELECT CHAR_LENGTH(?)\t[CHAR_LENGTH(?),-5,64,false]{1}",
+      "baseline": "q22 | ERR 1235 0A000 function is not implemented",
+      "actual": "q22 | prepared SELECT CHAR_LENGTH(?)\t[CHAR_LENGTH(1),-5,64,false]{1}",
+      "matches": false
+    },
+    {
+      "step": 23,
+      "reference": "q23 | prepared SELECT CONCAT('x',?)\t[CONCAT(x, ?),12,715827882,false]{x1}",
+      "baseline": "q23 | ERR 1235 0A000 function is not implemented",
+      "actual": "q23 | prepared SELECT CONCAT('x',?)\t[CONCAT(x, 1),12,715827882,false]{x1}",
+      "matches": false
+    },
+    {
+      "step": 24,
+      "reference": "q24 | prepared SELECT CONCAT_WS(':','x',?)\t[CONCAT_WS(:, x, ?),12,715827882,false]{x:1}",
+      "baseline": "q24 | ERR 1235 0A000 function is not implemented",
+      "actual": "q24 | prepared SELECT CONCAT_WS(':','x',?)\t[CONCAT_WS(:, x, 1),12,715827882,false]{x:1}",
+      "matches": false
+    }
+  ],
+  "matching_steps": 16
+}

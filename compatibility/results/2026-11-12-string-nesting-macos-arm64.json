@@ -1,0 +1,128 @@
+{
+  "description": "Three same-session JDBC executions per depth on separate disposable release servers, before=duplicate recursive argument validation, after=single validation plus parser limit 24. Load was not isolated; wall times include network/driver/SQL parsing. This is a local diagnosis, not an MO comparison or throughput benchmark.",
+  "hardware": "Apple M5",
+  "probe_source_sha256": "8d76be70646baee82eef708df382930f6d9671ddc4c65061bd4a12941c08c314",
+  "runs": [
+    {
+      "label": "before",
+      "binary_sha256": "daf056ad23b51f8a33221e4ebd92a91132381d3deaafc87614218ee262b2a3ba",
+      "records": [
+        {
+          "depth": 8,
+          "run": 0,
+          "nanoseconds": 11519791
+        },
+        {
+          "depth": 8,
+          "run": 1,
+          "nanoseconds": 540750
+        },
+        {
+          "depth": 8,
+          "run": 2,
+          "nanoseconds": 499083
+        },
+        {
+          "depth": 12,
+          "run": 0,
+          "nanoseconds": 2646417
+        },
+        {
+          "depth": 12,
+          "run": 1,
+          "nanoseconds": 2716584
+        },
+        {
+          "depth": 12,
+          "run": 2,
+          "nanoseconds": 2885917
+        },
+        {
+          "depth": 16,
+          "run": 0,
+          "nanoseconds": 36972083
+        },
+        {
+          "depth": 16,
+          "run": 1,
+          "nanoseconds": 36891750
+        },
+        {
+          "depth": 16,
+          "run": 2,
+          "nanoseconds": 37084209
+        }
+      ],
+      "median_ms": {
+        "8": 0.541,
+        "12": 2.717,
+        "16": 36.972
+      }
+    },
+    {
+      "label": "after",
+      "binary_sha256": "4ea5ff45a192d8f6625aa3200e882038c454079477617d295a84331a73856017",
+      "records": [
+        {
+          "depth": 8,
+          "run": 0,
+          "nanoseconds": 9386625
+        },
+        {
+          "depth": 8,
+          "run": 1,
+          "nanoseconds": 512833
+        },
+        {
+          "depth": 8,
+          "run": 2,
+          "nanoseconds": 256417
+        },
+        {
+          "depth": 12,
+          "run": 0,
+          "nanoseconds": 318041
+        },
+        {
+          "depth": 12,
+          "run": 1,
+          "nanoseconds": 294917
+        },
+        {
+          "depth": 12,
+          "run": 2,
+          "nanoseconds": 270875
+        },
+        {
+          "depth": 16,
+          "run": 0,
+          "nanoseconds": 320166
+        },
+        {
+          "depth": 16,
+          "run": 1,
+          "nanoseconds": 529292
+        },
+        {
+          "depth": 16,
+          "run": 2,
+          "nanoseconds": 727333
+        }
+      ],
+      "median_ms": {
+        "8": 0.513,
+        "12": 0.295,
+        "16": 0.529
+      }
+    }
+  ],
+  "guard_probe": {
+    "binary_sha256": "4ea5ff45a192d8f6625aa3200e882038c454079477617d295a84331a73856017",
+    "source_sha256": "0d5918d64878775e2622ac282034a1333671e0422b2ab754c3ee1f0cb3302234",
+    "observed": [
+      "20 success",
+      "40 error 1064 42000 sql parser error: recursion limit exceeded",
+      "connection continued"
+    ]
+  }
+}
