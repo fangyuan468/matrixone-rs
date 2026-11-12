@@ -713,7 +713,10 @@ impl Session {
                     #[cfg(test)]
                     let alter = matches!(command, crate::sql::Command::AlterAddColumn(..));
                     #[cfg(test)]
-                    let index_create = matches!(command, crate::sql::Command::Create(_));
+                    let index_create = matches!(
+                        command,
+                        crate::sql::Command::Create(_) | crate::sql::Command::CreateIndex(..)
+                    );
                     #[cfg(test)]
                     let index_dml = matches!(
                         command,

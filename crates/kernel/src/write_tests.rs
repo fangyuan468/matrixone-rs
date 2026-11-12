@@ -19,6 +19,7 @@ fn secondary_index_fault_child() {
     }
     let statement = match std::env::var("MORS_TEST_INDEX_OPERATION").unwrap().as_str() {
         "create" => "CREATE TABLE t(id INT PRIMARY KEY, a INT UNIQUE, KEY ka(a))",
+        "backfill" => "CREATE UNIQUE INDEX ua ON t(a)",
         "insert" => "INSERT INTO t VALUES(3,30)",
         "update" => "UPDATE t SET a=30 WHERE id=1",
         "delete" => "DELETE FROM t WHERE id=1",
@@ -36,7 +37,7 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
     use redb::{ReadableDatabase, TableDefinition};
 
     let executable = std::env::current_exe().unwrap();
-    for operation in ["create", "insert", "update", "delete"] {
+    for operation in ["create", "backfill", "insert", "update", "delete"] {
         for transaction in [false, true] {
             let stages: &[&str] = match (operation, transaction) {
                 ("create", false) => &[
@@ -50,6 +51,20 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                     "index_table_created",
                     "index_format_written",
                     "index_catalog_written",
+                ],
+                ("backfill", false) => &[
+                    "index_table_created",
+                    "index_format_written",
+                    "index_backfill_entries_written",
+                    "index_backfill_catalog_written",
+                    "index_create_before_commit",
+                    "index_create_after_commit",
+                ],
+                ("backfill", true) => &[
+                    "index_table_created",
+                    "index_format_written",
+                    "index_backfill_entries_written",
+                    "index_backfill_catalog_written",
                 ],
                 (_, false) => &[
                     "index_rows_written",
@@ -69,13 +84,12 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                     let engine = Engine::open(&path).unwrap();
                     let mut session = engine.session();
                     if operation != "create" {
-                        session
-                            .execute(
-                                "CREATE TABLE t(id INT PRIMARY KEY, a INT UNIQUE, KEY ka(a))",
-                                &[],
-                                false,
-                            )
-                            .unwrap();
+                        let create = if operation == "backfill" {
+                            "CREATE TABLE t(id INT PRIMARY KEY, a INT)"
+                        } else {
+                            "CREATE TABLE t(id INT PRIMARY KEY, a INT UNIQUE, KEY ka(a))"
+                        };
+                        session.execute(create, &[], false).unwrap();
                         session
                             .execute("INSERT INTO t VALUES(1,10),(2,20)", &[], false)
                             .unwrap();
@@ -144,6 +158,57 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                             .unwrap();
                         assert!(format.get("version").unwrap().unwrap().value() < 58);
                         drop((format, read, db));
+                    } else if operation == "backfill" {
+                        assert_eq!(
+                            session
+                                .execute("SELECT id,a FROM t ORDER BY id", &[], false)
+                                .unwrap()
+                                .rows,
+                            vec![
+                                vec![Cell::Int(1), Cell::Int(10)],
+                                vec![Cell::Int(2), Cell::Int(20)]
+                            ],
+                            "{transaction} {stage} {mode}"
+                        );
+                        let names = session
+                            .execute("SHOW INDEX FROM t", &[], false)
+                            .unwrap()
+                            .rows;
+                        assert_eq!(
+                            names.len(),
+                            if committed { 2 } else { 1 },
+                            "{transaction} {stage} {mode}"
+                        );
+                        drop((session, engine));
+                        let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                        let read = db.begin_read().unwrap();
+                        let format = read
+                            .open_table(TableDefinition::<&str, u64>::new("format"))
+                            .unwrap();
+                        assert_eq!(
+                            format.get("version").unwrap().unwrap().value() >= 58,
+                            committed
+                        );
+                        drop((format, read, db));
+                        let engine = Engine::open(&path).unwrap();
+                        let mut session = engine.session();
+                        if !committed {
+                            // A rebuild also checks that no orphaned index entries survived.
+                            session
+                                .execute("CREATE UNIQUE INDEX ua ON t(a)", &[], false)
+                                .unwrap();
+                        }
+                        assert_eq!(
+                            session
+                                .execute("INSERT INTO t VALUES(3,10)", &[], false)
+                                .unwrap_err()
+                                .code,
+                            1062
+                        );
+                        session
+                            .execute("INSERT INTO t VALUES(3,30)", &[], false)
+                            .unwrap();
+                        drop((session, engine));
                     } else {
                         let rows = session
                             .execute("SELECT id,a FROM t ORDER BY id", &[], false)

@@ -22,6 +22,7 @@ pub(crate) enum Command {
     ShowCreate(ObjectName),
     ShowIndex(ObjectName),
     Create(CreateTable),
+    CreateIndex(ObjectName, String, Vec<String>, bool),
     AlterAddColumn(ObjectName, Field, Option<MySQLColumnPosition>),
     CreateView(ObjectName, Query),
     CreateDatabase(String, bool),
@@ -45,6 +46,7 @@ impl Command {
         matches!(
             self,
             Self::Create(_)
+                | Self::CreateIndex(..)
                 | Self::AlterAddColumn(..)
                 | Self::CreateView(..)
                 | Self::CreateDatabase(..)
@@ -498,6 +500,54 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             )?;
             schema(create, !check_shape)?;
             Ok(Command::Create(create.clone()))
+        }
+        Statement::CreateIndex(create) if count == 0 => {
+            let Some(name) = &create.name else {
+                return Err(Error::unsupported("an index name is required"));
+            };
+            if name.0.len() != 1 {
+                return Err(Error::unsupported(
+                    "qualified index names are not implemented",
+                ));
+            }
+            let columns = create
+                .columns
+                .iter()
+                .map(|column| {
+                    if column.asc.is_some()
+                        || column.nulls_first.is_some()
+                        || column.with_fill.is_some()
+                    {
+                        return Err(Error::unsupported(
+                            "index column options are not implemented",
+                        ));
+                    }
+                    match &column.expr {
+                        Expr::Identifier(name) => ident(&name.value),
+                        _ => Err(Error::unsupported("index expressions are not implemented")),
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+            supported(
+                &statement,
+                format!(
+                    "CREATE {}INDEX {name} ON {} ({})",
+                    if create.unique { "UNIQUE " } else { "" },
+                    create.table_name,
+                    create
+                        .columns
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )?;
+            Ok(Command::CreateIndex(
+                create.table_name.clone(),
+                ident(&name.0[0].value)?,
+                columns,
+                create.unique,
+            ))
         }
         Statement::AlterTable {
             name,

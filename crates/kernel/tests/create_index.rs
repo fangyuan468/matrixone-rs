@@ -1,0 +1,151 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::{Cell, Engine};
+
+fn index_names(session: &mut mors_kernel::engine::Session, table: &str) -> Vec<String> {
+    sql(session, &format!("SHOW INDEX FROM {table}"))
+        .rows
+        .into_iter()
+        .map(|row| match &row[2] {
+            Cell::Text(name) => name.clone(),
+            value => panic!("unexpected index name: {value:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn populated_indexes_validate_atomically_and_follow_row_changes_and_restart() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY,a INT,b INT)");
+    sql(
+        &mut s,
+        "INSERT INTO t VALUES(1,1,10),(2,1,20),(3,NULL,30),(4,NULL,40)",
+    );
+    sql(&mut s, "SET autocommit=0");
+    sql(&mut s, "INSERT INTO t VALUES(5,2,50)");
+    let error = s
+        .execute("CREATE UNIQUE INDEX ua ON t(a)", &[], false)
+        .unwrap_err();
+    assert_eq!(
+        (error.code, error.state, error.message.as_str()),
+        (
+            1062,
+            "23000",
+            "Duplicate entry '1' for key '__mo_index_idx_col'"
+        )
+    );
+    assert_eq!(index_names(&mut s, "t"), ["PRIMARY"]);
+    sql(&mut s, "DELETE FROM t WHERE id=2");
+    sql(&mut s, "CREATE UNIQUE INDEX ua ON t(a)");
+    sql(&mut s, "CREATE INDEX ab ON t(a,b)");
+    assert_eq!(index_names(&mut s, "t"), ["ua", "ab", "ab", "PRIMARY"]);
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES(6,1,60)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(index_names(&mut s, "t"), ["PRIMARY"]);
+    assert_eq!(sql(&mut s, "SELECT id FROM t ORDER BY id").rows.len(), 4);
+    sql(&mut s, "SET autocommit=1");
+    sql(&mut s, "DELETE FROM t WHERE id=2");
+    sql(&mut s, "CREATE UNIQUE INDEX ua ON t(a)");
+    sql(&mut s, "CREATE INDEX ab ON t(a,b)");
+    sql(&mut s, "INSERT INTO t VALUES(5,NULL,50)");
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES(6,1,60)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        s.execute("UPDATE t SET a=1 WHERE id=5", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "UPDATE t SET a=2 WHERE id=1");
+    sql(&mut s, "INSERT INTO t VALUES(6,1,60)");
+    drop(s);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(index_names(&mut s, "t"), ["ua", "ab", "ab", "PRIMARY"]);
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES(7,2,70)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "DROP TABLE t");
+    sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY,a INT)");
+    sql(&mut s, "CREATE UNIQUE INDEX ua ON t(a)");
+    sql(&mut s, "INSERT INTO t VALUES(1,2)");
+}
+
+#[test]
+fn index_ddl_checks_table_all_ownership_and_rejects_unhandled_shapes() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = fixture.session();
+    for statement in [
+        "CREATE DATABASE d",
+        "CREATE TABLE d.t(a INT,b INT)",
+        "CREATE ROLE r",
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+        "GRANT SELECT ON TABLE d.t TO r",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "u", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    assert_eq!(
+        user.execute("CREATE INDEX bad ON d.t(a)", &[], false)
+            .unwrap_err()
+            .code,
+        20101
+    );
+    sql(&mut admin, "GRANT ALL ON TABLE d.t TO r");
+    sql(&mut user, "CREATE INDEX granted ON d.t(a)");
+    sql(&mut admin, "REVOKE ALL ON TABLE d.t FROM r");
+    assert_eq!(
+        user.execute("CREATE INDEX denied ON d.t(b)", &[], false)
+            .unwrap_err()
+            .code,
+        20101
+    );
+    sql(&mut admin, "GRANT CREATE TABLE ON DATABASE d TO r");
+    sql(&mut user, "CREATE TABLE d.owned(a INT)");
+    sql(&mut user, "CREATE INDEX owned_idx ON d.owned(a)");
+    assert_eq!(
+        admin
+            .execute("CREATE INDEX granted ON d.t(b)", &[], false)
+            .unwrap_err()
+            .code,
+        1061
+    );
+    assert_eq!(
+        admin
+            .execute("CREATE INDEX missing_col ON d.t(missing)", &[], false)
+            .unwrap_err()
+            .code,
+        20301
+    );
+    for statement in [
+        "CREATE INDEX prefix ON d.t(a(2))",
+        "CREATE INDEX expr ON d.t((a + 1))",
+        "CREATE INDEX ordered ON d.t(a DESC)",
+        "CREATE INDEX partial ON d.t(a) WHERE b=1",
+        "CREATE INDEX IF NOT EXISTS ignored ON d.t(a)",
+    ] {
+        assert!(admin.execute(statement, &[], false).is_err(), "{statement}");
+    }
+    assert_eq!(index_names(&mut admin, "d.t"), ["granted"]);
+}

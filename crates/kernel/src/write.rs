@@ -311,6 +311,64 @@ pub(crate) fn execute(
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
+        Command::CreateIndex(object, name, columns, unique) => {
+            let table = table_name(&object, database)?;
+            protect_system_table(&view, &table)?;
+            view.database_exists(table.split('.').next().unwrap())?;
+            let mut schema = view.schema(&table)?;
+            if schema.view {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: primary key cannot be empty for secondary index",
+                ));
+            }
+            if schema.indexes.len() >= 16 {
+                return Err(Error::unsupported(
+                    "at most 16 secondary indexes are implemented",
+                ));
+            }
+            if schema.indexes.iter().any(|index| index.name == name)
+                || (name == "primary" && schema.primary.is_some())
+            {
+                return Err(Error::new(
+                    1061,
+                    "42000",
+                    format!("duplicate key name '{name}'"),
+                ));
+            }
+            let mut indexes = crate::schema::index_definitions(
+                &schema.fields,
+                vec![(Some(name), columns, unique)],
+            )?;
+            let index = indexes.pop().expect("one index definition");
+            let rows = view.rows(&table, cancel, None)?;
+            let changes = crate::indexes::prepare_backfill(
+                tx,
+                &view.key(&table),
+                &schema,
+                &index,
+                rows,
+                cancel,
+            )?;
+            schema.indexes.push(index);
+            schema.indexes.sort_by_key(|index| !index.unique);
+            let data = serde_json::to_vec(&schema).map_err(storage)?;
+            check_cancel(cancel)?;
+            // From here, storage errors are fatal and the complete write transaction is discarded.
+            initialize_format(tx, FormatFeature::PersistedType)?;
+            crate::indexes::initialize(tx)?;
+            crate::indexes::apply(tx, changes)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("index_backfill_entries_written")?;
+            tx.open_table(CATALOG)
+                .map_err(storage)?
+                .insert(view.key(&table).as_str(), data.as_slice())
+                .map_err(storage)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("index_backfill_catalog_written")?;
+            Ok(Reply::default())
+        }
         Command::AlterAddColumn(object, mut field, position) => {
             let name = table_name(&object, database)?;
             let hyphen = field.name.contains('-');

@@ -320,7 +320,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
     })
 }
 
-fn index_definitions(
+pub(crate) fn index_definitions(
     fields: &[Field],
     mut specs: Vec<(Option<String>, Vec<String>, bool)>,
 ) -> Result<Vec<Index>> {

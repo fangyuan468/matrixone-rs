@@ -132,6 +132,59 @@ pub(crate) struct Changes {
     insert: Vec<String>,
 }
 
+/// Stage all new entries before changing the format, catalog, or an explicit transaction.
+pub(crate) fn prepare_backfill(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    index: &Index,
+    rows: Vec<(String, Row)>,
+    cancel: &AtomicBool,
+) -> Result<Option<Changes>> {
+    if version(tx)? >= VERSION {
+        let entries = tx.open_table(ENTRIES).map_err(storage)?;
+        let prefix = format!("{table}/{}/", index.name);
+        let end = format!("{prefix}\x7f");
+        if entries
+            .range(prefix.as_str()..end.as_str())
+            .map_err(storage)?
+            .next()
+            .is_some()
+        {
+            return Err(storage("unexpected existing index entries"));
+        }
+    }
+    let mut insert = Vec::with_capacity(rows.len());
+    let mut unique = HashSet::new();
+    let mut size = 0usize;
+    for (key, row) in rows {
+        check_cancel(cancel)?;
+        let entry = entry(table, index, schema, &key, &row)?;
+        size = size.saturating_add(entry.key.len());
+        if size > MAX_SCAN || insert.len() >= 100_000 {
+            return Err(Error::resource(
+                "secondary index backfill exceeds local-alpha budget",
+            ));
+        }
+        if entry.unique && !unique.insert(entry.prefix) {
+            let value = entry
+                .duplicate
+                .rsplit_once(" for key ")
+                .map_or(&entry.duplicate[..], |(v, _)| v);
+            return Err(Error::new(
+                1062,
+                "23000",
+                format!("{value} for key '__mo_index_idx_col'"),
+            ));
+        }
+        insert.push(entry.key);
+    }
+    Ok(Some(Changes {
+        remove: HashSet::new(),
+        insert,
+    }))
+}
+
 /// Validate the complete post-statement index set before mutating any table.
 pub(crate) fn prepare(
     tx: &WriteTransaction,

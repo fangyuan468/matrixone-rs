@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-12 — 对已有行事务性创建有限索引
+
+- Added：`CREATE [UNIQUE] INDEX` 的有限列及类型子集，对已有行先完整校验并回填，再在同一 redb 写事务中更新条目及目录；重复值、取消和预算超限不留下部分索引。支持表 ALL/OWNERSHIP 和系统管理员路径；独立 INDEX 授撤、DROP/ALTER INDEX、优化器扫描及完整语义仍缺失，参考与限制见 [ADR 0093](docs/adr/0093-create-index.md)。
+- Changed：旧格式首次成功提交索引提升至既有 v58，真实 v57 读取器拒读；失败及回滚不升级。回填故障注入、进程强杀与重启检查通过；需一致备份，真实断电、满盘及完整迁移回退未验证。
+- 官方回归：101 份相关或守护原文件为 32 通过、69 失败，语句匹配/不一致/忽略/异常 **4520/3221/70/89**，另 908 份本阶段未运行；32 份历史通过项保持。37 份相关文件新增 238 次匹配、减少 2 次，减少项源于新建索引成功而后续 DROP INDEX 未实现；89 条异常使用原文件的 dump 夹具另行补跑后进入比较。具体口径及失败见[回归记录](docs/mo-regression.md#2026-11-12-对已有行创建索引阶段回归)。
+- 验证：`make check`、`make inventory` 通过；Rust 283 项通过、40 项默认忽略，含 Go race/vet、真实客户端及恢复测试。隔离 MO 4.2.8/Connector-J 47 步中 32 步完全一致，镜像与固定源码是否同版 Unverified；差异及旧读取器实测见[机器证据](compatibility/results/2026-11-12-create-index-probe-macos-arm64.json)。291 个代码文件物理行数见[清单](docs/code-size-report.md)。
+
 ### 2026-11-12 — 有限 SHOW INDEX
 
 - Added：`SHOW INDEX|INDEXES|KEYS` 从当前租户和事务中的真实 schema 展示已支持的二级索引及单列主键，支持库名前缀、后缀和预处理；无索引表及视图返回空结果。无 SELECT 权限的普通角色可查询，仍校验身份与租户；未实现的过滤和尾随子句明确拒绝。复用 sqlparser、现有目录与协议路径，无新增依赖或存储格式变化；参考与限制见 [ADR 0092](docs/adr/0092-show-index.md)。
