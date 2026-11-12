@@ -1,0 +1,7252 @@
+{
+  "description": "Actual tester error-text clusters from the mixed report. SQL text categories overlap and can reflect preceding errors; these are not predicted fixes.",
+  "report": "compatibility/results/2026-11-12-predicate-full-suite-macos-arm64.json",
+  "binary_sha256": "e4955a22d670f126654cf02ba0dd2fb696f1ae211697828fd62aafe57f5b315d",
+  "scripts": [
+    {
+      "name": "cluster-full.py",
+      "sha256": "90e4577e83356a28f52006bed48f16501740040fe9a701c9eccbb812a8644ee2",
+      "source": "import collections\nimport json\nimport re\nimport sys\nfrom pathlib import Path\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / \"scripts\"))\nfrom mo_regression import case_name\nfrom mo_regression_report import ERROR_BLOCK\n\nreport = json.loads(Path(sys.argv[1]).read_text())\nby_evidence = collections.defaultdict(set)\nfor case in report[\"files\"]:\n    result = case[\"mixed\"]\n    if \"evidence\" in result:\n        by_evidence[result[\"evidence\"]].add(case[\"file\"])\ngroups = collections.defaultdict(lambda: {\"count\": 0, \"files\": set(), \"sql_kinds\": collections.Counter(), \"examples\": []})\nalter = collections.defaultdict(lambda: {\"count\": 0, \"files\": set(), \"examples\": []})\nfor evidence, names in by_evidence.items():\n    path = root / \"target/mo-regression\" / evidence / \"error.txt\"\n    if not path.is_file():\n        continue\n    for block in path.read_text(errors=\"replace\").split(\"[ERROR]\\n\"):\n        match = ERROR_BLOCK.search(block)\n        if not match:\n            continue\n        file, sql, actual = match.groups()\n        file = case_name(file)\n        if file not in names:\n            continue\n        message = actual.strip().split(\"\\n\", 1)[0]\n        if not any(s in message.lower() for s in (\"not implemented\", \"not supported\", \"unsupported\")):\n            continue\n        kind = re.match(r\"\\s*([\\w]+)(?:\\s+([\\w]+))?\", sql)\n        key = message\n        group = groups[key]\n        group[\"count\"] += 1\n        group[\"files\"].add(file)\n        group[\"sql_kinds\"][\" \".join(kind.groups(default=\"\")).upper().strip() if kind else \"?\"] += 1\n        if len(group[\"examples\"]) < 3:\n            group[\"examples\"].append({\"file\": file, \"sql\": sql.strip()[:500]})\n        if message == \"ALTER TABLE operation is not implemented\":\n            hit = re.search(r\"\\b(ADD|DROP|MODIFY|CHANGE|RENAME|ALTER|CONVERT|ORDER|LOCK|ALGORITHM)\\b\",\n                            re.sub(r\"^\\s*ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?\\S+\", \"\", sql, flags=re.I), re.I)\n            operation = hit.group(1).upper() if hit else \"OTHER\"\n            entry = alter[operation]\n            entry[\"count\"] += 1\n            entry[\"files\"].add(file)\n            if len(entry[\"examples\"]) < 3:\n                entry[\"examples\"].append({\"file\": file, \"sql\": sql.strip()[:500]})\nresult = [{\"message\": key, \"statements\": value[\"count\"], \"files\": len(value[\"files\"]),\n           \"sql_kinds\": value[\"sql_kinds\"].most_common(8), \"examples\": value[\"examples\"]}\n          for key, value in groups.items()]\nresult.sort(key=lambda item: (-item[\"files\"], -item[\"statements\"], item[\"message\"]))\nPath(sys.argv[2]).write_text(json.dumps(result, indent=2, ensure_ascii=False) + \"\\n\")\nalter_result = [{\"operation\": key, \"statements\": value[\"count\"], \"files\": len(value[\"files\"]),\n                 \"examples\": value[\"examples\"]} for key, value in alter.items()]\nalter_result.sort(key=lambda item: (-item[\"files\"], -item[\"statements\"]))\nPath(sys.argv[2] + \".alter.json\").write_text(json.dumps(alter_result, indent=2, ensure_ascii=False) + \"\\n\")\nprint(json.dumps(result[:20], indent=2, ensure_ascii=False))\n"
+    },
+    {
+      "name": "cluster-alter.py",
+      "sha256": "fd19082358dfc1ba6af9d67e8eeabf4503393316df4f604dae2af241de9d222d",
+      "source": "import collections\nimport json\nimport re\nimport sys\nfrom pathlib import Path\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / \"scripts\"))\nfrom mo_regression import case_name\nfrom mo_regression_report import ERROR_BLOCK\n\nreport = json.loads(Path(sys.argv[1]).read_text())\nby_evidence = collections.defaultdict(set)\nfor case in report[\"files\"]:\n    result = case[\"mixed\"]\n    if \"evidence\" in result:\n        by_evidence[result[\"evidence\"]].add(case[\"file\"])\ngroups = collections.defaultdict(lambda: {\"statements\": 0, \"files\": set(), \"examples\": []})\nfor evidence, names in by_evidence.items():\n    path = root / \"target/mo-regression\" / evidence / \"error.txt\"\n    if not path.is_file():\n        continue\n    for block in path.read_text(errors=\"replace\").split(\"[ERROR]\\n\"):\n        match = ERROR_BLOCK.search(block)\n        if not match:\n            continue\n        file, sql, actual = match.groups()\n        file = case_name(file)\n        if file not in names or actual.strip().split(\"\\n\", 1)[0] != \"ALTER TABLE operation is not implemented\":\n            continue\n        if re.search(r\"\\bdrop\\s+(?:column\\s+)?(?:primary|index|key|constraint|foreign)\\b\", sql, re.I):\n            key = \"DROP constraint/index\"\n        elif re.search(r\"\\bdrop\\s+(?:column\\s+)?\", sql, re.I):\n            key = \"DROP column text\"\n        elif re.search(r\"\\brename\\s+column\\b\", sql, re.I):\n            key = \"RENAME COLUMN\"\n        elif re.search(r\"\\brename\\b\", sql, re.I):\n            key = \"RENAME other\"\n        elif re.search(r\"\\bmodify\\b\", sql, re.I):\n            key = \"MODIFY\"\n        elif re.search(r\"\\bchange\\b\", sql, re.I):\n            key = \"CHANGE\"\n        elif re.search(r\"\\badd\\s+(?:constraint|index|key|primary|foreign|unique)\\b\", sql, re.I):\n            key = \"ADD constraint/index\"\n        elif re.search(r\"\\badd\\s+(?:column\\s+)?\", sql, re.I):\n            key = \"ADD column/other text\"\n        else:\n            key = \"OTHER\"\n        group = groups[key]\n        group[\"statements\"] += 1\n        group[\"files\"].add(file)\n        if len(group[\"examples\"]) < 5:\n            group[\"examples\"].append({\"file\": file, \"sql\": sql.strip()[:700]})\nresult = [{\"operation\": key, \"statements\": value[\"statements\"], \"files\": len(value[\"files\"]),\n           \"examples\": value[\"examples\"]} for key, value in groups.items()]\nresult.sort(key=lambda item: (-item[\"files\"], -item[\"statements\"]))\nPath(sys.argv[2]).write_text(json.dumps(result, indent=2, ensure_ascii=False) + \"\\n\")\nprint(json.dumps(result, indent=2, ensure_ascii=False))\n"
+    }
+  ],
+  "error_clusters": [
+    {
+      "message": "function is not implemented",
+      "statements": 6296,
+      "files": 333,
+      "sql_kinds": [
+        [
+          "SELECT",
+          250
+        ],
+        [
+          "INSERT INTO",
+          150
+        ],
+        [
+          "SELECT IN_RANGE",
+          144
+        ],
+        [
+          "SELECT ST_ASTEXT",
+          127
+        ],
+        [
+          "SELECT NEXTVAL",
+          116
+        ],
+        [
+          "SELECT HEX",
+          104
+        ],
+        [
+          "SELECT UNHEX",
+          97
+        ],
+        [
+          "SELECT FIELD",
+          96
+        ]
+      ],
+      "examples": [
+        {
+          "file": "array/array.sql",
+          "sql": "insert into t5 values(1, cast(unhex('7e98b23e9e10383b2f41133f') as blob));"
+        },
+        {
+          "file": "array/array.sql",
+          "sql": "insert into t5 values(2, cast(unhex('0363733ff13e0b3f7aa39d3e') as blob));"
+        },
+        {
+          "file": "array/array.sql",
+          "sql": "insert into t5 values(3, cast(unhex('be1ac03e485d083ef6bc723f') as blob));"
+        }
+      ]
+    },
+    {
+      "message": "SQL statement is not implemented",
+      "statements": 2318,
+      "files": 209,
+      "sql_kinds": [
+        [
+          "DROP STAGE",
+          274
+        ],
+        [
+          "SHOW SUBSCRIPTIONS",
+          251
+        ],
+        [
+          "SHOW SNAPSHOTS",
+          243
+        ],
+        [
+          "EXPLAIN SELECT",
+          214
+        ],
+        [
+          "SHOW PUBLICATIONS",
+          203
+        ],
+        [
+          "DROP PROCEDURE",
+          114
+        ],
+        [
+          "SHOW VARIABLES",
+          105
+        ],
+        [
+          "SHOW CREATE",
+          83
+        ]
+      ],
+      "examples": [
+        {
+          "file": "charset_collation/charset_collation_basic.sql",
+          "sql": "SHOW CHARSET;"
+        },
+        {
+          "file": "charset_collation/charset_collation_basic.sql",
+          "sql": "SHOW CHARACTER SET;"
+        },
+        {
+          "file": "charset_collation/charset_collation_basic.sql",
+          "sql": "SHOW CHARSET LIKE 'utf8%';"
+        }
+      ]
+    },
+    {
+      "message": "statement contains unsupported clauses",
+      "statements": 1050,
+      "files": 184,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          255
+        ],
+        [
+          "CREATE TEMPORARY",
+          171
+        ],
+        [
+          "INSERT INTO",
+          157
+        ],
+        [
+          "SELECT",
+          124
+        ],
+        [
+          "REPLACE INTO",
+          71
+        ],
+        [
+          "WITH QN",
+          45
+        ],
+        [
+          "WITH RECURSIVE",
+          34
+        ],
+        [
+          "?",
+          29
+        ]
+      ],
+      "examples": [
+        {
+          "file": "auto_increment/auto_increment.sql",
+          "sql": "create temporary table auto_increment01(col1 int auto_increment primary key)auto_increment = 0;"
+        },
+        {
+          "file": "auto_increment/auto_increment.sql",
+          "sql": "create temporary table auto_increment03(col1 int auto_increment primary key) auto_increment = 10000;"
+        },
+        {
+          "file": "auto_increment/auto_increment.sql",
+          "sql": "Create temporary table auto_increment04(col1 int primary key auto_increment) auto_increment = 10;"
+        }
+      ]
+    },
+    {
+      "message": "expression is not implemented",
+      "statements": 1643,
+      "files": 151,
+      "sql_kinds": [
+        [
+          "SELECT",
+          625
+        ],
+        [
+          "SELECT A",
+          157
+        ],
+        [
+          "SELECT DATE_ADD",
+          99
+        ],
+        [
+          "INSERT INTO",
+          93
+        ],
+        [
+          "SELECT SUBSTRING",
+          88
+        ],
+        [
+          "SET",
+          75
+        ],
+        [
+          "SELECT DATE_SUB",
+          52
+        ],
+        [
+          "SELECT ID",
+          40
+        ]
+      ],
+      "examples": [
+        {
+          "file": "charset_collation/charset_collation_advanced.sql",
+          "sql": "INSERT INTO t_mixed_charset VALUES (\n2,\n'Test',\n'テスト',\n0x48656C6C6F\n);"
+        },
+        {
+          "file": "charset_collation/charset_collation_advanced.sql",
+          "sql": "SELECT CONVERT('test' USING utf8);"
+        },
+        {
+          "file": "charset_collation/charset_collation_advanced.sql",
+          "sql": "SELECT CONVERT('你好世界' USING utf8mb4);"
+        }
+      ]
+    },
+    {
+      "message": "system variable assignment is not implemented",
+      "statements": 348,
+      "files": 83,
+      "sql_kinds": [
+        [
+          "SET SQL_MODE",
+          59
+        ],
+        [
+          "SET SAVE_QUERY_RESULT",
+          37
+        ],
+        [
+          "SET MO_TABLE_STATS",
+          26
+        ],
+        [
+          "SET FOREIGN_KEY_CHECKS",
+          26
+        ],
+        [
+          "SET",
+          25
+        ],
+        [
+          "SET PROBE_LIMIT",
+          16
+        ],
+        [
+          "SET FT_RELEVANCY_ALGORITHM",
+          14
+        ],
+        [
+          "SET ENABLE_REMAP_HINT",
+          14
+        ]
+      ],
+      "examples": [
+        {
+          "file": "array/array.sql",
+          "sql": "set save_query_result = on;"
+        },
+        {
+          "file": "array/array.sql",
+          "sql": "set save_query_result = off;"
+        },
+        {
+          "file": "array/array.sql",
+          "sql": "set save_query_result = on;"
+        }
+      ]
+    },
+    {
+      "message": "table constraint is not implemented",
+      "statements": 363,
+      "files": 77,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          363
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter.sql",
+          "sql": "create table v2 (a int primary key, b int, c text, fulltext f01(c));"
+        },
+        {
+          "file": "ddl/alter_table.sql",
+          "sql": "create table t6(b int, c int, constraint `c1` foreign key(b) references t5(a));"
+        },
+        {
+          "file": "ddl/alter_table_AddDrop_column.sql",
+          "sql": "create table foreign02(col1 int,\ncol2 int,\ncol3 int primary key,\nconstraint `c1` foreign key(col1) references foreign01(col1));"
+        }
+      ]
+    },
+    {
+      "message": "ALTER TABLE operation is not implemented",
+      "statements": 584,
+      "files": 74,
+      "sql_kinds": [
+        [
+          "ALTER TABLE",
+          576
+        ],
+        [
+          "PREPARE S1",
+          4
+        ],
+        [
+          "PREPARE S2",
+          3
+        ],
+        [
+          "PREPARE STMT3",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "array/array_index.sql",
+          "sql": "alter table tbl drop column b;"
+        },
+        {
+          "file": "array/array_index_1.sql",
+          "sql": "alter table tbl drop column b;"
+        },
+        {
+          "file": "charset_collation/charset_collation_basic.sql",
+          "sql": "ALTER TABLE t_alter MODIFY COLUMN name VARCHAR(100) CHARACTER SET utf8mb4;"
+        }
+      ]
+    },
+    {
+      "message": "column option is not implemented",
+      "statements": 123,
+      "files": 58,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          122
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "charset_collation/charset_collation_advanced.sql",
+          "sql": "CREATE TABLE t_mixed_charset (\nid INT PRIMARY KEY,\ncol_utf8 VARCHAR(100) CHARACTER SET utf8,\ncol_utf8mb4 VARCHAR(100) CHARACTER SET utf8mb4,\ncol_binary VARBINARY(100)\n);"
+        },
+        {
+          "file": "charset_collation/charset_collation_advanced.sql",
+          "sql": "CREATE TABLE t_large_types (\nid INT PRIMARY KEY,\ntext_data TEXT CHARACTER SET utf8mb4,\nblob_data BLOB\n);"
+        },
+        {
+          "file": "charset_collation/charset_collation_advanced.sql",
+          "sql": "CREATE TABLE t_max_varchar_utf8 (\nid INT PRIMARY KEY,\ndata VARCHAR(16383) CHARACTER SET utf8\n);"
+        }
+      ]
+    },
+    {
+      "message": "joins, table aliases and table functions are not implemented",
+      "statements": 461,
+      "files": 50,
+      "sql_kinds": [
+        [
+          "SELECT",
+          294
+        ],
+        [
+          "SELECT COUNT",
+          42
+        ],
+        [
+          "SELECT DISTINCT",
+          15
+        ],
+        [
+          "SELECT TABLE_NAME",
+          15
+        ],
+        [
+          "SELECT ID",
+          11
+        ],
+        [
+          "DELETE T1",
+          9
+        ],
+        [
+          "SELECT F",
+          7
+        ],
+        [
+          "UPDATE STU",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "array/array.sql",
+          "sql": "select * from result_scan(last_query_id()) as u;"
+        },
+        {
+          "file": "array/array.sql",
+          "sql": "select * from result_scan(last_query_id()) as u;"
+        },
+        {
+          "file": "benchmark/tpch/03_QUERIES/test_tpch_query_cache.sql",
+          "sql": "select * from result_scan(last_query_id()) as u;"
+        }
+      ]
+    },
+    {
+      "message": "primary-key/auto-increment updates or duplicate assignments are not implemented",
+      "statements": 142,
+      "files": 47,
+      "sql_kinds": [
+        [
+          "UPDATE T1",
+          48
+        ],
+        [
+          "UPDATE HHH",
+          33
+        ],
+        [
+          "UPDATE TEST_11",
+          20
+        ],
+        [
+          "UPDATE CT_02",
+          5
+        ],
+        [
+          "UPDATE TBL",
+          4
+        ],
+        [
+          "UPDATE FK_01",
+          4
+        ],
+        [
+          "UPDATE T2",
+          3
+        ],
+        [
+          "UPDATE ACC_TEST03",
+          3
+        ]
+      ],
+      "examples": [
+        {
+          "file": "array/array_index.sql",
+          "sql": "update tbl set id=9 where id=8; -- update 8 to 9"
+        },
+        {
+          "file": "array/array_index.sql",
+          "sql": "update tbl set id=10 where id=7; -- update 7 to 10"
+        },
+        {
+          "file": "array/array_index_1.sql",
+          "sql": "update tbl set id=9 where id=8; -- update 8 to 9"
+        }
+      ]
+    },
+    {
+      "message": "type TIME is not implemented",
+      "statements": 77,
+      "files": 36,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          58
+        ],
+        [
+          "SELECT CAST",
+          6
+        ],
+        [
+          "SELECT HOUR",
+          6
+        ],
+        [
+          "SELECT JSON_OBJECT",
+          2
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_TYPE",
+          1
+        ],
+        [
+          "SELECT JSON_UNQUOTE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter_table.sql",
+          "sql": "alter table t6 add column c time not null;"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "create table time01 (col1 date, col2 datetime, col3 timestamp, col4 time);"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "create table time02 (col2 datetime, col3 timestamp, col4 time);"
+        }
+      ]
+    },
+    {
+      "message": "not supported: command FLUSH not supported",
+      "statements": 111,
+      "files": 33,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          111
+        ]
+      ],
+      "examples": [
+        {
+          "file": "array/array.sql",
+          "sql": "select mo_ctl('dn', 'flush', 'vecdb.vec_table');"
+        },
+        {
+          "file": "array/array.sql",
+          "sql": "select mo_ctl('dn', 'flush', 'vecdb.t6');"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "select mo_ctl('dn', 'flush', 'mo_catalog.mo_columns');"
+        }
+      ]
+    },
+    {
+      "message": "expression operator is not implemented",
+      "statements": 153,
+      "files": 31,
+      "sql_kinds": [
+        [
+          "SELECT",
+          19
+        ],
+        [
+          "SELECT 1",
+          16
+        ],
+        [
+          "SELECT 10",
+          13
+        ],
+        [
+          "SELECT A",
+          10
+        ],
+        [
+          "SELECT MAKE_SET",
+          9
+        ],
+        [
+          "INSERT INTO",
+          9
+        ],
+        [
+          "SELECT NULL",
+          9
+        ],
+        [
+          "SELECT MAX",
+          6
+        ]
+      ],
+      "examples": [
+        {
+          "file": "charset_collation/charset_collation_advanced.sql",
+          "sql": "SELECT MAKE_SET(1|2|4, 'hello', '你好', 'こんにちは', '안녕');"
+        },
+        {
+          "file": "dml/select/select.test",
+          "sql": "select userID,MAX(score) max_score from t3 where userID <2 || userID > 3 group by userID order by max_score;"
+        },
+        {
+          "file": "dml/select/select.test",
+          "sql": "select * from t3 where spID>2 AND userID <2 || userID >=2 OR userID < 2 limit 3;"
+        }
+      ]
+    },
+    {
+      "message": "type BLOB is not implemented",
+      "statements": 59,
+      "files": 31,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          50
+        ],
+        [
+          "SELECT CAST",
+          3
+        ],
+        [
+          "ALTER TABLE",
+          2
+        ],
+        [
+          "PREPARE STMT2",
+          1
+        ],
+        [
+          "SET",
+          1
+        ],
+        [
+          "SELECT COALESCE",
+          1
+        ],
+        [
+          "SELECT OCTET_LENGTH",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter_table.sql",
+          "sql": "alter table t8 add column f blob not null;"
+        },
+        {
+          "file": "ddl/alter_table_AddDrop_column.sql",
+          "sql": "alter table update01 add column col5 blob after col3;"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "create table cast04 (col1 char, col2 varchar, col3 text, col4 blob);"
+        }
+      ]
+    },
+    {
+      "message": "view query is not implemented",
+      "statements": 144,
+      "files": 25,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          144
+        ]
+      ],
+      "examples": [
+        {
+          "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+          "sql": "CREATE VIEW StudentCourses AS\nSELECT s.Name AS StudentName, c.Title AS CourseTitle, e.Grade\nFROM Students s\nJOIN Enrollments e ON s.StudentID = e.StudentID\nJOIN Courses c ON e.CourseID = c.CourseID;"
+        },
+        {
+          "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+          "sql": "CREATE VIEW HighGradeStudents AS\nSELECT s.StudentID, s.Name, AVG(e.Grade) AS AverageGrade\nFROM Students s\nJOIN Enrollments e ON s.StudentID = e.StudentID\nGROUP BY s.StudentID, s.Name\nHAVING AVG(e.Grade) >3;"
+        },
+        {
+          "file": "snapshot/cluster/resore_account_using_cluster_sp.sql",
+          "sql": "CREATE VIEW CourseAverageGrades AS\nSELECT c.CourseID, c.Title, AVG(e.Grade) AS AverageGrade\nFROM Courses c\nJOIN Enrollments e ON c.CourseID = e.CourseID\nGROUP BY c.CourseID, c.Title;"
+        }
+      ]
+    },
+    {
+      "message": "column default expression is not implemented",
+      "statements": 70,
+      "files": 25,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          70
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/insert/insert_current_timestamp_precision.sql",
+          "sql": "create table t_default_precision (id int primary key, dt0 datetime(0) default current_timestamp(0), dt3 datetime(3) default current_timestamp(3));"
+        },
+        {
+          "file": "dml/insert/insert_duplicate.sql",
+          "sql": "CREATE TABLE indup_def_01(\nid INT PRIMARY KEY,\nname VARCHAR(50) NOT NULL,\nstatus VARCHAR(20) DEFAULT 'active',\ncounter INT DEFAULT 0,\ncreated_at DATETIME DEFAULT CURRENT_TIMESTAMP\n);"
+        },
+        {
+          "file": "dml/insert/insert_duplicate.sql",
+          "sql": "CREATE TABLE users (\nid INT PRIMARY KEY AUTO_INCREMENT,\ncounter INT,\ncreate_at DATETIME DEFAULT CURRENT_TIMESTAMP,\nupdate_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP\n);"
+        }
+      ]
+    },
+    {
+      "message": "scalar division is not implemented",
+      "statements": 79,
+      "files": 21,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          19
+        ],
+        [
+          "SELECT 10",
+          8
+        ],
+        [
+          "SELECT",
+          6
+        ],
+        [
+          "SELECT STD",
+          6
+        ],
+        [
+          "SELECT CASE",
+          3
+        ],
+        [
+          "PREPARE P_INS1",
+          3
+        ],
+        [
+          "SELECT NUMERATOR",
+          2
+        ],
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/select/select.test",
+          "sql": "select * from t3 where userID/2>2;"
+        },
+        {
+          "file": "dtype/boundary_comprehensive.sql",
+          "sql": "SELECT numerator / denominator FROM t_div WHERE id = 1;"
+        },
+        {
+          "file": "dtype/boundary_comprehensive.sql",
+          "sql": "SELECT numerator / denominator FROM t_div WHERE id = 2;"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY is not implemented",
+      "statements": 64,
+      "files": 21,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          31
+        ],
+        [
+          "SELECT CAST",
+          25
+        ],
+        [
+          "ALTER TABLE",
+          6
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT ELT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter.sql",
+          "sql": "create table index06(col1 int not null,col2 binary, col3 float,unique key(col1));"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "create table t8(col1 char, col2 int, col3 binary);"
+        },
+        {
+          "file": "ddl/alter_table_AddDrop_column.sql",
+          "sql": "create table add02(col1 int,col2 binary);"
+        }
+      ]
+    },
+    {
+      "message": "JOIN operator or constraint is not implemented",
+      "statements": 44,
+      "files": 21,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          11
+        ],
+        [
+          "SELECT ID",
+          10
+        ],
+        [
+          "SELECT",
+          4
+        ],
+        [
+          "SELECT COUNT",
+          3
+        ],
+        [
+          "WITH CTE1",
+          3
+        ],
+        [
+          "SELECT SS_TICKET_NUMBER",
+          2
+        ],
+        [
+          "SELECT T1",
+          2
+        ],
+        [
+          "?",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "benchmark/tpcds/01_issue_24208.sql",
+          "sql": "select count(*) as group_cnt\nfrom (\nselect\nss_ticket_number,\nss_customer_sk,\ncount(*) cnt\nfrom issue_24208_store_sales_ap\njoin issue_24208_sales_ext using (ss_row_id)\ngroup by ss_ticket_number, ss_customer_sk\n) s;"
+        },
+        {
+          "file": "benchmark/tpcds/01_issue_24208.sql",
+          "sql": "select\nss_ticket_number,\nifnull(cast(ss_customer_sk as char), 'NULL') as customer_key,\ncount(*) cnt\nfrom issue_24208_store_sales_ap\njoin issue_24208_sales_ext using (ss_row_id)\ngroup by ss_ticket_number, ss_customer_sk\norder by customer_key;"
+        },
+        {
+          "file": "benchmark/tpcds/01_issue_24208.sql",
+          "sql": "select\nss_ticket_number,\nifnull(cast(ss_customer_sk as char), 'NULL') as customer_key,\ncount(*) cnt\nfrom issue_24208_store_sales_ap\njoin issue_24208_sales_ext using (ss_row_id)\ngroup by ss_ticket_number, ss_customer_sk\norder by customer_key;"
+        }
+      ]
+    },
+    {
+      "message": "function modifiers are not implemented",
+      "statements": 384,
+      "files": 19,
+      "sql_kinds": [
+        [
+          "SELECT ID",
+          94
+        ],
+        [
+          "SELECT A",
+          74
+        ],
+        [
+          "SELECT VAL",
+          74
+        ],
+        [
+          "SELECT SEX",
+          22
+        ],
+        [
+          "SELECT",
+          20
+        ],
+        [
+          "SELECT EMPLOYEE",
+          17
+        ],
+        [
+          "SELECT GROUP_CONCAT",
+          10
+        ],
+        [
+          "CREATE VIEW",
+          9
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/delete.sql",
+          "sql": "select group_concat(id order by id) as left_ids from ca_comprehensive_dataset;"
+        },
+        {
+          "file": "ddl/delete.sql",
+          "sql": "select group_concat(id order by id) as remaining_ids from t_dup_idx;"
+        },
+        {
+          "file": "expression/cte_filter_pushdown.sql",
+          "sql": "SELECT COUNT(*) AS direct_rows FROM (\nSELECT stock_code, industry_name FROM (\nSELECT stock_code, industry_name,\nROW_NUMBER() OVER (PARTITION BY stock_code ORDER BY modified_date DESC) AS rn\nFROM ds_t_int_hsicl_dtl WHERE modified_date <= '2025-10-31'\n) t WHERE rn = 1\n) d WHERE industry_name = 'Consumer Discretionary';"
+        }
+      ]
+    },
+    {
+      "message": "scalar abs and sqrt are not implemented",
+      "statements": 46,
+      "files": 19,
+      "sql_kinds": [
+        [
+          "SELECT ABS",
+          18
+        ],
+        [
+          "SELECT",
+          6
+        ],
+        [
+          "SELECT DISTINCT",
+          4
+        ],
+        [
+          "SELECT A",
+          2
+        ],
+        [
+          "SELECT EXP",
+          2
+        ],
+        [
+          "SELECT LEFT",
+          2
+        ],
+        [
+          "SELECT T",
+          2
+        ],
+        [
+          "SELECT POWER",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/bigint.test",
+          "sql": "select * from t1 order by abs(1) desc;"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT a, ABS(b) FROM decimal07;"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT ABS(a) * c FROM decimal10;"
+        }
+      ]
+    },
+    {
+      "message": "JSON operation is not implemented",
+      "statements": 190,
+      "files": 17,
+      "sql_kinds": [
+        [
+          "SELECT DOC",
+          46
+        ],
+        [
+          "SELECT JSON_EXTRACT",
+          28
+        ],
+        [
+          "UPDATE USERS",
+          21
+        ],
+        [
+          "SELECT ID",
+          17
+        ],
+        [
+          "SELECT A",
+          15
+        ],
+        [
+          "SELECT",
+          10
+        ],
+        [
+          "UPDATE STUDENT",
+          8
+        ],
+        [
+          "SELECT SUM",
+          7
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/delete.sql",
+          "sql": "select id, delete_flag, json_unquote(json_extract(answer,'$.document')) as doc\nfrom ca_comprehensive_dataset order by id;"
+        },
+        {
+          "file": "ddl/delete.sql",
+          "sql": "delete from ca_comprehensive_dataset\nwhere json_unquote(json_extract(answer, '$.document')) = '多层级专题.txt'\nand delete_flag = 1;"
+        },
+        {
+          "file": "ddl/delete.sql",
+          "sql": "delete from ca_comprehensive_dataset\nwhere json_unquote(json_extract(answer, '$.document')) is null\nand delete_flag = 1;"
+        }
+      ]
+    },
+    {
+      "message": "type UNSIGNED is not implemented",
+      "statements": 33,
+      "files": 17,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          23
+        ],
+        [
+          "SET",
+          2
+        ],
+        [
+          "SELECT MAKETIME",
+          1
+        ],
+        [
+          "SELECT PERIOD_ADD",
+          1
+        ],
+        [
+          "SELECT PERIOD_DIFF",
+          1
+        ],
+        [
+          "SELECT SEC_TO_TIME",
+          1
+        ],
+        [
+          "SELECT HEX",
+          1
+        ],
+        [
+          "SELECT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/bigint.test",
+          "sql": "SELECT CAST(100 AS UNSIGNED) BETWEEN 1 AND -1;"
+        },
+        {
+          "file": "dtype/bigint.test",
+          "sql": "SELECT CAST(100 AS UNSIGNED) NOT BETWEEN 1 AND -1;"
+        },
+        {
+          "file": "dtype/bigint.test",
+          "sql": "SELECT CAST(0 AS UNSIGNED) BETWEEN 0 AND -1;"
+        }
+      ]
+    },
+    {
+      "message": "subqueries are not implemented",
+      "statements": 275,
+      "files": 15,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          243
+        ],
+        [
+          "DELETE FROM",
+          8
+        ],
+        [
+          "UPDATE CLUSTER_TABLE_3",
+          4
+        ],
+        [
+          "UPDATE A",
+          3
+        ],
+        [
+          "UPDATE DIS_TABLE_04",
+          2
+        ],
+        [
+          "UPDATE T2",
+          2
+        ],
+        [
+          "UPDATE CLUSTER_TABLE_1",
+          2
+        ],
+        [
+          "UPDATE CLUSTER_TABLE_2",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/delete/delete.test",
+          "sql": "delete from t2 where b in (c in (select 1) and d in (select 1));"
+        },
+        {
+          "file": "optimistic/isolation_2.sql",
+          "sql": "update dis_table_04 set b=(select 'ccccool' from dis_table_01 limit 1)  where a=879;"
+        },
+        {
+          "file": "optimistic/isolation_2.sql",
+          "sql": "update dis_table_04 set b=(select 'kkkk')  where a=879;"
+        }
+      ]
+    },
+    {
+      "message": "comparison between different types is not implemented",
+      "statements": 23,
+      "files": 14,
+      "sql_kinds": [
+        [
+          "SELECT",
+          13
+        ],
+        [
+          "SELECT COUNT",
+          3
+        ],
+        [
+          "UPDATE TBL",
+          2
+        ],
+        [
+          "DELETE FROM",
+          2
+        ],
+        [
+          "SELECT A",
+          1
+        ],
+        [
+          "SELECT ID",
+          1
+        ],
+        [
+          "SELECT COALESCE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "array/array_index.sql",
+          "sql": "update tbl set embedding=\"[1,2,3]\" where id=\"8\";"
+        },
+        {
+          "file": "array/array_index.sql",
+          "sql": "delete from tbl where id=\"8\";"
+        },
+        {
+          "file": "array/array_index_1.sql",
+          "sql": "update tbl set embedding=\"[1,2,3]\" where id=\"8\";"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(10) is not implemented",
+      "statements": 40,
+      "files": 13,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          27
+        ],
+        [
+          "SELECT CAST",
+          7
+        ],
+        [
+          "INSERT INTO",
+          3
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_OBJECT",
+          1
+        ],
+        [
+          "SELECT JSON_TYPE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter_table_AddDrop_column.sql",
+          "sql": "create table index03(col1 int,col2 binary(10),col3 text,unique key(col2));"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "create table primary02(col1 int, col2 binary(10));"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "create table primary03(col1 int, col2 binary(10));"
+        }
+      ]
+    },
+    {
+      "message": "type INT is not implemented",
+      "statements": 35,
+      "files": 13,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          23
+        ],
+        [
+          "SELECT A",
+          5
+        ],
+        [
+          "SELECT SUBVECTOR",
+          2
+        ],
+        [
+          "SELECT SIGN",
+          1
+        ],
+        [
+          "SELECT INET_NTOA",
+          1
+        ],
+        [
+          "SELECT CHAR",
+          1
+        ],
+        [
+          "SELECT ELT",
+          1
+        ],
+        [
+          "SELECT MAKE_SET",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "disttae/disttae_filters/reader_filters/block_reader/block_or_no_pk.sql",
+          "sql": "select a from npk_varchar where a = '10' or a in ('20', '30', '40') order by cast(a as int);"
+        },
+        {
+          "file": "disttae/disttae_filters/reader_filters/block_reader/block_or_no_pk.sql",
+          "sql": "select a from npk_varchar where a between '8000' and '8003' or a between '900' and '903' order by cast(a as int);"
+        },
+        {
+          "file": "disttae/disttae_filters/reader_filters/block_reader/block_or_no_pk.sql",
+          "sql": "select a from npk_varchar where a in ('5', '15', '25') or a = '512' order by cast(a as int);"
+        }
+      ]
+    },
+    {
+      "message": "role or privilege statement is not implemented",
+      "statements": 68,
+      "files": 12,
+      "sql_kinds": [
+        [
+          "REVOKE IF",
+          16
+        ],
+        [
+          "GRANT CREATE",
+          11
+        ],
+        [
+          "REVOKE INDEX",
+          10
+        ],
+        [
+          "REVOKE EXECUTE",
+          10
+        ],
+        [
+          "GRANT INDEX",
+          5
+        ],
+        [
+          "GRANT EXECUTE",
+          5
+        ],
+        [
+          "REVOKE REFERENCE",
+          5
+        ],
+        [
+          "GRANT SHOW",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/show/show.test",
+          "sql": "grant create table, drop table on database *.* to role1;"
+        },
+        {
+          "file": "dml/show/show.test",
+          "sql": "grant create table, drop table on database *.* to role1;"
+        },
+        {
+          "file": "optimistic/unique_secondary_index.sql",
+          "sql": "grant create database,drop database,connect on account *  to unique_priv_1;"
+        }
+      ]
+    },
+    {
+      "message": "mixed account privilege is not implemented",
+      "statements": 22,
+      "files": 12,
+      "sql_kinds": [
+        [
+          "GRANT CREATE",
+          15
+        ],
+        [
+          "GRANT SHOW",
+          3
+        ],
+        [
+          "REVOKE SHOW",
+          2
+        ],
+        [
+          "REVOKE CREATE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/create_table_and_database.sql",
+          "sql": "grant SHOW DATABASES, CREATE DATABASE, DROP DATABASE, CONNECT on account * to role112233;"
+        },
+        {
+          "file": "snapshot/cluster_level_snapshot_restore_system_table_to_nonsys.sql",
+          "sql": "grant create user, drop user, alter user, create role, drop role, create database,drop database,show databases,connect,manage grants on account *  to role_account_priv_1 with grant option;"
+        },
+        {
+          "file": "snapshot/cluster_level_snapshot_restore_system_table_to_nonsys.sql",
+          "sql": "grant create user, drop user, alter user, create role, drop role, create database,drop database,show databases,connect,manage grants on account *  to role_account_priv_3 with grant option;"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('1', '2', '3', '4') is not implemented",
+      "statements": 12,
+      "files": 12,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          12
+        ]
+      ],
+      "examples": [
+        {
+          "file": "publication_subscription/pub_sub_improvement2.sql",
+          "sql": "create table table10 (col1 int, col2 float, col3 decimal, col4 enum('1','2','3','4'));"
+        },
+        {
+          "file": "sample/sample.sql",
+          "sql": "create table sample03 (col1 int, col2 float, col3 decimal, col4 enum('1','2','3','4'));"
+        },
+        {
+          "file": "snapshot/cluster/restore_pub_sub.sql",
+          "sql": "create table rs03 (col1 int, col2 float, col3 decimal, col4 enum('1','2','3','4'));"
+        }
+      ]
+    },
+    {
+      "message": "CREATE ACCOUNT option is not implemented",
+      "statements": 23,
+      "files": 11,
+      "sql_kinds": [
+        [
+          "CREATE ACCOUNT",
+          23
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/lowercase.test",
+          "sql": "CREATE ACCOUNT tenant_test admin_name = 'root' identified by '111' open comment 'tenant_test';"
+        },
+        {
+          "file": "ddl/lowercase.test",
+          "sql": "CREATE ACCOUNT tenant_TEST admin_name = 'root' identified by '111' open comment 'tenant_test';"
+        },
+        {
+          "file": "ddl/lowercase.test",
+          "sql": "CREATE ACCOUNT TENANT_TEST admin_name = 'root' identified by '111' open comment 'tenant_test';"
+        }
+      ]
+    },
+    {
+      "message": "type datalink is not implemented",
+      "statements": 66,
+      "files": 10,
+      "sql_kinds": [
+        [
+          "SELECT LOAD_FILE",
+          29
+        ],
+        [
+          "CREATE TABLE",
+          18
+        ],
+        [
+          "SELECT SAVE_FILE",
+          9
+        ],
+        [
+          "SELECT CAST",
+          7
+        ],
+        [
+          "INSERT INTO",
+          3
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/datalink.sql",
+          "sql": "select load_file(cast('file://$resources/load_data/float_1.csv' as datalink));"
+        },
+        {
+          "file": "dtype/datalink.sql",
+          "sql": "select load_file(cast('file://$resources/load_data/char_varchar_2.csv' as datalink));"
+        },
+        {
+          "file": "dtype/datalink.sql",
+          "sql": "select load_file(cast('file://$resources/load_data/char_varchar_2.csv?offset=1&size=4' as datalink));"
+        }
+      ]
+    },
+    {
+      "message": "conditional result type conversion is not implemented",
+      "statements": 47,
+      "files": 10,
+      "sql_kinds": [
+        [
+          "SELECT COALESCE",
+          16
+        ],
+        [
+          "SELECT",
+          10
+        ],
+        [
+          "SELECT CAST",
+          10
+        ],
+        [
+          "SELECT ID",
+          2
+        ],
+        [
+          "SELECT ROUND",
+          2
+        ],
+        [
+          "SELECT MIN",
+          1
+        ],
+        [
+          "SELECT DISTINCT",
+          1
+        ],
+        [
+          "SELECT CONCAT_WS",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/date.test",
+          "sql": "SELECT * FROM t1 WHERE coalesce(a) BETWEEN '2022-02-28' and '2022-03-01';"
+        },
+        {
+          "file": "dtype/date.test",
+          "sql": "SELECT * FROM t1 WHERE coalesce(a)='20220301';"
+        },
+        {
+          "file": "dtype/date.test",
+          "sql": "SELECT * FROM t1 WHERE coalesce(a) in ('2022-02-28','2022-03-01');"
+        }
+      ]
+    },
+    {
+      "message": "type unsigned is not implemented",
+      "statements": 22,
+      "files": 10,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          10
+        ],
+        [
+          "SELECT ROUND",
+          4
+        ],
+        [
+          "SELECT OFFICECODE",
+          3
+        ],
+        [
+          "SELECT IF",
+          3
+        ],
+        [
+          "SELECT ABS",
+          1
+        ],
+        [
+          "SELECT CEILING",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/bigint.test",
+          "sql": "select cast(9223372036854775808 as unsigned)+1;"
+        },
+        {
+          "file": "dtype/char.test",
+          "sql": "select officeCode,sum(cast(officeCode as unsigned)) from employees group by officeCode;"
+        },
+        {
+          "file": "dtype/text.test",
+          "sql": "select officeCode,sum(cast(officeCode as unsigned)) from employees group by officeCode;"
+        }
+      ]
+    },
+    {
+      "message": "type UUID is not implemented",
+      "statements": 17,
+      "files": 10,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          14
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_OBJECT",
+          1
+        ],
+        [
+          "SET",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/comprimary_key.sql",
+          "sql": "CREATE TABLE test (\naccount_id BIGINT UNSIGNED NOT NULL,\ntask_id UUID NOT NULL,\ntask_name VARCHAR(1000) NOT NULL,\nPRIMARY KEY (account_id, task_id)\n);"
+        },
+        {
+          "file": "disttae/disttae_filters/reader_filters/block_reader/block_or_single_pk.sql",
+          "sql": "create table spk_uuid(a uuid primary key, b int);"
+        },
+        {
+          "file": "dtype/uuid.sql",
+          "sql": "create table t1(a int, b uuid);"
+        }
+      ]
+    },
+    {
+      "message": "type DOUBLE is not implemented",
+      "statements": 20,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          10
+        ],
+        [
+          "SELECT BIT_COUNT",
+          6
+        ],
+        [
+          "SELECT BIT_XOR",
+          2
+        ],
+        [
+          "SELECT SIGN",
+          1
+        ],
+        [
+          "SELECT TRUNCATE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/select/select.test",
+          "sql": "select CAST(userID AS DOUBLE) cast_double, CAST(userID AS FLOAT(3)) cast_float , CAST(userID AS REAL) cast_real, CAST(userID AS SIGNED) cast_signed, CAST(userID AS UNSIGNED) cast_unsigned from t3 limit 2;"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT cast(col2 as double) from decimal23;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col9 as double) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "writes through views are not implemented",
+      "statements": 19,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          15
+        ],
+        [
+          "UPDATE T1",
+          2
+        ],
+        [
+          "UPDATE VIEW_T6",
+          1
+        ],
+        [
+          "DELETE FROM",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "optimistic/autocommit_1.sql",
+          "sql": "insert into view_tab1 values (200, 300);"
+        },
+        {
+          "file": "optimistic/autocommit_1.sql",
+          "sql": "insert into view_t6 values (200, 300);"
+        },
+        {
+          "file": "optimistic/autocommit_1.sql",
+          "sql": "insert into view_t6 values (10, 10);"
+        }
+      ]
+    },
+    {
+      "message": "BETWEEN comparison between these types is not implemented",
+      "statements": 16,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "SELECT",
+          12
+        ],
+        [
+          "SELECT A",
+          1
+        ],
+        [
+          "SELECT F1",
+          1
+        ],
+        [
+          "SELECT 2",
+          1
+        ],
+        [
+          "SELECT T1",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "disttae/disttae_filters/reader_filters/block_reader/between_filter.sql",
+          "sql": "select a from t5 where b between 1 and 3 order by a asc;"
+        },
+        {
+          "file": "dtype/bigint.test",
+          "sql": "SELECT * from t_bigint WHERE id BETWEEN '1.1' AND '1.9';"
+        },
+        {
+          "file": "dtype/bigint.test",
+          "sql": "SELECT * from t_bigint WHERE id BETWEEN '1.1e0' AND '1.9e0';"
+        }
+      ]
+    },
+    {
+      "message": "stored grouped/aggregate views are not implemented",
+      "statements": 16,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          16
+        ]
+      ],
+      "examples": [
+        {
+          "file": "snapshot/cluster_level_snapshot_restore_view_to_newnonsys.sql",
+          "sql": "create view v04 as select avg(sal) from aff01 group by mgr;"
+        },
+        {
+          "file": "snapshot/cluster_level_snapshot_restore_view_to_newnonsys.sql",
+          "sql": "create view avg_salary_per_department_view AS\nselect department, avg(salary) as avg_salary\nfrom employees\ngroup by department;"
+        },
+        {
+          "file": "snapshot/cluster_level_snapshot_restore_view_to_nonsys.sql",
+          "sql": "create view v04 as select avg(sal) from aff01 group by mgr;"
+        }
+      ]
+    },
+    {
+      "message": "type BIGINT is not implemented",
+      "statements": 16,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          10
+        ],
+        [
+          "SELECT BIT_COUNT",
+          2
+        ],
+        [
+          "SELECT SIGN",
+          1
+        ],
+        [
+          "SELECT CHAR",
+          1
+        ],
+        [
+          "SELECT MAKE_SET",
+          1
+        ],
+        [
+          "SELECT ST_SRID",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/boundary_comprehensive.sql",
+          "sql": "SELECT CAST(str_val AS BIGINT) FROM t_conv WHERE id = 1;"
+        },
+        {
+          "file": "dtype/boundary_comprehensive.sql",
+          "sql": "SELECT CAST(str_val AS BIGINT) FROM t_conv WHERE id = 2;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col4 as bigint) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "SHOW CREATE TABLE for views is not implemented",
+      "statements": 12,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "SHOW CREATE",
+          12
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/lowercase.test",
+          "sql": "show CREATE TABLE VIe;"
+        },
+        {
+          "file": "ddl/lowercase.test",
+          "sql": "show CREATE TABLE vieW01;"
+        },
+        {
+          "file": "ddl/lowercase.test",
+          "sql": "show CREATE TABLE `VIe`;"
+        }
+      ]
+    },
+    {
+      "message": "type REAL is not implemented",
+      "statements": 10,
+      "files": 9,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          9
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/create_table_as_select.sql",
+          "sql": "create table outerjoin02(a1 char(3), a2 int, a3 real);"
+        },
+        {
+          "file": "function/func_aggr_avg.test",
+          "sql": "CREATE TABLE t1(a varchar(255), b INT, c INT UNSIGNED, d DECIMAL(12,2), e REAL);"
+        },
+        {
+          "file": "function/func_aggr_max.test",
+          "sql": "create table t2(a1 char(3), a2 int, a3 real);"
+        }
+      ]
+    },
+    {
+      "message": "DECIMAL arithmetic is not implemented",
+      "statements": 68,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "SELECT A",
+          30
+        ],
+        [
+          "SELECT 4589",
+          6
+        ],
+        [
+          "SELECT COL1",
+          5
+        ],
+        [
+          "SELECT 1E8",
+          4
+        ],
+        [
+          "SELECT C2",
+          4
+        ],
+        [
+          "SELECT MIN",
+          3
+        ],
+        [
+          "SELECT COL2",
+          2
+        ],
+        [
+          "EXECUTE STMT1",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "distinct/distinct.sql",
+          "sql": "select 1e8 * sum(distinct df) from t6;"
+        },
+        {
+          "file": "distinct/distinct.sql",
+          "sql": "select 1e8 * min(df) from t6;"
+        },
+        {
+          "file": "dtype/boundary_comprehensive.sql",
+          "sql": "SELECT id,\namount_dec * quantity AS total_dec,\namount_float * quantity AS total_float\nFROM t_money ORDER BY id;"
+        }
+      ]
+    },
+    {
+      "message": "multi-table DELETE is not implemented",
+      "statements": 30,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "DELETE T1",
+          17
+        ],
+        [
+          "DELETE FROM",
+          3
+        ],
+        [
+          "DELETE T2",
+          3
+        ],
+        [
+          "DELETE A",
+          3
+        ],
+        [
+          "DELETE E",
+          3
+        ],
+        [
+          "DELETE EMPLOYEES",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/delete/delete.test",
+          "sql": "delete from db1.t2, db2.t1 using db1.t2 join db2.t1 on db1.t2.b = db2.t1.a where 2 > 1;"
+        },
+        {
+          "file": "dml/delete/delete.test",
+          "sql": "delete from db1.t1, db2.t2 using db1.t1 join db2.t2 on db1.t1.a = db2.t2.b where db1.t1.a = 'a';"
+        },
+        {
+          "file": "dml/delete/delete.test",
+          "sql": "delete from db1.t2, db2.t1 using db1.t2 join db2.t1 on db1.t2.b = db2.t1.a;"
+        }
+      ]
+    },
+    {
+      "message": "type geometry is not implemented",
+      "statements": 29,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          15
+        ],
+        [
+          "SELECT ST_ASTEXT",
+          12
+        ],
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_geometry.test",
+          "sql": "select st_astext(cast('POINT(1 2)' as geometry)) as point_text;"
+        },
+        {
+          "file": "function/func_geometry.test",
+          "sql": "select st_astext(cast('POLYGON((0 0,1 0,1 1,0 0))' as geometry)) as polygon_text;"
+        },
+        {
+          "file": "function/func_geometry.test",
+          "sql": "select st_astext(cast(null as geometry)) as null_text;"
+        }
+      ]
+    },
+    {
+      "message": "type signed is not implemented",
+      "statements": 26,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          26
+        ]
+      ],
+      "examples": [
+        {
+          "file": "distinct/distinct.sql",
+          "sql": "select cast(sum(distinct ff) as signed) from t5;"
+        },
+        {
+          "file": "distinct/distinct.sql",
+          "sql": "select cast(sum(distinct df) as signed) from t6;"
+        },
+        {
+          "file": "distinct/distinct.sql",
+          "sql": "select cast(min(df) as signed) from t6;"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('a', 'b', 'c') is not implemented",
+      "statements": 10,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          10
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_json_array.sql",
+          "sql": "create table jat_enum (e enum('a', 'b', 'c'));"
+        },
+        {
+          "file": "publication_subscription/pub_sub2.sql",
+          "sql": "create table table02 (col1 int primary key , col2 enum ('a','b','c'));"
+        },
+        {
+          "file": "publication_subscription/pub_sub3.sql",
+          "sql": "create table table02 (col1 int primary key , col2 enum ('a','b','c'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('red', 'blue', 'green') is not implemented",
+      "statements": 10,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          10
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table enum01 (col1 enum('red','blue','green'));"
+        },
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table enum02 (col1 enum('red','blue','green'));"
+        },
+        {
+          "file": "git4data/clone/clone_db_table_to_new_db_table.sql",
+          "sql": "create table enum01 (col1 enum('red','blue','green'), col2 blob, col3 json);"
+        }
+      ]
+    },
+    {
+      "message": "type TIMESTAMP is not implemented",
+      "statements": 10,
+      "files": 8,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          5
+        ],
+        [
+          "SET",
+          2
+        ],
+        [
+          "INSERT INTO",
+          2
+        ],
+        [
+          "SELECT HOUR",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col11 as timestamp) from t8;"
+        },
+        {
+          "file": "dtype/year.sql",
+          "sql": "select cast(cast('2024-06-15 10:30:00' as timestamp) as year);"
+        },
+        {
+          "file": "expression/set_variable.sql",
+          "sql": "SET @val = CAST(\"2022-10-10\" AS timestamp);"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(10,2) is not implemented",
+      "statements": 27,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          20
+        ],
+        [
+          "INSERT INTO",
+          2
+        ],
+        [
+          "PREPARE P_DEC",
+          2
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_OBJECT",
+          1
+        ],
+        [
+          "SELECT JSON_TYPE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_div_by_zero.sql",
+          "sql": "SELECT CAST(10 AS DECIMAL(10,2)) DIV CAST(3 AS DECIMAL(10,2));"
+        },
+        {
+          "file": "function/func_div_by_zero.sql",
+          "sql": "SELECT CAST(10.5 AS DECIMAL(10,2)) / CAST(0 AS DECIMAL(10,2));"
+        },
+        {
+          "file": "function/func_div_by_zero.sql",
+          "sql": "SELECT CAST(10.5 AS DECIMAL(10,2)) % CAST(0 AS DECIMAL(10,2));"
+        }
+      ]
+    },
+    {
+      "message": "type FLOAT is not implemented",
+      "statements": 18,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          8
+        ],
+        [
+          "SELECT BIT_COUNT",
+          3
+        ],
+        [
+          "SELECT BIT_AND",
+          2
+        ],
+        [
+          "SELECT BIT_XOR",
+          2
+        ],
+        [
+          "SELECT BIT_OR",
+          1
+        ],
+        [
+          "SELECT SIGN",
+          1
+        ],
+        [
+          "SELECT TRUNCATE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col9 as float) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col9 as float) from t8;"
+        },
+        {
+          "file": "function/func_bit.sql",
+          "sql": "SELECT BIT_OR(CAST(str1 AS FLOAT)) FROM t;"
+        }
+      ]
+    },
+    {
+      "message": "IN comparison between these types is not implemented",
+      "statements": 14,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "SELECT",
+          12
+        ],
+        [
+          "SELECT A",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/select/select.test",
+          "sql": "select * from t1 WHERE (a IN ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','26','27','28','29') AND b = 0) ORDER BY `a` ASC;"
+        },
+        {
+          "file": "dml/select/select.test",
+          "sql": "select a from t1 where b in (\"[1.11,1.22,1.33,1.44,1.55,1.66,1.77,1.88,1.99,1.101]\",\"[1.11,1.22,1.33,1.44,1.55,1.66,1.77,1.88,1.99,1.102]\");"
+        },
+        {
+          "file": "dml/select/select.test",
+          "sql": "select a from t1 where b in (\"[1.11,1.22,1.33,1.44,1.55,1.66,1.77,1.88,1.99,1.101]\",\"[1.11,1.22,1.33,1.44,1.55,1.66,1.77,1.88,1.99,1.102]\");"
+        }
+      ]
+    },
+    {
+      "message": "SHOW modifier is not implemented",
+      "statements": 14,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "SHOW FULL",
+          14
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/show/show.test",
+          "sql": "show full tables;"
+        },
+        {
+          "file": "dml/show/show.test",
+          "sql": "show full tables from test03;"
+        },
+        {
+          "file": "dml/show/show.test",
+          "sql": "show full tables from `1;drop table t1;`;"
+        }
+      ]
+    },
+    {
+      "message": "type LONGTEXT is not implemented",
+      "statements": 10,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          8
+        ],
+        [
+          "ALTER TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text.test",
+          "sql": "create table t1 (a longtext);"
+        },
+        {
+          "file": "fulltext/fulltext2.sql",
+          "sql": "create table t1 (col1 int primary key , col2 longtext);"
+        },
+        {
+          "file": "function/func_string_repeat.sql",
+          "sql": "create table repeat07(col1 int, col2 longtext);"
+        }
+      ]
+    },
+    {
+      "message": "type MEDIUMTEXT is not implemented",
+      "statements": 9,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          9
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text.test",
+          "sql": "create table t1 (a mediumtext);"
+        },
+        {
+          "file": "function/func_string_repeat.sql",
+          "sql": "create table repeat03(col1 mediumtext,col2 int);"
+        },
+        {
+          "file": "function/func_string_repeat.sql",
+          "sql": "create table repeat06(col1 decimal(10,8), col2 mediumtext);"
+        }
+      ]
+    },
+    {
+      "message": "type TINYTEXT is not implemented",
+      "statements": 7,
+      "files": 7,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          7
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/drop_table_multiple.sql",
+          "sql": "create table type_str(a char(10), b varchar(255), c text, d tinytext, e mediumtext, f longtext);"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "CREATE TABLE decimal20(v varchar(40), tt tinytext, t text, mt mediumtext, lt longtext);"
+        },
+        {
+          "file": "dtype/text.test",
+          "sql": "create table t1 (a tinytext);"
+        }
+      ]
+    },
+    {
+      "message": "role name is not supported",
+      "statements": 19,
+      "files": 6,
+      "sql_kinds": [
+        [
+          "CREATE ROLE",
+          17
+        ],
+        [
+          "REVOKE SHOW",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "sql_inject/sql_inject.test",
+          "sql": "create role 'foo\"; drop table foo; select \"1';"
+        },
+        {
+          "file": "tenant/privilege/create_role_case_insensitive.sql",
+          "sql": "create role yI5j,zjYSYy9wK9klzyKIpC$IyCFeC,'30硄捛6藂945覣3809','适6髂祻0269贀90268','鉛亂3390984輾6糱17';"
+        },
+        {
+          "file": "tenant/privilege/create_role_case_insensitive.sql",
+          "sql": "create role yI5j,zjYSYy9wK9klzyKIpC$IyCFeC,'30硄捛6藂945覣3809','适6髂祻0269贀90268','鉛亂3390984輾6糱17';"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(20) is not implemented",
+      "statements": 18,
+      "files": 6,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          13
+        ],
+        [
+          "SELECT CAST",
+          5
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "create table primary04(col1 int primary key ,col2 varbinary(20));"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "create table primary05(col1 int primary key ,col2 varbinary(20));"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "create table primary06(col1 int primary key ,col2 varbinary(20));"
+        }
+      ]
+    },
+    {
+      "message": "type CHAR is not implemented",
+      "statements": 15,
+      "files": 6,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          11
+        ],
+        [
+          "SELECT BIT_COUNT",
+          2
+        ],
+        [
+          "SELECT 38",
+          1
+        ],
+        [
+          "SET",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/select/select.test",
+          "sql": "select CAST(userID AS CHAR) userid_cast, userID from t3 where CAST(spID AS CHAR)='1';"
+        },
+        {
+          "file": "dtype/char.test",
+          "sql": "SELECT 38.8, CAST(38.8 AS CHAR);"
+        },
+        {
+          "file": "dtype/char.test",
+          "sql": "SELECT CAST(150 AS CHAR);"
+        }
+      ]
+    },
+    {
+      "message": "type TEXT is not implemented",
+      "statements": 12,
+      "files": 6,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          9
+        ],
+        [
+          "SET",
+          1
+        ],
+        [
+          "SELECT COALESCE",
+          1
+        ],
+        [
+          "SELECT OCTET_LENGTH",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col1 as text), cast(col2 as text) from t3;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col1 as text), cast(col2 as text) from t4;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col1 as text), cast(col2 as text) from t5;"
+        }
+      ]
+    },
+    {
+      "message": "type BIT(10) is not implemented",
+      "statements": 8,
+      "files": 6,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          7
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/bit.sql",
+          "sql": "create table t1 (a int, b bit(10));"
+        },
+        {
+          "file": "dtype/bit.sql",
+          "sql": "ALTER TABLE t1 ADD c BIT(10) DEFAULT 0x1;"
+        },
+        {
+          "file": "optimizer/insert.test",
+          "sql": "create table insert_t7(col1 bit(10));"
+        }
+      ]
+    },
+    {
+      "message": "joining views or system tables is not implemented",
+      "statements": 22,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT RELNAME",
+          10
+        ],
+        [
+          "SELECT ROLE_NAME",
+          5
+        ],
+        [
+          "SELECT",
+          4
+        ],
+        [
+          "?",
+          2
+        ],
+        [
+          "SELECT MO_CATALOG",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "mo_cloud/mo_cloud.sql",
+          "sql": "SELECT mo_catalog.mo_database.datname,mo_catalog.mo_tables.relname,mo_catalog.mo_tables.relkind, if (role_name IS NULL,'-', role_name) AS `owner` FROM mo_catalog.mo_database LEFT JOIN mo_catalog.mo_tables ON mo_catalog.mo_database.datname = mo_catalog.mo_tables.reldatabase LEFT JOIN mo_catalog.mo_role ON mo_catalog.mo_tables.owner=role_id WHERE (relname NOT LIKE \"__mo_index_secondary_%\" AND relname NOT LIKE \"__mo_index_unique_%\" OR relname IS NULL) ORDER BY reldatabase, relname;"
+        },
+        {
+          "file": "mo_cloud/mo_cloud.sql",
+          "sql": "SELECT relname AS `name`, IF (role_name IS NULL, '-', role_name) AS `owner` FROM mo_catalog.mo_tables LEFT JOIN mo_catalog.mo_role ON mo_catalog.mo_tables.owner=role_id WHERE relkind IN ('v') AND reldatabase='information_schema';"
+        },
+        {
+          "file": "mo_cloud/mo_cloud.sql",
+          "sql": "SELECT relname AS `name`, IF (role_name IS NULL, '-', role_name) AS `owner` FROM mo_catalog.mo_tables LEFT JOIN mo_catalog.mo_role ON mo_catalog.mo_tables.owner=role_id WHERE relkind IN ('v') AND reldatabase='mo_sample_data_tpch_sf1';"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(38,0) is not implemented",
+      "statements": 22,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT BIT_COUNT",
+          7
+        ],
+        [
+          "SELECT",
+          5
+        ],
+        [
+          "SELECT CAST",
+          3
+        ],
+        [
+          "SELECT CASE",
+          2
+        ],
+        [
+          "SELECT IFF",
+          2
+        ],
+        [
+          "SELECT COALESCE",
+          2
+        ],
+        [
+          "SELECT SUM",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/boundary_comprehensive.sql",
+          "sql": "SELECT SUM(CAST(val AS DECIMAL(38,0))) FROM t_sum_overflow;"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT CAST(b AS DECIMAL(38,0)) FROM decimal12;"
+        },
+        {
+          "file": "expression/case_when.sql",
+          "sql": "SELECT\nCASE WHEN 1 = 1\nTHEN CAST(1 AS DECIMAL(38,0))\nELSE CAST(0 AS DECIMAL(38,20))\nEND AS case_decimal256_then;"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL is not implemented",
+      "statements": 18,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          12
+        ],
+        [
+          "SELECT 10",
+          2
+        ],
+        [
+          "SELECT ROUND",
+          1
+        ],
+        [
+          "SELECT AVG",
+          1
+        ],
+        [
+          "SELECT",
+          1
+        ],
+        [
+          "SET",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/decimal.test",
+          "sql": "select cast(9223372.036854775808 as decimal)+1;"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "select round(cast(2320310.66666612312 as decimal));"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "select cast(cast(19999999999999999999 as decimal) as unsigned);"
+        }
+      ]
+    },
+    {
+      "message": "type VARCHAR is not implemented",
+      "statements": 13,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          11
+        ],
+        [
+          "SET",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/float.test",
+          "sql": "select cast(a as varchar) from t1;"
+        },
+        {
+          "file": "dtype/float.test",
+          "sql": "select cast(a as varchar) from t1;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col10 as varchar) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "mixed-type arithmetic is not implemented",
+      "statements": 12,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT EMPLOYEENUMBER",
+          3
+        ],
+        [
+          "SELECT A",
+          3
+        ],
+        [
+          "SELECT 10",
+          3
+        ],
+        [
+          "SELECT 10E",
+          2
+        ],
+        [
+          "SELECT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/char.test",
+          "sql": "select employeeNumber,officeCode,reportsTo from employees where employeeNumber>1400 and reportsTo is not null order by officeCode+1,employeeNumber;"
+        },
+        {
+          "file": "dtype/text.test",
+          "sql": "select employeeNumber,officeCode,reportsTo from employees where employeeNumber>1400 and reportsTo is not null order by officeCode+1,employeeNumber;"
+        },
+        {
+          "file": "dtype/varchar.test",
+          "sql": "select a+0.5 from t0;"
+        }
+      ]
+    },
+    {
+      "message": "type TINYINT is not implemented",
+      "statements": 12,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          9
+        ],
+        [
+          "SELECT BIT_COUNT",
+          2
+        ],
+        [
+          "SELECT ELT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col1 as tinyint) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col1 as tinyint) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col1 as tinyint) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "type JSON is not implemented",
+      "statements": 11,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          4
+        ],
+        [
+          "SELECT JSON_VALUE",
+          3
+        ],
+        [
+          "SELECT CAST",
+          2
+        ],
+        [
+          "SELECT COALESCE",
+          1
+        ],
+        [
+          "SET",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_coalesce.test",
+          "sql": "SELECT COALESCE(NULL, NULL, NULL, CAST('{\"_id\":\"192312412512\"}' AS JSON), NULL, CAST('{\"_id\":\"192312412513\"}' AS JSON));"
+        },
+        {
+          "file": "function/func_coalesce.test",
+          "sql": "insert into t1 values(1, CAST('{\"_id\":\"192312412512\"}' AS JSON)), (3, CAST('{\"_id\":\"192312412513\"}' AS JSON));"
+        },
+        {
+          "file": "function/func_coalesce.test",
+          "sql": "insert into t2 values(2, CAST('{\"_id\":\"192312412514\"}' AS JSON)), (4, CAST('{\"_id\":\"192312412515\"}' AS JSON));"
+        }
+      ]
+    },
+    {
+      "message": "type SMALLINT is not implemented",
+      "statements": 11,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          10
+        ],
+        [
+          "SELECT ELT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/boundary_comprehensive.sql",
+          "sql": "SELECT CAST(big_val AS SMALLINT) FROM t_conv WHERE id = 1;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col2 as smallint) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col2 as smallint) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "not supported: command CHECKPOINT not supported",
+      "statements": 7,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          7
+        ]
+      ],
+      "examples": [
+        {
+          "file": "disttae/disttae_filters/reader_filters/partition_reader/partition_state_primary_key_index_filter.sql",
+          "sql": "select mo_ctl('dn','checkpoint','');"
+        },
+        {
+          "file": "dml/checkpoint/checkpoint.test",
+          "sql": "select mo_ctl('dn','checkpoint','');"
+        },
+        {
+          "file": "dml/checkpoint/checkpoint.test",
+          "sql": "select mo_ctl('dn','checkpoint','');"
+        }
+      ]
+    },
+    {
+      "message": "string function conversion for this type is not implemented",
+      "statements": 6,
+      "files": 5,
+      "sql_kinds": [
+        [
+          "SELECT LEFT",
+          2
+        ],
+        [
+          "SELECT LENGTH",
+          2
+        ],
+        [
+          "SELECT CHAR_LENGTH",
+          1
+        ],
+        [
+          "SELECT CONCAT_WS",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_string_char_length.test",
+          "sql": "select char_length(a),char_length(b),char_length(c),char_length(d),char_length(e),char_length(f),char_length(g),char_length(h),char_length(i),char_length(k),char_length(l),char_length(m),char_length(n) from t1;"
+        },
+        {
+          "file": "function/func_string_concat_ws.test",
+          "sql": "SELECT CONCAT_WS(1, 0.213, 213.4131, \"abc\", \"2012-03-21 03:03:02\", NULL);"
+        },
+        {
+          "file": "function/func_string_left.sql",
+          "sql": "SELECT left(dd1, length(dd2)) FROM t;"
+        }
+      ]
+    },
+    {
+      "message": "type year is not implemented",
+      "statements": 95,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          52
+        ],
+        [
+          "SELECT CAST",
+          39
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ],
+        [
+          "SELECT ABS",
+          1
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_OBJECT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/year.sql",
+          "sql": "create table t1 (a year not null, primary key(a));"
+        },
+        {
+          "file": "dtype/year.sql",
+          "sql": "create table t_year (id int, y year);"
+        },
+        {
+          "file": "dtype/year.sql",
+          "sql": "select cast(2024 as year);"
+        }
+      ]
+    },
+    {
+      "message": "role or user name is not supported",
+      "statements": 35,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "REVOKE PUBLIC",
+          9
+        ],
+        [
+          "GRANT PUBLIC",
+          6
+        ],
+        [
+          "REVOKE ACCOUNTADMIN",
+          6
+        ],
+        [
+          "REVOKE MOADMIN",
+          5
+        ],
+        [
+          "GRANT ACCOUNTADMIN",
+          5
+        ],
+        [
+          "GRANT MOADMIN",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "tenant/privilege/role4_special_roles.sql",
+          "sql": "grant moadmin to root,dump;"
+        },
+        {
+          "file": "tenant/privilege/role4_special_roles.sql",
+          "sql": "grant moadmin to userx;"
+        },
+        {
+          "file": "tenant/privilege/role4_special_roles.sql",
+          "sql": "grant moadmin to rolex;"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY is not implemented",
+      "statements": 22,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          16
+        ],
+        [
+          "SELECT BIN_TO_UUID",
+          3
+        ],
+        [
+          "CREATE TABLE",
+          1
+        ],
+        [
+          "SELECT HLL_CARDINALITY",
+          1
+        ],
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast('a' as varbinary);"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast('a' as varbinary);"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table varbinary01(a varbinary);"
+        }
+      ]
+    },
+    {
+      "message": "not supported: command DISKCLEANER not supported",
+      "statements": 20,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          20
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/checkpoint/checkpoint.test",
+          "sql": "select mo_ctl('dn','DiskCleaner','stop_gc');"
+        },
+        {
+          "file": "dml/checkpoint/checkpoint.test",
+          "sql": "select mo_ctl('dn','DiskCleaner','start_gc');"
+        },
+        {
+          "file": "function/mo_ctl/mo_ctl_sync_protection.test",
+          "sql": "select mo_ctl('dn', 'diskcleaner', 'register_sync_protection.invalid_json');"
+        }
+      ]
+    },
+    {
+      "message": "type TIME(0) is not implemented",
+      "statements": 18,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          8
+        ],
+        [
+          "INSERT INTO",
+          6
+        ],
+        [
+          "SELECT CAST",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/time.test",
+          "sql": "select cast('11:22:33.445566' as time(0));"
+        },
+        {
+          "file": "dtype/time_precision_comprehensive.sql",
+          "sql": "CREATE TABLE t_time_basic (\nid INT,\nt0 TIME(0),\nt3 TIME(3),\nt6 TIME(6)\n);"
+        },
+        {
+          "file": "dtype/time_precision_comprehensive.sql",
+          "sql": "INSERT INTO t_time_rounding VALUES (0, '12:34:56.123456', CAST('12:34:56.123456' AS TIME(0)));"
+        }
+      ]
+    },
+    {
+      "message": "user statement is not implemented",
+      "statements": 17,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "CREATE USER",
+          17
+        ]
+      ],
+      "examples": [
+        {
+          "file": "snapshot/snapshot_restore_system_table.sql",
+          "sql": "create user u_a identified by 'a111', u_b identified by 'b111' default role public lock;"
+        },
+        {
+          "file": "snapshot/snapshot_restore_system_table.sql",
+          "sql": "create user if not exists u_a identified by 'a111', u_b identified by 'b111' default role public lock;"
+        },
+        {
+          "file": "snapshot/snapshot_restore_system_table.sql",
+          "sql": "create user u_a identified by 'a111', u_b identified by 'b111' default role public lock;"
+        }
+      ]
+    },
+    {
+      "message": "user or role name is not supported",
+      "statements": 16,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "DROP ROLE",
+          16
+        ]
+      ],
+      "examples": [
+        {
+          "file": "tenant/privilege/create_role_case_insensitive.sql",
+          "sql": "drop role if exists yI5j,zjYSYy9wK9klzyKIpC$IyCFeC,'30硄捛6藂945覣3809','适6髂祻0269贀90268','鉛亂3390984輾6糱17';"
+        },
+        {
+          "file": "tenant/privilege/create_role_case_insensitive.sql",
+          "sql": "drop role if exists yI5j,zjYSYy9wK9klzyKIpC$IyCFeC,'30硄捛6藂945覣3809','适6髂祻0269贀90268','鉛亂3390984輾6糱17';"
+        },
+        {
+          "file": "tenant/privilege/create_role_case_insensitive.sql",
+          "sql": "drop role if exists yI5j,zjYSYy9wK9klzyKIpC$IyCFeC,'30硄捛6藂945覣3809','适6髂祻0269贀90268','鉛亂3390984輾6糱17';"
+        }
+      ]
+    },
+    {
+      "message": "unsigned integer arithmetic is not implemented",
+      "statements": 12,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "SELECT MIN",
+          4
+        ],
+        [
+          "EXECUTE S",
+          3
+        ],
+        [
+          "SELECT 18446744073709551615",
+          2
+        ],
+        [
+          "SELECT",
+          1
+        ],
+        [
+          "SELECT 9223372036854775808",
+          1
+        ],
+        [
+          "SELECT CHAR_LENGTH",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/select/select.test",
+          "sql": "select min(big),max(big),max(big)-1 from t1;"
+        },
+        {
+          "file": "dml/select/select.test",
+          "sql": "select min(big),max(big),max(big)-1 from t1 group by a;"
+        },
+        {
+          "file": "dml/select/select.test",
+          "sql": "select * from test_bigint where a -1 > 1;"
+        }
+      ]
+    },
+    {
+      "message": "type BIGINT UNSIGNED is not implemented",
+      "statements": 10,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          8
+        ],
+        [
+          "SELECT BIT_COUNT",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col8 as bigint unsigned) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col8 as bigint unsigned) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col8 as bigint unsigned) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "stored views using conditional expressions are not implemented",
+      "statements": 8,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          8
+        ]
+      ],
+      "examples": [
+        {
+          "file": "expression/case_when.sql",
+          "sql": "create view v_coalesce_meta as select coalesce(cast(null as decimal(23,2)), 7.01970 * cast(-58140.00 as decimal(23,2))) as c;"
+        },
+        {
+          "file": "function/func_coalesce_1.sql",
+          "sql": "create view view_t1 as select coalesce(f1,f1) as f4 from t4;"
+        },
+        {
+          "file": "function/func_coalesce_1.sql",
+          "sql": "create view view_t2 as select coalesce(f1,f2) as f4 from t4;"
+        }
+      ]
+    },
+    {
+      "message": "type TIME(6) is not implemented",
+      "statements": 6,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ],
+        [
+          "SELECT CAST",
+          2
+        ],
+        [
+          "INSERT INTO",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/time.test",
+          "sql": "select cast('123.445' as time(6));"
+        },
+        {
+          "file": "dtype/time_precision_comprehensive.sql",
+          "sql": "CREATE TABLE t_time_rounding (\nscale_val INT,\ninput_str VARCHAR(20),\nt TIME(6)\n);"
+        },
+        {
+          "file": "dtype/time_precision_comprehensive.sql",
+          "sql": "INSERT INTO t_time_rounding VALUES (6, '12:34:56.123456', CAST('12:34:56.123456' AS TIME(6)));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('low', 'medium', 'high', 'critical') is not implemented",
+      "statements": 4,
+      "files": 4,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table test_enum_order (id int, val enum('low', 'medium', 'high', 'critical'));"
+        },
+        {
+          "file": "function/func_cume_dist.sql",
+          "sql": "create table test_cd_enum (id int, val enum('low', 'medium', 'high', 'critical'));"
+        },
+        {
+          "file": "function/func_ntile.sql",
+          "sql": "create table test_ntile_enum (id int, val enum('low', 'medium', 'high', 'critical'));"
+        }
+      ]
+    },
+    {
+      "message": "DATETIME arithmetic is not implemented",
+      "statements": 21,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT COL1",
+          11
+        ],
+        [
+          "SELECT T",
+          4
+        ],
+        [
+          "SELECT CAST",
+          3
+        ],
+        [
+          "SELECT COL2",
+          1
+        ],
+        [
+          "SELECT MIN",
+          1
+        ],
+        [
+          "SELECT NULL",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select col2 / col1 from test14;"
+        },
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select col1 * col2 from test14;"
+        },
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select col1 + col2 from test14;"
+        }
+      ]
+    },
+    {
+      "message": "complete system table metadata is not implemented",
+      "statements": 21,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SHOW COLUMNS",
+          10
+        ],
+        [
+          "DESC MO_CATALOG",
+          9
+        ],
+        [
+          "SHOW CREATE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "foreign_key/fk_show_columns.sql",
+          "sql": "desc\tmo_catalog.mo_database                ;"
+        },
+        {
+          "file": "foreign_key/fk_show_columns.sql",
+          "sql": "desc\tmo_catalog.mo_tables                  ;"
+        },
+        {
+          "file": "foreign_key/fk_show_columns.sql",
+          "sql": "desc\tmo_catalog.mo_account                 ;"
+        }
+      ]
+    },
+    {
+      "message": "DATE arithmetic is not implemented",
+      "statements": 15,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT COL1",
+          5
+        ],
+        [
+          "SELECT CAST",
+          4
+        ],
+        [
+          "UPDATE T1",
+          3
+        ],
+        [
+          "SELECT COL2",
+          2
+        ],
+        [
+          "SELECT MIN",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select col1 + col2 from test17;"
+        },
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select col1 - col2 from test17;"
+        },
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select col1 * 100 from test17;"
+        }
+      ]
+    },
+    {
+      "message": "not supported: command GLOBALCHECKPOINT not supported",
+      "statements": 11,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          11
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/checkpoint/checkpoint.test",
+          "sql": "select mo_ctl('dn','globalcheckpoint','');"
+        },
+        {
+          "file": "git4data/branch/diff/diff_12.sql",
+          "sql": "select mo_ctl('dn', 'globalcheckpoint', '');"
+        },
+        {
+          "file": "git4data/branch/diff/diff_9.sql",
+          "sql": "select mo_ctl('dn', 'globalcheckpoint', '');"
+        }
+      ]
+    },
+    {
+      "message": "not supported: command INSPECT not supported",
+      "statements": 11,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          11
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/mo_ctl/mo_ctl_manifest.test",
+          "sql": "select mo_ctl('dn', 'inspect', 'manifest -t mo_ctl_manifest.t1');"
+        },
+        {
+          "file": "function/mo_ctl/mo_ctl_manifest.test",
+          "sql": "select mo_ctl('dn', 'inspect', 'manifest -t mo_ctl_manifest.t1');"
+        },
+        {
+          "file": "function/mo_ctl/mo_ctl_manifest.test",
+          "sql": "select mo_ctl('dn', 'inspect', 'manifest -t mo_ctl_manifest.t1');"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(100) is not implemented",
+      "statements": 11,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          9
+        ],
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "create table null02(col1 int default null, col2 varbinary(100));"
+        },
+        {
+          "file": "ddl/alter_table_modify_column.sql",
+          "sql": "create table null02(col1 int default null, col2 varbinary(100));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast(\"a\" as varbinary(100)) = \"a\";"
+        }
+      ]
+    },
+    {
+      "message": "type TIME(3) is not implemented",
+      "statements": 10,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          7
+        ],
+        [
+          "SELECT CAST",
+          2
+        ],
+        [
+          "INSERT INTO",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/time.test",
+          "sql": "create table t1(t time(3));"
+        },
+        {
+          "file": "dtype/time.test",
+          "sql": "create table t1(t time(3));"
+        },
+        {
+          "file": "dtype/time.test",
+          "sql": "create table t1(t time(3));"
+        }
+      ]
+    },
+    {
+      "message": "SET ROLE for administrators is not implemented",
+      "statements": 9,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SET ROLE",
+          9
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/account_info_func.sql",
+          "sql": "set role test_role;"
+        },
+        {
+          "file": "query_result/query_result.sql",
+          "sql": "set role rrrqqq;"
+        },
+        {
+          "file": "query_result/query_result.sql",
+          "sql": "set role moadmin;"
+        }
+      ]
+    },
+    {
+      "message": "type TINYINT UNSIGNED is not implemented",
+      "statements": 7,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          6
+        ],
+        [
+          "SELECT BIT_COUNT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col5 as tinyint unsigned) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col5 as tinyint unsigned) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col5 as tinyint unsigned) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "mixed signed and unsigned conditional results are not implemented",
+      "statements": 6,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "SELECT T1",
+          2
+        ],
+        [
+          "SELECT",
+          2
+        ],
+        [
+          "SELECT CAST",
+          1
+        ],
+        [
+          "SELECT IF",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "expression/case_when.sql",
+          "sql": "select t1.a, (case t1.a when 0 then 0 else t1.b end) d from t1\njoin t2 on t1.a=t2.c order by d;"
+        },
+        {
+          "file": "expression/case_when.sql",
+          "sql": "select t1.a, (case t1.a when 0 then 0 else t1.b end) d from t1\njoin t2 on t1.a=t2.c where b=11120436154190595086 order by d;"
+        },
+        {
+          "file": "function/func_coalesce.test",
+          "sql": "SELECT * FROM t0 WHERE CAST(COALESCE(t0.c0, -1) AS UNSIGNED);"
+        }
+      ]
+    },
+    {
+      "message": "type geometry32 is not implemented",
+      "statements": 6,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          5
+        ],
+        [
+          "SELECT ST_ASTEXT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "geo/geo_geometry32.sql",
+          "sql": "create table t32(id int, g geometry32, p point32, l linestring32);"
+        },
+        {
+          "file": "geo/geo_geometry32.sql",
+          "sql": "create table g32(id int, g geometry32);"
+        },
+        {
+          "file": "geo/geo_geometry32.sql",
+          "sql": "select st_astext(cast('LINESTRING(0 0,1 1)' as geometry32)) as text_to_32;"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(2) is not implemented",
+      "statements": 5,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter_table.sql",
+          "sql": "alter table t8 add column e binary(2) not null;"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table t1(a binary(2));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table t1(a binary(2));"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(4) is not implemented",
+      "statements": 4,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table length03 (col1 binary(4));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast(null as binary(4));"
+        },
+        {
+          "file": "function/func_percent_rank.sql",
+          "sql": "create table test_pr_binary (id int, val binary(4));"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(4) is not implemented",
+      "statements": 4,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_bit_count.test",
+          "sql": "CREATE TABLE t_bit_count(\nid INT,\ni BIGINT,\nu BIGINT UNSIGNED,\ns VARCHAR(10),\nb VARBINARY(4)\n);"
+        },
+        {
+          "file": "git4data/branch/diff/diff_3.sql",
+          "sql": "create table sku_inventory (sku_code char(6),batch smallint,quantity int,cost_per_unit decimal(8,3),enabled tinyint,checksum varbinary(4),primary key (sku_code, batch));"
+        },
+        {
+          "file": "git4data/branch/merge/merge_3.sql",
+          "sql": "create table audit_left (\njob_id int,\nshard char(3),\nseq int,\nchecksum varbinary(4),\nstatus varchar(8),\npayload varchar(20),\nmetric decimal(8,3),\nevent_time timestamp,\nprimary key(job_id, shard)\n);"
+        }
+      ]
+    },
+    {
+      "message": "type BIT(8) is not implemented",
+      "statements": 3,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_cume_dist.sql",
+          "sql": "create table test_cd_bit (id int, val bit(8));"
+        },
+        {
+          "file": "function/func_percent_rank.sql",
+          "sql": "create table test_pr_bit (id int, val bit(8));"
+        },
+        {
+          "file": "join/fulljoin_types.sql",
+          "sql": "create table bl1(k_bool bool, k_bit bit(8), v varchar(5));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('1', '2', '3', '4', '5') is not implemented",
+      "statements": 3,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table t_enum(a int,b enum('1','2','3','4','5'));"
+        },
+        {
+          "file": "dtype/enum_1.test",
+          "sql": "create table table03(type enum('1','2','3','4','5') not null comment 'type');"
+        },
+        {
+          "file": "dtype/enum_2.test",
+          "sql": "create table t_enum(a int,b enum('1','2','3','4','5'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('a', 'b') is not implemented",
+      "statements": 3,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "create table abnormal04 (col1 json, col2 enum('a', 'b'));"
+        },
+        {
+          "file": "ddl/alter_table_modify_column.sql",
+          "sql": "create table abnormal04 (col1 json, col2 enum('a', 'b'));"
+        },
+        {
+          "file": "function/func_load_file_datalink.sql",
+          "sql": "select cast(cast('file://xxx' as enum('a','b')) as datalink);"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('active', 'inactive') is not implemented",
+      "statements": 3,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_make_date.sql",
+          "sql": "CREATE TABLE employees (\nid INT AUTO_INCREMENT PRIMARY KEY,\nemployee_name VARCHAR(255) NOT NULL,\nemployee_hire_date DATE,\ncompany_founded DATE,\nemployee_status ENUM('active', 'inactive') NOT NULL\n);"
+        },
+        {
+          "file": "function/func_percent_rank.sql",
+          "sql": "create table test_pr_multi_constraint (\nid bigint primary key auto_increment,\nname varchar(50) not null,\nemail varchar(100) unique,\nage int default 0,\nstatus enum('active', 'inactive') default 'active',\nscore decimal(5,2) not null,\nindex idx_score (score)\n);"
+        },
+        {
+          "file": "hint/hint.sql",
+          "sql": "create table t_user (\nid           int primary key,\nusername     varchar(50) not null,\nnick         char(10)     default 'guest',\nbio          text,\nstatus       enum('active','inactive') not null default 'active',\ncreated_at   datetime not null default current_timestamp,\nupdated_ts   timestamp,\nemail        varchar(100),\nphone        varchar(20),\navatar       blob,\nprofile      json,\nft           varchar,\nbin_tag      binary(8)\n);"
+        }
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(6) is not implemented",
+      "statements": 3,
+      "files": 3,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ],
+        [
+          "SELECT CAST",
+          1
+        ],
+        [
+          "PREPARE S1",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/insert/insert_datetime_precision_edge_cases.sql",
+          "sql": "INSERT INTO t_all_scales VALUES (6, CAST('2024-01-15 10:20:30.123456' AS TIMESTAMP(6)));"
+        },
+        {
+          "file": "dtype/timestamp_precision_comprehensive.sql",
+          "sql": "SELECT CAST(CAST('2024-01-15 12:34:56.999999' AS TIMESTAMP(6)) AS DATETIME(0)) AS ts6_to_dt0;"
+        },
+        {
+          "file": "function/func_datetime_now.test",
+          "sql": "prepare s1 from 'insert into t1(a,b) values(cast(? as timestamp(6)),?)';"
+        }
+      ]
+    },
+    {
+      "message": "row-valued subqueries are not implemented",
+      "statements": 79,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT",
+          34
+        ],
+        [
+          "SELECT CASE",
+          23
+        ],
+        [
+          "SELECT OREF",
+          8
+        ],
+        [
+          "SELECT SUBCASE",
+          7
+        ],
+        [
+          "SELECT A",
+          5
+        ],
+        [
+          "SELECT I1",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "subquery/subquery-with-in.sql",
+          "sql": "SELECT ((0,1) NOT IN (SELECT NULL,1)) IS NULL;"
+        },
+        {
+          "file": "subquery/subquery-with-in.sql",
+          "sql": "select (1, 1, 'a') IN (select a,b,c from t1);"
+        },
+        {
+          "file": "subquery/subquery-with-in.sql",
+          "sql": "select (1, 2, 'a') IN (select a,b,c from t1);"
+        }
+      ]
+    },
+    {
+      "message": "not supported: command MOTABLESTATS not supported",
+      "statements": 13,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          13
+        ]
+      ],
+      "examples": [
+        {
+          "file": "disttae/mo_table_stats/mo_table_stats1.sql",
+          "sql": "select mo_ctl(\"cn\", \"MoTableStats\", \"restore_default_setting:true\");"
+        },
+        {
+          "file": "disttae/mo_table_stats/mo_table_stats1.sql",
+          "sql": "select mo_ctl(\"cn\", \"MoTableStats\", \"move_on:false\");"
+        },
+        {
+          "file": "disttae/mo_table_stats/mo_table_stats1.sql",
+          "sql": "select mo_ctl(\"cn\", \"MoTableStats\", \"force_update:true\");"
+        }
+      ]
+    },
+    {
+      "message": "TIMESTAMP arithmetic is not implemented",
+      "statements": 12,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT COL1",
+          6
+        ],
+        [
+          "SELECT T",
+          4
+        ],
+        [
+          "SELECT COL2",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select col1 + col2 from timestamp01;"
+        },
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select col1 - col2 from timestamp01;"
+        },
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select col1 * col2 from timestamp01;"
+        }
+      ]
+    },
+    {
+      "message": "role DDL options, transactions and prepare are not implemented",
+      "statements": 10,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE ROLE",
+          2
+        ],
+        [
+          "GRANT CREATE",
+          2
+        ],
+        [
+          "DROP ROLE",
+          2
+        ],
+        [
+          "GRANT ROLE1",
+          1
+        ],
+        [
+          "CREATE USER",
+          1
+        ],
+        [
+          "REVOKE TEST_ROLE",
+          1
+        ],
+        [
+          "DROP USER",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "optimistic/atomicity_1.sql",
+          "sql": "create role role1,role2;"
+        },
+        {
+          "file": "optimistic/atomicity_1.sql",
+          "sql": "grant role1 to role2;"
+        },
+        {
+          "file": "optimistic/atomicity_1.sql",
+          "sql": "grant create table ,drop table on database * to role1;"
+        }
+      ]
+    },
+    {
+      "message": "type point is not implemented",
+      "statements": 10,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          9
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_geometry.test",
+          "sql": "create table geo_point_ok(g point);"
+        },
+        {
+          "file": "function/func_geometry.test",
+          "sql": "create table geo_point_bad(g point);"
+        },
+        {
+          "file": "function/func_geometry.test",
+          "sql": "create table geo_point_nan_bad(g point);"
+        }
+      ]
+    },
+    {
+      "message": "DECIMAL comparison with scientific numeric literals is not implemented",
+      "statements": 9,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT",
+          3
+        ],
+        [
+          "EXECUTE S1",
+          1
+        ],
+        [
+          "EXECUTE S2",
+          1
+        ],
+        [
+          "EXECUTE S3",
+          1
+        ],
+        [
+          "EXECUTE S4",
+          1
+        ],
+        [
+          "EXECUTE S5",
+          1
+        ],
+        [
+          "EXECUTE S6",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT * from t_decimal WHERE id = 1.1e0;"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT * from t_decimal WHERE id IN (1.1e0, 2.2e0);"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT * from t_decimal WHERE id BETWEEN 1.1e0 AND 1.9e0;"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('T', 'E') is not implemented",
+      "statements": 9,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          9
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table default01 (`col1` enum('T', 'E') not null default 'T');"
+        },
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table default02 (`col1` enum('T', 'E') not null default '1');"
+        },
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table default03 (`col1` enum('T', 'E') not null default 1);"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(10) is not implemented",
+      "statements": 9,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          6
+        ],
+        [
+          "CREATE TABLE",
+          2
+        ],
+        [
+          "ALTER TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter_table_AddDrop_column.sql",
+          "sql": "alter table add03 add column colm varbinary(10) after col1;"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table varbinary03(col1 int unsigned, col2 varbinary(10));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table varbinary04(col1 int unsigned, col2 varbinary(10));"
+        }
+      ]
+    },
+    {
+      "message": "wildcard aggregate projection is not implemented",
+      "statements": 9,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT",
+          5
+        ],
+        [
+          "SELECT ROW_NUMBER01",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "view/view_all.sql",
+          "sql": "SELECT * FROM (SELECT * FROM t1 group by f1 HAVING f1=f1) tt;"
+        },
+        {
+          "file": "window/window.sql",
+          "sql": "select row_number01.*, rank() over (order by sex rows unbounded preceding), sum(id) over (order by sex,id rows unbounded preceding) from row_number01;"
+        },
+        {
+          "file": "window/window.sql",
+          "sql": "select row_number01.*, dense_rank() over (order by sex rows unbounded preceding), sum(id) over (order by sex,id rows unbounded preceding) from row_number01;"
+        }
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(0) is not implemented",
+      "statements": 8,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          4
+        ],
+        [
+          "SELECT CAST",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/insert/insert_datetime_precision_edge_cases.sql",
+          "sql": "INSERT INTO t_datetime_to_timestamp VALUES (\n1,\n'2024-01-15 10:20:30.739999',\nCAST('2024-01-15 10:20:30.739999' AS TIMESTAMP(0)),\nCAST('2024-01-15 10:20:30.739999' AS TIMESTAMP(3))\n);"
+        },
+        {
+          "file": "dml/insert/insert_datetime_precision_edge_cases.sql",
+          "sql": "INSERT INTO t_all_scales VALUES (0, CAST('2024-01-15 10:20:30.123456' AS TIMESTAMP(0)));"
+        },
+        {
+          "file": "dml/insert/insert_datetime_precision_edge_cases.sql",
+          "sql": "INSERT INTO t_display_vs_stored VALUES (1, CAST('2024-01-15 10:20:30.500000' AS TIMESTAMP(0)));"
+        }
+      ]
+    },
+    {
+      "message": "not supported: command ADDFAULTPOINT not supported",
+      "statements": 6,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          6
+        ]
+      ],
+      "examples": [
+        {
+          "file": "optimistic/insert.test",
+          "sql": "select mo_ctl('dn', 'AddFaultPoint', 'enable_fault_injection');"
+        },
+        {
+          "file": "optimistic/insert.test",
+          "sql": "select mo_ctl('dn', 'AddFaultPoint', 'flush_table_error.:::.echo.0.flush_table_fault');"
+        },
+        {
+          "file": "optimistic/insert.test",
+          "sql": "select mo_ctl('dn', 'AddFaultPoint', 'disable_fault_injection');"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(3,2) is not implemented",
+      "statements": 6,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          4
+        ],
+        [
+          "SELECT 1E18",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT CAST('1.2' AS decimal(3,2));"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT 1e18 * CAST('1.2' as decimal(3,2));"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT CAST(CAST('1.234221421' AS decimal(3,2)) AS signed);"
+        }
+      ]
+    },
+    {
+      "message": "type INT UNSIGNED is not implemented",
+      "statements": 6,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          6
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col7 as int unsigned) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col7 as int unsigned) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col7 as int unsigned) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "type SMALLINT UNSIGNED is not implemented",
+      "statements": 6,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          6
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col6 as smallint unsigned) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col6 as smallint unsigned) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col6 as smallint unsigned) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(5,2) is not implemented",
+      "statements": 5,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          5
+        ]
+      ],
+      "examples": [
+        {
+          "file": "distinct/distinct.sql",
+          "sql": "select cast(sum(distinct ff) as decimal(5,2)) from t5;"
+        },
+        {
+          "file": "distinct/distinct.sql",
+          "sql": "select cast(min(ff) as decimal(5,2)) from t5;"
+        },
+        {
+          "file": "function/func_aggr_sum.test",
+          "sql": "select cast(sum( ff) as decimal(5,2)) from t2;"
+        }
+      ]
+    },
+    {
+      "message": "view privilege is not implemented",
+      "statements": 5,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "GRANT ALL",
+          2
+        ],
+        [
+          "REVOKE ALL",
+          1
+        ],
+        [
+          "GRANT SELECT",
+          1
+        ],
+        [
+          "REVOKE UPDATE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "zz_accesscontrol/grant_view.sql",
+          "sql": "grant all on view db_v1.v1 to role_v1;"
+        },
+        {
+          "file": "zz_accesscontrol/grant_view.sql",
+          "sql": "revoke all on view db_v1.v1 from role_v1;"
+        },
+        {
+          "file": "zz_accesscontrol/grant_view_complex.sql",
+          "sql": "grant select, update, insert on view db_complex.v2 to role_level2;"
+        }
+      ]
+    },
+    {
+      "message": "function arguments are not implemented",
+      "statements": 3,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ],
+        [
+          "SELECT LOCALTIME",
+          1
+        ],
+        [
+          "SELECT LOCALTIMESTAMP",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/timestamp_precision_comprehensive.sql",
+          "sql": "INSERT INTO t_current_ts VALUES (1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);"
+        },
+        {
+          "file": "function/func_datetime_now.test",
+          "sql": "select localtime = now() as should_be_true;"
+        },
+        {
+          "file": "function/func_datetime_now.test",
+          "sql": "select localtimestamp = now() as should_be_true;"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(10,5) is not implemented",
+      "statements": 3,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ],
+        [
+          "SELECT COALESCE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select cast(col1 as decimal(10,5)) from test10;"
+        },
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select cast(col1 as decimal(10,5)) from test10;"
+        },
+        {
+          "file": "expression/case_when.sql",
+          "sql": "select coalesce(null, 1, cast(0.5 as decimal(10,5))) as mix_const_coalesce;"
+        }
+      ]
+    },
+    {
+      "message": "vector grouping, DISTINCT and extrema are not implemented",
+      "statements": 3,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT DISTINCT",
+          2
+        ],
+        [
+          "SELECT VECF32_3",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "array/array.sql",
+          "sql": "select distinct a from t11;"
+        },
+        {
+          "file": "array/array.sql",
+          "sql": "select distinct a,a from t11;"
+        },
+        {
+          "file": "vector/vector_type.sql",
+          "sql": "select vecf32_3,count(*) from vtab32 group by vecf32_3 order by vecf32_3;"
+        }
+      ]
+    },
+    {
+      "message": "account DDL in a transaction is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE ACCOUNT",
+          1
+        ],
+        [
+          "DROP ACCOUNT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "optimistic/atomicity_1.sql",
+          "sql": "create account aname admin_name 'admin' identified by '111';"
+        },
+        {
+          "file": "pessimistic_transaction/transaction_enhance.sql",
+          "sql": "drop account trans_acc1;"
+        }
+      ]
+    },
+    {
+      "message": "not supported: JSON column 'col3' cannot be in index",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "optimistic/unique_secondary_index.sql",
+          "sql": "create table index_17 (col1 bigint primary key,col2 json,col3 json,unique key d1(col2),key d2(col3));"
+        },
+        {
+          "file": "pessimistic_transaction/unique_secondary_index.sql",
+          "sql": "create table index_17 (col1 bigint primary key,col2 json,col3 json,unique key d1(col2),key d2(col3));"
+        }
+      ]
+    },
+    {
+      "message": "not supported: TEXT column 'col3' cannot be in index",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "optimistic/unique_secondary_index.sql",
+          "sql": "create table index_18 (col1 bigint primary key,col2 text,col3 text,unique key d1(col2),key d2(col3));"
+        },
+        {
+          "file": "pessimistic_transaction/unique_secondary_index.sql",
+          "sql": "create table index_18 (col1 bigint primary key,col2 text,col3 text,unique key d1(col2),key d2(col3));"
+        }
+      ]
+    },
+    {
+      "message": "qualified index names are not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE UNIQUE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "optimistic/unique_secondary_index.sql",
+          "sql": "create unique index abs@123.abc on create_index_name(col4);"
+        },
+        {
+          "file": "pessimistic_transaction/unique_secondary_index.sql",
+          "sql": "create unique index abs@123.abc on create_index_name(col4);"
+        }
+      ]
+    },
+    {
+      "message": "stored views using BETWEEN or LIKE are not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE VIEW",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/select/remap_hint.sql",
+          "sql": "create view active_users as select id, name, age, city from users where age between 25 and 35;"
+        },
+        {
+          "file": "hint/hint.sql",
+          "sql": "create view active_users as\nselect id, name, age, city\nfrom users\nwhere age between 25 and 35;"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(255) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table length02(col1 binary(255));"
+        },
+        {
+          "file": "git4data/clone/clone_db_table_to_new_db_table.sql",
+          "sql": "create table length02(col1 binary(255));"
+        }
+      ]
+    },
+    {
+      "message": "type BIT is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT JSON_ARRAY",
+          1
+        ],
+        [
+          "SELECT JSON_OBJECT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_json_array.sql",
+          "sql": "select json_array(cast(1 as bit), cast(0 as bit));"
+        },
+        {
+          "file": "function/func_json_object.sql",
+          "sql": "select json_object('bit1', cast(1 as bit), 'bit0', cast(0 as bit));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,15) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select cast(col1 as decimal(20,15)) from test11;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col13 as decimal(20,15)) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(22,2) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT CAST(-1e18 as decimal(22,2));"
+        },
+        {
+          "file": "function/func_cast.test",
+          "sql": "select cast(-1e18 as decimal(22,2));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(6) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT CAST(NULL AS decimal(6));"
+        },
+        {
+          "file": "function/func_cast.test",
+          "sql": "select cast(NULL as decimal(6)) as t1;"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('4', '3', '2', '1') is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table enum05 (a int,b enum('4','3','2','1'));"
+        },
+        {
+          "file": "dtype/enum_1.test",
+          "sql": "create table typec(a int,b enum('4','3','2','1'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('A', 'B', 'C') is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "ALTER TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter_table_AddDrop_column.sql",
+          "sql": "alter table enum01 add column name enum ('A','B','C');"
+        },
+        {
+          "file": "dtype/enum_1.test",
+          "sql": "alter table t3 add column name enum ('A','B','C');"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('Pending', 'Processing', 'Completed', 'Cancelled') is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table insert01 (id int primary key,\norder_number VARCHAR(20),\nstatus enum('Pending', 'Processing', 'Completed', 'Cancelled')\n);"
+        },
+        {
+          "file": "dtype/enum_1.test",
+          "sql": "CREATE TABLE orders (\nid INT PRIMARY KEY,\norder_number VARCHAR(20),\nstatus ENUM('Pending', 'Processing', 'Completed', 'Cancelled')\n);"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('apple', 'banana', 'orange') is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/create_table_as_select.sql",
+          "sql": "create table table01 (\nid int auto_increment primary key,\ncol1 varchar(255) not null ,\ncol2 int,\ncol3 decimal(10, 2),\ncol4 date,\ncol5 boolean,\ncol6 enum('apple', 'banana', 'orange'),\ncol7 text,\ncol8 timestamp,\ncol9 blob,\ncol10 char,\nunique index(col8, col10)\n);"
+        },
+        {
+          "file": "dtype/enum_1.test",
+          "sql": "create table table01 (\nid int auto_increment primary key,\ncol1 varchar(255) not null ,\ncol2 int,\ncol3 decimal(10, 2),\ncol4 date,\ncol5 boolean,\ncol6 enum('apple', 'banana', 'orange'),\ncol7 text,\ncol8 timestamp,\ncol9 blob,\ncol10 char,\nunique index(col8, col10)\n);"
+        }
+      ]
+    },
+    {
+      "message": "type FLOAT(23) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/datatype.test",
+          "sql": "create table numtable(id int,fl float(23));"
+        },
+        {
+          "file": "dtype/float.test",
+          "sql": "create table t1(a float(23));"
+        }
+      ]
+    },
+    {
+      "message": "type SIGNED is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ],
+        [
+          "SELECT INET_NTOA",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_cast.test",
+          "sql": "SELECT CAST(cast('01-01-01' as date) AS SIGNED);"
+        },
+        {
+          "file": "function/func_misc_inet.test",
+          "sql": "SELECT INET_NTOA(CAST(167773449 AS SIGNED)) AS int64_test;"
+        }
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(1) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/insert/insert_datetime_precision_edge_cases.sql",
+          "sql": "INSERT INTO t_all_scales VALUES (1, CAST('2024-01-15 10:20:30.123456' AS TIMESTAMP(1)));"
+        },
+        {
+          "file": "dtype/timestamp_precision_comprehensive.sql",
+          "sql": "INSERT INTO t_timestamp_half VALUES (2, 'scale 1 half', NULL, CAST('2024-01-15 12:34:56.150000' AS TIMESTAMP(1)), NULL);"
+        }
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(2) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/insert/insert_datetime_precision_edge_cases.sql",
+          "sql": "INSERT INTO t_all_scales VALUES (2, CAST('2024-01-15 10:20:30.123456' AS TIMESTAMP(2)));"
+        },
+        {
+          "file": "dtype/timestamp_precision_comprehensive.sql",
+          "sql": "INSERT INTO t_timestamp_half VALUES (3, 'scale 2 half', NULL, NULL, CAST('2024-01-15 12:34:56.125000' AS TIMESTAMP(2)));"
+        }
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(3) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/insert/insert_datetime_precision_edge_cases.sql",
+          "sql": "INSERT INTO t_all_scales VALUES (3, CAST('2024-01-15 10:20:30.123456' AS TIMESTAMP(3)));"
+        },
+        {
+          "file": "dtype/timestamp_precision_comprehensive.sql",
+          "sql": "SELECT CAST(CAST('2024-01-15 12:34:56.789456' AS DATETIME(3)) AS TIMESTAMP(3)) AS dt3_to_ts3,\nEXTRACT(MICROSECOND FROM CAST(CAST('2024-01-15 12:34:56.789456' AS DATETIME(3)) AS TIMESTAMP(3))) AS microseconds;"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(3) is not implemented",
+      "statements": 2,
+      "files": 2,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table t (c varbinary(3));"
+        },
+        {
+          "file": "function/func_aggr_bitwise.test",
+          "sql": "create table t1(a varbinary(3));"
+        }
+      ]
+    },
+    {
+      "message": "aggregate modifier is not implemented",
+      "statements": 34,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT MAX",
+          6
+        ],
+        [
+          "SELECT K",
+          6
+        ],
+        [
+          "SELECT SUM",
+          5
+        ],
+        [
+          "SELECT SEX",
+          5
+        ],
+        [
+          "SELECT A",
+          4
+        ],
+        [
+          "SELECT MIN",
+          4
+        ],
+        [
+          "SELECT AVG",
+          3
+        ],
+        [
+          "SELECT COUNT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "window/window.sql",
+          "sql": "select sum(a) over(partition by a order by b range between interval 1 day preceding and interval 2 day following) from t1;"
+        },
+        {
+          "file": "window/window.sql",
+          "sql": "select max(a) over(order by b range between interval 1 day preceding and interval 2 day following) from t1;"
+        },
+        {
+          "file": "window/window.sql",
+          "sql": "select count(*) over(order by b range current row) from t1;"
+        }
+      ]
+    },
+    {
+      "message": "ALTER ROLE option is not implemented",
+      "statements": 21,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "ALTER ROLE",
+          21
+        ]
+      ],
+      "examples": [
+        {
+          "file": "zz_accesscontrol/role_rule.sql",
+          "sql": "alter role test_rule_role add rule \"select * from db1.t1 where age > 28\" on table db1.t1;"
+        },
+        {
+          "file": "zz_accesscontrol/role_rule.sql",
+          "sql": "alter role non_existent_role add rule \"select * from db1.t1\" on table db1.t1;"
+        },
+        {
+          "file": "zz_accesscontrol/role_rule.sql",
+          "sql": "alter role test_rule_role add rule \"select * from db1.t1 where age > 50\" on table db1.t1;"
+        }
+      ]
+    },
+    {
+      "message": "ORDER BY modifier is not implemented",
+      "statements": 12,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT",
+          11
+        ],
+        [
+          "SELECT ID",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/select/order_by_with_nulls.sql",
+          "sql": "SELECT * FROM t1 ORDER BY name ASC NULLS LAST;"
+        },
+        {
+          "file": "dml/select/order_by_with_nulls.sql",
+          "sql": "SELECT * FROM t1 ORDER BY name ASC NULLS FIRST;"
+        },
+        {
+          "file": "dml/select/order_by_with_nulls.sql",
+          "sql": "SELECT * FROM t1 WHERE id > 1 ORDER BY id DESC, salary NULLS FIRST;"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(23,2) is not implemented",
+      "statements": 9,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT COALESCE",
+          4
+        ],
+        [
+          "SELECT 7",
+          2
+        ],
+        [
+          "SELECT CASE",
+          1
+        ],
+        [
+          "SELECT IFF",
+          1
+        ],
+        [
+          "INSERT INTO",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "expression/case_when.sql",
+          "sql": "SELECT\n7.01970 * CAST(-58140.00 AS DECIMAL(23,2)) AS direct_mul,\nCASE WHEN 'USD' = 'RMB'\nTHEN CAST(-58140.00 AS DECIMAL(23,2))\nELSE 7.01970 * CAST(-58140.00 AS DECIMAL(23,2))\nEND AS bug_case;"
+        },
+        {
+          "file": "expression/case_when.sql",
+          "sql": "SELECT\nCASE WHEN 'USD' = 'USD'\nTHEN CAST(-58140.00 AS DECIMAL(23,2))\nELSE 7.01970 * CAST(-58140.00 AS DECIMAL(23,2))\nEND AS bug_case_then;"
+        },
+        {
+          "file": "expression/case_when.sql",
+          "sql": "SELECT\nIFF('USD' = 'USD',\nCAST(-58140.00 AS DECIMAL(23,2)),\n7.01970 * CAST(-58140.00 AS DECIMAL(23,2))) AS bug_iff;"
+        }
+      ]
+    },
+    {
+      "message": "not supported: command MERGEOBJECTS not supported",
+      "statements": 8,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          8
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/mo_ctl/mo_ctl_merge.test",
+          "sql": "select mo_ctl('cn', 'mergeobjects', 't:mo_ctl_merge.t1:small');"
+        },
+        {
+          "file": "function/mo_ctl/mo_ctl_merge.test",
+          "sql": "select mo_ctl('cn', 'mergeobjects', 't:mo_ctl_merge.t1:overlap');"
+        },
+        {
+          "file": "function/mo_ctl/mo_ctl_merge.test",
+          "sql": "select mo_ctl('cn', 'mergeobjects', 't:mo_ctl_merge.t1:small');"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(1) is not implemented",
+      "statements": 8,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          8
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast(\"*\" as varbinary(1));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast('@#$$%%' as varbinary(1));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast('26713hajncjdncekfwr' as varbinary(1));"
+        }
+      ]
+    },
+    {
+      "message": "CASE comparison type is not implemented",
+      "statements": 6,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CASE",
+          6
+        ]
+      ],
+      "examples": [
+        {
+          "file": "expression/case_when.sql",
+          "sql": "select CASE 2.0 when 1 then \"one\" WHEN 2.0 then \"two\" ELSE \"more\" END;"
+        },
+        {
+          "file": "expression/case_when.sql",
+          "sql": "select case 1.0 when 0.1 then \"a\" when 1.0 then \"b\" else \"c\" END;"
+        },
+        {
+          "file": "expression/case_when.sql",
+          "sql": "select case 0.1 when 0.1 then \"a\" when 1.0 then \"b\" else \"c\" END;"
+        }
+      ]
+    },
+    {
+      "message": "DATETIME comparison is not implemented for this type",
+      "statements": 6,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT",
+          3
+        ],
+        [
+          "SELECT ID",
+          2
+        ],
+        [
+          "DELETE FROM",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/datetime.test",
+          "sql": "select * from t1 where a>20220102;"
+        },
+        {
+          "file": "dtype/datetime.test",
+          "sql": "SELECT id, id >= 20200102 FROM t_datetime;"
+        },
+        {
+          "file": "dtype/datetime.test",
+          "sql": "SELECT id, id = 202020101 FROM t_datetime;"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('egwjqebwq', 'qwewqewqeqewq', 'weueiwqeowqehwgqjhenw') is not implemented",
+      "statements": 6,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          6
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table agg01 (col1 int, col2 enum('egwjqebwq', 'qwewqewqeqewq', 'weueiwqeowqehwgqjhenw'));"
+        },
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table agg01 (col1 int, col2 enum('egwjqebwq', 'qwewqewqeqewq', 'weueiwqeowqehwgqjhenw') primary key);"
+        },
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table agg01 (col1 int, col2 enum('egwjqebwq', 'qwewqewqeqewq', 'weueiwqeowqehwgqjhenw'), primary key (col2));"
+        }
+      ]
+    },
+    {
+      "message": "TIMESTAMP comparison is not implemented for this type",
+      "statements": 5,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT ID",
+          2
+        ],
+        [
+          "SELECT",
+          2
+        ],
+        [
+          "DELETE FROM",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/timestamp.test",
+          "sql": "SELECT id, id = 202020101 FROM t_timestamp;"
+        },
+        {
+          "file": "dtype/timestamp.test",
+          "sql": "SELECT id, 20200101 = id FROM t_timestamp;"
+        },
+        {
+          "file": "dtype/timestamp.test",
+          "sql": "SELECT * from t_timestamp WHERE id = 20200102;"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(20) is not implemented",
+      "statements": 5,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ],
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table length01(col1 binary(20));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast(-10 as binary(20));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table time02(col1 binary(20),col2 binary(20),col3 binary(20),col4 binary(20));"
+        }
+      ]
+    },
+    {
+      "message": "AUTO_INCREMENT with a default is not implemented",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "auto_increment/auto_increment_columns.sql",
+          "sql": "create table t1(a int default(-1) auto_increment);"
+        },
+        {
+          "file": "auto_increment/auto_increment_columns.sql",
+          "sql": "create table t1(a int primary key default(-1) auto_increment);"
+        },
+        {
+          "file": "auto_increment/auto_increment_columns.sql",
+          "sql": "create table t1(a bigint default(-1) auto_increment);"
+        }
+      ]
+    },
+    {
+      "message": "not supported: command PREFETCH-ON-SUBSCRIBED not supported",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT MO_CTL",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/mo_ctl/prefetch_on_subscribed.sql",
+          "sql": "select mo_ctl(\"cn\", \"prefetch-on-subscribed\", \"'^mo_catalog\\.mo_tables$'\");"
+        },
+        {
+          "file": "function/mo_ctl/prefetch_on_subscribed.sql",
+          "sql": "select mo_ctl(\"cn\", \"prefetch-on-subscribed\", \"'^mysql\\..*$','^test1\\..*$'\");"
+        },
+        {
+          "file": "function/mo_ctl/prefetch_on_subscribed.sql",
+          "sql": "select mo_ctl(\"cn\", \"prefetch-on-subscribed\", \"'.*'\");"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,18) is not implemented",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select cast(col1 as decimal(20,18)) from test06;"
+        },
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select cast(col1 as decimal(20,18)) from test06;"
+        },
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select cast(col1 as decimal(20,18)) from test03;"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(38,1) is not implemented",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT BIT_COUNT",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_bit_count.test",
+          "sql": "SELECT BIT_COUNT(CAST('9223372036854775807.4' AS DECIMAL(38, 1))), BIT_COUNT(CAST('9223372036854775807.5' AS DECIMAL(38, 1)));"
+        },
+        {
+          "file": "function/func_bit_count.test",
+          "sql": "SELECT BIT_COUNT(CAST('-9223372036854775807.4' AS DECIMAL(38, 1))), BIT_COUNT(CAST('-9223372036854775807.5' AS DECIMAL(38, 1)));"
+        },
+        {
+          "file": "function/func_bit_count.test",
+          "sql": "SELECT BIT_COUNT(CAST('9999999999999999999999999999999999999.5' AS DECIMAL(38, 1)));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('male', 'female') is not implemented",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/mysql_ddl_3.sql",
+          "sql": "create table mysql_ddl_test_t35 (id int, gender enum('male', 'female'));"
+        },
+        {
+          "file": "ddl/mysql_ddl_3.sql",
+          "sql": "create table mysql_ddl_test_t36 (id int, gender enum('male', 'female') NOT NULL);"
+        },
+        {
+          "file": "ddl/mysql_ddl_3.sql",
+          "sql": "create table mysql_ddl_test_t37 (id int, gender enum('male', 'female') default 'male');"
+        }
+      ]
+    },
+    {
+      "message": "type SET('red', 'green', 'blue') is not implemented",
+      "statements": 4,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          4
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/set.sql",
+          "sql": "create table set01 (\nid int primary key,\ncolors set('red', 'green', 'blue')\n);"
+        },
+        {
+          "file": "dtype/set.sql",
+          "sql": "create table set_idx (\nid int primary key,\ncolors set('red', 'green', 'blue'),\nkey idx_colors (colors)\n);"
+        },
+        {
+          "file": "dtype/set.sql",
+          "sql": "create table set_load (\nid int primary key,\ncolors set('red', 'green', 'blue')\n);"
+        }
+      ]
+    },
+    {
+      "message": "JSON grouping, DISTINCT and extrema are not implemented",
+      "statements": 3,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT MAX",
+          2
+        ],
+        [
+          "SELECT MIN",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/json_type.sql",
+          "sql": "select max(j1) from json_table_1 ;"
+        },
+        {
+          "file": "ddl/json_type.sql",
+          "sql": "select min(j1) from json_table_1 ;"
+        },
+        {
+          "file": "ddl/json_type.sql",
+          "sql": "select max(d1),j1 from json_table_3b group by j1 order by j1;"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(10,1) is not implemented",
+      "statements": 3,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT BIT_COUNT",
+          3
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_bit_count.test",
+          "sql": "SELECT BIT_COUNT(CAST(64.9 AS DECIMAL(10, 1))), BIT_COUNT(CAST(255.9 AS DECIMAL(10, 1)));"
+        },
+        {
+          "file": "function/func_bit_count.test",
+          "sql": "SELECT BIT_COUNT(CAST(1.4 AS DECIMAL(10, 1))), BIT_COUNT(CAST(1.5 AS DECIMAL(10, 1))), BIT_COUNT(CAST(2.5 AS DECIMAL(10, 1))), BIT_COUNT(CAST(-1.4 AS DECIMAL(10, 1))), BIT_COUNT(CAST(-1.5 AS DECIMAL(10, 1))), BIT_COUNT(CAST(-2.5 AS DECIMAL(10, 1)));"
+        },
+        {
+          "file": "function/func_bit_count.test",
+          "sql": "SELECT BIT_COUNT(CAST(2.4 AS DECIMAL(10, 1))), BIT_COUNT(CAST(2.5 AS DECIMAL(10, 1))), BIT_COUNT(CAST(2.6 AS DECIMAL(10, 1))), BIT_COUNT(CAST(-2.4 AS DECIMAL(10, 1))), BIT_COUNT(CAST(-2.5 AS DECIMAL(10, 1))), BIT_COUNT(CAST(-2.6 AS DECIMAL(10, 1)));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(5,0) is not implemented",
+      "statements": 3,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          3
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_div_by_zero.sql",
+          "sql": "SELECT CAST(10 AS DECIMAL(5,0)) DIV CAST(3 AS DECIMAL(5,0));"
+        },
+        {
+          "file": "function/func_div_by_zero.sql",
+          "sql": "SELECT CAST(99999 AS DECIMAL(5,0)) DIV CAST(1 AS DECIMAL(5,0));"
+        },
+        {
+          "file": "function/func_div_by_zero.sql",
+          "sql": "SELECT CAST(10 AS DECIMAL(5,0)) DIV CAST(0 AS DECIMAL(5,0));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(65,30) is not implemented",
+      "statements": 3,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ],
+        [
+          "INSERT INTO",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/decimal_256.test",
+          "sql": "insert into decimal_256_t values\n(1, 12345678901234567890123456789012345.123456789012345678901234567890),\n(2, cast(42 as decimal(65,30))),\n(3, cast('-0.000000000000000000000000000001' as decimal(65,30)));"
+        },
+        {
+          "file": "dtype/decimal_256.test",
+          "sql": "select cast('12345678901234567890123456789012345.123456789012345678901234567890' as decimal(65,30));"
+        },
+        {
+          "file": "dtype/decimal_256.test",
+          "sql": "select cast('1.25' as decimal(65,30)) + '2.50' as plus_with_string;"
+        }
+      ]
+    },
+    {
+      "message": "type FLOAT(3) is not implemented",
+      "statements": 3,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          3
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/float.test",
+          "sql": "CREATE TABLE t1 (a float(3));"
+        },
+        {
+          "file": "dtype/float.test",
+          "sql": "CREATE TABLE t1 (a float(3), b float(5) primary key);"
+        },
+        {
+          "file": "dtype/float.test",
+          "sql": "CREATE TABLE t1 (a float(3), b float(5) primary key);"
+        }
+      ]
+    },
+    {
+      "message": "ALTER USER option is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "ALTER USER",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "tenant/privilege/alter_user_password.sql",
+          "sql": "alter user 'root' identified by '111' comment 'alter user test';"
+        },
+        {
+          "file": "tenant/privilege/alter_user_password.sql",
+          "sql": "alter user 'root' identified by '111' attribute 'test';"
+        }
+      ]
+    },
+    {
+      "message": "DROP ACCOUNT option is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "DROP ACCOUNT",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "zz_accesscontrol/drop_account.sql",
+          "sql": "drop account if not exists abc;"
+        },
+        {
+          "file": "zz_accesscontrol/drop_account.sql",
+          "sql": "drop account exists abc;"
+        }
+      ]
+    },
+    {
+      "message": "column collation is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/mysql_ddl_2.sql",
+          "sql": "create table if not exists mmysql_ddl_test_t27(id int, name varchar(255) CHARACTER SET utf8 COLLATE utf8mb4_general_ci);"
+        },
+        {
+          "file": "ddl/mysql_ddl_2.sql",
+          "sql": "create table if not exists mmysql_ddl_test_t28(id int, name varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci);"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(1) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast(2913812 as binary(1));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast(100 as binary(1));"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(100) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast(37218738243.32142 as binary(100));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast(t2 as binary(100)) from text_01;"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(30) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table view01(a binary(30));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast(\"*\" as binary(30));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,10) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select cast(col1 as decimal(20,10)) from test01;"
+        },
+        {
+          "file": "dtype/TimeToInt.sql",
+          "sql": "select cast(col1 as decimal(20,10)) from test01;"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,5) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_div_by_zero.sql",
+          "sql": "SELECT CAST(12345.67890 AS DECIMAL(20,5)) DIV CAST(3.00000 AS DECIMAL(20,5));"
+        },
+        {
+          "file": "function/func_div_by_zero.sql",
+          "sql": "SELECT CAST(12345.67890 AS DECIMAL(20,5)) DIV CAST(0.00000 AS DECIMAL(20,5));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(38) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT CAST(col3 AS decimal(38)) FROM decimal18;"
+        },
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT CAST('-99999999999999999999999999999999999999' AS DECIMAL(38));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(38,10) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_div_by_zero.sql",
+          "sql": "SELECT CAST(123456789.123456789 AS DECIMAL(38,10)) DIV CAST(3.0 AS DECIMAL(38,10));"
+        },
+        {
+          "file": "function/func_div_by_zero.sql",
+          "sql": "SELECT CAST(123456789.123456789 AS DECIMAL(38,10)) DIV CAST(0.0 AS DECIMAL(38,10));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(5,3) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col13 as decimal(5,3)) from t8;"
+        },
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col13 as decimal(5,3)) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(65,0) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT BIT_COUNT",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_bit_count.test",
+          "sql": "SELECT BIT_COUNT(CAST('99999999999999999999999999999999999999999999999999999999999999999' AS DECIMAL(65, 0)));"
+        },
+        {
+          "file": "function/func_bit_count.test",
+          "sql": "SELECT BIT_COUNT(CAST('-99999999999999999999999999999999999999999999999999999999999999999' AS DECIMAL(65, 0)));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(65,1) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT BIT_COUNT",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_bit_count.test",
+          "sql": "SELECT BIT_COUNT(CAST('9999999999999999999999999999999999999999999999999999999999999999.5' AS DECIMAL(65, 1)));"
+        },
+        {
+          "file": "function/func_bit_count.test",
+          "sql": "SELECT BIT_COUNT(CAST('-9999999999999999999999999999999999999999999999999999999999999999.5' AS DECIMAL(65, 1)));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('abc', 'def') is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum_1.test",
+          "sql": "create table t4 (a enum('abc', 'def'));"
+        },
+        {
+          "file": "dtype/enum_1.test",
+          "sql": "create table t4 (a enum('abc', 'def'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('数据库', '数据库管理', '数据库管理软件') is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table enum02(col1 enum('数据库','数据库管理','数据库管理软件'));"
+        },
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table enum03(col1 enum('数据库','数据库管理','数据库管理软件'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('数据库', '数据库系统', '数据库管理系统') is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table pri02 (col1 int, col2 enum('数据库', '数据库系统', '数据库管理系统'));"
+        },
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table pri03 (col1 int, col2 enum('数据库', '数据库系统', '数据库管理系统'));"
+        }
+      ]
+    },
+    {
+      "message": "type TIME(1) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/time_precision_comprehensive.sql",
+          "sql": "INSERT INTO t_time_rounding VALUES (1, '12:34:56.123456', CAST('12:34:56.123456' AS TIME(1)));"
+        },
+        {
+          "file": "dtype/time_precision_comprehensive.sql",
+          "sql": "INSERT INTO t_time_half VALUES (2, 'scale 1 half', NULL, CAST('12:34:56.150000' AS TIME(1)), NULL);"
+        }
+      ]
+    },
+    {
+      "message": "type TIME(2) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/time_precision_comprehensive.sql",
+          "sql": "INSERT INTO t_time_rounding VALUES (2, '12:34:56.123456', CAST('12:34:56.123456' AS TIME(2)));"
+        },
+        {
+          "file": "dtype/time_precision_comprehensive.sql",
+          "sql": "INSERT INTO t_time_half VALUES (3, 'scale 2 half', NULL, NULL, CAST('12:34:56.125000' AS TIME(2)));"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(30) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ],
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table varbinary05(a varbinary(30), b char, c bigint);"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast(d as varbinary(30)) from varbinary06;"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(65535) is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ],
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast(27832.2213213211321432 as varbinary(65535));"
+        },
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table varbinary07(col1 varbinary(65535));"
+        }
+      ]
+    },
+    {
+      "message": "type linestring is not implemented",
+      "statements": 2,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          2
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_geometry.test",
+          "sql": "create table geo_typed_suite(\nid int primary key,\nl linestring,\np polygon,\nmp multipoint,\nml multilinestring,\nmpg multipolygon,\ngc geometrycollection\n);"
+        },
+        {
+          "file": "function/func_geometry.test",
+          "sql": "create table geo_line_limit(g linestring);"
+        }
+      ]
+    },
+    {
+      "message": "DATE comparison is not implemented for this type",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/date.test",
+          "sql": "SELECT * from t_date WHERE id = 2.0200101e7;"
+        }
+      ]
+    },
+    {
+      "message": "DROP INDEX clause is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "DROP INDEX",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "fulltext/fulltext1.sql",
+          "sql": "drop  index fdx_04 on articles(title, body) with PARSER ngram;"
+        }
+      ]
+    },
+    {
+      "message": "JSON ordering is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT J1",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/json_type.sql",
+          "sql": "select j1 from json_table_3b order by j1;"
+        }
+      ]
+    },
+    {
+      "message": "SET GLOBAL time_zone is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SET GLOBAL",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "system_variable/system_variables_new.sql",
+          "sql": "SET global TIME_ZONE='+08:00';"
+        }
+      ]
+    },
+    {
+      "message": "mixing comma sources and JOIN is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "join/join.sql",
+          "sql": "select * from t1,t2 join t3 on a=b;"
+        }
+      ]
+    },
+    {
+      "message": "preparing DROP ACCOUNT is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "PREPARE S1",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "zz_accesscontrol/drop_account.sql",
+          "sql": "PREPARE s1 FROM \"drop account ?\";"
+        }
+      ]
+    },
+    {
+      "message": "table privilege is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "GRANT TRUNCATE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "zz_accesscontrol/grant_privs_role.sql",
+          "sql": "grant truncate ,delete ,reference ,index on table testdb4.* to role_account_priv_7;"
+        }
+      ]
+    },
+    {
+      "message": "table privilege statement is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "GRANT SELECT",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "zz_accesscontrol/grant_privs_role.sql",
+          "sql": "grant select,insert,update on table to 'test_role';"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(0) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "join/leftjoin.sql",
+          "sql": "CREATE TABLE `routines` (\n`specific_name` VARCHAR(64) DEFAULT null,\n`routine_catalog` VARCHAR(64) DEFAULT null,\n`routine_schema` VARCHAR(64) DEFAULT null,\n`routine_name` VARCHAR(64) DEFAULT null,\n`routine_type` VARCHAR(10) DEFAULT null,\n`data_type` TEXT DEFAULT null,\n`character_maximum_length` BIGINT DEFAULT null,\n`character_octet_length` BIGINT DEFAULT null,\n`numeric_precision` INT UNSIGNED DEFAULT null,\n`numeric_scale` INT UNSIGNED DEFAULT null,\n`datetime_precision` INT UNSIGNED DEFAULT null,\n"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(16) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "hint/hint.sql",
+          "sql": "create table t_order (\norder_id     int primary key,\nuser_id      int not null,\namount       float not null default 0,\norder_date   date not null,\nnote         text,\ndetail       json,\npayload      binary(16),\nstatus       enum('NEW','PAID','CANCEL') not null default 'NEW',\ncreated_ts   timestamp,\nforeign key (user_id) references t_user(id)\n);"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(200) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast('2019-03-05 01:53:55.63' as binary(200));"
+        }
+      ]
+    },
+    {
+      "message": "type BINARY(3) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table t (c binary(3));"
+        }
+      ]
+    },
+    {
+      "message": "type CHAR(1) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col10 as char(1)) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "type CHAR(10) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT OCTET_LENGTH",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_string_octet_length.test",
+          "sql": "SELECT OCTET_LENGTH(CAST('text' AS CHAR(10))) AS octet_length_char;"
+        }
+      ]
+    },
+    {
+      "message": "type CHAR(20) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_load_file_datalink.sql",
+          "sql": "select cast(cast('file://xxx' as char(20)) as datalink);"
+        }
+      ]
+    },
+    {
+      "message": "type CHAR(32) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_load_file_datalink.sql",
+          "sql": "select cast(cast('file://短路径' as char(32)) as datalink);"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(20) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT CAST('1.327832' AS decimal(20));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,3) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT CAST(col4 AS decimal(20,3)) FROM decimal18;"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(20,6) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "expression/temporal_interval.sql",
+          "sql": "SELECT CAST(CAST('2006-08-10 10:11:12' AS DATETIME) AS DECIMAL(20,6));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(26) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/decimal.test",
+          "sql": "SELECT CAST('10101010010101010101010101' AS decimal(26));"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(65,4) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT ABS",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/decimal_256.test",
+          "sql": "select\nabs(cast('-12.3412' as decimal(65,4))) as abs_v,\nsign(cast('-12.3412' as decimal(65,4))) as sign_v,\nceil(cast('12.3412' as decimal(65,4)), 2) as ceil_v,\nfloor(cast('-12.3412' as decimal(65,4)), 2) as floor_v,\nround(cast('12.3412' as decimal(65,4)), 2) as round_v,\ntruncate(cast('-12.3412' as decimal(65,4)), 2) as truncate_v;"
+        }
+      ]
+    },
+    {
+      "message": "type DECIMAL(7,2) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_cast.test",
+          "sql": "select cast(s1 as decimal(7,2)) from t1;"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('  云原生数据库  ', '存储引擎 TAE', 'database system') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table builtin01(col1 enum('  云原生数据库  ','存储引擎 TAE', 'database system') not null,col2 enum(' database','engine ','index meta data'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('123214', '*&*(234', 'database数据库') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table enum02(col1 enum('123214','*&*(234','database数据库'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('2133212312hsay899323--__', 'euijn2fde324', 'e32rew') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table enum04 (col1 enum ('2133212312hsay899323--__', 'euijn2fde324', 'e32rew'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('38921384', 'abc', '', 'MOMOMO', '矩阵起源') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table enum04(col1 int,col2 enum('38921384','abc','','MOMOMO','矩阵起源'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('Pending', 'Shipped', 'Delivered', 'Cancelled') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "window/rollup.sql",
+          "sql": "create table orders (\norder_id int primary key ,\ncustomer_id int,\norder_date date,\nstatus enum('Pending', 'Shipped', 'Delivered', 'Cancelled')\n);"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('Y', 'N') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "ALTER TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/show/show_create_table.sql",
+          "sql": "alter table t3 add column e enum('Y', 'N') not null default 'Y';"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('abc', 'def', 'database') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "ddl/alter_table_modify_column.sql",
+          "sql": "create table t1 (a int,b enum('abc','def','database'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('active', 'disabled') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "join/fulljoin_constraints.sql",
+          "sql": "create table combo_users(\nuid int primary key,\nemail varchar(50) not null unique,\nstatus enum('active','disabled') not null default 'active'\n);"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('active', 'inactive', '活动', '非活动') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "charset_collation/charset_collation_advanced.sql",
+          "sql": "CREATE TABLE t_enum_charset (\nid INT PRIMARY KEY,\nstatus ENUM('active', 'inactive', '活动', '非活动') CHARACTER SET utf8mb4\n);"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('database', 'database management', 'database management system') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table pri04 (col1 int, col2 enum('database', 'database management', 'database management system'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('ejwuijfew', 'ewrwrewretr', 'werwre') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table enum03 (col1 enum('ejwuijfew', 'ewrwrewretr', 'werwre') not null);"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('hfjsa', '123214321', '&**())_') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table cte01(col1 int, col2 enum('hfjsa','123214321','&**())_'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('qy4iujd3wi4fu4h3f', '323242r34df432432', '32e3ewfdewrew') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "create table pri01 (col1 enum('qy4iujd3wi4fu4h3f', '323242r34df432432', '32e3ewfdewrew'));"
+        }
+      ]
+    },
+    {
+      "message": "type ENUM('x-small', 'small', 'medium', 'large', 'x-large') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/enum.sql",
+          "sql": "CREATE TABLE shirts (\nname VARCHAR(40),\nsize ENUM('x-small', 'small', 'medium', 'large', 'x-large')\n);"
+        }
+      ]
+    },
+    {
+      "message": "type FLOAT(20) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/float.test",
+          "sql": "CREATE TABLE t1 (id INT PRIMARY KEY,\na float(20),\nb VARCHAR(20));"
+        }
+      ]
+    },
+    {
+      "message": "type FLOAT(34) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/double.test",
+          "sql": "create table t1(a float(34));"
+        }
+      ]
+    },
+    {
+      "message": "type Int32 is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT MAKE_SET",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_string_make_set.test",
+          "sql": "SELECT MAKE_SET(CAST(5 AS INT32), 'a', 'b', 'c') AS make_set_int32;"
+        }
+      ]
+    },
+    {
+      "message": "type MEDIUMINT is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_load_file_datalink.sql",
+          "sql": "select cast(cast('file://xxx' as mediumint) as datalink);"
+        }
+      ]
+    },
+    {
+      "message": "type NUMERIC(10,3) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/numeric.sql",
+          "sql": "select cast(12345.678 as numeric(10,3));"
+        }
+      ]
+    },
+    {
+      "message": "type NUMERIC(5,2) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/numeric.sql",
+          "sql": "select cast(-99.99 as numeric(5,2)) + cast(100 as numeric(5,2));"
+        }
+      ]
+    },
+    {
+      "message": "type SET('a', 'b') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/set.sql",
+          "sql": "create table set_modify2 (id int primary key, tags set('a','b'));"
+        }
+      ]
+    },
+    {
+      "message": "type SET('a', 'b', 'c') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/set.sql",
+          "sql": "create table set_modify (id int primary key, tags set('a','b','c'));"
+        }
+      ]
+    },
+    {
+      "message": "type SET('option1', 'option2', '选项1', '选项2') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "charset_collation/charset_collation_advanced.sql",
+          "sql": "CREATE TABLE t_set_charset (\nid INT PRIMARY KEY,\noptions SET('option1', 'option2', '选项1', '选项2') CHARACTER SET utf8mb4\n);"
+        }
+      ]
+    },
+    {
+      "message": "type SET('x', 'y') is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/set.sql",
+          "sql": "create table set03 (\nid int primary key,\ntags set('x', 'y') not null default 'x'\n);"
+        }
+      ]
+    },
+    {
+      "message": "type TIME(4) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/time_precision_comprehensive.sql",
+          "sql": "INSERT INTO t_time_rounding VALUES (4, '12:34:56.123456', CAST('12:34:56.123456' AS TIME(4)));"
+        }
+      ]
+    },
+    {
+      "message": "type TIME(5) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/time_precision_comprehensive.sql",
+          "sql": "INSERT INTO t_time_rounding VALUES (5, '12:34:56.123456', CAST('12:34:56.123456' AS TIME(5)));"
+        }
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(4) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/insert/insert_datetime_precision_edge_cases.sql",
+          "sql": "INSERT INTO t_all_scales VALUES (4, CAST('2024-01-15 10:20:30.123456' AS TIMESTAMP(4)));"
+        }
+      ]
+    },
+    {
+      "message": "type TIMESTAMP(5) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "INSERT INTO",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dml/insert/insert_datetime_precision_edge_cases.sql",
+          "sql": "INSERT INTO t_all_scales VALUES (5, CAST('2024-01-15 10:20:30.123456' AS TIMESTAMP(5)));"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(16) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_misc_inet6.test",
+          "sql": "CREATE TABLE t1(id INT, ip_str VARCHAR(50), ip_bin VARBINARY(16));"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(2) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast('3672817438921' as varbinary(2));"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(200) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "select cast('2019-03-05 01:53:55.63' as varbinary(200));"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(255) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_percent_rank.sql",
+          "sql": "create table test_pr_varbinary (id int, val varbinary(255));"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(6) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "git4data/branch/merge/merge_3.sql",
+          "sql": "create table payout_template (\nbatch_id int,\nregion varchar(8),\ntotal_count int,\npayout_amount decimal(12,2),\napproved_at timestamp,\nreviewer varchar(20),\ncomments varchar(50),\nreview_hash varbinary(6),\nescalation_reason varchar(40),\nprimary key(batch_id)\n);"
+        }
+      ]
+    },
+    {
+      "message": "type VARBINARY(65536) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/binary.test",
+          "sql": "create table varbinary08(col1 varbinary(65536));"
+        }
+      ]
+    },
+    {
+      "message": "type VARCHAR(1) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/text_1.sql",
+          "sql": "select cast(col10 as varchar(1)) from t8;"
+        }
+      ]
+    },
+    {
+      "message": "type VARCHAR(10) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT OCTET_LENGTH",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_string_octet_length.test",
+          "sql": "SELECT OCTET_LENGTH(CAST('text' AS VARCHAR(10))) AS octet_length_varchar;"
+        }
+      ]
+    },
+    {
+      "message": "type VARCHAR(100) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_load_file_datalink.sql",
+          "sql": "select cast(cast('file://xxx' as varchar(100)) as datalink);"
+        }
+      ]
+    },
+    {
+      "message": "type fulltext is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "SELECT CAST",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_load_file_datalink.sql",
+          "sql": "select cast(cast('file://xxx' as fulltext) as datalink);"
+        }
+      ]
+    },
+    {
+      "message": "type geography is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "geo/geo_geodetic.sql",
+          "sql": "create table places(id int, g geography);"
+        }
+      ]
+    },
+    {
+      "message": "type geometrycollection is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_geometry.test",
+          "sql": "create table geo_geometrycollection_bad(g geometrycollection);"
+        }
+      ]
+    },
+    {
+      "message": "type multilinestring is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "function/func_geometry.test",
+          "sql": "create table geo_multilinestring_bad(g multilinestring);"
+        }
+      ]
+    },
+    {
+      "message": "type year(4) is not implemented",
+      "statements": 1,
+      "files": 1,
+      "sql_kinds": [
+        [
+          "CREATE TABLE",
+          1
+        ]
+      ],
+      "examples": [
+        {
+          "file": "dtype/year.sql",
+          "sql": "create table t1 (a year(4) not null);"
+        }
+      ]
+    }
+  ],
+  "alter_text_clusters": [
+    {
+      "operation": "ADD constraint/index",
+      "statements": 102,
+      "files": 33,
+      "examples": [
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table ti1 add constraint fi1 foreign key (b) references ti2(a);"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table tm1 add constraint fm1 foreign key (b) references tm2(a);"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table index02 add index Key1(col1);"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table index03 add unique key(col1,col2) comment 'abcTest';"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table index04 add index(col1);"
+        }
+      ]
+    },
+    {
+      "operation": "DROP column text",
+      "statements": 80,
+      "files": 33,
+      "examples": [
+        {
+          "file": "array/array_index.sql",
+          "sql": "alter table tbl drop column b;"
+        },
+        {
+          "file": "array/array_index_1.sql",
+          "sql": "alter table tbl drop column b;"
+        },
+        {
+          "file": "ddl/alter_table.sql",
+          "sql": "alter table t5 drop column a;"
+        },
+        {
+          "file": "ddl/alter_table.sql",
+          "sql": "alter table t5 drop column a;"
+        },
+        {
+          "file": "ddl/alter_table.sql",
+          "sql": "alter table t5 drop column c;"
+        }
+      ]
+    },
+    {
+      "operation": "MODIFY",
+      "statements": 153,
+      "files": 28,
+      "examples": [
+        {
+          "file": "charset_collation/charset_collation_basic.sql",
+          "sql": "ALTER TABLE t_alter MODIFY COLUMN name VARCHAR(100) CHARACTER SET utf8mb4;"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table s3t modify column b bigint;"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table t1 modify column name varchar(80);"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table t1 modify column email varchar(150);"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table t2 modify column name varchar(80) not null;"
+        }
+      ]
+    },
+    {
+      "operation": "RENAME COLUMN",
+      "statements": 63,
+      "files": 18,
+      "examples": [
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table test01 rename column col1 to newCol;"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table t5 rename column content to new_content;"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "alter table t1 rename column a to x;"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "alter table t1 rename column b to y;"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "alter table t1 rename column b to y;"
+        }
+      ]
+    },
+    {
+      "operation": "DROP constraint/index",
+      "statements": 27,
+      "files": 14,
+      "examples": [
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table t2 drop primary key;"
+        },
+        {
+          "file": "ddl/alter.sql",
+          "sql": "alter table t3 drop primary key;"
+        },
+        {
+          "file": "ddl/alter_publish_subscribe_table.sql",
+          "sql": "alter table test01 drop primary key;"
+        },
+        {
+          "file": "ddl/alter_publish_subscribe_table.sql",
+          "sql": "alter table sys_tbl_1 drop primary key;"
+        },
+        {
+          "file": "ddl/alter_table_add_drop_constraint.sql",
+          "sql": "alter table t1 drop primary key;"
+        }
+      ]
+    },
+    {
+      "operation": "CHANGE",
+      "statements": 118,
+      "files": 10,
+      "examples": [
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "alter table t1 change a x VARCHAR(20);"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "alter table t1 change a x VARCHAR(20) after b;"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "alter table t1 change a x VARCHAR(20) after c;"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "alter table t1 change b x VARCHAR(20) first;"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "alter table t1 change a x VARCHAR(20) PRIMARY KEY;"
+        }
+      ]
+    },
+    {
+      "operation": "RENAME other",
+      "statements": 28,
+      "files": 6,
+      "examples": [
+        {
+          "file": "ddl/alter_table_AddDrop_column.sql",
+          "sql": "alter table transaction05 rename to `conflict_test`;"
+        },
+        {
+          "file": "ddl/alter_table_AddDrop_column.sql",
+          "sql": "alter table rename01 rename to rename02;"
+        },
+        {
+          "file": "ddl/alter_table_AddDrop_column.sql",
+          "sql": "alter table rename02 rename to rename_02;"
+        },
+        {
+          "file": "ddl/alter_table_AddDrop_column.sql",
+          "sql": "alter table rename03 rename to rename_03;"
+        },
+        {
+          "file": "ddl/alter_table_AddDrop_column.sql",
+          "sql": "alter table rename04 rename to rename04;"
+        }
+      ]
+    },
+    {
+      "operation": "ADD column/other text",
+      "statements": 8,
+      "files": 5,
+      "examples": [
+        {
+          "file": "ddl/table_kind.sql",
+          "sql": "alter table src1 add fulltext index ftidx2 (body);"
+        },
+        {
+          "file": "fulltext/fulltext.sql",
+          "sql": "alter table src add fulltext index ftidx2 (body);"
+        },
+        {
+          "file": "fulltext/fulltext2.sql",
+          "sql": "alter table char01 add fulltext index f01(col1);"
+        },
+        {
+          "file": "fulltext/fulltext2.sql",
+          "sql": "alter table char01 add fulltext index f02(col2);"
+        },
+        {
+          "file": "fulltext/fulltext2.sql",
+          "sql": "prepare stmt3 from 'alter table pro add fulltext index pro2(name)';"
+        }
+      ]
+    },
+    {
+      "operation": "OTHER",
+      "statements": 5,
+      "files": 4,
+      "examples": [
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "alter table t1 alter column a set default 100;"
+        },
+        {
+          "file": "ddl/alter_table_change_column.sql",
+          "sql": "alter table t1 alter column c set default '2003-12-17';"
+        },
+        {
+          "file": "ddl/alter_table_check_foreign_key.sql",
+          "sql": "alter table emp ALTER COLUMN deptno SET DEFAULT 10;"
+        },
+        {
+          "file": "ddl/alter_table_check_foreignkey_reference.sql",
+          "sql": "alter table dept ALTER COLUMN deptno SET DEFAULT 10;"
+        },
+        {
+          "file": "ddl/table_id.sql",
+          "sql": "alter table t2 alter column c set default true;"
+        }
+      ]
+    }
+  ]
+}
