@@ -509,6 +509,27 @@ fn validate_expr_with(
                 _ => Err(Error::unsupported("expression operator is not implemented")),
             }
         }
+        Expr::Substring {
+            expr,
+            substring_from,
+            substring_for,
+            ..
+        } => {
+            let values = crate::string_functions::substring_args(
+                expr,
+                substring_from.as_deref(),
+                substring_for.as_deref(),
+            )?;
+            let kinds = values
+                .iter()
+                .map(|value| {
+                    let kind = validate_expr(value, schema)?;
+                    reject_json(&kind)?;
+                    Ok(kind)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            crate::string_functions::validate("substring", &values, &kinds)
+        }
         Expr::Function(f) => {
             let values = args(f)?;
             let kinds = values

@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-12 — 字符串截取
+
+- Added：`SUBSTRING`/`SUBSTR`/`MID`、`LEFT` 和 `RIGHT` 的有界子集，支持 Unicode 码点、正负位置、NULL、整数和部分文本/浮点索引，以及既有过滤、分组、写入、事务和预处理。参数转换错误不会被其他 NULL 参数吞掉。DECIMAL 等转换、持久视图、字符集及部分字段标签仍有缺口；复用现有依赖与预算，无新 ABI 或存储格式，参考和边界见 [ADR 0110](docs/adr/0110-string-slices.md)。
+- 官方阶段回归：95 份相关及守护原文件为 **41 通过、54 失败**，语句匹配/不一致/上游忽略/异常 **2851/1777/24/0**；此前 40 份通过项保持，另有 914 份本阶段未重跑。23 份目标同夹具新增 193 次匹配、丢失 0 次；`function/func_string_right.test` 从 9/19 变为 28/0 并通过。匹配包括预期错误与清理。[逐文件和回归口径](docs/mo-regression.md#2026-11-12-字符串截取阶段回归)。
+- 定向验证：字符串函数测试 6 项通过。隔离 MO 4.2.8 / Connector-J 的主探针由 21/24 步完整输出不同降为 5/24；整数转换探针由 10/10 降为 1/10，NULL 与错误顺序探针由 5/6 降为 0/6。参考镜像与固定源码是否同版 **Unverified**；[探针](compatibility/results/2026-11-12-string-slice-probe-macos-arm64.json)、[转换](compatibility/results/2026-11-12-string-slice-conversion-macos-arm64.json)和 [NULL](compatibility/results/2026-11-12-string-slice-null-macos-arm64.json) 不替代官方原 case。
+- 工程验证：`make inventory`、`make check` 通过；Rust 测试默认忽略 42 项，其中 40 项需要指定旧版读取器，本阶段未单独复测旧版读取器。
+
 ### 2026-11-12 — 字符串裁剪、反转及大小写转换
 
 - Added：`LTRIM`、`RTRIM`、`REVERSE`、`UPPER`/`LOWER` 及别名的有界字符串、整数、BOOL、DATE 和 NULL 子集；支持既有过滤、分组、写入、事务和预处理路径。裁剪只去 ASCII 空格，反转按 Unicode 码点，大小写使用 Unicode 15 简单映射；复用现有包与 4 MiB 预算，无新依赖、ABI 或存储格式。DECIMAL 等隐式转换、持久视图、完整字符集和部分元数据仍有缺口，参考与取舍见 [ADR 0109](docs/adr/0109-string-transformations.md)。

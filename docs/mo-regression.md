@@ -1,5 +1,15 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-12 字符串截取阶段回归
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，开启元数据比较；原 case/result 和资源树前后摘要一致。上一版全量混合报告中，`SUBSTRING`/`SUBSTR`/`MID` 或 `LEFT`/`RIGHT` 名称与函数或表达式未实现错误共现于 **23 份**文件；同一语句可能包含其他未实现函数或前置失败，不能按共现数预测收益。选择这 23 份并守护此前 40 份通过项，benchmark 保留完整领域顺序。
+
+去重后的 **95 份为 41 通过、54 失败**，文件级上游忽略、异常、未执行及基础设施阻塞均为 0；语句匹配/不一致/上游忽略/异常 **2851/1777/24/0**，无超时、漏报或准备/清理错误。此前 40 份通过项保持，新增通过 `function/func_string_right.test`，以后的阶段也须守护它；其他 **914 份本阶段未重跑**。
+
+23 份目标按同一单文件隔离夹具的完整 SQL 成功多重集比较，新增 **193** 次、丢失 **0** 次；匹配包含预期错误和清理，不等于新增能力数。`function/func_string_right.test` 从 **9 匹配、19 不一致**变为 **28/0**；`function/func_string_substring.test` 从 **74/185** 变为 **175/84**，`function/func_string_left.sql` 从 **42/58** 变为 **57/43**，后两份仍失败。旧版目标的 12 份结果经二进制、输入、测试器、JVM、夹具及产物摘要核验后复用，另实际运行 11 份旧版及 57 个新版 tester 范围。初版候选也执行了 57 个范围，随后因隔离探针发现 NULL 与转换错误顺序差异而修正；最终候选重新运行上述 57 个范围。[最终逐文件和编排源码](../compatibility/results/2026-11-12-string-slice-final-regression-macos-arm64.json)、[初版结果](../compatibility/results/2026-11-12-string-slice-regression-macos-arm64.json)。目标与非 benchmark 守护使用临时服务及 JVM，不是一次跨领域端到端运行。
+
+最终候选二进制 SHA-256 `427e332a891a1a7911a58e1285f05f8efab27c0c5ee9eb8f738f186242b8aa72`。[隔离 MO 4.2.8 / Connector-J 主探针](../compatibility/results/2026-11-12-string-slice-probe-macos-arm64.json)的 24 步中，旧版/最终候选分别有 **21/5** 步完整输出不同；最终唯一的数据或错误码差异是浮点作为源字符串转换未实现，其余涉及建库影响行数、普通列 flags 和分组字段标签。[转换探针](../compatibility/results/2026-11-12-string-slice-conversion-macos-arm64.json) 10 步中最终 1 步为 DATE 索引拒绝的错误码差异；[NULL 与错误顺序探针](../compatibility/results/2026-11-12-string-slice-null-macos-arm64.json) 6 步最终全部一致。镜像与固定源码是否同版 **Unverified**；这些探针不替代官方原 case。
+
 ## 2026-11-12 字符串转换阶段回归
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，开启元数据比较，原 case/result 和资源树前后摘要一致。上一版全量混合报告中，106 条 `function is not implemented` 失败 SQL 文本与本阶段转换函数名共现，涉及 20 份文件；同一语句可能含其他未实现函数或前置失败，不能按共现数预测收益。选取这 20 份并守护此前 40 份通过项，benchmark 保留完整领域顺序。

@@ -1,0 +1,3216 @@
+{
+  "source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class StringSliceProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      String[][] q = {\n        {\"setup-db\", \"CREATE DATABASE string_slice_fixture\"},\n        {\"setup-use\", \"USE string_slice_fixture\"},\n        {\"setup-table\", \"CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(32),n INT)\"},\n        {\"setup-data\", \"INSERT INTO t VALUES(1,'你好é😀',2),(2,'abcd',-2),(3,NULL,1)\"},\n        {\"unicode\", \"SELECT substring('你好é😀',2,2),substr('你好é😀',-2),mid('你好é😀',-3,2),left('你好é😀',2),right('你好é😀',2)\"},\n        {\"syntax\", \"SELECT substring('abcdef' FROM 2 FOR 3),substring('abcdef' FROM -2),substring('abcdef',3),substr('abcdef',3,2),mid('abcdef',3,2)\"},\n        {\"start\", \"SELECT substring('abc',0),substring('abc',-4),substring('abc',4),substring('abc',-3),substring('abc',-1)\"},\n        {\"length\", \"SELECT substring('abc',1,0),substring('abc',1,-1),substring('abc',2,10),left('abc',0),right('abc',-2)\"},\n        {\"large\", \"SELECT substring('abc',4294967296,1),substring('abc',-4294967296,1),left('abc',4294967296),right('abc',4294967296)\"},\n        {\"null\", \"SELECT substring(NULL,1,1),substring('abc',NULL,1),substring('abc',1,NULL),left(NULL,1),right('abc',NULL)\"},\n        {\"integer-text\", \"SELECT substring(12345,2,2),mid(-12345,2,3),left(12345,2),right(12345,2)\"},\n        {\"string-index\", \"SELECT substring('abcdef','2','3'),left('abcdef','2'),right('abcdef','2')\"},\n        {\"float-index\", \"SELECT substring('abcdef',2.5,2.5),left('abcdef',2.5),right('abcdef',2.5)\"},\n        {\"float-text\", \"SELECT substring(123.5,2,2)\"},\n        {\"columns\", \"SELECT id,substring(s,n,2),left(s,2),right(s,2) FROM t ORDER BY id\"},\n        {\"filter\", \"SELECT id FROM t WHERE substring(s,1,1)='你' ORDER BY id\"},\n        {\"group\", \"SELECT substring(s,1,1),count(*) FROM t GROUP BY substring(s,1,1) ORDER BY substring(s,1,1)\"},\n        {\"nested\", \"SELECT reverse(substring('你好é',1,2)),upper(left('ab',1))\"},\n        {\"update\", \"UPDATE t SET s=substring(s,2) WHERE id=2\"},\n        {\"after-update\", \"SELECT s FROM t WHERE id=2\"},\n        {\"substring-arity\", \"SELECT substring('abc')\"},\n        {\"mid-arity\", \"SELECT mid('abc')\"},\n        {\"left-arity\", \"SELECT left('abc')\"}\n      };\n      for (String[] row : q) VectorMetricProbe.query(c, row[0], row[1]);\n      VectorMetricProbe.query(c, \"prepared\", \"SELECT substring('你好',2),left('abc',1)\", true);\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+  "source_sha256": "3b33db26bef748ce74b2a0eb372354fefe229a418cc5c78c145242cba2e9cec2",
+  "runner_source": "import hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / 'scripts'))\nimport autocommit_probe as instances\n\nsource = root / 'target/cj-subquery-probe/StringSliceProbe.java'\njars = [root / 'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        root / 'target/mo-tester/lib/gson-2.8.5.jar']\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\ndef client(cp, port, user, password):\n    result = instances.java(cp, 'StringSliceProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError('JDBC probe failed: ' + result.stderr[-1500:])\n    return json.loads(result.stdout)\n\nprevious_path = root / 'target/cj-subquery-probe/string-slice-baseline.json'\nprevious = json.loads(previous_path.read_text())\nassert digest(source) == previous['source_sha256']\nassert [digest(jar) for jar in jars] == [previous['connector_sha256'], previous['gson_sha256']]\nfor name, expected in previous['helper_sha256'].items():\n    assert digest(root / name) == expected\nimage_id = subprocess.check_output(['docker', 'image', 'inspect', 'matrixorigin/matrixone:4.2.8',\n                                    '--format', '{{.Id}}'], text=True).strip()\nassert image_id == previous['image_id']\nwith tempfile.TemporaryDirectory(prefix='mors-string-slice-classes-') as temporary:\n    cp = os.pathsep.join([temporary, *(str(jar) for jar in jars)])\n    subprocess.run(['javac', '-encoding', 'UTF-8', '-d', temporary, '-cp', cp,\n                    str(root / 'scripts/VectorMetricProbe.java'), str(root / 'scripts/CheckConnect.java'),\n                    str(source)], check=True)\n    candidate = instances.run_mors(root / 'bin/mors', cp, client=client)\n\nresult = {'source': source.read_text(), 'source_sha256': digest(source),\n          'runner_source': Path(__file__).read_text(), 'runner_source_sha256': digest(Path(__file__)),\n          'baseline_runner_source': previous['runner_source'],\n          'baseline_runner_sha256': previous['runner_source_sha256'],\n          'helper_sha256': previous['helper_sha256'], 'connector_sha256': digest(jars[0]),\n          'gson_sha256': digest(jars[1]), 'image': previous['image'], 'image_id': image_id,\n          'image_source_version_equal': 'Unverified',\n          'previous_binary_sha256': previous['binary_sha256'], 'binary_sha256': digest(root / 'bin/mors'),\n          'reference': previous['reference'], 'baseline': previous['baseline'], 'candidate': candidate,\n          'previous_differences': previous['differences'],\n          'differences': instances.differences(previous['reference'], candidate)}\nout = root / 'target/cj-subquery-probe/string-slice-fixed-candidate.json'\nif out.exists():\n    raise ValueError('refusing to overwrite existing result')\nout.write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\\n')\nprint(json.dumps({'steps': len(result['reference']), 'previous_differences': len(result['previous_differences']),\n                  'differences': len(result['differences']), 'binary_sha256': result['binary_sha256']}))\n",
+  "runner_source_sha256": "c649bd0578ef59ce964e91e129cb23c5f29b62a96fb8b0ea06d5e2a2caba3d9b",
+  "baseline_runner_source": "import hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / 'scripts'))\nimport autocommit_probe as instances\n\nsource = root / 'target/cj-subquery-probe/StringSliceProbe.java'\njars = [root / 'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        root / 'target/mo-tester/lib/gson-2.8.5.jar']\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\ndef client(cp, port, user, password):\n    result = instances.java(cp, 'StringSliceProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError('JDBC probe failed: ' + result.stderr[-1500:])\n    return json.loads(result.stdout)\n\nwith tempfile.TemporaryDirectory(prefix='mors-string-slice-classes-') as temporary:\n    cp = os.pathsep.join([temporary, *(str(jar) for jar in jars)])\n    subprocess.run(['javac', '-encoding', 'UTF-8', '-d', temporary, '-cp', cp,\n                    str(root / 'scripts/VectorMetricProbe.java'), str(root / 'scripts/CheckConnect.java'),\n                    str(source)], check=True)\n    reference = instances.run_reference('matrixorigin/matrixone:4.2.8',\n                                        Path('/Users/fangyuan/code/matrixone'), cp, client=client)\n    baseline = instances.run_mors(root / 'bin/mors', cp, client=client)\n\nimage_id = subprocess.check_output(['docker', 'image', 'inspect', 'matrixorigin/matrixone:4.2.8',\n                                    '--format', '{{.Id}}'], text=True).strip()\nresult = {'source': source.read_text(), 'source_sha256': digest(source),\n          'runner_source': Path(__file__).read_text(), 'runner_source_sha256': digest(Path(__file__)),\n          'helper_sha256': {str(p.relative_to(root)): digest(p) for p in\n                            [root / 'scripts/autocommit_probe.py', root / 'scripts/VectorMetricProbe.java',\n                             root / 'scripts/CheckConnect.java']},\n          'connector_sha256': digest(jars[0]), 'gson_sha256': digest(jars[1]),\n          'image': 'matrixorigin/matrixone:4.2.8', 'image_id': image_id,\n          'image_source_version_equal': 'Unverified', 'binary_sha256': digest(root / 'bin/mors'),\n          'reference': reference, 'baseline': baseline,\n          'differences': instances.differences(reference, baseline)}\nout = root / 'target/cj-subquery-probe/string-slice-baseline.json'\nif out.exists():\n    raise ValueError('refusing to overwrite existing result')\nout.write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\\n')\nprint(json.dumps({'steps': len(reference), 'differences': len(result['differences']),\n                  'binary_sha256': result['binary_sha256']}))\n",
+  "baseline_runner_sha256": "cb985b591a69ea886d1be45fc1e9d0b111e29c1e203e5bf0e6fbdba993b9238d",
+  "helper_sha256": {
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393"
+  },
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "gson_sha256": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81",
+  "image": "matrixorigin/matrixone:4.2.8",
+  "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "image_source_version_equal": "Unverified",
+  "previous_binary_sha256": "763f070edcc54843ea5b5382a92754df37ca884f37d06d7195c45adda796601f",
+  "binary_sha256": "427e332a891a1a7911a58e1285f05f8efab27c0c5ee9eb8f738f186242b8aa72",
+  "reference": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE string_slice_fixture",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE string_slice_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(32),n INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'你好é😀',2),(2,'abcd',-2),(3,NULL,1)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "unicode",
+      "sql": "SELECT substring('你好é😀',2,2),substr('你好é😀',-2),mid('你好é😀',-3,2),left('你好é😀',2),right('你好é😀',2)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(你好é😀, 2, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substr(你好é😀, -2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "mid(你好é😀, -3, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(你好é😀, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(你好é😀, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "好é",
+          "é😀",
+          "好é",
+          "你好",
+          "é😀"
+        ]
+      ]
+    },
+    {
+      "label": "syntax",
+      "sql": "SELECT substring('abcdef' FROM 2 FOR 3),substring('abcdef' FROM -2),substring('abcdef',3),substr('abcdef',3,2),mid('abcdef',3,2)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abcdef, 2, 3)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abcdef, -2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abcdef, 3)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substr(abcdef, 3, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "mid(abcdef, 3, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "bcd",
+          "ef",
+          "cdef",
+          "cd",
+          "cd"
+        ]
+      ]
+    },
+    {
+      "label": "start",
+      "sql": "SELECT substring('abc',0),substring('abc',-4),substring('abc',4),substring('abc',-3),substring('abc',-1)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abc, 0)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, -4)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, 4)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, -3)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, -1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "",
+          "abc",
+          "c"
+        ]
+      ]
+    },
+    {
+      "label": "length",
+      "sql": "SELECT substring('abc',1,0),substring('abc',1,-1),substring('abc',2,10),left('abc',0),right('abc',-2)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abc, 1, 0)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, 1, -1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, 2, 10)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(abc, 0)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(abc, -2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "bc",
+          "",
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "large",
+      "sql": "SELECT substring('abc',4294967296,1),substring('abc',-4294967296,1),left('abc',4294967296),right('abc',4294967296)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abc, 4294967296, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, -4294967296, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(abc, 4294967296)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(abc, 4294967296)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "abc",
+          "abc"
+        ]
+      ]
+    },
+    {
+      "label": "null",
+      "sql": "SELECT substring(NULL,1,1),substring('abc',NULL,1),substring('abc',1,NULL),left(NULL,1),right('abc',NULL)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(null, 1, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, null, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, 1, null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(null, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(abc, null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "integer-text",
+      "sql": "SELECT substring(12345,2,2),mid(-12345,2,3),left(12345,2),right(12345,2)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(12345, 2, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "mid(-12345, 2, 3)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(12345, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(12345, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "23",
+          "123",
+          "12",
+          "45"
+        ]
+      ]
+    },
+    {
+      "label": "string-index",
+      "sql": "SELECT substring('abcdef','2','3'),left('abcdef','2'),right('abcdef','2')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abcdef, 2, 3)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(abcdef, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(abcdef, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "bcd",
+          "ab",
+          "ef"
+        ]
+      ]
+    },
+    {
+      "label": "float-index",
+      "sql": "SELECT substring('abcdef',2.5,2.5),left('abcdef',2.5),right('abcdef',2.5)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abcdef, 2.5, 2.5)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(abcdef, 2.5)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(abcdef, 2.5)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "cde",
+          "abc",
+          "def"
+        ]
+      ]
+    },
+    {
+      "label": "float-text",
+      "sql": "SELECT substring(123.5,2,2)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(123.5, 2, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "23"
+        ]
+      ]
+    },
+    {
+      "label": "columns",
+      "sql": "SELECT id,substring(s,n,2),left(s,2),right(s,2) FROM t ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        },
+        {
+          "name": "substring(s, n, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(s, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(s, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "好é",
+          "你好",
+          "é😀"
+        ],
+        [
+          "2",
+          "cd",
+          "ab",
+          "cd"
+        ],
+        [
+          "3",
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "filter",
+      "sql": "SELECT id FROM t WHERE substring(s,1,1)='你' ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "group",
+      "sql": "SELECT substring(s,1,1),count(*) FROM t GROUP BY substring(s,1,1) ORDER BY substring(s,1,1)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(s, 1, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "count(*)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          "1"
+        ],
+        [
+          "a",
+          "1"
+        ],
+        [
+          "你",
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT reverse(substring('你好é',1,2)),upper(left('ab',1))",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "reverse(substring(你好é, 1, 2))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(left(ab, 1))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "好你",
+          "A"
+        ]
+      ]
+    },
+    {
+      "label": "update",
+      "sql": "UPDATE t SET s=substring(s,2) WHERE id=2",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "after-update",
+      "sql": "SELECT s FROM t WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "bcd"
+        ]
+      ]
+    },
+    {
+      "label": "substring-arity",
+      "sql": "SELECT substring('abc')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function substring, bad value [VARCHAR]"
+      }
+    },
+    {
+      "label": "mid-arity",
+      "sql": "SELECT mid('abc')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function mid, bad value [VARCHAR]"
+      }
+    },
+    {
+      "label": "left-arity",
+      "sql": "SELECT left('abc')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function left, bad value [VARCHAR]"
+      }
+    },
+    {
+      "label": "prepared",
+      "sql": "SELECT substring('你好',2),left('abc',1)",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "substring(你好, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(abc, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "好",
+          "a"
+        ]
+      ]
+    }
+  ],
+  "baseline": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE string_slice_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE string_slice_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(32),n INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'你好é😀',2),(2,'abcd',-2),(3,NULL,1)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "unicode",
+      "sql": "SELECT substring('你好é😀',2,2),substr('你好é😀',-2),mid('你好é😀',-3,2),left('你好é😀',2),right('你好é😀',2)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "syntax",
+      "sql": "SELECT substring('abcdef' FROM 2 FOR 3),substring('abcdef' FROM -2),substring('abcdef',3),substr('abcdef',3,2),mid('abcdef',3,2)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "start",
+      "sql": "SELECT substring('abc',0),substring('abc',-4),substring('abc',4),substring('abc',-3),substring('abc',-1)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "length",
+      "sql": "SELECT substring('abc',1,0),substring('abc',1,-1),substring('abc',2,10),left('abc',0),right('abc',-2)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "large",
+      "sql": "SELECT substring('abc',4294967296,1),substring('abc',-4294967296,1),left('abc',4294967296),right('abc',4294967296)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "null",
+      "sql": "SELECT substring(NULL,1,1),substring('abc',NULL,1),substring('abc',1,NULL),left(NULL,1),right('abc',NULL)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "integer-text",
+      "sql": "SELECT substring(12345,2,2),mid(-12345,2,3),left(12345,2),right(12345,2)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "string-index",
+      "sql": "SELECT substring('abcdef','2','3'),left('abcdef','2'),right('abcdef','2')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "float-index",
+      "sql": "SELECT substring('abcdef',2.5,2.5),left('abcdef',2.5),right('abcdef',2.5)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "float-text",
+      "sql": "SELECT substring(123.5,2,2)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "columns",
+      "sql": "SELECT id,substring(s,n,2),left(s,2),right(s,2) FROM t ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "filter",
+      "sql": "SELECT id FROM t WHERE substring(s,1,1)='你' ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "group",
+      "sql": "SELECT substring(s,1,1),count(*) FROM t GROUP BY substring(s,1,1) ORDER BY substring(s,1,1)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT reverse(substring('你好é',1,2)),upper(left('ab',1))",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "update",
+      "sql": "UPDATE t SET s=substring(s,2) WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "after-update",
+      "sql": "SELECT s FROM t WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "abcd"
+        ]
+      ]
+    },
+    {
+      "label": "substring-arity",
+      "sql": "SELECT substring('abc')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    },
+    {
+      "label": "mid-arity",
+      "sql": "SELECT mid('abc')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "left-arity",
+      "sql": "SELECT left('abc')",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "prepared",
+      "sql": "SELECT substring('你好',2),left('abc',1)",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "expression is not implemented"
+      }
+    }
+  ],
+  "candidate": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE string_slice_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE string_slice_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(32),n INT)",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'你好é😀',2),(2,'abcd',-2),(3,NULL,1)",
+      "prepared": false,
+      "affected": 3
+    },
+    {
+      "label": "unicode",
+      "sql": "SELECT substring('你好é😀',2,2),substr('你好é😀',-2),mid('你好é😀',-3,2),left('你好é😀',2),right('你好é😀',2)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(你好é😀, 2, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substr(你好é😀, -2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "mid(你好é😀, -3, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(你好é😀, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(你好é😀, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "好é",
+          "é😀",
+          "好é",
+          "你好",
+          "é😀"
+        ]
+      ]
+    },
+    {
+      "label": "syntax",
+      "sql": "SELECT substring('abcdef' FROM 2 FOR 3),substring('abcdef' FROM -2),substring('abcdef',3),substr('abcdef',3,2),mid('abcdef',3,2)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abcdef, 2, 3)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abcdef, -2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abcdef, 3)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substr(abcdef, 3, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "mid(abcdef, 3, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "bcd",
+          "ef",
+          "cdef",
+          "cd",
+          "cd"
+        ]
+      ]
+    },
+    {
+      "label": "start",
+      "sql": "SELECT substring('abc',0),substring('abc',-4),substring('abc',4),substring('abc',-3),substring('abc',-1)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abc, 0)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, -4)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, 4)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, -3)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, -1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "",
+          "abc",
+          "c"
+        ]
+      ]
+    },
+    {
+      "label": "length",
+      "sql": "SELECT substring('abc',1,0),substring('abc',1,-1),substring('abc',2,10),left('abc',0),right('abc',-2)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abc, 1, 0)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, 1, -1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, 2, 10)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(abc, 0)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(abc, -2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "bc",
+          "",
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "large",
+      "sql": "SELECT substring('abc',4294967296,1),substring('abc',-4294967296,1),left('abc',4294967296),right('abc',4294967296)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abc, 4294967296, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, -4294967296, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(abc, 4294967296)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(abc, 4294967296)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "abc",
+          "abc"
+        ]
+      ]
+    },
+    {
+      "label": "null",
+      "sql": "SELECT substring(NULL,1,1),substring('abc',NULL,1),substring('abc',1,NULL),left(NULL,1),right('abc',NULL)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(null, 1, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, null, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "substring(abc, 1, null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(null, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(abc, null)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "integer-text",
+      "sql": "SELECT substring(12345,2,2),mid(-12345,2,3),left(12345,2),right(12345,2)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(12345, 2, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "mid(-12345, 2, 3)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(12345, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(12345, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "23",
+          "123",
+          "12",
+          "45"
+        ]
+      ]
+    },
+    {
+      "label": "string-index",
+      "sql": "SELECT substring('abcdef','2','3'),left('abcdef','2'),right('abcdef','2')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abcdef, 2, 3)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(abcdef, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(abcdef, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "bcd",
+          "ab",
+          "ef"
+        ]
+      ]
+    },
+    {
+      "label": "float-index",
+      "sql": "SELECT substring('abcdef',2.5,2.5),left('abcdef',2.5),right('abcdef',2.5)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abcdef, 2.5, 2.5)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(abcdef, 2.5)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(abcdef, 2.5)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "cde",
+          "abc",
+          "def"
+        ]
+      ]
+    },
+    {
+      "label": "float-text",
+      "sql": "SELECT substring(123.5,2,2)",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "string function conversion for this type is not implemented"
+      }
+    },
+    {
+      "label": "columns",
+      "sql": "SELECT id,substring(s,n,2),left(s,2),right(s,2) FROM t ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        },
+        {
+          "name": "substring(s, n, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(s, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "right(s, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "好é",
+          "你好",
+          "é😀"
+        ],
+        [
+          "2",
+          "cd",
+          "ab",
+          "cd"
+        ],
+        [
+          "3",
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "filter",
+      "sql": "SELECT id FROM t WHERE substring(s,1,1)='你' ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "group",
+      "sql": "SELECT substring(s,1,1),count(*) FROM t GROUP BY substring(s,1,1) ORDER BY substring(s,1,1)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "SUBSTRING(s, 1, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "count(*)",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null,
+          "1"
+        ],
+        [
+          "a",
+          "1"
+        ],
+        [
+          "你",
+          "1"
+        ]
+      ]
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT reverse(substring('你好é',1,2)),upper(left('ab',1))",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "reverse(substring(你好é, 1, 2))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "upper(left(ab, 1))",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "好你",
+          "A"
+        ]
+      ]
+    },
+    {
+      "label": "update",
+      "sql": "UPDATE t SET s=substring(s,2) WHERE id=2",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "after-update",
+      "sql": "SELECT s FROM t WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "bcd"
+        ]
+      ]
+    },
+    {
+      "label": "substring-arity",
+      "sql": "SELECT substring('abc')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function substring, bad value [VARCHAR]"
+      }
+    },
+    {
+      "label": "mid-arity",
+      "sql": "SELECT mid('abc')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function mid, bad value [VARCHAR]"
+      }
+    },
+    {
+      "label": "left-arity",
+      "sql": "SELECT left('abc')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function left, bad value [VARCHAR]"
+      }
+    },
+    {
+      "label": "prepared",
+      "sql": "SELECT substring('你好',2),left('abc',1)",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "substring(你好, 2)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "left(abc, 1)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "好",
+          "a"
+        ]
+      ]
+    }
+  ],
+  "previous_differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "unicode",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(你好é😀, 2, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substr(你好é😀, -2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "mid(你好é😀, -3, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "left(你好é😀, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "right(你好é😀, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "好é",
+            "é😀",
+            "好é",
+            "你好",
+            "é😀"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "syntax",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(abcdef, 2, 3)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substring(abcdef, -2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substring(abcdef, 3)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substr(abcdef, 3, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "mid(abcdef, 3, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "bcd",
+            "ef",
+            "cdef",
+            "cd",
+            "cd"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "start",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(abc, 0)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substring(abc, -4)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substring(abc, 4)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substring(abc, -3)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substring(abc, -1)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "",
+            "",
+            "",
+            "abc",
+            "c"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "length",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(abc, 1, 0)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substring(abc, 1, -1)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substring(abc, 2, 10)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "left(abc, 0)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "right(abc, -2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "",
+            "",
+            "bc",
+            "",
+            ""
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "large",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(abc, 4294967296, 1)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substring(abc, -4294967296, 1)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "left(abc, 4294967296)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "right(abc, 4294967296)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "",
+            "",
+            "abc",
+            "abc"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "null",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(null, 1, 1)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substring(abc, null, 1)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "substring(abc, 1, null)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "left(null, 1)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "right(abc, null)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null,
+            null,
+            null,
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "integer-text",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(12345, 2, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "mid(-12345, 2, 3)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "left(12345, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "right(12345, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "23",
+            "123",
+            "12",
+            "45"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "string-index",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(abcdef, 2, 3)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "left(abcdef, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "right(abcdef, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "bcd",
+            "ab",
+            "ef"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "float-index",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(abcdef, 2.5, 2.5)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "left(abcdef, 2.5)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "right(abcdef, 2.5)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "cde",
+            "abc",
+            "def"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "float-text",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(123.5, 2, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "23"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "columns",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "substring(s, n, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "left(s, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "right(s, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "好é",
+            "你好",
+            "é😀"
+          ],
+          [
+            "2",
+            "cd",
+            "ab",
+            "cd"
+          ],
+          [
+            "3",
+            null,
+            null,
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "filter",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "group",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(s, 1, 1)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "count(*)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            "1"
+          ],
+          [
+            "a",
+            "1"
+          ],
+          [
+            "你",
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "nested",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "reverse(substring(你好é, 1, 2))",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "upper(left(ab, 1))",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "好你",
+            "A"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "update",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "after-update",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "bcd"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "abcd"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "substring-arity",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function substring, bad value [VARCHAR]"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    },
+    {
+      "label": "mid-arity",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function mid, bad value [VARCHAR]"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "left-arity",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function left, bad value [VARCHAR]"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "prepared",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "substring(你好, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "left(abc, 1)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "好",
+            "a"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "expression is not implemented"
+        }
+      }
+    }
+  ],
+  "differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "float-text",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(123.5, 2, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "23"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "string function conversion for this type is not implemented"
+        }
+      }
+    },
+    {
+      "label": "columns",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          },
+          {
+            "name": "substring(s, n, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "left(s, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "right(s, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "好é",
+            "你好",
+            "é😀"
+          ],
+          [
+            "2",
+            "cd",
+            "ab",
+            "cd"
+          ],
+          [
+            "3",
+            null,
+            null,
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          },
+          {
+            "name": "substring(s, n, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "left(s, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "right(s, 2)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "好é",
+            "你好",
+            "é😀"
+          ],
+          [
+            "2",
+            "cd",
+            "ab",
+            "cd"
+          ],
+          [
+            "3",
+            null,
+            null,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "filter",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "group",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(s, 1, 1)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "count(*)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            "1"
+          ],
+          [
+            "a",
+            "1"
+          ],
+          [
+            "你",
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "SUBSTRING(s, 1, 1)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "count(*)",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null,
+            "1"
+          ],
+          [
+            "a",
+            "1"
+          ],
+          [
+            "你",
+            "1"
+          ]
+        ]
+      }
+    }
+  ]
+}

@@ -21,6 +21,11 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "lower"
             | "to_lower"
             | "lcase"
+            | "substring"
+            | "substr"
+            | "mid"
+            | "left"
+            | "right"
     )
 }
 
@@ -29,8 +34,29 @@ fn valid_arity(name: &str, count: usize) -> bool {
         "length" | "octet_length" | "char_length" | "lengthutf8" | "ltrim" | "rtrim"
         | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" => count == 1,
         "concat" | "concat_ws" => count >= 2,
+        "substring" | "substr" | "mid" => (2..=3).contains(&count),
+        "left" | "right" => count == 2,
         _ => false,
     }
+}
+
+pub(crate) fn substring_args<'a>(
+    expr: &'a Expr,
+    from: Option<&'a Expr>,
+    length: Option<&'a Expr>,
+) -> Result<Vec<&'a Expr>> {
+    let mut values = vec![expr];
+    if let Some(from) = from {
+        values.push(from);
+    } else if length.is_some() {
+        return Err(Error::unsupported(
+            "substring without a starting position is not implemented",
+        ));
+    }
+    if let Some(length) = length {
+        values.push(length);
+    }
+    Ok(values)
 }
 
 // Views persist their SQL. Reject new functions until the storage format has a
@@ -40,8 +66,8 @@ pub(crate) fn in_query(query: &Query) -> bool {
     impl Visitor for Find {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if let Expr::Function(function) = expr
-                && is_string_function(&function.name.to_string())
+            if matches!(expr, Expr::Substring { .. })
+                || matches!(expr, Expr::Function(function) if is_string_function(&function.name.to_string()))
             {
                 self.0 = true;
                 return ControlFlow::Break(());
@@ -68,7 +94,9 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
             format!("invalid argument function {name}, bad value [{labels}]"),
         ));
     }
-    if kinds.iter().any(|kind| {
+    let slicing = matches!(name, "substring" | "substr" | "mid" | "left" | "right");
+    let strings = if slicing { &kinds[..1] } else { kinds };
+    if strings.iter().any(|kind| {
         !kind.is_integer()
             && !matches!(
                 kind,
@@ -77,6 +105,24 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
     }) {
         return Err(Error::unsupported(
             "string function conversion for this type is not implemented",
+        ));
+    }
+    if slicing
+        && kinds[1..].iter().any(|kind| {
+            !kind.is_integer()
+                && !matches!(
+                    kind,
+                    Kind::Bool
+                        | Kind::Text
+                        | Kind::Char(_)
+                        | Kind::Varchar(_)
+                        | Kind::Float
+                        | Kind::Float32
+                )
+        })
+    {
+        return Err(Error::unsupported(
+            "string slice index conversion for this type is not implemented",
         ));
     }
     Ok(match name {
@@ -108,6 +154,83 @@ fn append(result: &mut String, value: &str) -> Result<()> {
     }
     result.push_str(value);
     Ok(())
+}
+
+fn slice_index(value: Cell) -> Result<Option<i64>> {
+    let out_of_range = |value: &str| {
+        Error::new(
+            1690,
+            "22001",
+            format!("data out of range: data type int64, value '{value}'"),
+        )
+    };
+    match value {
+        Cell::Null => Ok(None),
+        Cell::Int(value) => Ok(Some(value)),
+        Cell::UInt(value) => i64::try_from(value)
+            .map(Some)
+            .map_err(|_| out_of_range(&value.to_string())),
+        Cell::Float(value) => {
+            let rounded = value.round();
+            if !rounded.is_finite() || rounded < i64::MIN as f64 || rounded >= -(i64::MIN as f64) {
+                return Err(out_of_range(&value.to_string()));
+            }
+            Ok(Some(rounded as i64))
+        }
+        Cell::Text(value) => {
+            let value = value.trim();
+            let result = if let Some(hex) = value
+                .strip_prefix("0x")
+                .or_else(|| value.strip_prefix("0X"))
+            {
+                i64::from_str_radix(hex, 16)
+            } else {
+                value.parse::<i64>()
+            };
+            result.map(Some).map_err(|error| match error.kind() {
+                std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
+                    out_of_range(value)
+                }
+                _ => Error::new(
+                    20203,
+                    "HY000",
+                    format!("invalid argument cast to int, bad value {value}"),
+                ),
+            })
+        }
+        _ => Err(Error::unsupported(
+            "string slice index conversion for this type is not implemented",
+        )),
+    }
+}
+
+fn slice(value: &str, start: i64, length: Option<i64>) -> &str {
+    let count = value.chars().count();
+    let offset = if start > 0 {
+        usize::try_from(start - 1).ok().filter(|n| *n < count)
+    } else if start < 0 {
+        usize::try_from(start.unsigned_abs())
+            .ok()
+            .filter(|n| *n <= count)
+            .map(|n| count - n)
+    } else {
+        None
+    };
+    let Some(offset) = offset else { return "" };
+    let take = match length {
+        Some(n) if n <= 0 => 0,
+        Some(n) => usize::try_from(n).unwrap_or(usize::MAX).min(count - offset),
+        None => count - offset,
+    };
+    let first = value
+        .char_indices()
+        .nth(offset)
+        .map_or(value.len(), |(i, _)| i);
+    let last = value[first..]
+        .char_indices()
+        .nth(take)
+        .map_or(value.len(), |(i, _)| first + i);
+    &value[first..last]
 }
 
 // The pinned Unicode 15 data also contains full mappings. Go's unicode.ToUpper
@@ -150,6 +273,34 @@ where
         } else {
             Cell::UInt(value.chars().count() as u64)
         });
+    }
+    if matches!(name, "substring" | "substr" | "mid" | "left" | "right") {
+        let value = text(eval(values[0])?)?;
+        let index = slice_index(eval(values[1])?)?;
+        let length = if values.len() == 3 {
+            Some(slice_index(eval(values[2])?)?)
+        } else {
+            None
+        };
+        let (Some(value), Some(index)) = (value, index) else {
+            return Ok(Cell::Null);
+        };
+        if length == Some(None) {
+            return Ok(Cell::Null);
+        }
+        let length = length.flatten();
+        let part = match name {
+            "left" => slice(&value, 1, Some(index)),
+            "right" if index <= 0 => "",
+            "right" if usize::try_from(index).unwrap_or(usize::MAX) >= value.chars().count() => {
+                &value
+            }
+            "right" => slice(&value, -index, None),
+            _ => slice(&value, index, length),
+        };
+        let mut result = String::new();
+        append(&mut result, part)?;
+        return Ok(Cell::Text(result));
     }
     if matches!(
         name,

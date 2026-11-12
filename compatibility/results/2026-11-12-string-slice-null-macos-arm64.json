@@ -1,0 +1,424 @@
+{
+  "source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class StringSliceNullProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      String[][] q = {\n        {\"null-invalid-start\", \"SELECT substring(NULL,'bad')\"},\n        {\"null-invalid-length\", \"SELECT substring('abc',NULL,'bad')\"},\n        {\"null-source-invalid-length\", \"SELECT substring(NULL,1,'bad')\"},\n        {\"invalid-start-null-length\", \"SELECT substring('abc','bad',NULL)\"},\n        {\"null-unsigned-overflow\", \"SELECT substring(NULL,18446744073709551615)\"},\n        {\"null-right-invalid\", \"SELECT right(NULL,'bad')\"}\n      };\n      for (String[] row : q) VectorMetricProbe.query(c, row[0], row[1]);\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+  "source_sha256": "187f7102cce2f9430955e3a70d27f3526bffc1a1559a6044a097f3d2189e4352",
+  "runner_source": "import hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / 'scripts'))\nimport autocommit_probe as instances\n\nsource = root / 'target/cj-subquery-probe/StringSliceNullProbe.java'\njars = [root / 'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        root / 'target/mo-tester/lib/gson-2.8.5.jar']\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\ndef client(cp, port, user, password):\n    result = instances.java(cp, 'StringSliceNullProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError('JDBC probe failed: ' + result.stderr[-1500:])\n    return json.loads(result.stdout)\n\nprevious_path = root / 'target/cj-subquery-probe/string-slice-null.json'\nprevious = json.loads(previous_path.read_text())\nassert digest(source) == previous['source_sha256']\nassert [digest(jar) for jar in jars] == [previous['connector_sha256'], previous['gson_sha256']]\nfor name, expected in previous['helper_sha256'].items():\n    assert digest(root / name) == expected\nimage_id = subprocess.check_output(['docker', 'image', 'inspect', 'matrixorigin/matrixone:4.2.8',\n                                    '--format', '{{.Id}}'], text=True).strip()\nassert image_id == previous['image_id']\nwith tempfile.TemporaryDirectory(prefix='mors-string-slice-classes-') as temporary:\n    cp = os.pathsep.join([temporary, *(str(jar) for jar in jars)])\n    subprocess.run(['javac', '-encoding', 'UTF-8', '-d', temporary, '-cp', cp,\n                    str(root / 'scripts/VectorMetricProbe.java'), str(root / 'scripts/CheckConnect.java'),\n                    str(source)], check=True)\n    candidate = instances.run_mors(root / 'bin/mors', cp, client=client)\n\nresult = {'source': source.read_text(), 'source_sha256': digest(source),\n          'runner_source': Path(__file__).read_text(), 'runner_source_sha256': digest(Path(__file__)),\n          'baseline_runner_source': previous['runner_source'],\n          'baseline_runner_sha256': previous['runner_source_sha256'],\n          'helper_sha256': previous['helper_sha256'], 'connector_sha256': digest(jars[0]),\n          'gson_sha256': digest(jars[1]), 'image': previous['image'], 'image_id': image_id,\n          'image_source_version_equal': 'Unverified',\n          'previous_binary_sha256': previous['binary_sha256'], 'binary_sha256': digest(root / 'bin/mors'),\n          'reference': previous['reference'], 'baseline': previous['baseline'], 'candidate': candidate,\n          'previous_differences': previous['differences'],\n          'differences': instances.differences(previous['reference'], candidate)}\nout = root / 'target/cj-subquery-probe/string-slice-null-final.json'\nif out.exists():\n    raise ValueError('refusing to overwrite existing result')\nout.write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\\n')\nprint(json.dumps({'steps': len(result['reference']), 'previous_differences': len(result['previous_differences']),\n                  'differences': len(result['differences']), 'binary_sha256': result['binary_sha256']}))\n",
+  "runner_source_sha256": "05087abf8333386e3979caa4e9befdf75c74491a624846882e6a40febb839779",
+  "baseline_runner_source": "import hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / 'scripts'))\nimport autocommit_probe as instances\n\nsource = root / 'target/cj-subquery-probe/StringSliceNullProbe.java'\njars = [root / 'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        root / 'target/mo-tester/lib/gson-2.8.5.jar']\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\ndef client(cp, port, user, password):\n    result = instances.java(cp, 'StringSliceNullProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError('JDBC probe failed: ' + result.stderr[-1500:])\n    return json.loads(result.stdout)\n\nwith tempfile.TemporaryDirectory(prefix='mors-string-slice-classes-') as temporary:\n    cp = os.pathsep.join([temporary, *(str(jar) for jar in jars)])\n    subprocess.run(['javac', '-encoding', 'UTF-8', '-d', temporary, '-cp', cp,\n                    str(root / 'scripts/VectorMetricProbe.java'), str(root / 'scripts/CheckConnect.java'),\n                    str(source)], check=True)\n    reference = instances.run_reference('matrixorigin/matrixone:4.2.8',\n                                        Path('/Users/fangyuan/code/matrixone'), cp, client=client)\n    baseline = instances.run_mors(root / 'bin/mors', cp, client=client)\n\nimage_id = subprocess.check_output(['docker', 'image', 'inspect', 'matrixorigin/matrixone:4.2.8',\n                                    '--format', '{{.Id}}'], text=True).strip()\nresult = {'source': source.read_text(), 'source_sha256': digest(source),\n          'runner_source': Path(__file__).read_text(), 'runner_source_sha256': digest(Path(__file__)),\n          'helper_sha256': {str(p.relative_to(root)): digest(p) for p in\n                            [root / 'scripts/autocommit_probe.py', root / 'scripts/VectorMetricProbe.java',\n                             root / 'scripts/CheckConnect.java']},\n          'connector_sha256': digest(jars[0]), 'gson_sha256': digest(jars[1]),\n          'image': 'matrixorigin/matrixone:4.2.8', 'image_id': image_id,\n          'image_source_version_equal': 'Unverified', 'binary_sha256': digest(root / 'bin/mors'),\n          'reference': reference, 'baseline': baseline,\n          'differences': instances.differences(reference, baseline)}\nout = root / 'target/cj-subquery-probe/string-slice-null.json'\nif out.exists():\n    raise ValueError('refusing to overwrite existing result')\nout.write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\\n')\nprint(json.dumps({'steps': len(reference), 'differences': len(result['differences']),\n                  'binary_sha256': result['binary_sha256']}))\n",
+  "baseline_runner_sha256": "ce8a24ffb7fe8e9d1a29b64f18f52254f10f75b428163e9cc8c2a9d024045cd8",
+  "helper_sha256": {
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393"
+  },
+  "connector_sha256": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+  "gson_sha256": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81",
+  "image": "matrixorigin/matrixone:4.2.8",
+  "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "image_source_version_equal": "Unverified",
+  "previous_binary_sha256": "0967f3a135dc77747868e439dfecd352a2b99e44f7e95e9c0691af28d61e84ef",
+  "binary_sha256": "427e332a891a1a7911a58e1285f05f8efab27c0c5ee9eb8f738f186242b8aa72",
+  "reference": [
+    {
+      "label": "null-invalid-start",
+      "sql": "SELECT substring(NULL,'bad')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "null-invalid-length",
+      "sql": "SELECT substring('abc',NULL,'bad')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "null-source-invalid-length",
+      "sql": "SELECT substring(NULL,1,'bad')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "invalid-start-null-length",
+      "sql": "SELECT substring('abc','bad',NULL)",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "null-unsigned-overflow",
+      "sql": "SELECT substring(NULL,18446744073709551615)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type int64, value '18446744073709551615'"
+      }
+    },
+    {
+      "label": "null-right-invalid",
+      "sql": "SELECT right(NULL,'bad')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    }
+  ],
+  "baseline": [
+    {
+      "label": "null-invalid-start",
+      "sql": "SELECT substring(NULL,'bad')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(null, bad)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "null-invalid-length",
+      "sql": "SELECT substring('abc',NULL,'bad')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(abc, null, bad)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "null-source-invalid-length",
+      "sql": "SELECT substring(NULL,1,'bad')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(null, 1, bad)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "invalid-start-null-length",
+      "sql": "SELECT substring('abc','bad',NULL)",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "null-unsigned-overflow",
+      "sql": "SELECT substring(NULL,18446744073709551615)",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "substring(null, 18446744073709551615)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "null-right-invalid",
+      "sql": "SELECT right(NULL,'bad')",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "right(null, bad)",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    }
+  ],
+  "candidate": [
+    {
+      "label": "null-invalid-start",
+      "sql": "SELECT substring(NULL,'bad')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "null-invalid-length",
+      "sql": "SELECT substring('abc',NULL,'bad')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "null-source-invalid-length",
+      "sql": "SELECT substring(NULL,1,'bad')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "invalid-start-null-length",
+      "sql": "SELECT substring('abc','bad',NULL)",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "null-unsigned-overflow",
+      "sql": "SELECT substring(NULL,18446744073709551615)",
+      "prepared": false,
+      "error": {
+        "code": 1690,
+        "state": "22001",
+        "message": "Data truncation: data out of range: data type int64, value '18446744073709551615'"
+      }
+    },
+    {
+      "label": "null-right-invalid",
+      "sql": "SELECT right(NULL,'bad')",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    }
+  ],
+  "previous_differences": [
+    {
+      "label": "null-invalid-start",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value bad"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(null, bad)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "null-invalid-length",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value bad"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(abc, null, bad)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "null-source-invalid-length",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value bad"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(null, 1, bad)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "null-unsigned-overflow",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int64, value '18446744073709551615'"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "substring(null, 18446744073709551615)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "null-right-invalid",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value bad"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "right(null, bad)",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    }
+  ],
+  "differences": []
+}

@@ -511,6 +511,27 @@ fn vector_label(expr: &Expr) -> Option<String> {
 }
 
 fn string_function_label(expr: &Expr) -> Option<String> {
+    if let Expr::Substring {
+        expr,
+        substring_from,
+        substring_for,
+        ..
+    } = expr
+    {
+        let args = crate::string_functions::substring_args(
+            expr,
+            substring_from.as_deref(),
+            substring_for.as_deref(),
+        )
+        .ok()?;
+        return Some(format!(
+            "substring({})",
+            args.iter()
+                .map(|arg| string_function_argument(arg))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     let Expr::Function(function) = expr else {
         return None;
     };

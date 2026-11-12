@@ -545,6 +545,19 @@ pub(crate) fn eval(
                 _ => return Err(Error::unsupported("operator is not implemented")),
             })))
         }
+        Expr::Substring {
+            expr,
+            substring_from,
+            substring_for,
+            ..
+        } => {
+            let values = crate::string_functions::substring_args(
+                expr,
+                substring_from.as_deref(),
+                substring_for.as_deref(),
+            )?;
+            crate::string_functions::evaluate("substring", &values, recurse)
+        }
         Expr::Function(f) => {
             let values = args(f)?;
             match f.name.to_string().to_ascii_lowercase().as_str() {

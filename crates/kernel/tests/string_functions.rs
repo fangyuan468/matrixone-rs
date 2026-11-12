@@ -244,3 +244,136 @@ fn uppercase_expansion_respects_the_expression_result_budget() {
         vec![vec![Cell::Int(60_000)]]
     );
 }
+
+#[test]
+fn string_slices_follow_unicode_positions_and_checked_index_conversions() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    assert_eq!(
+        sql(&mut session, "SELECT substring('你好é😀',2,2),substr('你好é😀',-2),mid('你好é😀',-3,2),left('你好é😀',2),right('你好é😀',2)").rows,
+        vec![vec![Cell::Text("好é".into()), Cell::Text("é😀".into()), Cell::Text("好é".into()), Cell::Text("你好".into()), Cell::Text("é😀".into())]]
+    );
+    let syntax = sql(
+        &mut session,
+        "SELECT substring('abcdef' FROM 2 FOR 3),substring('abcdef' FROM -2),substring('abcdef',3),substr('abcdef',3,2),mid('abcdef',3,2)",
+    );
+    assert_eq!(
+        syntax.rows,
+        vec![vec![
+            Cell::Text("bcd".into()),
+            Cell::Text("ef".into()),
+            Cell::Text("cdef".into()),
+            Cell::Text("cd".into()),
+            Cell::Text("cd".into())
+        ]]
+    );
+    assert_eq!(syntax.columns[0].name, "substring(abcdef, 2, 3)");
+    assert_eq!(
+        sql(&mut session, "SELECT substring('abc',0),substring('abc',-4),substring('abc',4),substring('abc',-3),substring('abc',-1),substring('abc',1,-1),left('abc',0),right('abc',-2),right('abc',99)").rows,
+        vec![vec![Cell::Text("".into()), Cell::Text("".into()), Cell::Text("".into()), Cell::Text("abc".into()), Cell::Text("c".into()), Cell::Text("".into()), Cell::Text("".into()), Cell::Text("".into()), Cell::Text("abc".into())]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT substring('abc',-9223372036854775808),substring('abc',9223372036854775807,9223372036854775807),substring('abc',2,9223372036854775807)").rows,
+        vec![vec![Cell::Text("".into()), Cell::Text("".into()), Cell::Text("bc".into())]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT substring('abcdef',' 2 ','3'),substring('abcdef',2.5,2.5),substring('abcdef','0x2',2),left(12345,2),right(12345,2)").rows,
+        vec![vec![Cell::Text("bcd".into()), Cell::Text("cde".into()), Cell::Text("bc".into()), Cell::Text("12".into()), Cell::Text("45".into())]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT substring(NULL,1,1),substring('abc',NULL,1),substring('abc',1,NULL),left(NULL,1),right('abc',NULL)").rows,
+        vec![vec![Cell::Null, Cell::Null, Cell::Null, Cell::Null, Cell::Null]]
+    );
+    for statement in [
+        "SELECT substring('abc')",
+        "SELECT mid('abc')",
+        "SELECT left('abc')",
+        "SELECT substring('abc','2.5')",
+        "SELECT substring('abc','')",
+        "SELECT substring(NULL,'bad')",
+        "SELECT substring('abc',NULL,'bad')",
+        "SELECT substring(NULL,1,'bad')",
+        "SELECT right(NULL,'bad')",
+    ] {
+        assert_eq!(
+            session.execute(statement, &[], false).unwrap_err().code,
+            20203,
+            "{statement}"
+        );
+    }
+    assert_eq!(
+        session
+            .execute("SELECT substring('abc',18446744073709551615)", &[], false)
+            .unwrap_err()
+            .code,
+        1690
+    );
+    assert_eq!(
+        session
+            .execute("SELECT substring(NULL,18446744073709551615)", &[], false)
+            .unwrap_err()
+            .code,
+        1690
+    );
+    assert!(
+        session
+            .execute("SELECT substring(123.5,2)", &[], false)
+            .is_err()
+    );
+}
+
+#[test]
+fn string_slices_work_in_queries_writes_prepared_statements_and_reject_persisted_views() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(32),n INT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO t VALUES(1,'你好é😀',2),(2,'abcd',-2),(3,NULL,1)",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM t WHERE substring(s,1,1)='你'").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(sql(&mut session, "SELECT substring(s,1,1),COUNT(*) FROM t GROUP BY substring(s,1,1) ORDER BY substring(s,1,1)").rows,
+        vec![vec![Cell::Null, Cell::Int(1)], vec![Cell::Text("a".into()), Cell::Int(1)], vec![Cell::Text("你".into()), Cell::Int(1)]]);
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "UPDATE t SET s=substring(s,2) WHERE id=2");
+    assert_eq!(
+        sql(&mut session, "SELECT s FROM t WHERE id=2").rows,
+        vec![vec![Cell::Text("bcd".into())]]
+    );
+    sql(&mut session, "ROLLBACK");
+    let statement = "SELECT substring(?,?,?),right(?,?)";
+    assert_eq!(session.execute(statement, &[], true).unwrap().parameters, 5);
+    assert_eq!(
+        session
+            .execute(
+                statement,
+                &[
+                    Cell::Text("你好é".into()),
+                    Cell::Int(2),
+                    Cell::Int(1),
+                    Cell::Text("abcd".into()),
+                    Cell::Int(2)
+                ],
+                false
+            )
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Text("好".into()), Cell::Text("cd".into())]]
+    );
+    for statement in [
+        "CREATE VIEW v AS SELECT substring(s,1,1) FROM t",
+        "CREATE VIEW v AS SELECT id FROM t WHERE mid(s,1)='x'",
+        "CREATE VIEW v AS SELECT left(s,1) FROM t",
+    ] {
+        assert!(
+            session.execute(statement, &[], false).is_err(),
+            "{statement}"
+        );
+    }
+}
