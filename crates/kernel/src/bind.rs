@@ -576,6 +576,9 @@ fn validate_expr_with(
                 })
                 .collect::<Result<Vec<_>>>()?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                name if crate::temporal_components::is_component(name) => {
+                    crate::temporal_components::validate(name, &values, &kinds)
+                }
                 "mod" if values.len() == 2 => crate::arithmetic::validate(
                     &BinaryOperator::Modulo,
                     values[0],

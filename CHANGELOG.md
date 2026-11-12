@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-13 — 有限日期时间字段提取
+
+- Added：`YEAR`、`MONTH`、`DAY`、`DAYOFMONTH`、`DAYOFWEEK`、`DAYOFYEAR`、`WEEKDAY`、`QUARTER`、`HOUR`、`MINUTE`、`SECOND`、`MICROSECOND` 的有限类型子集；TIMESTAMP 使用会话时区，绕过常规绑定的求值入口也检查类型及参数个数。无需新依赖、ABI 或存储格式；部分转换、持久视图、错误和协议元数据仍受限，TIME `HOUR` 与隔离 MO 镜像存在差异。[参考与边界](docs/adr/0118-temporal-components.md)。
+- 官方原 case：最终二进制的 33 份目标为 3 通过、30 失败，语句匹配/不一致/上游忽略/异常为 1932/1321/6/0，无目标文件基础设施错误或未执行；此前 42 份通过项按原上下文保持。目标同夹具新增 313 次匹配、丢失 0 次，匹配含预期错误和清理；守护范围内其他文件仍有异常或未执行，未选范围未在此统计。[原用例和补充差分](docs/mo-regression.md#2026-11-13-日期时间字段提取阶段回归)。
+- 验证：`make check` 返回 0，Rust 358 项通过、43 项按条件忽略，Python 18 项、格式、Clippy、发布构建、Go race/vet、真实客户端及恢复检查通过；构建与原用例二进制 SHA-256 均为 `ba70c2b64c0a5c920eed0dc477c560d24cc52fc157b4795b77e1314497bef04d`。`make inventory` 记录 [335 个代码文件、71158 行](docs/code-size-report.md)；旧版读取器条件测试未单独运行。逐行重复绑定的性能及完整 MO 对外行为尚未验证。
+
 ### 2026-11-13 — 有限标量除法与取模
 
 - Added：有符号整数、32 位及以下无符号整数和有限 FLOAT/DOUBLE 子集支持 `/`、`DIV`、`%`、中缀及函数 `MOD`；修正解析器的结合性和无效输入 panic，普通查询已求值除零返回 NULL，严格 DML 返回错误，失败写入保持语句原子性。未增加依赖、ABI 或存储格式；精确十进制、部分混合类型、动态 SQL 模式及新算术持久视图仍受限。参考及边界见 [ADR 0117](docs/adr/0117-scalar-division.md)。

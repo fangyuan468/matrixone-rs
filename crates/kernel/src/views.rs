@@ -359,6 +359,11 @@ pub(crate) fn schema(
             "stored views using string functions are not implemented",
         ));
     }
+    if crate::temporal_components::in_query(query) {
+        return Err(Error::unsupported(
+            "stored views using temporal component functions are not implemented",
+        ));
+    }
     if crate::conditional::in_query(query) {
         return Err(Error::unsupported(
             "stored views using conditional expressions are not implemented",

@@ -1,5 +1,18 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-13 日期时间字段提取阶段回归
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和最终二进制 SHA-256 `ba70c2b64c0a5c920eed0dc477c560d24cc52fc157b4795b77e1314497bef04d`，不修改原 case/result，开启元数据比较。依据上一版全量报告中函数未实现错误与日期时间函数名的文本共现，选取 33 份目标文件；共现可能包含嵌套或连锁失败，并非收益预测。目标逐份隔离运行，42 份已通过文件保留原先的 28 个单文件或领域上下文。
+
+| 范围 | 文件通过 | 失败 | 上游忽略 | 异常 | 未执行 | 语句匹配 / 不一致 / 上游忽略 / 异常 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 33 份目标 | 3 | 30 | 0 | 0 | 0 | 1932 / 1321 / 6 / 0 |
+| 42 份守护项 | 42 | 0 | 0 | 0 | 0 | 1722 / 0 / 21 / 0 |
+
+目标和守护项各自无记录的基础设施错误，守护领域中的其他文件仍含异常或未执行，不能按守护项结论推断整个领域通过。新增通过的是 `function/func_datetime_dayofmonth.test`、`function/func_datetime_dayofweek.test` 和 `function/func_datetime_quarter.test`。同一单文件夹具下，33 份目标的旧版为 1619/1634/6/0（匹配/不一致/忽略/异常），最终版成功 SQL 多重集新增 313 次、丢失 0 次；匹配包括预期错误和清理。旧版报告在二进制、输入、夹具、tester、Java 和产物摘要核验后复用，最终版 33 份目标和 28 个守护范围均实际运行；原 case/result 清单及资源树前后未变。[逐文件、比较及编排源码](../compatibility/results/2026-11-13-temporal-components-final-regression-macos-arm64.json)。未在这些范围执行的文件仍待最终二进制全量回归；守护范围和目标可有上下文重叠，不能将其作为跨领域端到端运行。
+
+首版候选二进制 SHA-256 `2cdbf7dbcafc9e991db270780db66a0181b680f38e7b07d563a7eb1befccf93f` 的[阶段结果](../compatibility/results/2026-11-13-temporal-components-regression-macos-arm64.json)与上述统计相同；此后补了绕过常规绑定入口的参数及类型检查，最终二进制已独立重跑。隔离 MO 4.2.8 / Connector/J 的 131 步[补充差分](../compatibility/results/2026-11-13-temporal-components-probe-macos-arm64.json)中，旧版/最终版分别有 125/117 步完整输出不同，其中最终版 96 步只差整数协议 flags；镜像与固定源码是否同版为 Unverified。TIME `HOUR` 大于 24 小时的处理也与该镜像不同，采用固定源码行为，范围和原因见 [ADR 0118](adr/0118-temporal-components.md)。
+
 ## 2026-11-13 标量除法二进制全量与隔离复跑
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和标量除法最终二进制 SHA-256 `6fcfcc4d5ba7625f6a5d6a61938d4f7c108c84f94a7715f13ab6060861520b18`，不修改原 case/result，开启元数据比较。72 个领域分别使用临时服务及 JVM，1009 份原文件均有领域报告；234 份含异常文件使用同一二进制逐份隔离复跑，全部有报告，没有超时或待复跑项。混合口径用隔离结果替换领域结果，**不是一次跨领域端到端运行**。

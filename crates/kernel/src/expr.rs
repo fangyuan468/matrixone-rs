@@ -599,6 +599,19 @@ pub(crate) fn eval(
         Expr::Function(f) => {
             let values = args(f)?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                name if crate::temporal_components::is_component(name) => {
+                    // LIMIT and user-variable assignments can enter evaluation
+                    // without the normal projection/predicate binding pass.
+                    crate::bind::validate_expr_in(expr, schema, context)?;
+                    let [value] = values.as_slice() else {
+                        return Err(Error::new(
+                            20203,
+                            "HY000",
+                            format!("invalid argument function {name}, expected 1 argument"),
+                        ));
+                    };
+                    crate::temporal_components::evaluate(name, recurse(value)?, context.time_zone)
+                }
                 "mod" if values.len() == 2 => {
                     let single = crate::bind::validate_expr_in(values[0], schema, context)?
                         == Kind::Float32

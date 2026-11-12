@@ -42,6 +42,8 @@ MO 与 MySQL 并非所有行为一致，见
 
 标量 `/`、`DIV`、`%` 与 `MOD` 支持有限整数和浮点子集；默认普通查询除零返回 NULL，DML 已求值除零返回错误，`@@sql_mode` 只读报告 `ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES`。含未显式转换小数字面量的嵌套表达式、DECIMAL 列、部分混合数值和持久视图仍明确拒绝；完整 SQL 模式、元数据及类型规则未对齐。参考及边界见 [ADR 0117](adr/0117-scalar-division.md)。
 
+`YEAR`、`MONTH`、`DAY`、`DAYOFMONTH`、`DAYOFWEEK`、`DAYOFYEAR`、`WEEKDAY`、`QUARTER`、`HOUR`、`MINUTE`、`SECOND` 和 `MICROSECOND` 有有限日期时间字段提取子集，TIMESTAMP 按会话时区处理；部分类型转换、持久视图、完整错误和元数据仍有差异。TIME 超过 24 小时的 `HOUR` 以固定 MO 源码的取模行为为基线，与隔离 4.2.8 镜像探针不同；镜像和源码是否同版未核实。参考、边界与原用例见 [ADR 0118](adr/0118-temporal-components.md)。
+
 数据库和表目录查询支持 `LIKE`、有限 `WHERE`，以及 `SHOW TABLES FROM/IN` 指定库；复用租户事务视图和指定库的权限检查。`SHOW FULL TABLES`、参数化过滤、快照和发布订阅等仍未实现，结果元数据与隔离 MO 参考仍不同；范围、参考及原始回归见 [ADR 0105](adr/0105-show-catalog-filters.md)。
 
 SELECT 中不引用外层列的 `EXISTS` / `NOT EXISTS` 和单列 `IN` / `NOT IN` 有有限实现，复用事务视图并在预处理及执行时检查底层对象权限。普通 `EXISTS` 跳过未使用的投影；含聚合和 HAVING 的表达式消除、数字序号排序等仍有已知求值差异。相关、行值和标量子查询、UPDATE/DELETE 谓词及持久视图、完整类型转换及资源溢写仍未完成；预算、参考和差异见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。
