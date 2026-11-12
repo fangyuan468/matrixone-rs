@@ -1,6 +1,6 @@
 # ADR 0094：事务性删除有限二级索引
 
-本文关于显式事务 DDL 的拒绝是本 ADR 初始实现时的历史限制，后续调整见 [ADR 0095](0095-explicit-transaction-ddl.md)。
+本文关于显式事务 DDL 的拒绝及索引清理预算是本 ADR 初始实现时的历史限制，后续调整分别见 [ADR 0095](0095-explicit-transaction-ddl.md) 和 [ADR 0114](0114-range-cleanup.md)。
 
 ## 决定
 

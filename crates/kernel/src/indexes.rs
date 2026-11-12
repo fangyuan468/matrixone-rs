@@ -358,56 +358,24 @@ pub(crate) fn apply(tx: &WriteTransaction, changes: Option<Changes>) -> Result<(
     Ok(())
 }
 
-/// Stage bounded cleanup before the caller mutates an existing transaction.
-pub(crate) fn prepare_cleanup(
-    tx: &WriteTransaction,
-    start: &str,
-    end: &str,
-    cancel: &AtomicBool,
-) -> Result<Vec<String>> {
+/// Remove one object range inside the caller's transaction.
+pub(crate) fn cleanup_range(tx: &WriteTransaction, start: &str, end: &str) -> Result<()> {
     if version(tx)? < VERSION {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let entries = tx.open_table(ENTRIES).map_err(storage)?;
-    let mut keys = Vec::new();
-    let mut size = 0usize;
-    for entry in entries.range(start..end).map_err(storage)? {
-        check_cancel(cancel)?;
-        let (key, _) = entry.map_err(storage)?;
-        size = size.saturating_add(key.value().len());
-        if size > MAX_SCAN || keys.len() >= 100_000 {
-            return Err(Error::resource(
-                "secondary index cleanup exceeds local-alpha budget",
-            ));
-        }
-        keys.push(key.value().to_owned());
-    }
-    Ok(keys)
+    tx.open_table(ENTRIES)
+        .map_err(storage)?
+        .retain_in(start..end, |_, _| false)
+        .map_err(storage)
 }
 
-pub(crate) fn prepare_index_cleanup(
-    tx: &WriteTransaction,
-    table: &str,
-    index: &Index,
-    cancel: &AtomicBool,
-) -> Result<Vec<String>> {
+pub(crate) fn cleanup_index(tx: &WriteTransaction, table: &str, index: &Index) -> Result<()> {
     if version(tx)? < VERSION {
         return Err(storage("index definition predates its storage format"));
     }
     let start = format!("{table}/{}/", index.name);
     let end = format!("{start}\x7f");
-    prepare_cleanup(tx, &start, &end, cancel)
-}
-
-pub(crate) fn cleanup(tx: &WriteTransaction, keys: Vec<String>) -> Result<()> {
-    if keys.is_empty() {
-        return Ok(());
-    }
-    let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
-    for key in keys {
-        entries.remove(key.as_str()).map_err(storage)?;
-    }
-    Ok(())
+    cleanup_range(tx, &start, &end)
 }
 
 pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64, cancel: &AtomicBool) -> Result<()> {

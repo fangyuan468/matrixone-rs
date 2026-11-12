@@ -497,10 +497,17 @@ fn truncate_sequence_and_rows_recover_together_after_fault_or_kill() {
     let executable = std::env::current_exe().unwrap();
     for transaction in [false, true] {
         let stages: &[&str] = if transaction {
-            &["truncate_sequence", "truncate_rows"]
+            &[
+                "truncate_sequence",
+                "cleanup_rows_removed",
+                "cleanup_indexes_removed",
+                "truncate_rows",
+            ]
         } else {
             &[
                 "truncate_sequence",
+                "cleanup_rows_removed",
+                "cleanup_indexes_removed",
                 "truncate_rows",
                 "truncate_before_commit",
                 "truncate_after_commit",
@@ -517,13 +524,13 @@ fn truncate_sequence_and_rows_recover_together_after_fault_or_kill() {
                 let mut session = engine.session();
                 session
                     .execute(
-                        "CREATE TABLE t(id INT PRIMARY KEY AUTO_INCREMENT) AUTO_INCREMENT=7",
+                        "CREATE TABLE t(id INT PRIMARY KEY AUTO_INCREMENT, a INT UNIQUE) AUTO_INCREMENT=7",
                         &[],
                         false,
                     )
                     .unwrap();
                 session
-                    .execute("INSERT INTO t VALUES(NULL)", &[], false)
+                    .execute("INSERT INTO t VALUES(NULL,42)", &[], false)
                     .unwrap();
                 drop((session, engine));
                 let log_path = path.join("child.log");
@@ -594,10 +601,16 @@ fn truncate_sequence_and_rows_recover_together_after_fault_or_kill() {
                     }
                 );
                 let next = session
-                    .execute("INSERT INTO t VALUES(NULL)", &[], false)
+                    .execute("INSERT INTO t VALUES(NULL,43)", &[], false)
                     .unwrap()
                     .insert_id;
                 assert_eq!(next, if committed { 1 } else { 8 });
+                let duplicate = session.execute("INSERT INTO t VALUES(NULL,42)", &[], false);
+                if committed {
+                    assert!(duplicate.is_ok());
+                } else {
+                    assert_eq!(duplicate.unwrap_err().code, 1062);
+                }
                 drop((session, engine));
                 fs::remove_dir_all(path).unwrap();
             }

@@ -95,9 +95,21 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
         "drop_view",
     ] {
         let stages: &[&str] = if object == "drop_database" {
-            &["database_grants_removed", "before_commit", "after_commit"]
+            &[
+                "cleanup_rows_removed",
+                "cleanup_indexes_removed",
+                "database_grants_removed",
+                "before_commit",
+                "after_commit",
+            ]
         } else if object == "drop_table" {
-            &["table_grants_removed", "before_commit", "after_commit"]
+            &[
+                "cleanup_rows_removed",
+                "cleanup_indexes_removed",
+                "table_grants_removed",
+                "before_commit",
+                "after_commit",
+            ]
         } else if object == "drop_view" {
             &["view_grants_removed", "before_commit", "after_commit"]
         } else if object == "time_view" {
@@ -227,7 +239,11 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                     sql(&mut admin, "GRANT SELECT ON VIEW mine.v TO worker");
                 }
                 if object == "drop_database" || object == "drop_table" {
-                    sql(&mut user, "CREATE TABLE mine.t (id INT)");
+                    sql(
+                        &mut user,
+                        "CREATE TABLE mine.t (id INT PRIMARY KEY, a INT UNIQUE)",
+                    );
+                    sql(&mut user, "INSERT INTO mine.t VALUES (1, 42)");
                     sql(&mut admin, "CREATE ROLE worker");
                     sql(
                         &mut admin,
@@ -362,6 +378,14 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         worker.execute("SELECT * FROM mine.t", &[], false).is_ok(),
                         !committed
                     );
+                    if !committed {
+                        assert_eq!(
+                            user.execute("INSERT INTO mine.t VALUES (2, 42)", &[], false)
+                                .unwrap_err()
+                                .code,
+                            1062
+                        );
+                    }
                     drop((worker, user, engine));
                     fs::remove_dir_all(path).unwrap();
                     continue;
@@ -387,6 +411,14 @@ fn ownership_creation_survives_faults_and_crashes_atomically() {
                         worker.execute("SELECT * FROM mine.t", &[], false).is_ok(),
                         !committed
                     );
+                    if !committed {
+                        assert_eq!(
+                            user.execute("INSERT INTO mine.t VALUES (2, 42)", &[], false)
+                                .unwrap_err()
+                                .code,
+                            1062
+                        );
+                    }
                     assert_eq!(
                         worker
                             .execute("CREATE TABLE mine.created (id INT)", &[], false)

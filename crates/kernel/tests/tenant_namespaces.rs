@@ -21,7 +21,10 @@ fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
     for (session, value) in [(&mut system, 10), (&mut a, 20), (&mut b, 30)] {
         sql(session, "CREATE DATABASE shared");
         sql(session, "USE shared");
-        sql(session, "CREATE TABLE item(id BIGINT PRIMARY KEY, n INT)");
+        sql(
+            session,
+            "CREATE TABLE item(id BIGINT PRIMARY KEY, n INT UNIQUE, KEY ka(n))",
+        );
         sql(session, &format!("INSERT INTO item VALUES(1,{value})"));
         sql(
             session,
@@ -103,7 +106,7 @@ fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
         Cell::Int(22)
     );
     for (session, value) in [(&mut system, 11), (&mut a, 21), (&mut b, 31)] {
-        sql(session, "CREATE TABLE no_pk(n INT)");
+        sql(session, "CREATE TABLE no_pk(n INT UNIQUE)");
         sql(
             session,
             &format!("INSERT INTO no_pk VALUES({value}),({})", value + 1),
@@ -117,7 +120,22 @@ fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
     sql(&mut a, "DROP TABLE no_pk");
     assert_eq!(sql(&mut system, "SELECT n FROM no_pk").rows.len(), 2);
     assert_eq!(sql(&mut b, "SELECT n FROM no_pk").rows.len(), 2);
-    sql(&mut a, "DELETE FROM item WHERE id=1");
+    assert_eq!(
+        b.execute("INSERT INTO no_pk VALUES(31)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut a, "DROP INDEX ka ON item");
+    assert_eq!(sql(&mut b, "SHOW INDEX FROM item").rows.len(), 3);
+    sql(&mut a, "TRUNCATE item");
+    assert_eq!(
+        b.execute("INSERT INTO item VALUES(2,30)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut a, "INSERT INTO item VALUES(2,23)");
     sql(&mut a, "DROP DATABASE shared");
     assert_eq!(
         sql(&mut system, "SELECT n FROM shared.item WHERE id=1").rows[0][0],
@@ -126,6 +144,19 @@ fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
     assert_eq!(
         sql(&mut b, "SELECT n FROM shared.item WHERE id=1").rows[0][0],
         Cell::Int(30)
+    );
+    assert_eq!(
+        system
+            .execute("INSERT INTO item VALUES(2,10)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        b.execute("INSERT INTO item VALUES(2,30)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
     );
 
     drop(system);

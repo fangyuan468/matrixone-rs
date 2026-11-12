@@ -2,6 +2,8 @@
 
 日期：2026-11-11。状态：有限切片已实施。
 
+本文关于截表扫描预算的描述是初始实现的历史限制，范围清理的后续调整见 [ADR 0114](0114-range-cleanup.md)。
+
 固定 MO [截表权限](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/frontend/authenticate.go#L6411)允许单独 TRUNCATE、表 ALL 或表所有权，[规划器](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/build_ddl.go#L3789)还有视图、外键和索引等检查。行业参考：[MySQL TRUNCATE](https://dev.mysql.com/doc/refman/8.4/en/truncate-table.html)隐式提交并重置自增，而 [PostgreSQL TRUNCATE](https://www.postgresql.org/docs/current/sql-truncate.htm)可回滚并提供可选的序列重启。两者不能直接代替 MO 实际语义，不引入新的存储或事务组件。
 
 隔离 MO 4.2.8 JDBC 实验表明：DELETE 不能执行 TRUNCATE；表 ALL 和表所有者可以；其他角色已获 SELECT 不受截表影响；事务内截表可以回滚；表创建时自增起点为 7，截表后首次生成值为 1。镜像和源码是否同版 Unverified；对照只取查询首行首列、执行状态与错误码/SQLSTATE，不代替原 case。第一次实验批量建用户语法被 MO 拒绝，导致连接未执行；改成两条建用户语句后重跑，不将首次失败算作通过。

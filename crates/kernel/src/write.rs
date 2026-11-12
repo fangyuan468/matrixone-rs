@@ -199,34 +199,21 @@ pub(crate) fn execute(
                     Err(error)
                 };
             }
-            // Stage the complete deletion before mutating an existing transaction.
             let tables = view.tables(&name)?;
-            let mut data = tx.open_table(ROWS).map_err(storage)?;
-            let mut keys = Vec::new();
-            let mut size = 0usize;
             let start = view.key(&format!("{name}."));
             let end = view.key(&format!("{name}/"));
-            for entry in data.range(start.as_str()..end.as_str()).map_err(storage)? {
-                check_cancel(cancel)?;
-                let (key, value) = entry.map_err(storage)?;
-                size = size
-                    .saturating_add(key.value().len())
-                    .saturating_add(value.value().len());
-                if size > MAX_SCAN || keys.len() >= 100_000 {
-                    return Err(Error::resource(
-                        "database deletion exceeds local-alpha scan budget",
-                    ));
-                }
-                keys.push(key.value().to_owned());
-            }
-            let index_keys = crate::indexes::prepare_cleanup(tx, &start, &end, cancel)?;
             check_cancel(cancel)?;
-            // No cancellation or other recoverable failures after the first mutation.
-            for key in keys {
-                data.remove(key.as_str()).map_err(storage)?;
-            }
-            drop(data);
-            crate::indexes::cleanup(tx, index_keys)?;
+            // Once mutation starts, finish without cancellation; storage failures
+            // discard the whole write transaction at the session boundary.
+            tx.open_table(ROWS)
+                .map_err(storage)?
+                .retain_in(start.as_str()..end.as_str(), |_, _| false)
+                .map_err(storage)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("cleanup_rows_removed")?;
+            crate::indexes::cleanup_range(tx, &start, &end)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("cleanup_indexes_removed")?;
             let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
             for table in tables {
                 catalog
@@ -443,17 +430,11 @@ pub(crate) fn execute(
                     ))
                 };
             };
-            let keys = crate::indexes::prepare_index_cleanup(
-                tx,
-                &view.key(&table),
-                &schema.indexes[position],
-                cancel,
-            )?;
-            schema.indexes.remove(position);
+            let index = schema.indexes.remove(position);
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             check_cancel(cancel)?;
             // Once mutation starts, storage errors discard the complete transaction.
-            crate::indexes::cleanup(tx, keys)?;
+            crate::indexes::cleanup_index(tx, &view.key(&table), &index)?;
             #[cfg(test)]
             crate::ownership::checkpoint("index_drop_entries_written")?;
             tx.open_table(CATALOG)
@@ -915,21 +896,22 @@ pub(crate) fn execute(
                 Err(e) if if_exists && e.code == 1146 => return Ok(Reply::default()),
                 Err(e) => return Err(e),
             }
-            let rows = view.rows(&name, cancel, None)?;
             let start = format!("{}/", view.key(&name));
             let end = format!("{}0", view.key(&name));
-            let index_keys = crate::indexes::prepare_cleanup(tx, &start, &end, cancel)?;
             check_cancel(cancel)?;
+            tx.open_table(ROWS)
+                .map_err(storage)?
+                .retain_in(start.as_str()..end.as_str(), |_, _| false)
+                .map_err(storage)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("cleanup_rows_removed")?;
+            crate::indexes::cleanup_range(tx, &start, &end)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("cleanup_indexes_removed")?;
             tx.open_table(CATALOG)
                 .map_err(storage)?
                 .remove(view.key(&name).as_str())
                 .map_err(storage)?;
-            let mut data = tx.open_table(ROWS).map_err(storage)?;
-            for (key, _) in rows {
-                data.remove(key.as_str()).map_err(storage)?;
-            }
-            drop(data);
-            crate::indexes::cleanup(tx, index_keys)?;
             let finish_cleanup = AtomicBool::new(false);
             crate::ownership::remove_table(tx, context.tenant, &name, &finish_cleanup)?;
             crate::table_privileges::remove_table(tx, context.tenant, &name, &finish_cleanup)?;
@@ -944,11 +926,8 @@ pub(crate) fn execute(
             if schema.view {
                 return Err(Error::unsupported("TRUNCATE VIEW is not implemented"));
             }
-            // Stage errors and cancellation before changing an existing transaction.
-            let rows = view.rows(&name, cancel, None)?;
             let start = format!("{}/", view.key(&name));
             let end = format!("{}0", view.key(&name));
-            let index_keys = crate::indexes::prepare_cleanup(tx, &start, &end, cancel)?;
             check_cancel(cancel)?;
             if schema.sequence.is_some() {
                 // The durable sidecar object can be orphaned on rollback; its ID is never reused.
@@ -961,12 +940,15 @@ pub(crate) fn execute(
                     .insert(view.key(&name).as_str(), data.as_slice())
                     .map_err(storage)?;
             }
-            let mut data = tx.open_table(ROWS).map_err(storage)?;
-            for (key, _) in rows {
-                data.remove(key.as_str()).map_err(storage)?;
-            }
-            drop(data);
-            crate::indexes::cleanup(tx, index_keys)?;
+            tx.open_table(ROWS)
+                .map_err(storage)?
+                .retain_in(start.as_str()..end.as_str(), |_, _| false)
+                .map_err(storage)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("cleanup_rows_removed")?;
+            crate::indexes::cleanup_range(tx, &start, &end)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("cleanup_indexes_removed")?;
             #[cfg(test)]
             crate::ownership::checkpoint("truncate_rows")?;
             Ok(Reply::default())

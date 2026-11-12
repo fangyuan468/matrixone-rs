@@ -172,7 +172,7 @@ fn disabled_autocommit_ddl_disconnect_and_restart() {
 }
 
 #[test]
-fn oversized_transactional_drop_preserves_prior_data_and_pending_writes() {
+fn oversized_transactional_drop_rolls_back_or_commits_with_pending_writes() {
     let f = Fixture::new();
     let mut a = f.session();
     sql(&mut a, "CREATE DATABASE app");
@@ -182,8 +182,8 @@ fn oversized_transactional_drop_preserves_prior_data_and_pending_writes() {
         &mut a,
         "CREATE TABLE z_large(id INT PRIMARY KEY, value TEXT)",
     );
+    sql(&mut a, "CREATE TABLE default.kept(id INT PRIMARY KEY)");
     sql(&mut a, "SET autocommit=0");
-    sql(&mut a, "INSERT INTO a_small VALUES(7)");
     let payload = "x".repeat(65_000);
     for id in 0..260 {
         a.execute(
@@ -193,22 +193,25 @@ fn oversized_transactional_drop_preserves_prior_data_and_pending_writes() {
         )
         .unwrap();
     }
-    let error = a.execute("DROP DATABASE app", &[], false).unwrap_err();
-    assert_eq!((error.code, error.state), (1037, "HY001"));
+    sql(&mut a, "COMMIT");
+    sql(&mut a, "INSERT INTO a_small VALUES(7)");
+    sql(&mut a, "DROP DATABASE app");
+    assert!(a.execute("SELECT * FROM app.a_small", &[], false).is_err());
+    sql(&mut a, "ROLLBACK");
+    assert!(sql(&mut a, "SELECT * FROM app.a_small").rows.is_empty());
     assert_eq!(
-        sql(&mut a, "SELECT * FROM a_small").rows,
-        vec![vec![Cell::Int(7)]]
+        sql(&mut a, "SELECT id FROM app.z_large WHERE id=259").rows,
+        vec![vec![Cell::Int(259)]]
     );
+
+    sql(&mut a, "INSERT INTO default.kept VALUES(8)");
+    sql(&mut a, "DROP DATABASE app");
     sql(&mut a, "COMMIT");
     let mut b = f.session();
-    sql(&mut b, "USE app");
+    assert_eq!(b.execute("USE app", &[], false).unwrap_err().code, 1049);
     assert_eq!(
-        sql(&mut b, "SELECT * FROM a_small").rows,
-        vec![vec![Cell::Int(7)]]
-    );
-    assert_eq!(
-        sql(&mut b, "SELECT id FROM z_large WHERE id=259").rows,
-        vec![vec![Cell::Int(259)]]
+        sql(&mut b, "SELECT * FROM default.kept").rows,
+        vec![vec![Cell::Int(8)]]
     );
 }
 

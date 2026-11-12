@@ -53,13 +53,13 @@
 | [crates/kernel/src/engine/user_locks.rs](../crates/kernel/src/engine/user_locks.rs) | 159 |
 | [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 642 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 749 |
-| [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 426 |
+| [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 394 |
 | [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 507 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 173 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 52 |
 | [crates/kernel/src/like.rs](../crates/kernel/src/like.rs) | 77 |
 | [crates/kernel/src/ownership.rs](../crates/kernel/src/ownership.rs) | 640 |
-| [crates/kernel/src/ownership/tests.rs](../crates/kernel/src/ownership/tests.rs) | 537 |
+| [crates/kernel/src/ownership/tests.rs](../crates/kernel/src/ownership/tests.rs) | 569 |
 | [crates/kernel/src/password_policy.rs](../crates/kernel/src/password_policy.rs) | 163 |
 | [crates/kernel/src/query.rs](../crates/kernel/src/query.rs) | 647 |
 | [crates/kernel/src/relation_bind.rs](../crates/kernel/src/relation_bind.rs) | 265 |
@@ -78,8 +78,8 @@
 | [crates/kernel/src/vector_metrics.rs](../crates/kernel/src/vector_metrics.rs) | 192 |
 | [crates/kernel/src/vector_ops.rs](../crates/kernel/src/vector_ops.rs) | 219 |
 | [crates/kernel/src/views.rs](../crates/kernel/src/views.rs) | 744 |
-| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 1311 |
-| [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 1131 |
+| [crates/kernel/src/write.rs](../crates/kernel/src/write.rs) | 1293 |
+| [crates/kernel/src/write_tests.rs](../crates/kernel/src/write_tests.rs) | 1144 |
 | [crates/kernel/tests/account_all.rs](../crates/kernel/tests/account_all.rs) | 233 |
 | [crates/kernel/tests/account_directory.rs](../crates/kernel/tests/account_directory.rs) | 400 |
 | [crates/kernel/tests/account_drop.rs](../crates/kernel/tests/account_drop.rs) | 194 |
@@ -88,7 +88,7 @@
 | [crates/kernel/tests/aggregate.rs](../crates/kernel/tests/aggregate.rs) | 482 |
 | [crates/kernel/tests/alter_column_reshape.rs](../crates/kernel/tests/alter_column_reshape.rs) | 316 |
 | [crates/kernel/tests/alter_role.rs](../crates/kernel/tests/alter_role.rs) | 253 |
-| [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 249 |
+| [crates/kernel/tests/autocommit.rs](../crates/kernel/tests/autocommit.rs) | 252 |
 | [crates/kernel/tests/batch_roles.rs](../crates/kernel/tests/batch_roles.rs) | 76 |
 | [crates/kernel/tests/batch_users.rs](../crates/kernel/tests/batch_users.rs) | 102 |
 | [crates/kernel/tests/between.rs](../crates/kernel/tests/between.rs) | 118 |
@@ -116,6 +116,7 @@
 | [crates/kernel/tests/insert_select.rs](../crates/kernel/tests/insert_select.rs) | 216 |
 | [crates/kernel/tests/integer_32.rs](../crates/kernel/tests/integer_32.rs) | 171 |
 | [crates/kernel/tests/joins.rs](../crates/kernel/tests/joins.rs) | 331 |
+| [crates/kernel/tests/large_cleanup.rs](../crates/kernel/tests/large_cleanup.rs) | 170 |
 | [crates/kernel/tests/like.rs](../crates/kernel/tests/like.rs) | 172 |
 | [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 898 |
 | [crates/kernel/tests/manage_grants.rs](../crates/kernel/tests/manage_grants.rs) | 214 |
@@ -148,7 +149,7 @@
 | [crates/kernel/tests/table_all.rs](../crates/kernel/tests/table_all.rs) | 271 |
 | [crates/kernel/tests/table_grant_options.rs](../crates/kernel/tests/table_grant_options.rs) | 267 |
 | [crates/kernel/tests/table_grants.rs](../crates/kernel/tests/table_grants.rs) | 399 |
-| [crates/kernel/tests/tenant_namespaces.rs](../crates/kernel/tests/tenant_namespaces.rs) | 292 |
+| [crates/kernel/tests/tenant_namespaces.rs](../crates/kernel/tests/tenant_namespaces.rs) | 323 |
 | [crates/kernel/tests/time_columns.rs](../crates/kernel/tests/time_columns.rs) | 223 |
 | [crates/kernel/tests/timestamp_columns.rs](../crates/kernel/tests/timestamp_columns.rs) | 217 |
 | [crates/kernel/tests/truncate.rs](../crates/kernel/tests/truncate.rs) | 103 |
@@ -329,6 +330,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 322 个代码文件，68618 行。
+合计 323 个代码文件，68817 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。
