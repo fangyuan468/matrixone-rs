@@ -553,6 +553,38 @@ impl Session {
                     reply
                 } else {
                     self.with_view_epoch(|view, epoch| {
+                        if crate::sql::is_multi(&query) {
+                            for source in crate::sql::sources(&query)? {
+                                let name = crate::schema::table_name(
+                                    crate::sql::relation(&source)?,
+                                    &self.database,
+                                )?;
+                                view.check_system_table_visibility(&name)?;
+                                if let Some(principal) = &self.principal {
+                                    let mut one = query.clone();
+                                    let sqlparser::ast::SetExpr::Select(select) = one.body.as_mut()
+                                    else {
+                                        unreachable!()
+                                    };
+                                    select.from = vec![source];
+                                    roles::authorize(
+                                        &view,
+                                        principal,
+                                        &crate::sql::Command::Select(one, parameters),
+                                        &self.database,
+                                        self.secondary_roles,
+                                        &self.cancel,
+                                    )?;
+                                }
+                            }
+                            return crate::join::select(
+                                &query,
+                                &view,
+                                context,
+                                &self.cancel,
+                                prepare,
+                            );
+                        }
                         let command = crate::sql::Command::Select(query.clone(), parameters);
                         if let Some((name, _)) =
                             crate::table_privileges::target(&command, &self.database)?

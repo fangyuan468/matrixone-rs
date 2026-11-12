@@ -125,6 +125,70 @@ pub(crate) fn relation(table: &TableWithJoins) -> Result<&ObjectName> {
     }
 }
 
+const MAX_JOIN_SOURCES: usize = 8;
+
+pub(crate) fn is_multi(query: &Query) -> bool {
+    matches!(query.body.as_ref(), SetExpr::Select(s) if s.from.len() > 1 || s.from.first().is_some_and(|f| !f.joins.is_empty()))
+}
+
+fn one(factor: &TableFactor) -> Result<TableWithJoins> {
+    let table = TableWithJoins {
+        relation: factor.clone(),
+        joins: vec![],
+    };
+    relation(&table)?;
+    Ok(table)
+}
+
+pub(crate) fn validate_from(from: &[TableWithJoins]) -> Result<()> {
+    if from.len() > 1 && from.iter().any(|table| !table.joins.is_empty()) {
+        return Err(Error::unsupported(
+            "mixing comma sources and JOIN is not implemented",
+        ));
+    }
+    let mut count = 0;
+    for table in from {
+        one(&table.relation)?;
+        count += 1;
+        for join in &table.joins {
+            one(&join.relation)?;
+            count += 1;
+            if join.global
+                || !matches!(
+                    join.join_operator,
+                    JoinOperator::CrossJoin
+                        | JoinOperator::Inner(JoinConstraint::On(_))
+                        | JoinOperator::LeftOuter(JoinConstraint::On(_))
+                        | JoinOperator::RightOuter(JoinConstraint::On(_))
+                        | JoinOperator::FullOuter(JoinConstraint::On(_))
+                )
+            {
+                return Err(Error::unsupported(
+                    "JOIN operator or constraint is not implemented",
+                ));
+            }
+        }
+    }
+    if count > MAX_JOIN_SOURCES {
+        return Err(Error::resource("more than 8 join sources"));
+    }
+    Ok(())
+}
+
+pub(crate) fn sources(query: &Query) -> Result<Vec<TableWithJoins>> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        unreachable!()
+    };
+    let mut result = Vec::new();
+    for from in &select.from {
+        result.push(one(&from.relation)?);
+        for join in &from.joins {
+            result.push(one(&join.relation)?);
+        }
+    }
+    Ok(result)
+}
+
 struct Bind<'a> {
     params: &'a [Cell],
     count: usize,
@@ -647,7 +711,9 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
         Statement::CreateView { name, query, .. } if count == 0 => {
             supported(&statement, format!("CREATE VIEW {name} AS {query}"))?;
             match classify(Statement::Query(query.clone()), count, check_shape)? {
-                Command::Select(query, 0) => Ok(Command::CreateView(name.clone(), query)),
+                Command::Select(query, 0) if !is_multi(&query) => {
+                    Ok(Command::CreateView(name.clone(), query))
+                }
                 _ => Err(Error::unsupported("view query is not implemented")),
             }
         }
@@ -787,13 +853,12 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             };
             let mut canonical = format!("SELECT {}", join(&select.projection));
             if !select.from.is_empty() {
-                if select.from.len() != 1 {
-                    return Err(Error::unsupported(
-                        "multiple FROM tables are not implemented",
-                    ));
+                if is_multi(query) {
+                    validate_from(&select.from)?;
+                } else {
+                    relation(&select.from[0])?;
                 }
-                relation(&select.from[0])?;
-                canonical += &format!(" FROM {}", select.from[0]);
+                canonical += &format!(" FROM {}", join(&select.from));
             }
             canonical += &where_clause(&select.selection);
             match &select.group_by {

@@ -13,6 +13,7 @@ mod decimal;
 pub mod engine;
 mod expr;
 mod indexes;
+mod join;
 mod json;
 mod ownership;
 mod password_policy;

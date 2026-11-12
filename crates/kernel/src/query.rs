@@ -19,6 +19,11 @@ pub(crate) fn select<F>(
 where
     F: FnOnce(&str) -> Result<Option<Vec<(String, Row)>>>,
 {
+    if crate::sql::is_multi(query) {
+        return Err(Error::unsupported(
+            "multiple sources require join execution",
+        ));
+    }
     let bound = crate::relation_bind::query(query, false)?;
     let query = &bound;
     let SetExpr::Select(select) = query.body.as_ref() else {
@@ -76,7 +81,7 @@ where
     select_rows(query, schema.clone(), context, cancel, prepare, input)
 }
 
-fn select_rows<F>(
+pub(crate) fn select_rows<F>(
     query: &Query,
     schema: Option<Schema>,
     context: EvalContext<'_>,

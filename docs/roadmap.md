@@ -107,7 +107,7 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 
 ## P3 — OLAP 与资源控制
 
-2026-11-12：已实现统一 COUNT/MIN/MAX 和有限 GROUP BY/HAVING，随后加入有界 SUM/AVG 子集，见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)和 [ADR 0098](adr/0098-numeric-aggregates.md)。整数结果字段精度已按 [ADR 0080](adr/0080-integer-32-types.md) 修正；完整聚合、连接、spill 与元数据门禁均未完成。各版本官方原文件执行及未执行范围见[全量回归](mo-regression.md)，不能把旧版全量结果当作新版全量验收。
+2026-11-12：已实现统一 COUNT/MIN/MAX 和有限 GROUP BY/HAVING，随后加入有界 SUM/AVG 子集，见 [ADR 0078](adr/0078-bounded-grouped-aggregation.md)和 [ADR 0098](adr/0098-numeric-aggregates.md)。普通表的有界连接子集见 [ADR 0099](adr/0099-bounded-table-joins.md)。整数结果字段精度已按 [ADR 0080](adr/0080-integer-32-types.md) 修正；完整聚合、连接、spill 与元数据门禁均未完成。各版本官方原文件执行及未执行范围见[全量回归](mo-regression.md)，不能把旧版全量结果当作新版全量验收。
 
 实现连接、聚合、排序、子查询、CTE、窗口、统计、规则/代价优化、计划缓存，以及列式扫描、并行和 spill。
 若采用现有执行框架，扩展本项目缺失的语义与计费，不重写其已有功能。

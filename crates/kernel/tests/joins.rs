@@ -1,0 +1,331 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::Cell;
+
+#[test]
+fn joins_bind_and_preserve_outer_rows_duplicates_and_groups() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE l(id INT, a VARCHAR(10))",
+        "CREATE TABLE r(id INT, b VARCHAR(10))",
+        "CREATE TABLE x(id INT)",
+        "INSERT INTO l VALUES(1,'a'),(1,'b'),(2,'c'),(NULL,'n')",
+        "INSERT INTO r VALUES(1,'x'),(3,'y'),(NULL,'z')",
+        "INSERT INTO x VALUES(1),(2)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let reply = sql(
+        &mut session,
+        "SELECT l.*,r.* FROM l JOIN r ON l.id=r.id ORDER BY l.a",
+    );
+    assert_eq!(
+        reply
+            .columns
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["id", "a", "id", "b"]
+    );
+    assert_eq!(
+        reply.rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Text("a".into()),
+                Cell::Int(1),
+                Cell::Text("x".into())
+            ],
+            vec![
+                Cell::Int(1),
+                Cell::Text("b".into()),
+                Cell::Int(1),
+                Cell::Text("x".into())
+            ]
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT l.id,r.id FROM l LEFT JOIN r ON l.id=r.id ORDER BY l.a"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Null],
+            vec![Cell::Null, Cell::Null]
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT l.id,r.id FROM l RIGHT JOIN r ON l.id=r.id ORDER BY r.b,l.a"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Null, Cell::Int(3)],
+            vec![Cell::Null, Cell::Null]
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT l.id,r.id FROM l FULL JOIN r ON l.id=r.id ORDER BY l.id,r.id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Null, Cell::Null],
+            vec![Cell::Null, Cell::Null],
+            vec![Cell::Null, Cell::Int(3)],
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Null]
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a,b FROM l,r WHERE l.id=r.id ORDER BY a"
+        )
+        .rows
+        .len(),
+        2
+    );
+    // The tested MO reference binds the table qualifier and ignores the
+    // database part of a three-part column or two-part wildcard here.
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT missing.l.id FROM l JOIN r ON l.id=r.id ORDER BY l.a"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT missing.l.* FROM l JOIN r ON l.id=r.id ORDER BY l.a"
+        )
+        .rows
+        .len(),
+        2
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT l.id,COUNT(r.id) FROM l LEFT JOIN r ON l.id=r.id GROUP BY l.id ORDER BY l.id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Null, Cell::Int(0)],
+            vec![Cell::Int(1), Cell::Int(2)],
+            vec![Cell::Int(2), Cell::Int(0)]
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT l.id,r.id,x.id FROM l JOIN r ON l.id=r.id JOIN x ON x.id=r.id ORDER BY l.a"
+        )
+        .rows
+        .len(),
+        2
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT l.id FROM l LEFT JOIN r ON l.id=r.id WHERE r.b IS NULL ORDER BY l.a"
+        )
+        .rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Null]]
+    );
+    let text = "SELECT l.id FROM l JOIN r ON l.id=r.id WHERE l.a>?";
+    assert_eq!(session.execute(text, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        session
+            .execute(text, &[Cell::Text("a".into())], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    for invalid in [
+        "SELECT id FROM l JOIN r ON l.id=r.id",
+        "SELECT l.id FROM l a JOIN r ON a.id=r.id",
+        "SELECT a.id FROM l a JOIN r a ON a.id=a.id",
+        "SELECT l.id FROM l JOIN r ON x.id=r.id JOIN x ON x.id=r.id",
+        "SELECT * FROM l JOIN r USING(id)",
+        "SELECT * FROM l,r JOIN x ON r.id=x.id",
+        "CREATE VIEW v AS SELECT l.id FROM l JOIN r ON l.id=r.id",
+    ] {
+        assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
+        assert!(session.execute(invalid, &[], true).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn join_checks_every_source_and_rechecks_after_revoke_including_prepare() {
+    let fixture = Fixture::new();
+    let mut admin = fixture.session();
+    for statement in [
+        "CREATE DATABASE d",
+        "CREATE TABLE d.l(id INT)",
+        "CREATE TABLE d.r(id INT)",
+        "INSERT INTO d.l VALUES(1)",
+        "INSERT INTO d.r VALUES(1)",
+        "CREATE ROLE reader",
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE reader",
+        "GRANT SELECT ON TABLE d.l TO reader",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = fixture
+        .engine
+        .as_ref()
+        .unwrap()
+        .internal_account_user("sys", "u", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = fixture
+        .engine
+        .as_ref()
+        .unwrap()
+        .session_for_user(identity)
+        .unwrap();
+    let query = "SELECT l.id FROM d.l l JOIN d.r r ON l.id=r.id WHERE r.id=?";
+    assert!(user.execute(query, &[Cell::Int(1)], false).is_err());
+    assert!(user.execute(query, &[], true).is_err());
+    sql(&mut admin, "GRANT SELECT ON TABLE d.r TO reader");
+    assert_eq!(user.execute(query, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        user.execute(query, &[Cell::Int(1)], false).unwrap().rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        user.execute(query, &[Cell::Int(1)], false).unwrap().rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut admin, "REVOKE SELECT ON TABLE d.r FROM reader");
+    assert!(user.execute(query, &[Cell::Int(1)], false).is_err());
+    assert!(user.execute(query, &[], true).is_err());
+}
+
+#[test]
+fn join_reads_own_writes_and_rolls_back() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE l(id INT)",
+        "CREATE TABLE r(id INT)",
+        "INSERT INTO l VALUES(1)",
+        "BEGIN",
+        "INSERT INTO r VALUES(1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT l.id FROM l JOIN r ON l.id=r.id").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut session, "ROLLBACK");
+    assert!(
+        sql(&mut session, "SELECT l.id FROM l JOIN r ON l.id=r.id")
+            .rows
+            .is_empty()
+    );
+}
+
+#[test]
+fn join_tenants_and_views_remain_isolated() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut system = fixture.session();
+    for (tenant, value) in [("a", 11), ("b", 22)] {
+        sql(
+            &mut system,
+            &format!("CREATE ACCOUNT {tenant} ADMIN_NAME admin IDENTIFIED BY 'synthetic'"),
+        );
+        let id = engine
+            .internal_account_admin(tenant, "admin")
+            .unwrap()
+            .unwrap()
+            .tenant;
+        let mut session = engine.session_for_tenant(id).unwrap();
+        sql(&mut session, "CREATE TABLE l(id INT)");
+        sql(&mut session, "CREATE TABLE r(id INT)");
+        sql(&mut session, &format!("INSERT INTO l VALUES({value})"));
+        sql(&mut session, &format!("INSERT INTO r VALUES({value})"));
+        assert_eq!(
+            sql(&mut session, "SELECT l.id,r.id FROM l JOIN r ON l.id=r.id").rows,
+            vec![vec![Cell::Int(value), Cell::Int(value)]]
+        );
+    }
+    sql(&mut system, "CREATE TABLE t(id INT)");
+    sql(&mut system, "CREATE VIEW v AS SELECT id FROM t");
+    for query in [
+        "SELECT * FROM t JOIN v ON t.id=v.id",
+        "SELECT * FROM t,mo_catalog.mo_user",
+    ] {
+        assert!(system.execute(query, &[], false).is_err(), "{query}");
+        assert!(system.execute(query, &[], true).is_err(), "{query}");
+    }
+}
+
+#[test]
+fn join_enforces_work_budget_even_when_no_pairs_match() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE t(id INT)");
+    let values = std::iter::repeat_n("(1)", 1001)
+        .collect::<Vec<_>>()
+        .join(",");
+    sql(&mut session, &format!("INSERT INTO t VALUES {values}"));
+    let error = session
+        .execute(
+            "SELECT COUNT(*) FROM t a JOIN t b ON a.id<>b.id",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1037);
+}
+
+#[test]
+fn multi_source_stored_view_is_rejected_on_reopen() {
+    use mors_kernel::engine::Engine;
+    use redb::{Database, ReadableTable, TableDefinition};
+
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE DATABASE d",
+        "CREATE TABLE d.l(id INT)",
+        "CREATE TABLE d.r(id INT)",
+        "CREATE VIEW d.v AS SELECT id FROM d.l",
+    ] {
+        sql(&mut session, statement);
+    }
+    drop(session);
+    fixture.engine.take();
+    let db = Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    {
+        let mut definitions = tx
+            .open_table(TableDefinition::<&str, &[u8]>::new("view_definitions_v1"))
+            .unwrap();
+        let value = definitions.get("d.v").unwrap().unwrap();
+        let mut definition: serde_json::Value = serde_json::from_slice(value.value()).unwrap();
+        drop(value);
+        definition["sql"] = "SELECT l.id FROM d.l l JOIN d.r r ON l.id=r.id".into();
+        let encoded = serde_json::to_vec(&definition).unwrap();
+        definitions.insert("d.v", encoded.as_slice()).unwrap();
+    }
+    tx.commit().unwrap();
+    drop(db);
+    assert!(Engine::open(&fixture.path).is_err());
+}

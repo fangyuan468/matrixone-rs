@@ -175,6 +175,9 @@ pub(crate) fn added_column_schemas(
         let crate::sql::Command::Select(query, 0) = command else {
             return Err(storage("invalid stored view query"));
         };
+        if crate::sql::is_multi(&query) {
+            return Err(storage("invalid multi-source stored view query"));
+        }
         let SetExpr::Select(select) = query.body.as_ref() else {
             return Err(storage("invalid stored view query"));
         };
@@ -259,6 +262,9 @@ pub(crate) fn schema(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
 ) -> Result<Schema> {
+    if crate::sql::is_multi(query) {
+        return Err(Error::unsupported("multi-source views are not implemented"));
+    }
     if crate::string_functions::in_query(query) {
         return Err(Error::unsupported(
             "stored views using string functions are not implemented",
@@ -606,7 +612,7 @@ pub(crate) fn validate_catalog(
                 && !ident(&definition.database).is_ok_and(|v| v == definition.database))
             || !matches!(
                 crate::sql::compile(&definition.sql, &[], false),
-                Ok(crate::sql::Command::Select(_, 0))
+                Ok(crate::sql::Command::Select(ref query, 0)) if !crate::sql::is_multi(query)
             )
             || !valid_role
         {

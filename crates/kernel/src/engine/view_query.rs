@@ -107,6 +107,9 @@ fn execute(
     security: SecurityContext<'_>,
 ) -> Result<Reply> {
     check_cancel(cancel)?;
+    if crate::sql::is_multi(query) {
+        return Err(storage("invalid multi-source stored view query"));
+    }
     let SetExpr::Select(select) = query.body.as_ref() else {
         return Err(Error::unsupported("view query is not implemented"));
     };

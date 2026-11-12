@@ -53,7 +53,6 @@ fn single_source_qualifiers_bind_queries_aggregates_and_writes() {
         "UPDATE t x SET t.a=40 WHERE x.id=2",
         "UPDATE t x SET x.a=40 WHERE t.id=2",
         "DELETE FROM t x WHERE t.id=2",
-        "SELECT x.id FROM t x JOIN t y ON x.id=y.id",
         "SELECT x.id FROM t x JOIN t y ON wrong.id=y.id",
     ] {
         assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
