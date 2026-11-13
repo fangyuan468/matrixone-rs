@@ -4,6 +4,44 @@
 
 
 
+## 2026-11-14 字符串摘要子范围验收
+
+Confirmed：从已交付 `d53192f5` / `6d71bb82…` 出发，先串行复现 MD5、SHA/SHA1、SHA2 三份未改官方原文件。以固定 MO 源码和 RustCrypto 完成代码实验后实施，最终同一二进制 `302c8fb1233a20fc655a0ccb443d3a971b59b15c96b431a42e00eb81802c66fc` 仅串行回放下列 16 份原文件，**全部严格完整通过，无失败、忽略、异常或 infra**。本轮新增严格完整通过 **3 份，均在原 34 外**；十三份既有文件为回归保持，不计新增。仅本次摘要及直接回归子范围验收通过，历史五/六/11/14 文件整组和字符串整块仍未通过。
+
+| 官方原文件 | 6d71 本次实跑基线：成功/失败/忽略/异常 | 最终同一候选 | 新增严格完整通过 |
+|---|---|---|---|
+| `function/func_ascii.sql` | 已交付，本次未跑基线 | 41/0/0/0 | 否，保持 |
+| `function/func_md5.sql` | 1/18/0/0 | 19/0/0/0 | 是，原 34 外 |
+| `function/func_sha1.sql` | 2/26/0/0 | 28/0/0/0 | 是，原 34 外 |
+| `function/func_string_char.test` | 已交付，本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_elt.test` | 已交付，本次未跑基线 | 52/0/0/0 | 否，保持 |
+| `function/func_string_export_set.test` | 已交付，本次未跑基线 | 37/0/0/0 | 否，保持 |
+| `function/func_string_format.test` | 已交付，本次未跑基线 | 219/0/0/0 | 否，保持 |
+| `function/func_string_insert.test` | 已交付，本次未跑基线 | 22/0/0/0 | 否，保持 |
+| `function/func_string_length.test` | 已交付，本次未跑基线 | 55/0/0/0 | 否，保持 |
+| `function/func_string_make_set.test` | 已交付，本次未跑基线 | 33/0/0/0 | 否，保持 |
+| `function/func_string_ord.test` | 已交付，本次未跑基线 | 16/0/0/0 | 否，保持 |
+| `function/func_string_quote.test` | 已交付，本次未跑基线 | 18/0/0/0 | 否，保持 |
+| `function/func_string_replace.test` | 已交付，本次未跑基线 | 119/0/0/0 | 否，保持 |
+| `function/func_string_strcmp.test` | 已交付，本次未跑基线 | 50/0/0/0 | 否，保持 |
+| `function/func_unhex.sql` | 已交付，本次未跑基线 | 7/0/0/0 | 否，保持 |
+| `function/function_sha2.sql` | 2/10/0/0 | 12/0/0/0 | 是，原 34 外 |
+
+原 34 只执行 FORMAT/LENGTH/REPLACE、新增完整通过 **0**、另 31 份未执行；全部其余 993 份未在最终候选执行，两者重叠不加总。每文件独立引擎/JVM 严格串行，非跨领域端到端。379 份构建输入、官方 case/result/resources 及 tester 源码/classes/jars 回放前后一致；未改官方输入、tester、比较器或 wire。`metadata_compared=true` 保留原 tester 标签及零行盲区，完整 wire 未核。
+
+| 关键缺口及代码实验 | 固定 MO 路径或成熟方案 | 实际结果及边界 |
+|---|---|---|
+| MD5 / SHA1 未实现 | `pkg/sql/plan/function/func_unary.go::Md5/SHA1Func`、`baseTemplate.go::opUnaryBytesToBytes`、`list_builtIn.go`；RustCrypto `md-5 0.10.6` / 已有 `sha1 0.10.6` | 原字节摘要、小写十六进制 VARCHAR、NULL 传播；`function_id.go` 的 SHA 别名共用 SHA1。两原文件分别由 1/18、2/26 转为 19/0、28/0 |
+| SHA2 位数及 NULL | `func_binary.go::SHA2Func/isSha2Family`、`list_builtIn.go`；RustCrypto `sha2 0.10.9` | 0 等同 256；224/256/384/512 对应标准家族，非法位数 NULL，任一参数 NULL 传播。12/0/0/0；BOOL/日期等位数来源拒绝 |
+| 类型转换与原始字节 | `type_check.go::fixedTypeMatch/tryToMatch`、真实隐式转换初始化及 `func_cast.go`；现有 `expansion_value/expansion_bytes` 和受检 INT64 CAST | 固定匹配器 20 来源 × 4 目标共 80 条记录；产品窄测验证 DECIMAL scale、UINT64、FLOAT、BOOL、日期时间、零字节/非法 UTF-8、数值位数舍入、非法文本及越界。二进制到数值未接入仍拒绝，不借此宣称完整转换 |
+| 摘要实验与资源边界 | 从固定 MO 提取 SHA2 switch，MD5/SHA1 使用同一 Go 标准库调用；独立 RustCrypto probe | 81 组 Go/Rust 摘要结果一致，含空串/中文/原字节、55/56/64 字节块边界、全部家族、4 MiB、非法位数和 NULL；这是源码实验，非完整 MO 服务执行。产品测试另验证 4 MiB 边界与超限具体错误 |
+
+复用 string_functions owner，无认证、ABI、持久格式或部署变化，不操作现有 MO 容器。新增锁定依赖仅 md-5/sha2，共用现有 digest；两包 MIT OR Apache-2.0，NOTICE 记录，无文件/网络/权限入口。算法状态常量内存，转换仍可分配输入缓冲；单次输入最多 4 MiB、输出最多 128 字节，保留既有语句入口及扫描行取消检查。JSON 摘要输入、BOOL/日期/JSON 位数、未接入二进制数值转换和新增持久函数视图拒绝，不扩展认证散列或无限共同依赖。
+
+验证：最终输入 32 项 Rust 窄测、4 项普通/预处理真实客户端窄测、内核库 Clippy、build/fmt/inventory 通过。首次 Rust 窄测中新增断言错误地期待 `varchar(65535)` 类型名，既有公开类型名为 `varchar`；仅修正测试断言后 32 项全过，保留失败日志。inventory 为 370 个代码文件、85070 行；本次代码物理行数 string_functions.rs 1959、string_digests.rs 182、string_digests_test.go 77。按本轮明确要求未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，旧门禁不能覆盖本轮源码。此前 FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT/TEXT 未重跑，不提高状态。
+
+机器证据：[三文件实跑基线](../compatibility/results/2026-11-14-string-digests-baseline-regression-macos-arm64.json)、[同候选 16 文件](../compatibility/results/2026-11-14-string-digests-final-regression-macos-arm64.json)、[源码实验、构建输入与检查审计](../compatibility/results/2026-11-14-string-digests-audit-macos-arm64.json)。原日志位于 `target/mo-regression/writer-string-digests-baseline-20261114-000` 至 `002`、`writer-string-digests-final-20261114-000` 至 `015`；开发与实验位于 `target/string-digests-20261114/`，源码、结果和日志已嵌入审计 JSON。
+
 ## 2026-11-14 字符串选择与位集合子范围验收
 
 Confirmed：起点为已交付 `d11fc844` / `3b52375a…`，先在该二进制串行复现 ELT、MAKE_SET、EXPORT_SET 与 FIELD 四份未改原文件。固定 MO 行逻辑、匹配器及 Rust std/已有 Unicode 包实验后实施；首次 `98cbd538…` 上 ELT、EXPORT_SET 通过，MAKE_SET 只剩非法 INT32 CAST 诊断。直接调用固定 MO parser 确认后，复用本地 CAST token owner 和通用位置诊断修复。最终同一二进制 `6d71bb8294a8fa67eb98cf6b5b4b00e5d8f0721f8f4abd7c51d67c4f359c0389` 串行回放下列 14 份：**严格完整通过 13、失败 1，无忽略、异常或 infra；新增严格完整通过 3 份，均在原 34 外。** 仅 ELT/MAKE_SET/EXPORT_SET 子范围通过，FIELD、14 文件整组和字符串整块均仍未通过。

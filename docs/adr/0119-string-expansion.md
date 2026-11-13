@@ -2,6 +2,14 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+## 字符串摘要（2026-11-14）
+
+在已交付 `6d71bb82…` 上先复现 MD5、SHA/SHA1、SHA2 三份原文件，再以固定 MO `func_unary.go::Md5/SHA1Func`、`func_binary.go::SHA2Func/isSha2Family` 和 `list_builtIn.go`、`function_id.go` 核准语义。独立 Go/Rust 实验 81 组一致，匹配器 80 条记录确认字符串来源/位数的不同转换边界。摘要沿用 string_functions owner 的类型化字符串/原字节和受检 INT64 转换；保留精确 DECIMAL scale、NULL 和 VARCHAR，小写十六进制。SHA 是 SHA1 别名；SHA2 的 0 等同 256，非法位数返回 NULL，BOOL 位数按固定匹配器拒绝，未接入二进制到数值转换仍拒绝。新增持久函数视图沿用拒绝策略。
+
+复用已锁定 `sha1 0.10.6`，增加同系列 RustCrypto `md-5 0.10.6` / `sha2 0.10.9`，共用现有 digest 依赖；算法不自行实现。两包 MIT OR Apache-2.0，无文件/网络/权限入口，只处理当前表达式合成或已授权行的字节；每次摘要输入上限沿用 4 MiB，以限制单次不可中断计算，状态常量内存、输出最多 128 字节，保留既有语句入口与扫描取消检查。无认证、ABI、持久格式或部署变化；本次不跑全仓门禁或全量，三文件子范围与字符串整块分别验收。
+
+本次同一 `302c8fb1…` 上三份摘要官方原文件及十三份直接回归均严格完整通过；新增三份均在原 34 外，不与旧候选加总。32 项 Rust、4 项普通/预处理真实客户端窄测、库 Clippy/build/fmt/inventory 通过，未跑 make check、1009 或历史守护，完整 wire 未核。仅此子范围已验收，历史整组与字符串整块状态不提升；[逐文件及代码实验](../mo-regression.md#2026-11-14-字符串摘要子范围验收)。
+
 ## 字符串选择与位集合（2026-11-14）
 
 固定 MO `func_binary.go::eltCheck/Elt/fieldCheck/FieldString/FieldNumber/makeSetCheck/MakeSet/exportSetCheck/ExportSet`、`list_builtIn.go` 与 `func_cast.go` 为依据，沿用 string_functions owner 和已有转换/预算，不新增依赖、ABI 或持久格式。先在同一已交付 `3b52375a…` 复现四份原文件，再运行固定行逻辑与 Rust std/已有 Unicode 15 简单折叠包实验后实施。

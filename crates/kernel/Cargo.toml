@@ -12,6 +12,7 @@ bigdecimal = "=0.4.11"
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
 fhex = "=2.0.2"
+md-5 = "=0.10.6"
 memchr = "=2.8.3"
 redb = "=4.5.0"
 regex = "=1.13.1"
@@ -19,6 +20,7 @@ rusqlite = { version = "=0.41.1", features = ["bundled"], optional = true }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serde = { version = "1", features = ["derive"] }
 sha1 = "=0.10.6"
+sha2 = "=0.10.9"
 sqlparser = { version = "=0.53.0", features = ["visitor"] }
 unicode-case-mapping = "=0.5.0"
 unicode-general-category = "=1.1.0"

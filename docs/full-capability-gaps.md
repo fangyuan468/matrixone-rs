@@ -1,5 +1,11 @@
 # MO 全功能缺口账本
 
+Confirmed（字符串摘要子范围）：同一 `302c8fb1…` 严格串行回放 16 份未改官方原文件，全部严格完整通过，无失败、忽略、异常或 infra。新增 MD5 `19/0/0/0`、SHA/SHA1 `28/0/0/0`、SHA2 `12/0/0/0` 三份，**均在原 34 外**；十三份既有文件回归保持，不计新增。仅本次子范围通过，历史五/六/11/14 文件整组及字符串整块仍未通过。原 34 只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份及全部其余 993 份未在最终候选执行，重叠不加总。[逐文件与源码实验](mo-regression.md#2026-11-14-字符串摘要子范围验收)。
+
+用户可见变化：类型化值与原始二进制字节可计算 MD5、SHA/SHA1、SHA2，返回小写十六进制 VARCHAR；保留 DECIMAL scale、NULL、SHA2 家族/非法位数规则。新增锁定 RustCrypto md-5/sha2 依赖，复用现有 sha1/digest，MIT OR Apache-2.0，NOTICE 已更新；无认证、ABI、格式或部署变化。4 MiB 单次输入上限，未接入的位数类型转换及新增持久函数视图仍拒绝。81 组摘要实验、80 条匹配器记录完成；最终 32 项 Rust、4 项普通/预处理客户端窄测、库 Clippy/build/fmt/inventory 通过，379 份构建输入与官方输入/tester 不变。首次新增测试类型名断言修正后通过，日志保留；未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核，既有失败范围本次不提升。
+
+以下为各自历史候选，不覆盖本次验收。
+
 Confirmed（字符串选择与位集合，`6d71bb82…`）：ELT、MAKE_SET、EXPORT_SET 三份原文件新增严格完整通过，**均在原 34 外**；同一候选只串行回放 14 份，严格完整 13、失败 1，无忽略、异常或 infra。既有十份直接回归保持，不计新增；原 34 只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份及全部其余 995 份未在最终候选执行，重叠不加总。三函数子范围通过，FIELD、14 文件整组和字符串整块仍未通过，不提高历史五/六/11 文件阶段。[逐文件、源码和代码实验](mo-regression.md#2026-11-14-字符串选择与位集合子范围验收)。
 
 FIELD `61/15/0/0`：行 11/12 的单列原值正确，固定 tester 读原 result 时把表头 CR 转 LF，原解析器/比较器反射确认，仍保留 failed，不改 official/tester/wire 或 ignored。行 87/92 的 CHAR 主键、130/135 的 DOUBLE 主键建表拒绝是跨能力缺口，另 9 处为少表级联，不当独立缺陷；本次不扩主键前置。四函数不再整体未实现，DECIMAL 位掩码、非有限/越界浮点位掩码和未接入二进制数值转换、新增持久视图继续拒绝。完整 wire 未核；历史 HEX/UNHEX、REPEAT/RTRIM、SUBSTRING、SPACE、LIKE、INSERT with function 和 TEXT 本次未重跑，状态保留。最终 28 项 Rust 与普通/预处理客户端窄测、库 Clippy/build/fmt/inventory 通过；未跑 make check、1009 或历史守护，无依赖/ABI/格式/部署变化。

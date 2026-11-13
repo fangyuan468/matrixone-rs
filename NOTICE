@@ -29,6 +29,11 @@ MakeSet/ExportSet and their type checks from func_binary.go at that reference
 commit, Copyright 2021 - 2022 Matrix Origin, Apache-2.0. FIELD uses the existing
 unicode-case-mapping dependency's Unicode 15 simple folding.
 
+MD5, SHA/SHA1 and SHA2 in the same file follow func_unary.go::Md5/SHA1Func
+and func_binary.go::SHA2Func/isSha2Family at the reference commit above,
+Copyright 2021 - 2022 Matrix Origin, Apache-2.0. Digest implementations come
+from RustCrypto; these SQL functions do not change authentication handling.
+
 crates/kernel/src/number_format.rs adapts locale mappings and FORMAT semantics
 from pkg/vectorize/format/format.go at the MatrixOne reference commit above.
 Copyright 2022 Matrix Origin, Apache-2.0; the source header is retained.
@@ -38,6 +43,9 @@ Runtime implementation dependencies (source distributions retain their licenses)
 - sqlparser-rs 0.53.0: Apache-2.0, https://github.com/apache/datafusion-sqlparser-rs
 - serde / serde_json: MIT OR Apache-2.0, https://github.com/serde-rs
 - fhex 2.0.2: Apache-2.0, https://github.com/rvagg/fhex
+- md-5 0.10.6: MIT OR Apache-2.0, https://github.com/RustCrypto/hashes
+- sha1 0.10.6: MIT OR Apache-2.0, https://github.com/RustCrypto/hashes
+- sha2 0.10.9: MIT OR Apache-2.0, https://github.com/RustCrypto/hashes
 - go-mysql 1.16.0: MIT, https://github.com/go-mysql-org/go-mysql
 - go-semver 0.3.1: Apache-2.0, https://github.com/coreos/go-semver
 - go-sql-driver/mysql 1.10.1 (client tests): MPL-2.0, https://github.com/go-sql-driver/mysql

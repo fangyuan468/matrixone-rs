@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — MD5、SHA/SHA1 与 SHA2 字符串摘要
+
+- Added：复用 RustCrypto 和已有类型化字符串转换实现摘要，小写十六进制 VARCHAR、SHA 别名、NULL 和 SHA2 位数规则；保留原始二进制字节与精确数值展示。新增 md-5 0.10.6 / sha2 0.10.9，共用现有 digest 依赖，无认证、ABI、格式或部署变化。
+- Validation：同一 `302c8fb1…` 上串行回放 16 份未改官方原文件，全部严格完整通过；新增 MD5 19/0/0/0、SHA/SHA1 28/0/0/0、SHA2 12/0/0/0 三份，均在原 34 外。十三份既有回归保持，不计新增；本次子范围通过，字符串整块及历史未通过整组不提升。81 组固定 Go/Rust 摘要实验一致、80 条匹配器记录、32 项 Rust 和 4 项普通/预处理真实客户端窄测、库 Clippy/build/fmt/inventory 通过；首次类型名测试断言修正，失败日志保留。[逐文件和实验](docs/mo-regression.md#2026-11-14-字符串摘要子范围验收)。
+- Limitations：输入受 4 MiB 预算，BOOL/日期等位数、未接入二进制数值转换及新增持久函数视图拒绝。原 34 新增 0、另 31 份及其余 993 份未在最终候选执行，重叠不加总。不跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器；完整 wire 未核，官方输入/tester/wire 未改。
+
 ### 2026-11-14 — ELT、FIELD 与字符串位集合
 
 - Added：ELT 的类型化索引/候选选择、FIELD 的字符串简单折叠及类型化数字比较、MAKE_SET/EXPORT_SET 位集合生成。沿用字符串 owner、精确转换、4 MiB 预算、失败写入原子性及新增持久视图拒绝；ELT/MAKE_SET 二进制候选保持 BLOB，无新依赖、ABI、格式或部署。

@@ -60,6 +60,10 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "field"
             | "make_set"
             | "export_set"
+            | "md5"
+            | "sha"
+            | "sha1"
+            | "sha2"
     )
 }
 
@@ -140,13 +144,13 @@ fn valid_arity(name: &str, count: usize) -> bool {
     match name {
         "length" | "octet_length" | "char_length" | "lengthutf8" | "ltrim" | "rtrim"
         | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" | "space"
-        | "quote" | "ascii" | "ord" | "unhex" => count == 1,
+        | "quote" | "ascii" | "ord" | "unhex" | "md5" | "sha" | "sha1" => count == 1,
         "concat" | "concat_ws" | "elt" | "field" | "make_set" => count >= 2,
         "export_set" => (3..=5).contains(&count),
         "char" => count >= 1,
         "substring" | "substr" | "mid" => (2..=3).contains(&count),
         "left" | "right" | "repeat" | "instr" | "find_in_set" | "findinset" | "startswith"
-        | "endswith" | "strcmp" => count == 2,
+        | "endswith" | "strcmp" | "sha2" => count == 2,
         "lpad" | "rpad" | "split_part" | "replace" | "substring_index" => count == 3,
         "locate" | "format" => (2..=3).contains(&count),
         "trim" => (1..=2).contains(&count),
@@ -336,6 +340,16 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
                     "string expansion conversion for this type is not implemented",
                 ));
             }
+        }
+        return Ok(Kind::Varchar(65535));
+    }
+    if matches!(name, "md5" | "sha" | "sha1" | "sha2") {
+        validate("quote", &values[..1], &kinds[..1])?;
+        if name == "sha2" {
+            if kinds[1] == Kind::Bool || crate::conditional::boolean_expr(values[1]) {
+                return Err(Error::unsupported("SHA2 boolean length is not supported"));
+            }
+            crate::numeric_cast::validate(&numeric_kind(values[1], &kinds[1])?, Kind::Int)?;
         }
         return Ok(Kind::Varchar(65535));
     }
@@ -580,6 +594,30 @@ pub(crate) fn append(result: &mut String, value: &str) -> Result<()> {
     }
     result.push_str(value);
     Ok(())
+}
+
+// Fixed MO func_unary.go::Md5/SHA1Func and func_binary.go::SHA2Func use
+// standard digests over the converted bytes and lowercase hex, returning
+// VARCHAR. RustCrypto supplies the algorithms; no authentication state is used.
+fn digest(name: &str, value: &[u8], bits: i64) -> Result<Cell> {
+    use sha1::Digest;
+    // Bound one non-interruptible hash to the existing expression byte budget.
+    if value.len() > MAX_RESULT {
+        return Err(Error::resource("digest input exceeds 4 MiB"));
+    }
+    let result = match name {
+        "md5" => format!("{:x}", md5::Md5::digest(value)),
+        "sha" | "sha1" => format!("{:x}", sha1::Sha1::digest(value)),
+        "sha2" => match bits {
+            0 | 256 => format!("{:x}", sha2::Sha256::digest(value)),
+            224 => format!("{:x}", sha2::Sha224::digest(value)),
+            384 => format!("{:x}", sha2::Sha384::digest(value)),
+            512 => format!("{:x}", sha2::Sha512::digest(value)),
+            _ => return Ok(Cell::Null),
+        },
+        _ => unreachable!("validated digest function"),
+    };
+    Ok(Cell::Text(result))
 }
 
 fn hex_bytes(value: &[u8]) -> Result<Cell> {
@@ -1350,6 +1388,18 @@ where
     }
     if name == "field" {
         return evaluate_field(values, kinds, eval);
+    }
+    if matches!(name, "md5" | "sha" | "sha1" | "sha2") {
+        let value = expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)?;
+        let bits = if name == "sha2" {
+            slice_index(numeric_value(values[1], &eval)?)?
+        } else {
+            Some(0)
+        };
+        return match (value, bits) {
+            (Some(value), Some(bits)) => digest(name, &value, bits),
+            _ => Ok(Cell::Null),
+        };
     }
     if name == "trim" {
         return trim(values, None, kinds, zone, eval);
