@@ -5,6 +5,76 @@
 
 
 
+## 2026-11-14 AES_ENCRYPT / AES_DECRYPT 子范围验收
+
+Confirmed（有界 AES 子范围，`d7698037…`）：同一候选串行回放 **24** 份未改官方原文件，严格完整 **23**、失败 **1**，忽略/异常/infra 为 0。`function/func_string_aes.test` 从本次已交付基线 `d16b168a…` 的 **6/26/0/0** 转为 **32/0/0/0**，新增严格完整通过 **1 份，在原 34 外**；既有 22 份直接回归保持，不计新增。REGEXP_REPLACE **46/2/0/0** 原行 1/4 的正确标签与旧 result 尾空格冲突保持失败。仅 AES 子范围通过，24 文件合范围、此前 INSTR/REPLACE 的 23 文件合范围及字符串整块仍未通过。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 985 份未执行，重叠不加总。[逐文件、源码与实验](mo-regression.md#2026-11-14-aes_encrypt--aes_decrypt-子范围验收)。
+
+用户可见变化：新增 AES_ENCRYPT/AES_DECRYPT，均返回 BLOB；默认 AES-128-ECB、另支持 AES-256-CBC 及会话级模式设置/读取，保留 XOR folding、PKCS7、NULL/IV 和固定 MO 全消息 unpadding 规则。1,410 组固定 Go/RustCrypto 原型/生产 SQL 字节对照一致，210 条匹配器记录、19 项不同 Rust 窄测、10 项普通/预处理客户端及库 Clippy/build/fmt/inventory 通过。新增锁定 cbc/ecb 两项纯内存模式依赖，不加 block-padding 传递包；各输入/密钥/IV/输出限 4 MiB，每 64 KiB 检查取消。GLOBAL 模式访问、复杂/参数化 SET、JSON/未接入转换及新增持久视图明确拒绝；其他模式返回 NULL，空模式用默认。无认证、ABI、格式或部署变化；完整 wire 未核。
+
+官方输入、tester、比较器和 wire 未改。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器。首次原型 fetch 缺 main target、Go driver 未使用 import 和产品调用方 Option 类型误读均已修正；编译日志保留，Go 首次错误日志被成功运行覆盖，仅保留审计中的已观察错误说明。FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT with function/TEXT 未重跑、不提升。
+
+最终二进制 SHA256：`d7698037a910679cb24d16386f085e51bf9e20c589db76cf5e4bc94cbdcc788f`；执行时 HEAD：`2efef73c05f0d531d2fea402a7d8be75530ee879`；recorded_at：`2026-11-13T23:32:26.603720+00:00`。执行时尚未提交，冻结 SHA 不代表交付；按授权在下列机器证据核对后提交推送。每份文件使用独立引擎/JVM 严格串行，不称为跨领域端到端。
+
+| 官方原文件 | d16b168a 本次实跑基线：成功/失败/忽略/异常 | 最终同一候选 | 新增严格完整通过 |
+|---|---|---|---|
+| `function/func_ascii.sql` | 本次未跑基线 | 41/0/0/0 | 否，保持 |
+| `function/func_decode_encode.sql` | 本次未跑基线 | 13/0/0/0 | 否，保持 |
+| `function/func_md5.sql` | 本次未跑基线 | 19/0/0/0 | 否，保持 |
+| `function/func_regular_instr.test` | 本次未跑基线 | 101/0/0/0 | 否，保持 |
+| `function/func_regular_like.test` | 本次未跑基线 | 60/0/0/0 | 否，保持 |
+| `function/func_regular_replace.test` | 本次未跑基线 | 46/2/0/0 | 否，失败保留 |
+| `function/func_regular_substr.test` | 本次未跑基线 | 52/0/0/0 | 否，保持 |
+| `function/func_sha1.sql` | 本次未跑基线 | 28/0/0/0 | 否，保持 |
+| `function/func_string_aes.test` | 6/26/0/0 | 32/0/0/0 | 是，原 34 外 |
+| `function/func_string_char.test` | 本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_elt.test` | 本次未跑基线 | 52/0/0/0 | 否，保持 |
+| `function/func_string_export_set.test` | 本次未跑基线 | 37/0/0/0 | 否，保持 |
+| `function/func_string_format.test` | 本次未跑基线 | 219/0/0/0 | 否，保持 |
+| `function/func_string_insert.test` | 本次未跑基线 | 22/0/0/0 | 否，保持 |
+| `function/func_string_length.test` | 本次未跑基线 | 55/0/0/0 | 否，保持 |
+| `function/func_string_make_set.test` | 本次未跑基线 | 33/0/0/0 | 否，保持 |
+| `function/func_string_ord.test` | 本次未跑基线 | 16/0/0/0 | 否，保持 |
+| `function/func_string_quote.test` | 本次未跑基线 | 18/0/0/0 | 否，保持 |
+| `function/func_string_replace.test` | 本次未跑基线 | 119/0/0/0 | 否，保持 |
+| `function/func_string_soundex.test` | 本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_strcmp.test` | 本次未跑基线 | 50/0/0/0 | 否，保持 |
+| `function/func_string_uuid2.test` | 本次未跑基线 | 61/0/0/0 | 否，保持 |
+| `function/func_unhex.sql` | 本次未跑基线 | 7/0/0/0 | 否，保持 |
+| `function/function_sha2.sql` | 本次未跑基线 | 12/0/0/0 | 否，保持 |
+
+固定 MO revision 为 `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`。六份源码逐一与 git show 固定内容及工作区哈希相等：`func_binary.go`、`func_binary_aes_test.go`、`list_builtIn.go`、`type_check.go`、`func_cast.go`、`frontend/variables.go`。逐字提取 generateAESKey/padding/ECB/CBC helper，原型先用成熟库 padding API，再用与正式实现相同的分段块模式 API，1,404 组基础/往返/错误密钥/超块 padding 均一致；另 6 组 64 KiB 前后 CBC/ECB 与生产 SQL 对照一致。两次原型策略不重复累计案例。类型匹配器 210 条确认 BOOL/数值/日期/字符串字节来源，BIT/JSON 拒绝；本地没有扩大完整 CAST。
+
+默认/空模式使用 AES-128-ECB；AES-256-CBC 使用 XOR folding 的 32 字节密钥、IV 前 16 字节。ECB 不传播第三参数 NULL，CBC 缺失/NULL/短 IV 为 NULL；任一前两参数 NULL 为 NULL，坏密文/padding 为 NULL；解密始终 BLOB，包括空与非法 UTF-8 原字节。固定 Go 接受超过 16 字节的有效尾部 padding，本地不改成标准库更窄的 unpadding。Session 独立、prepared 执行时重绑，GLOBAL 和未实现 SET 明确拒绝；不改变认证功能，无认证标签。独立 AES owner 处理资源/取消；两项无默认 feature 依赖 cbc 0.1.2、ecb 0.1.2 共享现有 cipher/aes，不新增其他传递库。许可证及纯内存/权限边界已核。
+
+五项 AES Rust 窄测覆盖固定向量/原字节/BLOB、类型化转换、NULL/IV、模式隔离/执行重绑、失败 DML 原子性/事务/视图拒绝及 4 MiB/取消；另 SQL PREPARE、字符串搜索/编辑 14 项直接回归通过，共 19 项不同 Rust、0 忽略。10 项真实客户端检查普通/预处理值与类型，以及持有独立连接的模式切换和跨连接隔离。库 Clippy、release/native build、fmt/gofmt、inventory 通过；不以这些窄测替代 make check。
+
+失败记录：两次 prototype fetch 在创建 main 以前返回 101（no targets specified，非 workspace 冲突），补目标后 fetch/build 成功；Go 实验因未使用 bytes import 返回 1，移除 import 后固定 helper 语义不变，初始日志被成功运行覆盖，审计标明该限制。产品 check/test 首轮编译因新增 caller 误读 expansion_bytes 的 Option 返回类型失败，修正新 caller 后通过，不修改既有转换 owner。未出现官方 infra 中止或忽略；REGEXP_REPLACE 保留已定性失败，不重做标签/precision 归因，不改官方/tester/wire/ignore。
+
+代码清单为 382 个文件、87908 物理行；每文件见 [自动清单](code-size-report.md)。本次变动代码文件实际行数：
+
+| 文件 | 物理行数 |
+|---|---:|
+| `crates/kernel/src/aes_functions.rs` | 129 |
+| `crates/kernel/src/bind.rs` | 952 |
+| `crates/kernel/src/context.rs` | 36 |
+| `crates/kernel/src/engine.rs` | 1225 |
+| `crates/kernel/src/engine/session_prepare.rs` | 302 |
+| `crates/kernel/src/engine/session_vars.rs` | 229 |
+| `crates/kernel/src/expr.rs` | 1184 |
+| `crates/kernel/src/lib.rs` | 70 |
+| `crates/kernel/src/string_functions.rs` | 2302 |
+| `crates/kernel/src/variables.rs` | 139 |
+| `crates/kernel/tests/string_aes.rs` | 253 |
+| `internal/gateway/string_aes_test.go` | 82 |
+
+构建输入 391 份与当前候选回放一致；官方 case/result/resources 与固定 tester revision/diff/classes/jars 哈希不变。未执行的原 34 其余 31 份与全部其余 985 份重叠，不加总。FIELD、HEX/UNHEX、REPEAT/RTRIM/LTRIM/SUBSTRING/SPACE、LIKE、INSERT with function、TEXT 本轮未回放，不提升历史状态；历史 INSTR/REPLACE 23 文件组和当前 24 文件合范围均未通过。完整协议元数据未核（metadata_compared=true、full_wire_metadata_verified=false）。
+
+机器证据：
+
+- [基线](../compatibility/results/2026-11-14-string-aes-baseline-regression-macos-arm64.json)；SHA256 `071d97ed96dd178b1c8e1faa8512e5a5a98c30449fd196e3d786fa603fdef22a`。
+- [最终同一候选](../compatibility/results/2026-11-14-string-aes-final-regression-macos-arm64.json)；SHA256 `0beb74f5ca755f9dfcd356f2cd7c1f988f760b6a55f9b1769896bd2f5a9abff7`。
+- [源码/实验/窄测/依赖/清单审计](../compatibility/results/2026-11-14-string-aes-audit-macos-arm64.json)；SHA256 `61ba1e44ed29d47e26c9cadb89677a70adcb8268d16d52c3ad4fd7e2d90410b0`。
+
 ## 2026-11-14 REGEXP_INSTR / REGEXP_REPLACE 子范围验收
 
 Confirmed（REGEXP_INSTR 子范围，`d16b168a…`）：同一候选串行回放 **23** 份未改官方原文件，严格完整 **22**、失败 **1**，忽略/异常/infra 为 0。REGEXP_INSTR 从本次实跑基线 `2c108c49…` 的 66/35/0/0 转为 **101/0/0/0**，新增严格完整通过 **1 份，在原 34 外**；其余 21 份直接回归保持，不计新增。REGEXP_REPLACE 为 **46/2/0/0**，仍失败，23 文件整组与字符串整块未通过。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 986 份未执行，重叠不加总。[逐文件、源码和实验](mo-regression.md#2026-11-14-regexp_instr--regexp_replace-子范围验收)。

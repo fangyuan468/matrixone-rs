@@ -72,6 +72,7 @@ crates/kernel/src/
   temporal_conversion.rs        有界日期转换、解析及 DATE_FORMAT 日历/时钟 token
   string_cast.rs                文本/字节类型声明、显式 CAST 与赋值边界
   string_functions.rs           字符串函数绑定、类型化求值、字节/码点操作及结果标签
+  aes_functions.rs              AES ECB/CBC 字节求值、padding、密钥折叠及取消/结果预算
   decimal.rs                    精确 DECIMAL CAST/赋值、比较及有界加减乘
   comment_storage_tests.rs      列注释目录、最低读取格式的故障注入和强杀恢复
   unicode_name_storage_tests.rs Unicode 目录名称及 v63 读取门禁的故障注入和强杀恢复

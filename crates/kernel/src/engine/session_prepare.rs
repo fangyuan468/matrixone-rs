@@ -200,6 +200,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                                 .privilege_cache_global(session.tenant),
                             view_security_invoker: session.view_security_invoker,
                             time_zone: &session.time_zone,
+                            block_encryption_mode: &session.block_encryption_mode,
                             statement_time,
                             password_policy: session
                                 .with_view(|view| super::password_policy::read(&view))?,

@@ -57,6 +57,11 @@ regularSubstr in pkg/sql/plan/function/func_builtin_regexp.go at the reference
 commit above, Copyright 2021 - 2022 Matrix Origin, Apache-2.0. The existing
 Rust regex engine performs matching; regex-syntax validates the bounded grammar.
 
+crates/kernel/src/aes_functions.rs follows func_binary.go::generateAESKey,
+pkcs7Padding/pkcs7Unpadding/AESEncrypt/AESDecrypt at that reference commit,
+Copyright 2021 - 2022 Matrix Origin, Apache-2.0. RustCrypto implements AES
+ECB/CBC; session mode selection does not change authentication or credentials.
+
 Runtime implementation dependencies (source distributions retain their licenses):
 - regex 1.13.1 / regex-syntax 0.8.11: MIT OR Apache-2.0, https://github.com/rust-lang/regex
 - redb 4.5.0: MIT OR Apache-2.0, https://github.com/cberner/redb
@@ -67,6 +72,8 @@ Runtime implementation dependencies (source distributions retain their licenses)
 - sha1 0.10.6: MIT OR Apache-2.0, https://github.com/RustCrypto/hashes
 - sha2 0.10.9: MIT OR Apache-2.0, https://github.com/RustCrypto/hashes
 - aes 0.8.4: MIT OR Apache-2.0, https://github.com/RustCrypto/block-ciphers
+- cbc 0.1.2: MIT OR Apache-2.0, https://github.com/RustCrypto/block-modes
+- ecb 0.1.2: MIT, https://github.com/RustCrypto/block-modes
 - ctr 0.9.2: MIT OR Apache-2.0, https://github.com/RustCrypto/stream-ciphers
 - go-mysql 1.16.0: MIT, https://github.com/go-mysql-org/go-mysql
 - go-semver 0.3.1: Apache-2.0, https://github.com/coreos/go-semver

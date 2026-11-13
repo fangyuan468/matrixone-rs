@@ -66,6 +66,8 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "sha2"
             | "soundex"
             | "encode"
+            | "aes_encrypt"
+            | "aes_decrypt"
             | "decode"
             | "is_uuid"
             | "uuid_to_bin"
@@ -158,6 +160,7 @@ fn valid_arity(name: &str, count: usize) -> bool {
             count == 1
         }
         "regexp_like" => (2..=3).contains(&count),
+        "aes_encrypt" | "aes_decrypt" => (2..=3).contains(&count),
         "regexp_substr" => (2..=4).contains(&count),
         "regexp_instr" => (2..=5).contains(&count),
         "regexp_replace" => (3..=5).contains(&count),
@@ -421,6 +424,12 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
             "uuid_to_bin" => Kind::Varbinary(65535),
             _ => Kind::Varchar(65535),
         });
+    }
+    if matches!(name, "aes_encrypt" | "aes_decrypt") {
+        for i in 0..values.len() {
+            validate("quote", &values[i..=i], &kinds[i..=i])?;
+        }
+        return Ok(Kind::Blob);
     }
     if matches!(name, "encode" | "decode") {
         for i in 0..2 {

@@ -283,6 +283,10 @@ fn validate_expr_with(
     let validate_predicate = |expr: &Expr, schema: Option<&Schema>| {
         reject_json(&validate_expr_with(expr, schema, subqueries)?)
     };
+    if let Some(value) = crate::variables::block_encryption_mode(expr) {
+        value?;
+        return Ok(Kind::Text);
+    }
     if let Some(value) = crate::variables::read(
         expr,
         true,

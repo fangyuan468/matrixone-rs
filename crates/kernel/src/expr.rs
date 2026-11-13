@@ -203,6 +203,10 @@ pub(crate) fn eval(
     row: &[Cell],
     context: EvalContext<'_>,
 ) -> Result<Cell> {
+    if let Some(value) = crate::variables::block_encryption_mode(expr) {
+        value?;
+        return Ok(Cell::Text(context.block_encryption_mode.into()));
+    }
     if let Some(value) = crate::variables::read(
         expr,
         context.autocommit,
@@ -1036,6 +1040,11 @@ pub(crate) fn eval(
                         "regexp_like" | "regexp_substr" | "regexp_instr" | "regexp_replace"
                     ) {
                         return crate::regexp::evaluate(name, &values, &kinds, context, recurse);
+                    }
+                    if matches!(name, "aes_encrypt" | "aes_decrypt") {
+                        return crate::aes_functions::evaluate(
+                            name, &values, &kinds, context, recurse,
+                        );
                     }
                     crate::string_functions::evaluate(
                         name,

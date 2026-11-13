@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-14 — 有界 AES_ENCRYPT / AES_DECRYPT
+
+- Added：默认 AES-128-ECB、AES-256-CBC、会话级 block_encryption_mode 字面量/DEFAULT 设置及读取，双函数返回 BLOB；复用类型化转换与 RustCrypto，保留固定 XOR key folding、padding/NULL/IV 语义。输入/密钥/IV/输出各限 4 MiB，每 64 KiB 检查取消。新增锁定 cbc/ecb 两项依赖，无 ABI、格式、认证或部署变化。
+- Validation / Limitations：同一 `d7698037…` 上 24 份未改官方原文件严格完整 23、失败 1；仅 AES **32/0/0/0** 新增（原 34 外），既有 22 份保持，REGEXP_REPLACE **46/2/0/0** 的两处表头尾空格冲突保留。1,410 组 Go/原型/生产 SQL 一致，210 匹配器、19 项 Rust、10 项普通/预处理客户端及库 Clippy/build/fmt/inventory 通过。首次实验/编译错误已修正，审计记录日志覆盖限制。仅 AES 子范围验收，24 文件、历史失败范围及字符串整块未通过；GLOBAL/复杂或参数化 SET、未接入转换/新持久视图拒绝。未跑 make check、1009、历史守护、Go race/vet 或旧读取器，完整 wire 未核。[逐文件与审计](docs/mo-regression.md#2026-11-14-aes_encrypt--aes_decrypt-子范围验收)。
+
 ### 2026-11-14 — REGEXP_INSTR / REGEXP_REPLACE
 
 - Added：基于固定 MO 实现有界字节位置查询及字面替换，保留 INT64/INT8 参数、NULL、空匹配和特殊区间重匹配规则；复用现有正则缓存/工作预算及取消，逐段检查输出预算，无新依赖、ABI、持久格式或部署。负返回选项、INSTR 切开 UTF-8 和既有差异语法/转换及新持久视图仍拒绝。

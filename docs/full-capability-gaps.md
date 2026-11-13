@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（有界 AES 子范围，`d7698037…`）：同一候选串行回放 **24** 份未改官方原文件，严格完整 **23**、失败 **1**，忽略/异常/infra 为 0。`function/func_string_aes.test` 从本次已交付基线 `d16b168a…` 的 **6/26/0/0** 转为 **32/0/0/0**，新增严格完整通过 **1 份，在原 34 外**；既有 22 份直接回归保持，不计新增。REGEXP_REPLACE **46/2/0/0** 原行 1/4 的正确标签与旧 result 尾空格冲突保持失败。仅 AES 子范围通过，24 文件合范围、此前 INSTR/REPLACE 的 23 文件合范围及字符串整块仍未通过。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 985 份未执行，重叠不加总。[逐文件、源码与实验](mo-regression.md#2026-11-14-aes_encrypt--aes_decrypt-子范围验收)。
+
+用户可见变化：新增 AES_ENCRYPT/AES_DECRYPT，均返回 BLOB；默认 AES-128-ECB、另支持 AES-256-CBC 及会话级模式设置/读取，保留 XOR folding、PKCS7、NULL/IV 和固定 MO 全消息 unpadding 规则。1,410 组固定 Go/RustCrypto 原型/生产 SQL 字节对照一致，210 条匹配器记录、19 项不同 Rust 窄测、10 项普通/预处理客户端及库 Clippy/build/fmt/inventory 通过。新增锁定 cbc/ecb 两项纯内存模式依赖，不加 block-padding 传递包；各输入/密钥/IV/输出限 4 MiB，每 64 KiB 检查取消。GLOBAL 模式访问、复杂/参数化 SET、JSON/未接入转换及新增持久视图明确拒绝；其他模式返回 NULL，空模式用默认。无认证、ABI、格式或部署变化；完整 wire 未核。
+
+官方输入、tester、比较器和 wire 未改。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器。首次原型 fetch 缺 main target、Go driver 未使用 import 和产品调用方 Option 类型误读均已修正；编译日志保留，Go 首次错误日志被成功运行覆盖，仅保留审计中的已观察错误说明。FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT with function/TEXT 未重跑、不提升。
+
+以下为各自历史候选，不覆盖本次验收。
+
 Confirmed（REGEXP_INSTR 子范围，`d16b168a…`）：同一候选串行回放 **23** 份未改官方原文件，严格完整 **22**、失败 **1**，忽略/异常/infra 为 0。REGEXP_INSTR 从本次实跑基线 `2c108c49…` 的 66/35/0/0 转为 **101/0/0/0**，新增严格完整通过 **1 份，在原 34 外**；其余 21 份直接回归保持，不计新增。REGEXP_REPLACE 为 **46/2/0/0**，仍失败，23 文件整组与字符串整块未通过。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 986 份未执行，重叠不加总。[逐文件、源码和实验](mo-regression.md#2026-11-14-regexp_instr--regexp_replace-子范围验收)。
 
 用户可见变化：新增有界 REGEXP_INSTR 和 REGEXP_REPLACE，复用现有正则/类型转换 owner、预算及取消，无新依赖、ABI、格式或部署。INSTR 保留字节位置、INT64 结果和 INT8 返回选项；REPLACE 保留字面 replacement 和固定 MO 的区间重匹配。440 组输入中 863 次支持内操作与固定 Go/原型/生产 SQL 一致，16 次显式边界及 1 次源码负选项 panic 在本地明确拒绝；546 条匹配器记录、18 项 Rust、9 项普通/预处理客户端窄测及库 Clippy/build/fmt/inventory 通过。INSTR 负选项、切开 UTF-8 的位置、已有不支持正则语法/转换及新增持久视图仍拒绝；完整 wire 未核。

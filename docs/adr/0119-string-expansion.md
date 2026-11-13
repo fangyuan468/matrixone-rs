@@ -2,6 +2,16 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+## AES_ENCRYPT / AES_DECRYPT（2026-11-14）
+
+已交付 `d16b168a…` 上先复现未改 `function/func_string_aes.test` 为 **6/26/0/0**，该文件在原 34 外。依据固定 MO `func_binary.go::generateAESKey/pkcs7Padding/pkcs7Unpadding/getAESMode/AESEncrypt/AESDecrypt`、`list_builtIn.go`、类型匹配器和 sysvar 定义，提取固定 Go helper 与成熟 RustCrypto ECB/CBC 原型先实验，再接入独立 AES owner。复用现有 AES primitive 和类型化字符串/原字节转换，不改 ENCODE/DECODE 的 CTR 语义。
+
+两函数均为 2–3 参数、返回 BLOB。默认 aes-128-ecb；aes-256-cbc 需要至少 16 字节 IV，只取前 16 字节。模式大小写不敏感，空串使用默认模式，其他模式返回 NULL；第一/二参数 NULL 传播，ECB 忽略第三参数的 NULL/短值，CBC 缺失/NULL/短 IV 返回 NULL。密钥按 16/32 字节 XOR folding，空密钥合法；PKCS7 加密，坏密文/坏 padding 返回 NULL。固定 Go unpadding 只检查 padding 不超过整个明文而非 16，因此保留超过一块的合法尾部重复字节规则。确定性 ECB/CBC 不附带认证标签；不改变认证或凭证处理。
+
+Session 持有独立模式文本，支持 SET 的未限定/SESSION/LOCAL/@@session、字符串字面量及 DEFAULT；普通与 prepared 求值使用执行时模式。支持未限定/@@session 读取；GLOBAL 设置/读取、参数化 SET、复杂表达式/多赋值明确拒绝，不修改共享设置。新增持久 AES 函数视图仍拒绝；JSON、未接入类型转换继续拒绝。两项新增锁定库 cbc 0.1.2（MIT OR Apache-2.0）、ecb 0.1.2（MIT）只使用无默认 feature 的块模式 API，不加 block-padding 传递包；现有 cipher/aes 处理块算法，不自写 AES/CBC 链。依赖没有文件/网络/权限入口。
+
+输入、密钥、IV 及输出各限 4 MiB，加密前校验完整 padding 后长度；原位转换输出，密钥折叠与块操作每 64 KiB 检查取消。没有 ABI、持久格式或部署变化。仅编译、窄测和对应官方原文件/直接回归，不跑 make check、1009 或历史守护；独立子范围不提高历史失败整组或字符串整块状态。最终同一 `d7698037…` 上 AES **32/0/0/0**，新增完整通过 1 份（原 34 外），既有 22 份保持，REGEXP_REPLACE **46/2/0/0** 仍失败。1,410 组固定 Go/原型/生产 SQL 一致、210 匹配器、19 项 Rust、10 项客户端及库 Clippy/build/fmt/inventory 通过；391 份构建输入、官方输入及 tester 不变。仅 AES 子范围通过，24 文件合范围、历史失败整组与字符串整块未通过；完整 wire 未核。[逐文件、失败记录与审计](../mo-regression.md#2026-11-14-aes_encrypt--aes_decrypt-子范围验收)。
+
 ## REGEXP_INSTR / REGEXP_REPLACE（2026-11-14）
 
 先在已交付 `2c108c49…` 上复现两份官方原文件为 66/35/0/0、35/13/0/0；两份均在原 34 外。以固定 `func_builtin_regexp.go::regularInstr/regularReplace`、`list_builtIn.go` 重载及 `type_check.go::fixedTypeMatch` 为依据，逐字提取 Go helper 与 Rust regex 原型实验后实施，复用现有 regexp owner、共同语法和类型化转换，不加依赖、ABI 或持久格式。

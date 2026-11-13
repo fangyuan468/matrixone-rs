@@ -46,6 +46,20 @@ pub(crate) fn password_policy_label(expr: &Expr) -> Option<String> {
     Some(format!("@@{}", name.to_ascii_lowercase()))
 }
 
+pub(crate) fn block_encryption_mode(expr: &Expr) -> Option<Result<()>> {
+    let (name, global, _) = variable(expr)?;
+    if !name.eq_ignore_ascii_case("block_encryption_mode") {
+        return None;
+    }
+    Some(if global {
+        Err(Error::unsupported(
+            "GLOBAL block_encryption_mode is not implemented",
+        ))
+    } else {
+        Ok(())
+    })
+}
+
 // Read-only facts about the currently implemented local engine, not MO defaults.
 pub(crate) fn read(
     expr: &Expr,

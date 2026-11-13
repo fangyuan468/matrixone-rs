@@ -66,12 +66,49 @@ pub(super) fn execute(
     let view_security = word(tokens.get(index), "view_security_type")
         || word(tokens.get(index), "@@view_security_type");
     let time_zone = word(tokens.get(index), "time_zone") || word(tokens.get(index), "@@time_zone");
+    let aes_mode = word(tokens.get(index), "block_encryption_mode")
+        || word(tokens.get(index), "@@block_encryption_mode");
     if !view_security
         && !time_zone
+        && !aes_mode
         && !word(tokens.get(index), "enable_privilege_cache")
         && !word(tokens.get(index), "@@enable_privilege_cache")
     {
         return Ok(None);
+    }
+    if aes_mode {
+        if prepare
+            || !params.is_empty()
+            || tokens.get(index + 1) != Some(&Token::Eq)
+            || tokens.len() != index + 3
+        {
+            return Err(Error::unsupported(
+                "block_encryption_mode assignment options are not implemented",
+            ));
+        }
+        if global {
+            return Err(Error::unsupported(
+                "SET GLOBAL block_encryption_mode is not implemented",
+            ));
+        }
+        let value = match &tokens[index + 2] {
+            Token::SingleQuotedString(v) | Token::DoubleQuotedString(v) => v.as_str(),
+            Token::Word(w)
+                if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("DEFAULT") =>
+            {
+                crate::aes_functions::DEFAULT_MODE
+            }
+            _ => {
+                return Err(Error::unsupported(
+                    "block_encryption_mode assignment requires a string literal",
+                ));
+            }
+        };
+        session.block_encryption_mode = value.into();
+        return Ok(Some(Reply {
+            in_transaction: session.transaction.is_some(),
+            ..Reply::default()
+        }));
     }
     if time_zone {
         if prepare

@@ -22,6 +22,7 @@ pub(crate) struct EvalContext<'a> {
     pub privilege_cache_global: bool,
     pub view_security_invoker: bool,
     pub time_zone: &'a crate::time_zone::TimeZone,
+    pub block_encryption_mode: &'a str,
     pub statement_time: std::time::SystemTime,
     pub password_policy: crate::password_policy::Policy,
     // The supported fixed SQL mode raises division-by-zero errors during DML.
