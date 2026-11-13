@@ -1031,7 +1031,10 @@ pub(crate) fn eval(
                             crate::bind::validate_string_conversion(value, schema, context)
                         })
                         .collect::<Result<Vec<_>>>()?;
-                    if matches!(name, "regexp_like" | "regexp_substr") {
+                    if matches!(
+                        name,
+                        "regexp_like" | "regexp_substr" | "regexp_instr" | "regexp_replace"
+                    ) {
                         return crate::regexp::evaluate(name, &values, &kinds, context, recurse);
                     }
                     crate::string_functions::evaluate(

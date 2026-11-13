@@ -245,3 +245,196 @@ fn regexp_dml_atomicity_binding_and_statement_cache_lifetime() {
     );
     s.cancel.store(false, std::sync::atomic::Ordering::Release);
 }
+
+#[test]
+fn regexp_instr_uses_byte_positions_and_int8_return_option() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    let r = sql(
+        &mut s,
+        "SELECT REGEXP_INSTR('é中a','.',3,1,0),REGEXP_INSTR('é中a','.',3,1,1),REGEXP_INSTR('abc','z'),REGEXP_INSTR('abc','',1,2),REGEXP_INSTR('aaa','a*',1,2),REGEXP_INSTR('ba','^a',2)",
+    );
+    assert_eq!(
+        r.rows,
+        vec![vec![
+            Cell::Int(3),
+            Cell::Int(6),
+            Cell::Int(0),
+            Cell::Int(2),
+            Cell::Int(0),
+            Cell::Int(2)
+        ]]
+    );
+    assert_eq!(r.columns[0].kind, "int");
+    for option in [Cell::Int(128), text("128")] {
+        assert!(
+            s.execute("SELECT REGEXP_INSTR('a','a',1,1,?)", &[option], false)
+                .unwrap_err()
+                .message
+                .contains("int8")
+        );
+    }
+    for q in [
+        "SELECT REGEXP_INSTR('a','a',1,1,-1)",
+        "SELECT REGEXP_INSTR('a','z',1,1,-1)",
+        "SELECT REGEXP_INSTR('é','.',2)",
+    ] {
+        assert_eq!(s.execute(q, &[], false).unwrap_err().code, 1235);
+    }
+}
+
+#[test]
+fn regexp_replace_preserves_pinned_interval_and_literal_semantics() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    for (value, pattern, replacement, pos, occurrence, expected) in [
+        ("a a", "a", "R", 3, 0, "R R"),
+        ("a a", "a", "R", 3, 1, "a R"),
+        ("aba", "^a", "R", 2, 0, "aba"),
+        ("za", "\\Ba", "R", 1, 1, "za"),
+        ("a a", "a", "$1\\", 1, 0, "$1\\ $1\\"),
+        ("abc", "", "R", 1, 0, "RaRbRcR"),
+        ("aaa", "a*", "R", 1, 0, "R"),
+        ("éa", ".", "R", 2, 1, "éR"),
+        ("a a", "a", "R", 1, 4, "a a"),
+    ] {
+        assert_eq!(
+            s.execute(
+                "SELECT REGEXP_REPLACE(?,?,?,?,?)",
+                &[
+                    text(value),
+                    text(pattern),
+                    text(replacement),
+                    Cell::Int(pos),
+                    Cell::Int(occurrence)
+                ],
+                false
+            )
+            .unwrap()
+            .rows,
+            vec![vec![text(expected)]],
+            "{value:?} {pattern:?} {pos} {occurrence}"
+        );
+    }
+    assert_eq!(sql(&mut s,"SELECT REGEXP_REPLACE(NULL,'*','x',0,-1),REGEXP_REPLACE('a','*',NULL),REGEXP_INSTR('a','*',NULL),REGEXP_INSTR('a','*',1,1,NULL)").rows,vec![vec![Cell::Null;4]]);
+}
+
+#[test]
+fn regexp_instr_replace_reject_invalid_arguments_and_bind_before_execution() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    for (q, expected) in [
+        (
+            "SELECT REGEXP_INSTR('a','*')",
+            "invalid argument regexp_instr have invalid regexp pattern arg, bad value [*]",
+        ),
+        (
+            "SELECT REGEXP_REPLACE('a','*','x')",
+            "invalid argument regexp_replace have invalid regexp pattern arg, bad value [*]",
+        ),
+        (
+            "SELECT REGEXP_REPLACE('','a','x')",
+            "invalid input: regexp_replace: Index out of bounds in regular expression search. Search start position: 1, Search string length: 0",
+        ),
+        (
+            "SELECT REGEXP_INSTR('a','a',1,0)",
+            "invalid input: regexp_instr have Index out of bounds in regular expression search, return occurrence 0",
+        ),
+        (
+            "SELECT REGEXP_REPLACE('a','a','x',1,-1)",
+            "invalid input: regexp_replace have Index out of bounds in regular expression search, return occurrence -1",
+        ),
+        (
+            "SELECT REGEXP_INSTR('a','a',1,1,2)",
+            "invalid input: regexp_instr have Index out of bounds in regular expression search, return option 2",
+        ),
+    ] {
+        assert_eq!(s.execute(q, &[], false).unwrap_err().message, expected);
+    }
+    for q in [
+        "SELECT REGEXP_INSTR('a','a',TRUE)",
+        "SELECT REGEXP_INSTR('a','a',1,1,TRUE)",
+        "SELECT REGEXP_REPLACE('a','a','x',TRUE)",
+        "SELECT REGEXP_REPLACE('a','\\\\pL','x')",
+    ] {
+        assert_eq!(s.execute(q, &[], false).unwrap_err().code, 1235, "{q}");
+    }
+    sql(
+        &mut s,
+        "CREATE TABLE regex_edits(id INT,v VARCHAR(40),p VARCHAR(40))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO regex_edits VALUES(1,'abc','a'),(2,'abc','*')",
+    );
+    assert!(
+        s.execute(
+            "UPDATE regex_edits SET v=REGEXP_REPLACE(v,p,'X')",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT v FROM regex_edits ORDER BY id").rows,
+        vec![vec![text("abc")], vec![text("abc")]]
+    );
+    for q in [
+        "SELECT REGEXP_INSTR(missing,'a') FROM regex_edits WHERE FALSE",
+        "CREATE VIEW regex_edit_view AS SELECT REGEXP_REPLACE(v,p,'X') FROM regex_edits",
+        "SELECT REGEXP_REPLACE('a','a')",
+        "SELECT REGEXP_INSTR('a','a',1,1,0,'c')",
+    ] {
+        assert!(s.execute(q, &[], false).is_err(), "{q}");
+    }
+}
+
+#[test]
+fn regexp_replace_bounds_output_work_and_cancellation() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    let max = 4 * 1024 * 1024;
+    assert_eq!(
+        s.execute(
+            "SELECT OCTET_LENGTH(REGEXP_REPLACE('aa','a',?))",
+            &[text(&"R".repeat(max / 2))],
+            false
+        )
+        .unwrap()
+        .rows,
+        vec![vec![Cell::Int(max as i64)]]
+    );
+    assert_eq!(
+        s.execute(
+            "SELECT REGEXP_REPLACE('aa','a',?)",
+            &[text(&"R".repeat(max / 2 + 1))],
+            false
+        )
+        .unwrap_err()
+        .code,
+        1037
+    );
+    // A stream of empty matches must consume the cumulative search budget.
+    assert_eq!(
+        s.execute(
+            "SELECT REGEXP_REPLACE(?,'','x')",
+            &[text(&"a".repeat(8192))],
+            false
+        )
+        .unwrap_err()
+        .code,
+        1037
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT REGEXP_REPLACE('a','a','R')").rows,
+        vec![vec![text("R")]]
+    );
+    s.cancel.store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        s.execute("SELECT REGEXP_INSTR('a','a')", &[], false)
+            .unwrap_err()
+            .code,
+        1317
+    );
+    s.cancel.store(false, std::sync::atomic::Ordering::Release);
+}

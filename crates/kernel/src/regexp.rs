@@ -1,6 +1,7 @@
-//! Bounded REGEXP_LIKE and REGEXP_SUBSTR; SQL LIKE retains its own owner.
+//! Bounded SQL regular expressions; SQL LIKE retains its own owner.
 // SQL semantics adapted from MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
-// pkg/sql/plan/function/func_builtin_regexp.go::regularLike/getPureMatchType/regularSubstr.
+// pkg/sql/plan/function/func_builtin_regexp.go::regularLike/getPureMatchType/
+// regularSubstr/regularInstr/regularReplace.
 // Copyright 2021 - 2022 Matrix Origin, Apache-2.0 (see LICENSE and NOTICE).
 use crate::{context::EvalContext, string_functions, types::*};
 use regex::{Regex, RegexBuilder};
@@ -150,6 +151,9 @@ where
     F: Fn(&'a Expr) -> Result<Cell>,
 {
     check_cancel(context.cancel)?;
+    if matches!(name, "regexp_instr" | "regexp_replace") {
+        return evaluate_instr_replace(name, values, kinds, context, eval);
+    }
     let value = operand(
         string_functions::expansion_value(values[0], &eval)?,
         &kinds[0],
@@ -242,19 +246,220 @@ where
     let mut matches = compiled.regex.find_iter(tail);
     let mut remaining = tail.len();
     for i in 1..=occurrence {
-        check_cancel(context.cancel)?;
-        context.regexp_patterns.charge(remaining, compiled.weight)?;
-        let next = matches.next();
-        check_cancel(context.cancel)?;
+        let next = next_match(
+            &mut matches,
+            tail.len(),
+            &mut remaining,
+            compiled.weight,
+            context,
+        )?;
         let Some(matched) = next else {
             return Ok(Cell::Null);
         };
         if i == occurrence {
             return Ok(Cell::Text(matched.as_str().into()));
         }
-        remaining = tail.len() - matched.end();
     }
     unreachable!("positive occurrence")
+}
+
+// One iterator step may search the entire remaining input. Charge before it
+// runs, including unsuccessful searches, and check cancellation on both sides.
+fn next_match<'h>(
+    matches: &mut regex::Matches<'_, 'h>,
+    text_len: usize,
+    remaining: &mut usize,
+    weight: usize,
+    context: EvalContext<'_>,
+) -> Result<Option<regex::Match<'h>>> {
+    check_cancel(context.cancel)?;
+    context.regexp_patterns.charge(*remaining, weight)?;
+    let matched = matches.next();
+    check_cancel(context.cancel)?;
+    if let Some(m) = &matched {
+        *remaining = text_len - m.end();
+    }
+    Ok(matched)
+}
+
+fn evaluate_instr_replace<'a, F>(
+    name: &str,
+    values: &[&'a Expr],
+    kinds: &[Kind],
+    context: EvalContext<'_>,
+    eval: F,
+) -> Result<Cell>
+where
+    F: Fn(&'a Expr) -> Result<Cell>,
+{
+    let replacing = name == "regexp_replace";
+    let strings = if replacing { 3 } else { 2 };
+    let mut operands = Vec::with_capacity(strings);
+    for i in 0..strings {
+        operands.push(operand(
+            string_functions::expansion_value(values[i], &eval)?,
+            &kinds[i],
+            context,
+        )?);
+    }
+    let mut numbers = [Some(1), Some(if replacing { 0 } else { 1 }), Some(0)];
+    for i in strings..values.len() {
+        let target = if !replacing && i == 4 {
+            Kind::Int8
+        } else {
+            Kind::Int
+        };
+        numbers[i - strings] = match crate::numeric_cast::cast(
+            string_functions::numeric_value(values[i], &eval)?,
+            &target,
+        )? {
+            Cell::Null => None,
+            Cell::Int(n) => Some(n),
+            _ => unreachable!("integer cast returned non-integer"),
+        };
+    }
+    if operands.iter().any(Option::is_none) || numbers.iter().any(Option::is_none) {
+        return Ok(Cell::Null);
+    }
+    let value = operands[0].as_deref().unwrap();
+    let pattern = operands[1].as_deref().unwrap();
+    let [position, occurrence, option] = numbers.map(Option::unwrap);
+    if value.len() > MAX_RESULT || (replacing && operands[2].as_ref().unwrap().len() > MAX_RESULT) {
+        return Err(Error::resource("regular expression input exceeds 4 MiB"));
+    }
+    if position < 1 || position as u64 > value.len() as u64 {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            format!(
+                "invalid input: {name}: Index out of bounds in regular expression search. Search start position: {position}, Search string length: {}",
+                value.len()
+            ),
+        ));
+    }
+    if occurrence < i64::from(!replacing) {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            format!(
+                "invalid input: {name} have Index out of bounds in regular expression search, return occurrence {occurrence}"
+            ),
+        ));
+    }
+    if option > 1 {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            format!(
+                "invalid input: regexp_instr have Index out of bounds in regular expression search, return option {option}"
+            ),
+        ));
+    }
+    if option < 0 {
+        // Pinned MO can panic by indexing its match with a negative retOption.
+        return Err(Error::unsupported(
+            "negative REGEXP_INSTR return option is not supported",
+        ));
+    }
+    let tail = if replacing {
+        value
+    } else {
+        value.get((position - 1) as usize..).ok_or_else(|| {
+            Error::unsupported(
+                "REGEXP_INSTR byte position inside a UTF-8 character is not implemented",
+            )
+        })?
+    };
+    let compiled = context.regexp_patterns.compile(pattern, 0).map_err(|e| {
+        if e.code == 1105 {
+            Error::new(
+                20203,
+                "HY000",
+                format!(
+                    "invalid argument {name} have invalid regexp pattern arg, bad value [{pattern}]"
+                ),
+            )
+        } else {
+            e
+        }
+    })?;
+    if compiled.folding && (!tail.is_ascii() || compiled.non_ascii) {
+        return Err(Error::unsupported(
+            "non-ASCII regular expression case folding is not implemented",
+        ));
+    }
+    let mut matches = compiled.regex.find_iter(tail);
+    let mut remaining = tail.len();
+    let mut count = 0i64;
+    let selected = loop {
+        let Some(m) = next_match(
+            &mut matches,
+            tail.len(),
+            &mut remaining,
+            compiled.weight,
+            context,
+        )?
+        else {
+            return Ok(if replacing {
+                Cell::Text(value.into())
+            } else {
+                Cell::Int(0)
+            });
+        };
+        if replacing && m.start() < (position - 1) as usize {
+            continue;
+        }
+        count += 1;
+        if occurrence == 0 || count == occurrence {
+            break m;
+        }
+    };
+    if !replacing {
+        return Ok(Cell::Int(
+            position
+                + if option == 0 {
+                    selected.start()
+                } else {
+                    selected.end()
+                } as i64,
+        ));
+    }
+    // Pinned regularReplace re-runs the regex on a selected interval. For
+    // occurrence=0, finding any eligible match enables replacement over the
+    // *whole* original string, including matches before the requested position.
+    let (start, end) = if occurrence == 0 {
+        (0, value.len())
+    } else {
+        let next = next_match(
+            &mut matches,
+            tail.len(),
+            &mut remaining,
+            compiled.weight,
+            context,
+        )?;
+        (selected.start(), next.map_or(value.len(), |m| m.start()))
+    };
+    let interval = &value[start..end];
+    let mut matches = compiled.regex.find_iter(interval);
+    let mut remaining = interval.len();
+    let mut copied = 0;
+    let mut result = String::new();
+    string_functions::append(&mut result, &value[..start])?;
+    while let Some(m) = next_match(
+        &mut matches,
+        interval.len(),
+        &mut remaining,
+        compiled.weight,
+        context,
+    )? {
+        string_functions::append(&mut result, &interval[copied..m.start()])?;
+        // Literal replacement: no capture expansion, including $ and backslash.
+        string_functions::append(&mut result, operands[2].as_deref().unwrap())?;
+        copied = m.end();
+    }
+    string_functions::append(&mut result, &interval[copied..])?;
+    string_functions::append(&mut result, &value[end..])?;
+    Ok(Cell::Text(result))
 }
 
 // Preserve the common Go/Rust grammar, rewrite Perl classes and word boundaries

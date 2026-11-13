@@ -72,6 +72,8 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "bin_to_uuid"
             | "regexp_like"
             | "regexp_substr"
+            | "regexp_instr"
+            | "regexp_replace"
     )
 }
 
@@ -157,6 +159,8 @@ fn valid_arity(name: &str, count: usize) -> bool {
         }
         "regexp_like" => (2..=3).contains(&count),
         "regexp_substr" => (2..=4).contains(&count),
+        "regexp_instr" => (2..=5).contains(&count),
+        "regexp_replace" => (3..=5).contains(&count),
         "uuid_to_bin" | "bin_to_uuid" => (1..=2).contains(&count),
         "concat" | "concat_ws" | "elt" | "field" | "make_set" => count >= 2,
         "export_set" => (3..=5).contains(&count),
@@ -356,11 +360,14 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
         }
         return Ok(Kind::Varchar(65535));
     }
-    if matches!(name, "regexp_like" | "regexp_substr") {
-        let strings = if name == "regexp_like" {
-            values.len()
-        } else {
-            2
+    if matches!(
+        name,
+        "regexp_like" | "regexp_substr" | "regexp_instr" | "regexp_replace"
+    ) {
+        let strings = match name {
+            "regexp_like" => values.len(),
+            "regexp_replace" => 3,
+            _ => 2,
         };
         for i in 0..strings {
             validate("quote", &values[i..=i], &kinds[i..=i])?;
@@ -371,12 +378,17 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
                     "regular expression boolean position or occurrence is not supported",
                 ));
             }
-            crate::numeric_cast::validate(&numeric_kind(values[i], &kinds[i])?, Kind::Int)?;
+            let target = if name == "regexp_instr" && i == 4 {
+                Kind::Int8
+            } else {
+                Kind::Int
+            };
+            crate::numeric_cast::validate(&numeric_kind(values[i], &kinds[i])?, target)?;
         }
-        return Ok(if name == "regexp_like" {
-            Kind::Bool
-        } else {
-            Kind::Varchar(65535)
+        return Ok(match name {
+            "regexp_like" => Kind::Bool,
+            "regexp_instr" => Kind::Int,
+            _ => Kind::Varchar(65535),
         });
     }
     if matches!(name, "md5" | "sha" | "sha1" | "sha2") {

@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-14 — REGEXP_INSTR / REGEXP_REPLACE
+
+- Added：基于固定 MO 实现有界字节位置查询及字面替换，保留 INT64/INT8 参数、NULL、空匹配和特殊区间重匹配规则；复用现有正则缓存/工作预算及取消，逐段检查输出预算，无新依赖、ABI、持久格式或部署。负返回选项、INSTR 切开 UTF-8 和既有差异语法/转换及新持久视图仍拒绝。
+- Validation / Limitations：同一 `d16b168a…` 上 23 份未改官方原文件严格完整 22、失败 1；仅新增 INSTR **101/0/0/0**（原 34 外），既有 21 份保持，REPLACE **46/2/0/0** 的两处原 result 尾空格表头差异保留。反射证明不是精度差异，不改 tester/expected/wire 或忽略状态。440 组输入、863 次支持内 Go/原型/生产 SQL 操作一致，546 条匹配器、18 项 Rust、9 项真实客户端及库 Clippy/build/fmt/inventory 通过；首轮两处测试断言和实验比较器修正，日志保留。仅 INSTR 子范围通过，23 文件整组及字符串整块仍未通过；原 34 新增 0。未跑 make check、1009、历史守护、Go race/vet 或旧读取器，完整 wire 未核。[逐文件与审计](docs/mo-regression.md#2026-11-14-regexp_instr--regexp_replace-子范围验收)。
+
 ### 2026-11-14 — REGEXP_LIKE / REGEXP_SUBSTR
 
 - Added：按固定 MO 实现有界正则谓词/提取，保留 i/c/m/n、NULL、左优先/空匹配、字节位置及 BOOL/VARCHAR。复用 regex，直接声明已锁定传递包 regex-syntax 检查共同语法、转换 Go ASCII 类/词边界；独立语句缓存/累计预算和取消，不改既有 LIKE、wire、ABI 或存储。差异语法、Unicode property/非 ASCII 折叠、非法 UTF-8/中间字节位置及新持久视图明确拒绝。

@@ -5,6 +5,53 @@
 
 
 
+## 2026-11-14 REGEXP_INSTR / REGEXP_REPLACE 子范围验收
+
+Confirmed（REGEXP_INSTR 子范围，`d16b168a…`）：同一候选串行回放 **23** 份未改官方原文件，严格完整 **22**、失败 **1**，忽略/异常/infra 为 0。REGEXP_INSTR 从本次实跑基线 `2c108c49…` 的 66/35/0/0 转为 **101/0/0/0**，新增严格完整通过 **1 份，在原 34 外**；其余 21 份直接回归保持，不计新增。REGEXP_REPLACE 为 **46/2/0/0**，仍失败，23 文件整组与字符串整块未通过。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 986 份未执行，重叠不加总。[逐文件、源码和实验](mo-regression.md#2026-11-14-regexp_instr--regexp_replace-子范围验收)。
+
+用户可见变化：新增有界 REGEXP_INSTR 和 REGEXP_REPLACE，复用现有正则/类型转换 owner、预算及取消，无新依赖、ABI、格式或部署。INSTR 保留字节位置、INT64 结果和 INT8 返回选项；REPLACE 保留字面 replacement 和固定 MO 的区间重匹配。440 组输入中 863 次支持内操作与固定 Go/原型/生产 SQL 一致，16 次显式边界及 1 次源码负选项 panic 在本地明确拒绝；546 条匹配器记录、18 项 Rust、9 项普通/预处理客户端窄测及库 Clippy/build/fmt/inventory 通过。INSTR 负选项、切开 UTF-8 的位置、已有不支持正则语法/转换及新增持久视图仍拒绝；完整 wire 未核。
+
+REGEXP_REPLACE 原行 1/4 的值正确，固定 tester 读取的原 result 表头为 `Result `（尾空格），SQL 别名和实际表头为 `Result`。固定 parser、alias 到协议路径及 tester 反射实验已确认；fullMetaInfo=false，只改精度仍被拒绝，仅消除标签差异便匹配，所以首次将失败归因于精度 0/-1 的解释已被 Refuted。保留两处失败，不改 official/tester/wire，不改记 upstream-ignore。初次新增 Rust 断言两处有误（类型名、词边界手算值），修正断言后通过，未改产品输出；初版实验比较器错误地比较错误返回的零值，修正后对照无差异。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器。既有 FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT with function/TEXT 未重跑、不提升。
+
+最终二进制 SHA256：`d16b168a5a54e068de1bdd7ed99f6051ea0d7ecb39c6274ac4c5fee56e459d82`；执行时 HEAD 为 `83625c21724f92e9cdfafd676602c02dadb315b9`。冻结二进制不是 git 提交，只有子范围验收后实际提交推送才算交付。原文件各自独立引擎/JVM 严格串行，不称为跨领域端到端，不加总不同候选或已交付范围。
+
+| 官方原文件 | 2c108c49 本次实跑基线：成功/失败/忽略/异常 | 最终同一候选 | 新增严格完整通过 |
+|---|---|---|---|
+| `function/func_ascii.sql` | 已交付，本次未跑基线 | 41/0/0/0 | 否，保持 |
+| `function/func_decode_encode.sql` | 已交付，本次未跑基线 | 13/0/0/0 | 否，保持 |
+| `function/func_md5.sql` | 已交付，本次未跑基线 | 19/0/0/0 | 否，保持 |
+| `function/func_regular_instr.test` | 66/35/0/0 | 101/0/0/0 | 是，原 34 外 |
+| `function/func_regular_like.test` | 已交付，本次未跑基线 | 60/0/0/0 | 否，保持 |
+| `function/func_regular_replace.test` | 35/13/0/0 | 46/2/0/0 | 否，失败保留 |
+| `function/func_regular_substr.test` | 已交付，本次未跑基线 | 52/0/0/0 | 否，保持 |
+| `function/func_sha1.sql` | 已交付，本次未跑基线 | 28/0/0/0 | 否，保持 |
+| `function/func_string_char.test` | 已交付，本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_elt.test` | 已交付，本次未跑基线 | 52/0/0/0 | 否，保持 |
+| `function/func_string_export_set.test` | 已交付，本次未跑基线 | 37/0/0/0 | 否，保持 |
+| `function/func_string_format.test` | 已交付，本次未跑基线 | 219/0/0/0 | 否，保持 |
+| `function/func_string_insert.test` | 已交付，本次未跑基线 | 22/0/0/0 | 否，保持 |
+| `function/func_string_length.test` | 已交付，本次未跑基线 | 55/0/0/0 | 否，保持 |
+| `function/func_string_make_set.test` | 已交付，本次未跑基线 | 33/0/0/0 | 否，保持 |
+| `function/func_string_ord.test` | 已交付，本次未跑基线 | 16/0/0/0 | 否，保持 |
+| `function/func_string_quote.test` | 已交付，本次未跑基线 | 18/0/0/0 | 否，保持 |
+| `function/func_string_replace.test` | 已交付，本次未跑基线 | 119/0/0/0 | 否，保持 |
+| `function/func_string_soundex.test` | 已交付，本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_strcmp.test` | 已交付，本次未跑基线 | 50/0/0/0 | 否，保持 |
+| `function/func_string_uuid2.test` | 已交付，本次未跑基线 | 61/0/0/0 | 否，保持 |
+| `function/func_unhex.sql` | 已交付，本次未跑基线 | 7/0/0/0 | 否，保持 |
+| `function/function_sha2.sql` | 已交付，本次未跑基线 | 12/0/0/0 | 否，保持 |
+
+来源：固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `pkg/sql/plan/function/func_builtin_regexp.go::regularReplace/regularInstr`（698–777）、`list_builtIn.go` 的重载、`type_check.go::fixedTypeMatch` 和既有 `func_cast.go`。INSTR 第五参数为 INT8，负选项源码可 panic；本地显式 unsupported。REPLACE 不展开 $ 捕获组；正次数按匹配起点区间重跑 regex，零次数有合格匹配时替换全串，包括 pos 以前部分。INSTR 切开 UTF-8 拒绝，REPLACE 仅用 pos 筛选完整匹配起点，不直接切开字节。
+
+`target/string-regexp-instr-replace-20261114` 保留 Go helper/匹配器提取、Rust 原型、生产 SQL 输入输出、固定 parser/类型映射探针和 tester 反射。863 次支持内操作一致，另 16 次显式拒绝和 1 次源码 panic，不当作忽略或完整正则兼容。固定 `query_builder.go` 使用 alias Origin、`build.go::GetResultColumnsFromPlan` 传递 heading、`frontend/util.go::colDef2MysqlColumn` 传递名称；parser 实验确认 `Result` 无尾空格。`defines/type.go::GetLength` 对 VAR_STRING 默认 MaxUint32 与本地既有映射一致；但此次 tester 失败实际是 `Result ` 标签差异，不比较精度。反射调用未改 tester 的 `ResultParser::convertToRSSet` / `RSMetaData::equals`，单独改变精度仍失败，标签一致即可通过；官方失败仍原样保留，未改工具或 expected。
+
+语句缓存/搜索及输出预算、取消、空匹配、字节位置、NULL、错误诊断、INT8 越界、DML 原子性和新增持久视图拒绝均有窄测覆盖。首次 2 条新增断言失败不属产品结果差异：内核类型名应为 int；原词边界手算例预期错误。用已有类型 owner 与固定 helper 纠正断言后，最终三个 Rust 测试二进制 4/8/6 全部通过，重复的首轮通过数不加总。首版实验比较器把 Go 错误返回同时输出的零值与 Rust 省略字段比较，已改为错误只比诊断、成功才比值。所有失败日志保留。
+
+代码物理行数（inventory 完整清单含 379 文件、87,365 行）：`crates/kernel/src/expr.rs` 1175；`crates/kernel/src/regexp.rs` 630；`crates/kernel/src/string_functions.rs` 2293；`crates/kernel/tests/string_regexp.rs` 440；`internal/gateway/string_regexp_test.go` 143。库存检查通过，内核无直接模块依赖环。
+
+证据：[基线](../compatibility/results/2026-11-14-string-regexp-instr-replace-baseline-regression-macos-arm64.json)、[最终逐文件](../compatibility/results/2026-11-14-string-regexp-instr-replace-final-regression-macos-arm64.json)、[代码实验与审计](../compatibility/results/2026-11-14-string-regexp-instr-replace-audit-macos-arm64.json)、[ADR 0119](adr/0119-string-expansion.md)。`accepted_regexp_instr_subscope=true`；`accepted_regexp_instr_replace_subscope=false`、`selected_scope_accepted=false`、`string_expansion_stage_accepted=false`。metadata_compared 不等于 full_wire_metadata_verified；既有失败阶段及原 34 其余文件不提高状态。
+
+
 ## 2026-11-14 REGEXP_LIKE / REGEXP_SUBSTR 子范围验收
 
 Confirmed（REGEXP_LIKE / REGEXP_SUBSTR 子范围，`2c108c49…`）：同一候选仅串行回放 **21** 份未改官方原文件，全部严格完整通过，无失败、忽略、异常或 infra。两份新原文件由已交付基线 `1183ddc4…` 的 45/15/0/0、35/17/0/0 转为 **60/0/0/0、52/0/0/0**，新增严格完整通过 **2 份，均在原 34 外**；其余 19 份回归保持，不计新增。仅本次子范围通过，字符串整块及历史失败阶段仍未通过。原 34 只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 988 份未执行，重叠不加总。[逐文件、源码和实验](mo-regression.md#2026-11-14-regexp_like--regexp_substr-子范围验收)。

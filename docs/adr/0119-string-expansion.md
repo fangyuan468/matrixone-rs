@@ -2,6 +2,18 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+## REGEXP_INSTR / REGEXP_REPLACE（2026-11-14）
+
+先在已交付 `2c108c49…` 上复现两份官方原文件为 66/35/0/0、35/13/0/0；两份均在原 34 外。以固定 `func_builtin_regexp.go::regularInstr/regularReplace`、`list_builtIn.go` 重载及 `type_check.go::fixedTypeMatch` 为依据，逐字提取 Go helper 与 Rust regex 原型实验后实施，复用现有 regexp owner、共同语法和类型化转换，不加依赖、ABI 或持久格式。
+
+INSTR 为 2–5 参数、默认 pos/occurrence=1、retOption=0，返回 INT64；位置/次数转 INT64，第五参数受检 INT8，BOOL 数值参数拒绝。按 1-based 字节位置在切片内匹配，option=1 返回匹配末尾后一字节位置，未找到返回 0。空 pattern 是合法正则，不沿用 SUBSTR 的空 pattern NULL 规则。固定源码负 option 会在匹配存在时 panic，本地始终明确拒绝负 option；切开 UTF-8 的 INSTR 位置也明确拒绝，不模拟崩溃或修改字节。
+
+REPLACE 为 3–5 参数、默认 pos=1/occurrence=0，返回默认 VARCHAR；任一 NULL 传播，空 source 按源码先报位置错误。replacement 为字面量，$ 与反斜杠不展开。保留固定源码的区间重匹配：先在完整原串找 start >= pos-1 的匹配；无匹配/指定次数不存在时返回原串；occurrence=0 只要有一个合格匹配即替换完整原串（含 pos 以前匹配）；正次数从选中匹配起点到下一个匹配起点或串末重新运行正则，锚点/词边界上下文随区间变化。REPLACE 的 pos 只筛选起点，因此允许处于 UTF-8 字符中途的字节位置。
+
+沿用每语句四项缓存、4096 字节模式、4 MiB 输入、512 KiB 编译程序/256 KiB DFA 和 16 MiB 加权搜索预算。逐个查找匹配而不分配完整匹配向量，每次搜索扣除整个剩余输入权重、前后检查取消；REPLACE 第二次区间搜索继续累计预算，逐段复制前检查 4 MiB 输出上限。已核准的 * / + / ? 缺操作数错误按本函数包装为固定 invalid argument；其他差异语法/未接入转换仍显式拒绝。新增持久函数视图继续拒绝。按用户要求不跑 make check、1009 或历史守护，独立子范围不提升字符串整块与历史失败范围。
+
+最终同一 `d16b168a…` 上 INSTR **101/0/0/0**，新增严格完整通过 1 份、在原 34 外；既有 21 份直接回归保持，REPLACE **46/2/0/0** 原行 1/4 的正确标签被原 result 尾空格拒绝。固定 parser/heading 路径及 tester 反射确认标签为原因，最初精度归因已被 Refuted；不改 wire/expected/tester 或忽略状态。440 组输入、863 次支持内操作对照一致，546 条匹配器、18 项 Rust、9 项客户端及库 Clippy/build/fmt/inventory 通过；两处新增断言及实验比较器修正，失败证据保留。仅 INSTR 子范围通过，23 文件整组与字符串整块未通过；完整 wire 未核。[逐文件、源码与审计](../mo-regression.md#2026-11-14-regexp_instr--regexp_replace-子范围验收)。
+
 ## REGEXP_LIKE / REGEXP_SUBSTR（2026-11-14）
 
 先在已交付 `1183ddc4…` 上复现两份官方原文件，分别为 45/15/0/0、35/17/0/0；两份均在原 34 外。固定 `func_builtin_regexp.go::regularLike/getPureMatchType/regularSubstr`、`list_builtIn.go` 与类型匹配器为依据，提取 Go helper 和 Rust 原型先做对照实验。LIKE 默认大小写敏感，i/c 最后者决定，m/n 幂等；SUBSTR 默认 pos/occurrence=1，位置按字节，空 pattern/NULL/未匹配返回 NULL，空 source 的非空搜索报位置错误。相邻非空匹配后的空匹配跳过，保留 Go 的左优先匹配。返回 BOOL / 默认 VARCHAR；新增持久视图仍拒绝。

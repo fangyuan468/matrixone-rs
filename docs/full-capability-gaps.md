@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（REGEXP_INSTR 子范围，`d16b168a…`）：同一候选串行回放 **23** 份未改官方原文件，严格完整 **22**、失败 **1**，忽略/异常/infra 为 0。REGEXP_INSTR 从本次实跑基线 `2c108c49…` 的 66/35/0/0 转为 **101/0/0/0**，新增严格完整通过 **1 份，在原 34 外**；其余 21 份直接回归保持，不计新增。REGEXP_REPLACE 为 **46/2/0/0**，仍失败，23 文件整组与字符串整块未通过。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 986 份未执行，重叠不加总。[逐文件、源码和实验](mo-regression.md#2026-11-14-regexp_instr--regexp_replace-子范围验收)。
+
+用户可见变化：新增有界 REGEXP_INSTR 和 REGEXP_REPLACE，复用现有正则/类型转换 owner、预算及取消，无新依赖、ABI、格式或部署。INSTR 保留字节位置、INT64 结果和 INT8 返回选项；REPLACE 保留字面 replacement 和固定 MO 的区间重匹配。440 组输入中 863 次支持内操作与固定 Go/原型/生产 SQL 一致，16 次显式边界及 1 次源码负选项 panic 在本地明确拒绝；546 条匹配器记录、18 项 Rust、9 项普通/预处理客户端窄测及库 Clippy/build/fmt/inventory 通过。INSTR 负选项、切开 UTF-8 的位置、已有不支持正则语法/转换及新增持久视图仍拒绝；完整 wire 未核。
+
+REGEXP_REPLACE 原行 1/4 的值正确，固定 tester 读取的原 result 表头为 `Result `（尾空格），SQL 别名和实际表头为 `Result`。固定 parser、alias 到协议路径及 tester 反射实验已确认；fullMetaInfo=false，只改精度仍被拒绝，仅消除标签差异便匹配，所以首次将失败归因于精度 0/-1 的解释已被 Refuted。保留两处失败，不改 official/tester/wire，不改记 upstream-ignore。初次新增 Rust 断言两处有误（类型名、词边界手算值），修正断言后通过，未改产品输出；初版实验比较器错误地比较错误返回的零值，修正后对照无差异。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器。既有 FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT with function/TEXT 未重跑、不提升。
+
+以下为各自历史候选，不覆盖本次验收。
+
 Confirmed（REGEXP_LIKE / REGEXP_SUBSTR 子范围，`2c108c49…`）：同一候选仅串行回放 **21** 份未改官方原文件，全部严格完整通过，无失败、忽略、异常或 infra。两份新原文件由已交付基线 `1183ddc4…` 的 45/15/0/0、35/17/0/0 转为 **60/0/0/0、52/0/0/0**，新增严格完整通过 **2 份，均在原 34 外**；其余 19 份回归保持，不计新增。仅本次子范围通过，字符串整块及历史失败阶段仍未通过。原 34 只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 988 份未执行，重叠不加总。[逐文件、源码和实验](mo-regression.md#2026-11-14-regexp_like--regexp_substr-子范围验收)。
 
 用户可见变化：新增有界正则谓词和提取，固定 MO 的 i/c/m/n、NULL、左优先/空匹配及字节位置规则；返回 BOOL / VARCHAR。复用已锁定 regex，引入现有传递包 regex-syntax 的直接依赖以检查 AST，不增加包版本。1,170 组代码实验中 932 组支持范围内原型/生产 SQL 与固定 MO 一致，238 组超范围明确拒绝（部分先返回已核准位置错误）；294 条固定匹配器记录、40 项不同 Rust 窄测（其中 4 项在最终源码再次通过）、8 项真实客户端普通/预处理窄测及库 Clippy/build/fmt/inventory 通过。Unicode property、非 ASCII 折叠、非 UTF-8 字节/字节中间位置、部分差异语法/转换及新持久视图仍拒绝；不是完整 RE2 或完整转换兼容。缓存、编译/输入/累计工作预算及取消有界。无 ABI、格式、认证或部署变化；官方输入/tester/wire 未改。
