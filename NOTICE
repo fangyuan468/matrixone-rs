@@ -52,7 +52,13 @@ crates/kernel/src/number_format.rs adapts locale mappings and FORMAT semantics
 from pkg/vectorize/format/format.go at the MatrixOne reference commit above.
 Copyright 2022 Matrix Origin, Apache-2.0; the source header is retained.
 
+crates/kernel/src/regexp.rs follows regularLike/getPureMatchType and
+regularSubstr in pkg/sql/plan/function/func_builtin_regexp.go at the reference
+commit above, Copyright 2021 - 2022 Matrix Origin, Apache-2.0. The existing
+Rust regex engine performs matching; regex-syntax validates the bounded grammar.
+
 Runtime implementation dependencies (source distributions retain their licenses):
+- regex 1.13.1 / regex-syntax 0.8.11: MIT OR Apache-2.0, https://github.com/rust-lang/regex
 - redb 4.5.0: MIT OR Apache-2.0, https://github.com/cberner/redb
 - sqlparser-rs 0.53.0: Apache-2.0, https://github.com/apache/datafusion-sqlparser-rs
 - serde / serde_json: MIT OR Apache-2.0, https://github.com/serde-rs

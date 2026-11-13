@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-14 — REGEXP_LIKE / REGEXP_SUBSTR
+
+- Added：按固定 MO 实现有界正则谓词/提取，保留 i/c/m/n、NULL、左优先/空匹配、字节位置及 BOOL/VARCHAR。复用 regex，直接声明已锁定传递包 regex-syntax 检查共同语法、转换 Go ASCII 类/词边界；独立语句缓存/累计预算和取消，不改既有 LIKE、wire、ABI 或存储。差异语法、Unicode property/非 ASCII 折叠、非法 UTF-8/中间字节位置及新持久视图明确拒绝。
+- Validation / Limitations：同一 `2c108c49…` 上两份原文件为 60/0/0/0、52/0/0/0，另 19 份直接回归保持；新增严格完整通过 2 份，均在原 34 外，原 34 新增 0。932 组支持内 Go/原型/生产 SQL 对照一致、238 组支持边界及 294 条匹配器记录，40 项不同 Rust/8 项真实客户端窄测、库 Clippy/build/fmt/inventory 通过。初次编译、测试断言、lint 和官方前置启动中止均保留，修正或独立探针验证后通过；启动初因 Unverified。仅本次 21 文件子范围通过，字符串整块未通过。未跑 make check、1009、历史守护、Go race/vet 或旧读取器，完整 wire 未核；官方 case/result、tester/comparator 未改。[逐文件与审计](docs/mo-regression.md#2026-11-14-regexp_like--regexp_substr-子范围验收)。
+
 ### 2026-11-14 — UUID 校验与字节转换
 
 - Added：基于固定 MO 实现 IS_UUID、UUID_TO_BIN、BIN_TO_UUID，严格格式及时间段交换，保留非零小数/DECIMAL 标志、NULL、原字节和默认返回类型。沿用字符串 owner、4 MiB 预算、DML 原子性及新增持久视图拒绝；无新依赖、ABI、格式、认证或部署变化。

@@ -4,6 +4,48 @@
 
 
 
+
+## 2026-11-14 REGEXP_LIKE / REGEXP_SUBSTR 子范围验收
+
+Confirmed（REGEXP_LIKE / REGEXP_SUBSTR 子范围，`2c108c49…`）：同一候选仅串行回放 **21** 份未改官方原文件，全部严格完整通过，无失败、忽略、异常或 infra。两份新原文件由已交付基线 `1183ddc4…` 的 45/15/0/0、35/17/0/0 转为 **60/0/0/0、52/0/0/0**，新增严格完整通过 **2 份，均在原 34 外**；其余 19 份回归保持，不计新增。仅本次子范围通过，字符串整块及历史失败阶段仍未通过。原 34 只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 988 份未执行，重叠不加总。[逐文件、源码和实验](mo-regression.md#2026-11-14-regexp_like--regexp_substr-子范围验收)。
+
+用户可见变化：新增有界正则谓词和提取，固定 MO 的 i/c/m/n、NULL、左优先/空匹配及字节位置规则；返回 BOOL / VARCHAR。复用已锁定 regex，引入现有传递包 regex-syntax 的直接依赖以检查 AST，不增加包版本。1,170 组代码实验中 932 组支持范围内原型/生产 SQL 与固定 MO 一致，238 组超范围明确拒绝（部分先返回已核准位置错误）；294 条固定匹配器记录、40 项不同 Rust 窄测（其中 4 项在最终源码再次通过）、8 项真实客户端普通/预处理窄测及库 Clippy/build/fmt/inventory 通过。Unicode property、非 ASCII 折叠、非 UTF-8 字节/字节中间位置、部分差异语法/转换及新持久视图仍拒绝；不是完整 RE2 或完整转换兼容。缓存、编译/输入/累计工作预算及取消有界。无 ABI、格式、认证或部署变化；官方输入/tester/wire 未改。
+
+首次官方回放在候选启动、SQL 尚未执行时中止，summary 为 blocked；同二进制独立启动探针通过后以新 label 重跑，最终 21 份均通过。首次启动原因 Unverified（空日志、旧 runner 未记录子进程 exit code），保留证据、不把重试前中止记为通过。初次编译类型别名冲突、元数据测试断言及两条 Clippy 告警均已修正，日志保留。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核。既有 FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT with function/TEXT 本次未重跑，状态保留。
+
+最终二进制 SHA256：`2c108c497ee6cefb890cdcd6583ac437f569bb3fc78dd9245eb465765e89cbba`；执行时 HEAD 为 `f60fc8151437761aa454e741968f66be86e0ce72`。冻结二进制不是 git 提交，只有本次验收通过后提交推送才算交付。各文件独立引擎/JVM 严格串行；不称为跨领域端到端，不加总不同候选或已交付范围。
+
+| 官方原文件 | 1183 本次实跑基线：成功/失败/忽略/异常 | 最终同一候选 | 新增严格完整通过 |
+|---|---|---|---|
+| `function/func_ascii.sql` | 已交付，本次未跑基线 | 41/0/0/0 | 否，保持 |
+| `function/func_decode_encode.sql` | 已交付，本次未跑基线 | 13/0/0/0 | 否，保持 |
+| `function/func_md5.sql` | 已交付，本次未跑基线 | 19/0/0/0 | 否，保持 |
+| `function/func_regular_like.test` | 45/15/0/0 | 60/0/0/0 | 是，原 34 外 |
+| `function/func_regular_substr.test` | 35/17/0/0 | 52/0/0/0 | 是，原 34 外 |
+| `function/func_sha1.sql` | 已交付，本次未跑基线 | 28/0/0/0 | 否，保持 |
+| `function/func_string_char.test` | 已交付，本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_elt.test` | 已交付，本次未跑基线 | 52/0/0/0 | 否，保持 |
+| `function/func_string_export_set.test` | 已交付，本次未跑基线 | 37/0/0/0 | 否，保持 |
+| `function/func_string_format.test` | 已交付，本次未跑基线 | 219/0/0/0 | 否，保持 |
+| `function/func_string_insert.test` | 已交付，本次未跑基线 | 22/0/0/0 | 否，保持 |
+| `function/func_string_length.test` | 已交付，本次未跑基线 | 55/0/0/0 | 否，保持 |
+| `function/func_string_make_set.test` | 已交付，本次未跑基线 | 33/0/0/0 | 否，保持 |
+| `function/func_string_ord.test` | 已交付，本次未跑基线 | 16/0/0/0 | 否，保持 |
+| `function/func_string_quote.test` | 已交付，本次未跑基线 | 18/0/0/0 | 否，保持 |
+| `function/func_string_replace.test` | 已交付，本次未跑基线 | 119/0/0/0 | 否，保持 |
+| `function/func_string_soundex.test` | 已交付，本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_strcmp.test` | 已交付，本次未跑基线 | 50/0/0/0 | 否，保持 |
+| `function/func_string_uuid2.test` | 已交付，本次未跑基线 | 61/0/0/0 | 否，保持 |
+| `function/func_unhex.sql` | 已交付，本次未跑基线 | 7/0/0/0 | 否，保持 |
+| `function/function_sha2.sql` | 已交付，本次未跑基线 | 12/0/0/0 | 否，保持 |
+
+来源：固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 `pkg/sql/plan/function/func_builtin_regexp.go::regularLike/getPureMatchType/regularSubstr`（593–611、676–700、778–843）与 `list_builtIn.go` 的 REGEXP_LIKE/REGEXP_SUBSTR 重载；`type_check.go::fixedTypeMatch` 和 `func_cast.go::boolToStr`。`target/string-regexp-like-substr-20261114` 保留提取 Go helper、Rust AST 原型、生产 SQL 入口对照及原始输出，提交审计嵌入来源校验、探针源码/输入输出和日志。
+
+实验先发现 Rust 默认 Unicode Perl 类/词边界不等于 Go ASCII 语义，使用现成 AST 定位后转换；初版对缺少操作数的错误 span 读取为空，修正为已核准的单字符操作符。额外 126 组语法实验发现 `\1` 与前导零次数可被 Rust 放行但 Go 行为不同，明确拒绝；不是改官方用例或按单句匹配补丁。生产 SQL 对照 932 组均与 Go helper 一致；其余 238 组覆盖显式支持边界，不算语句忽略，也不能据此宣称完整正则兼容。初次启动中止和错误手动启动探针（误用环境变量名，后改用 runner 相同的 MORS_PASSWORD，均为合成凭证）也在审计保留；不动现有 MO 容器。
+
+证据：[基线](../compatibility/results/2026-11-14-string-regexp-like-substr-baseline-regression-macos-arm64.json)、[最终逐文件](../compatibility/results/2026-11-14-string-regexp-like-substr-final-2-regression-macos-arm64.json)、[实验与审计](../compatibility/results/2026-11-14-string-regexp-like-substr-audit-macos-arm64.json)、[ADR 0119](adr/0119-string-expansion.md)。`selected_scope_accepted=true` 仅指本次 21 文件，`string_expansion_stage_accepted=false`；metadata_compared 不等于 full_wire_metadata_verified。完整限制与预算见 ADR。原有五/六/11/14/17/18 等未通过历史范围状态不提升。
+
+
 ## 2026-11-14 UUID 校验与字节转换子范围验收
 
 Confirmed：从已交付 `7cc4ad9a` / `a0215a94…` 出发，先在当前基线复现 `function/func_string_uuid2.test` 为 **4/57/0/0**。固定 MO 源码和 Rust 标准库代码实验通过后实施，最终同一二进制 `1183ddc45de24017ec46d87bd2dc6da4d0c13738f605f9d7fc0bd4128ceb9d13` 仅串行回放以下 19 份未改官方原文件，**全部严格完整通过**，无失败、忽略、异常或 infra。本次新增严格完整通过 **1 份，在原 34 外**；其余 18 份为当前候选回归保持，不计新增。仅本次 UUID 转换及直接回归子范围通过，字符串整块与历史失败阶段不提升。

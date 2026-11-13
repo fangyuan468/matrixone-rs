@@ -438,6 +438,7 @@ impl Session {
             self.temporary = Some(temporary);
         }
         let like_patterns = crate::like::Patterns::default();
+        let regexp_patterns = crate::regexp::Patterns::default();
         let context = EvalContext {
             database: &self.database,
             current_role: self.principal.as_ref().map_or(
@@ -460,6 +461,7 @@ impl Session {
             division_by_zero_is_error: false,
             cancel: &self.cancel,
             like_patterns: &like_patterns,
+            regexp_patterns: &regexp_patterns,
             subqueries: None,
             exists_only: false,
         };

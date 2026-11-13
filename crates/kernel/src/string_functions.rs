@@ -70,6 +70,8 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "is_uuid"
             | "uuid_to_bin"
             | "bin_to_uuid"
+            | "regexp_like"
+            | "regexp_substr"
     )
 }
 
@@ -153,6 +155,8 @@ fn valid_arity(name: &str, count: usize) -> bool {
         | "quote" | "ascii" | "ord" | "unhex" | "md5" | "sha" | "sha1" | "soundex" | "is_uuid" => {
             count == 1
         }
+        "regexp_like" => (2..=3).contains(&count),
+        "regexp_substr" => (2..=4).contains(&count),
         "uuid_to_bin" | "bin_to_uuid" => (1..=2).contains(&count),
         "concat" | "concat_ws" | "elt" | "field" | "make_set" => count >= 2,
         "export_set" => (3..=5).contains(&count),
@@ -351,6 +355,29 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
             }
         }
         return Ok(Kind::Varchar(65535));
+    }
+    if matches!(name, "regexp_like" | "regexp_substr") {
+        let strings = if name == "regexp_like" {
+            values.len()
+        } else {
+            2
+        };
+        for i in 0..strings {
+            validate("quote", &values[i..=i], &kinds[i..=i])?;
+        }
+        for i in strings..values.len() {
+            if kinds[i] == Kind::Bool || crate::conditional::boolean_expr(values[i]) {
+                return Err(Error::unsupported(
+                    "regular expression boolean position or occurrence is not supported",
+                ));
+            }
+            crate::numeric_cast::validate(&numeric_kind(values[i], &kinds[i])?, Kind::Int)?;
+        }
+        return Ok(if name == "regexp_like" {
+            Kind::Bool
+        } else {
+            Kind::Varchar(65535)
+        });
     }
     if matches!(name, "md5" | "sha" | "sha1" | "sha2") {
         validate("quote", &values[..1], &kinds[..1])?;

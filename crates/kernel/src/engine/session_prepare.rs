@@ -169,6 +169,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
             }
             let mut staged = session.user_variables.clone();
             let like_patterns = crate::like::Patterns::default();
+            let regexp_patterns = crate::regexp::Patterns::default();
             let statement_time = std::time::SystemTime::now();
             for (name, value) in assignments {
                 let cell = match value {
@@ -205,6 +206,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                             division_by_zero_is_error: false,
                             cancel: &session.cancel,
                             like_patterns: &like_patterns,
+                            regexp_patterns: &regexp_patterns,
                             subqueries: None,
                             exists_only: false,
                         },

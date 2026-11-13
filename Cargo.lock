@@ -410,6 +410,7 @@ dependencies = [
  "memchr",
  "redb",
  "regex",
+ "regex-syntax",
  "rusqlite",
  "serde",
  "serde_json",

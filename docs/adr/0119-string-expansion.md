@@ -2,6 +2,16 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+## REGEXP_LIKE / REGEXP_SUBSTR（2026-11-14）
+
+先在已交付 `1183ddc4…` 上复现两份官方原文件，分别为 45/15/0/0、35/17/0/0；两份均在原 34 外。固定 `func_builtin_regexp.go::regularLike/getPureMatchType/regularSubstr`、`list_builtIn.go` 与类型匹配器为依据，提取 Go helper 和 Rust 原型先做对照实验。LIKE 默认大小写敏感，i/c 最后者决定，m/n 幂等；SUBSTR 默认 pos/occurrence=1，位置按字节，空 pattern/NULL/未匹配返回 NULL，空 source 的非空搜索报位置错误。相邻非空匹配后的空匹配跳过，保留 Go 的左优先匹配。返回 BOOL / 默认 VARCHAR；新增持久视图仍拒绝。
+
+复用已锁定 regex 1.13.1，新直接声明现有传递包 regex-syntax 0.8.11，用 AST owner 校验共同语法而非手写正则解析器；未新增包/版本。其 MIT OR Apache-2.0 许可证已核，组件仅处理授权表达式内存，不增加文件/网络/权限入口。Go 的 Perl 字符类和词边界按 ASCII 显式转换（尤其 \s 不含 VT）；Unicode property、Rust 类集合运算/扩展 flags、单个非零八进制转义、前导零次数和未接入语法明确拒绝。非 ASCII 大小写折叠、非法 UTF-8 输入和切开 UTF-8 的字节位置拒绝，不替换原始字节后返回错误结果。其他无效正则尚未全面对齐 Go 文案；缺参数的 * / + / ? 诊断来自固定源码和 std regexp 实验。
+
+独立 regexp owner 持有每语句最多四项缓存，模式及 flags 各限 4096 字节，输入限 4 MiB，编译程序 512 KiB、DFA 256 KiB；AST 深度 64、嵌套计数乘积最多 1000。语句搜索工作预算 16 MiB，以翻译模式长度乘最大嵌套次数作为保守权重；每次 find_iter 推进都扣除整个剩余输入的权重，覆盖其二次最坏成本，前后检查取消；不分配完整匹配结果向量。缓存与累计预算不跨语句/会话共享，不改变既有 LIKE owner。无 ABI、存储格式或部署变化。按本轮指示只编译、窄测和对应原文件/直接回归，不跑 make check、1009 或历史守护。字符串整块与此子范围分别验收。
+
+最终同一 `2c108c49…` 上两份新正则原文件及 19 份直接回归均严格完整通过，无忽略/失败/异常/infra；仅新增 2 份在原 34 外。932 组支持内原型/生产 SQL 对照一致，238 组支持边界，294 匹配器记录，40 项不同 Rust、8 项客户端及库 Clippy/build/fmt/inventory 通过。首次启动中止保留为 blocked，新 label 同二进制复验通过；完整 wire 未核、字符串整块未通过。[逐文件与审计](../mo-regression.md#2026-11-14-regexp_like--regexp_substr-子范围验收)。
+
 ## UUID 校验与字节转换（2026-11-14）
 
 当前已交付 `a0215a94…` 上先复现 `function/func_string_uuid2.test` 为 4/57/0/0。固定 `func_builtin.go::parseUUIDString/isMySQLUUIDFormat/uuidToBin/unswapUUIDTimeParts/makeBoolParamGetter`、`list_builtIn.go`、`types/uuid.go` 及 moerr 为依据；730 组 Go/Rust 解析、规范文本与交换往返实验一致，105 条固定匹配器记录完成后实施。沿用 string_functions owner、受预算的类型化字节转换和 Rust 标准库 ASCII/十六进制转换，无需新增 UUID 随机生成器或依赖。

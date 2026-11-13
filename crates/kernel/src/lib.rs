@@ -23,6 +23,7 @@ mod numeric_cast;
 mod ownership;
 mod password_policy;
 mod query;
+mod regexp;
 mod relation_bind;
 mod scalar_math;
 mod schema;
