@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-14 — LENGTH、切片语法及 FORMAT 接续
+
+- Added / Fixed：复用现有 JOIN/SQL owner 支持无条件 INNER JOIN、省略 INTO 的 INSERT，以及 MID/SUBSTR 的 FROM/FOR 语法；单表 HAVING 未分组列诊断保留表/别名，嵌套 unsigned CAST 标签复用数值 owner。新增有界 FORMAT locale/前缀/科学计数/舍入实现，移植固定 MO 算法并保留来源许可；文本写入 BIGINT 接上已有受检整数转换，无新增依赖、ABI、格式或部署。
+- Validation：先在 `7b9d2722…` 通过 35 项相关 Rust 窄测；补齐 BIGINT 后在最终输入通过 20 项受影响窄测，不相加。最终库 Clippy、构建、格式和 inventory 通过，8 组固定 MO FORMAT 源码实验与真实 MySQL 预处理客户端逐项一致。首次新表头断言大小写及一次测试目标名错误已更正，原日志保留。本接续不跑 `make check`、1009 或历史守护，不把此前门禁当作新源码验证。
+- Validation：最终 `3fa16f8b…` 只串行跑 LENGTH `55/0/0/0`（新增严格完整通过 1 份）和 FORMAT `207/12/0/0`（仍失败）；原 34 另 32 份未执行，无 infra。前一 `7b9d2722…` 上 SUBSTRING `253/6/0/0` 仍失败，最终候选未重跑；不与已推送 `f9e8c78` 的 bbd 十文件通过数或旧守护相加。仅 LENGTH 子范围新验收通过，整块仍未通过。[逐文件、源码依据及限制](docs/mo-regression.md#2026-11-14-length-子范围及-formatsubstring-定向接续)。
+- Limitations：IN 的 BOOL 类型涉及存量视图目录，保留现有类型并登记差异；BLOB 切片按固定源码返回 BLOB，不迎合旧 VARCHAR 结果。FORMAT 受 4 MiB 预算，非 ASCII 数字明确拒绝，持久函数视图仍拒绝；未声明完整数学/类型转换或整块字符串通过。官方对应文件结果单独登记，不改 case/result/tester。
+
 ### 2026-11-14 — 字符串函数十文件子范围验收
 
 - Added / Fixed：收口累计字符串扩展及其已有共同依赖，交付边界为 SPLIT_PART、CONCAT_WS、LPAD/RPAD、OCTET_LENGTH、REPLACE、REVERSE、SUBSTR、INSTR、MID、SUBSTRING_INDEX 十份官方原文件。包含已有类型化文本/字节转换、嵌套和聚合、标量子查询、会话临时表、DECIMAL 中间值及 DML 准备期绑定等实现，不宣称其所有外部能力完成。

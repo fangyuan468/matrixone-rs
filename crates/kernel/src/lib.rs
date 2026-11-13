@@ -18,6 +18,7 @@ mod indexes;
 mod join;
 mod json;
 mod like;
+mod number_format;
 mod numeric_cast;
 mod ownership;
 mod password_policy;

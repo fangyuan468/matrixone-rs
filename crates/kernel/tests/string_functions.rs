@@ -4,6 +4,196 @@ use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
 #[test]
+fn length_dependencies_bind_conditionless_joins_and_qualify_group_diagnostics() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE first_row(a INT, b VARCHAR(8))",
+        "CREATE TABLE second_row(b VARCHAR(8))",
+        "CREATE TABLE third_row(c INT)",
+        "INSERT first_row VALUES(1,'ab')",
+        "INSERT second_row VALUES('cd'),('e')",
+        "INSERT third_row VALUES(2),(3)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(sql(&mut session, "SELECT a,c FROM first_row JOIN second_row JOIN third_row ON LENGTH(first_row.b)=LENGTH(second_row.b) ORDER BY c").rows,
+        vec![vec![Cell::Int(1),Cell::Int(2)],vec![Cell::Int(1),Cell::Int(3)]]);
+    for qualifier in ["first_row", "f"] {
+        let from = if qualifier == "f" {
+            "first_row AS f"
+        } else {
+            "first_row"
+        };
+        let error = session
+            .execute(
+                &format!(
+                    "SELECT a,CONCAT_WS(',',a,' ',a) AS c FROM {from} HAVING LENGTH(REVERSE(c))>0"
+                ),
+                &[],
+                false,
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            format!(
+                "SQL syntax error: column \"{qualifier}.a\" must appear in the GROUP BY clause or be used in an aggregate function"
+            )
+        );
+    }
+    assert!(
+        session
+            .execute("SELECT a FROM first_row LEFT JOIN second_row", &[], false)
+            .is_err()
+    );
+    // Shape validation still rejects INSERT clauses that have no executor.
+    assert!(
+        session
+            .execute("INSERT IGNORE first_row VALUES(2,'x')", &[], false)
+            .is_err()
+    );
+}
+
+#[test]
+fn substring_alias_grammar_preserves_values_and_cast_headings() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let result = sql(
+        &mut session,
+        "SELECT MID('你好abc' FROM -4 FOR 2), SUBSTR('abcdef' FROM 2 FOR 3), SUBSTRING('abc',CAST(2 AS UNSIGNED INT)), '1' IN ('1',SUBSTRING(-9223372036854775809,1)), NULL IN (1,NULL)",
+    );
+    assert_eq!(
+        result.rows,
+        vec![vec![
+            Cell::Text("好a".into()),
+            Cell::Text("bcd".into()),
+            Cell::Text("bc".into()),
+            Cell::Int(1),
+            Cell::Null
+        ]]
+    );
+    assert_eq!(
+        result.columns[2].name,
+        "substring(abc, cast(2 as int unsigned))"
+    );
+    let prepared = session
+        .execute(
+            "SELECT MID('abcdef' FROM ? FOR ?)",
+            &[Cell::Int(2), Cell::Int(3)],
+            false,
+        )
+        .unwrap();
+    assert_eq!(prepared.rows, vec![vec![Cell::Text("bcd".into())]]);
+    for malformed in ["SELECT MID('abc' FROM)", "SELECT MID('abc' FOR 2)"] {
+        assert!(
+            session.execute(malformed, &[], false).is_err(),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
+fn string_numeric_assignment_to_bigint_shares_checked_casts_and_atomicity() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE numbers(id INT PRIMARY KEY,n BIGINT)",
+    );
+    sql(
+        &mut session,
+        "INSERT numbers VALUES(1,'  +222 '),(2,'0x7fffffffffffffff'),(3,NULL)",
+    );
+    let expected = vec![
+        vec![Cell::Int(1), Cell::Text("222.0".into())],
+        vec![
+            Cell::Int(2),
+            Cell::Text("9,223,372,036,854,775,807.0".into()),
+        ],
+        vec![Cell::Int(3), Cell::Null],
+    ];
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,FORMAT(n,1) FROM numbers ORDER BY id"
+        )
+        .rows,
+        expected
+    );
+    for query in [
+        "INSERT numbers VALUES(4,'9'),(5,'9223372036854775808')",
+        "UPDATE numbers SET n='12x' WHERE id=1",
+    ] {
+        assert!(session.execute(query, &[], false).is_err(), "{query}");
+        assert_eq!(
+            sql(
+                &mut session,
+                "SELECT id,FORMAT(n,1) FROM numbers ORDER BY id"
+            )
+            .rows,
+            expected
+        );
+    }
+    session
+        .execute(
+            "UPDATE numbers SET n=? WHERE id=1",
+            &[Cell::Text("-42".into())],
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        sql(&mut session, "SELECT FORMAT(n,0) FROM numbers WHERE id=1").rows,
+        vec![vec![Cell::Text("-42".into())]]
+    );
+}
+
+#[test]
+fn format_uses_pinned_mo_locale_rounding_null_and_resource_rules() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let result = sql(
+        &mut session,
+        "SELECT FORMAT(-12.345,2),FORMAT(1.99,0),FORMAT('1.234.5',2,'be_BY'),FORMAT('x',2,'be_BY'),FORMAT('1.25e3',1,'de_CH'),FORMAT('+12',2),FORMAT(19999999.999999999,4),FORMAT(12345.6,2,NULL),FORMAT(NULL,2),FORMAT(2,NULL)",
+    );
+    assert_eq!(
+        result.rows,
+        vec![vec![
+            Cell::Text("12.35".into()),
+            Cell::Text("1".into()),
+            Cell::Text("1,23".into()),
+            Cell::Text("0.00".into()),
+            Cell::Text("1'250.0".into()),
+            Cell::Text("0.00".into()),
+            Cell::Text("20,000,000.0000".into()),
+            Cell::Text("12,345.60".into()),
+            Cell::Null,
+            Cell::Null
+        ]]
+    );
+    assert!(result.columns.iter().all(|column| column.kind == "varchar"));
+    assert_eq!(
+        session
+            .execute(
+                "SELECT FORMAT(?,2,'bg_BG')",
+                &[Cell::Decimal("12345.67".into())],
+                false
+            )
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Text("12 345,67".into())]]
+    );
+    for query in [
+        "SELECT FORMAT(1,4194304)",
+        "SELECT FORMAT(1,'999999999999999999999999')",
+        "SELECT FORMAT(DATE '2024-01-01',2)",
+        "SELECT FORMAT(1)",
+        "CREATE VIEW formatted AS SELECT FORMAT(1,2) AS f",
+    ] {
+        assert!(session.execute(query, &[], false).is_err(), "{query}");
+    }
+}
+
+#[test]
 fn string_arguments_share_exact_numeric_and_temporal_formatting() {
     let fixture = Fixture::new();
     let mut s = fixture.session();

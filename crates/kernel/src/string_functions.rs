@@ -48,6 +48,7 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "empty"
             | "startswith"
             | "endswith"
+            | "format"
     )
 }
 
@@ -135,7 +136,7 @@ fn valid_arity(name: &str, count: usize) -> bool {
         "left" | "right" | "repeat" | "instr" | "find_in_set" | "findinset" | "startswith"
         | "endswith" => count == 2,
         "lpad" | "rpad" | "split_part" | "replace" | "substring_index" => count == 3,
-        "locate" => (2..=3).contains(&count),
+        "locate" | "format" => (2..=3).contains(&count),
         "trim" => (1..=2).contains(&count),
         "oct" | "binary" | "hex" | "bin" | "empty" => count == 1,
         _ => false,
@@ -264,7 +265,15 @@ fn boolean_literal(expr: &Expr) -> bool {
 }
 
 pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<Kind> {
-    if !valid_arity(name, values.len()) {
+    if !valid_arity(name, values.len())
+        || (name == "format"
+            && kinds.first().is_some_and(|kind| {
+                matches!(
+                    kind,
+                    Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_) | Kind::Time(_)
+                )
+            }))
+    {
         let labels = values
             .iter()
             .zip(kinds)
@@ -992,6 +1001,17 @@ where
     if name == "bin" {
         return bin(numeric_value(values[0], &eval)?);
     }
+    if name == "format" {
+        let mut args = Vec::new();
+        for (value, kind) in values.iter().zip(kinds) {
+            args.push(expansion_text(expansion_value(value, &eval)?, kind, zone)?);
+        }
+        let (Some(number), Some(scale)) = (&args[0], &args[1]) else {
+            return Ok(Cell::Null);
+        };
+        let locale = args.get(2).and_then(Option::as_deref).unwrap_or("en_US");
+        return crate::number_format::format(number, scale, locale).map(Cell::Text);
+    }
     if matches!(
         name,
         "replace"
@@ -1420,6 +1440,9 @@ pub(crate) fn label(expr: &Expr) -> Option<String> {
 }
 
 fn string_function_argument(expr: &Expr) -> String {
+    if let Some(label) = crate::numeric_cast::label(expr) {
+        return label;
+    }
     match expr {
         Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
             value.clone()

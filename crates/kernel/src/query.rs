@@ -68,8 +68,24 @@ where
         }
     };
     if crate::aggregate::needed(query) {
+        let labels = if let (Some(from), Some(schema)) = (select.from.first(), &schema) {
+            let TableFactor::Table { name, alias, .. } = &from.relation else {
+                unreachable!()
+            };
+            let qualifier = alias
+                .as_ref()
+                .map(|alias| &alias.name)
+                .unwrap_or_else(|| name.0.last().unwrap());
+            schema
+                .fields
+                .iter()
+                .map(|field| format!("{}.{}", qualifier.value, field.name))
+                .collect::<Vec<_>>()
+        } else {
+            vec![]
+        };
         let (rewritten, output, plan) =
-            crate::aggregate::plan(query, schema.as_ref(), context, &[])?;
+            crate::aggregate::plan(query, schema.as_ref(), context, &labels)?;
         return select_rows(&rewritten, Some(output), context, cancel, prepare, || {
             plan.execute(
                 input()?,

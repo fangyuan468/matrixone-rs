@@ -6,6 +6,18 @@
 
 2026-11-14 在构建输入未变的 `bbd67008…` 上只串行重跑指定十份原文件，全部严格完整通过，无忽略、异常或基础设施错误；完整清单见[统一验收](../mo-regression.md#2026-11-14-字符串十文件子范围统一验收)。原 34 另 24 份未执行，不以不同候选结果或历史守护加总。按用户本轮明确授权提交推送已验收子范围及累计共同依赖；其它已实现但未验收路径仍保留限制，不将后续能力总清单作为阻挡本子范围交付的前置条件。此前未提交冻结、失败和工程记录保留为历史事实。沿用相同源码已经通过的工程门禁，本轮不再执行 `make check` 或 1009；后续字符串文件先复现、窄测、对应官方原文件验收，不扩展到外键/CTE/窗口/几何。ABI 14 和持久格式最高 v63 继续遵从已记录的拒读和恢复契约，不部署。
 
+## LENGTH、切片语法与 FORMAT 的有界接续
+
+十文件实现已提交推送为 `f9e8c78`。在相同 bbd 二进制上另行串行复现六文件，LENGTH 53/2/0/0、REPEAT 107/1/0/0、RTRIM/LTRIM 152/2/0/0、SPACE 55/0/2/0、FORMAT 68/151/0/0、SUBSTRING 237/22/0/0；不继承旧 FORMAT/SUBSTRING 数字。见[基线证据](../../compatibility/results/2026-11-14-string-next-baseline-regression-macos-arm64.json)。
+
+仅扩展现有 owner：`sql.rs` 的 MySQL 方言钩子复用 sqlparser 0.53 的 SUBSTRING 解析器支持 MID/SUBSTR 的 FROM/FOR，并保留别名拼写；省略 INTO 的 INSERT 复用同一 shape 校验与写入执行器，其他未支持修饰不放行。`validate_from` 与 JOIN executor 同时允许无条件 INNER JOIN，沿用连接基数/字节/取消预算，不扩展其它 JOIN 能力。依据固定 MO `mysql_sql.y::substr_option/join_table`（inner join 的条件可选），以及 `query_builder.go` 的 INNER/CROSS 连接分支。单表聚合将来源表/别名传给已有列诊断接口，对齐 `base_binder.go` 的 `boundCols = table+"."+col` 和 `query_builder.go` 的未分组列错误。嵌套数值 CAST 标签复用已有 numeric_cast owner。
+
+FORMAT 的纯文本算法独立放在 `number_format.rs`，绑定/求值仍归 string_functions；从固定 MO `pkg/vectorize/format/format.go` 移植 locale 分组和前缀、科学计数法、scale、舍入语义，保留 Apache-2.0 来源声明及 NOTICE。复用 Rust 标准库浮点解析/格式化和已有类型化字符串转换，无新包、ABI 或持久格式。两参数任一 NULL 返回 NULL，第三参数 NULL/未知 locale 使用 en_US；首参数日期类按 `func_binary.go::formatCheck` 拒绝。直接调用固定 Go 源码的实验确认 scale=0 截断、负数舍入分支丢负号、非法数字前缀固定小数点等现有语义；不自行套用通常的数据库 FORMAT 舍入规则。输出/scale 受 4 MiB 预算限制，非 ASCII 数字显式拒绝，空串和单个减号不会触发上游越界。新增函数持久视图沿用拒绝策略。
+
+SUBSTRING 的 IN 结果 BOOL 元数据和 BLOB 旧结果冲突不在此补丁改 wire 规避：`list_operator.go::IN` 明确返回 BOOL，但现有存量视图将 IN 列类型保存为 INT，直接改变 binder 会触发 `engine/view_query.rs::same_columns` 拒绝，需单独设计类型/视图升级。`list_builtIn.go::SUBSTRING` 的 BLOB 重载明确返回 BLOB，维持现有正确重载，保留旧 result 期待 VARCHAR 的失败。REPEAT/RTRIM 的固定 tester 拆列失败仍保留 failed，不记 upstream-ignore；SPACE 的两条真实上游忽略不计严格完整通过。本接续只做窄测、构建和对应原文件验收，不再跑全仓门禁或全量。
+
+FORMAT 回放后发现 `schema::coerce` 的文本转换 guard 只覆盖 bounded integer，漏接 BIGINT。按 `func_cast.go::castFromString/strToSigned`，将 BIGINT 接入已有受检 CAST，不扩展其它来源/目标或主键能力；窄测覆盖 NULL、十六进制、上下界、非法文本、参数 UPDATE 和失败批量原子性。最终 `3fa16f8b…` 上 LENGTH 55/0/0/0 新增严格完整通过 1 份；FORMAT 207/12/0/0 仍失败，原 34 另 32 份未执行。前一 7b 上 SUBSTRING 253/6/0/0，最终未重跑。仅 LENGTH 子范围通过，不宣称 FORMAT 或整块完成；工程与逐文件证据见[本次定向接续](../mo-regression.md#2026-11-14-length-子范围及-formatsubstring-定向接续)。
+
 ## 搜索、替换及切分共同能力接续（实施中）
 
 接续现有 owner 实现 REPLACE、INSTR、LOCATE、SUBSTRING_INDEX，及原字符串用例共同依赖 FIND_IN_SET/FINDINSET、EMPTY、STARTSWITH、ENDSWITH 和 BIN。依据固定 MO `func_binary.go::Replace/FindInSet/subStrIndex/getCount/StartsWith/EndsWith`、`vectorize/instr.Single`、`func_locate.go`、`func_unary.go::Bin/BinFloat/Empty` 与 `type_check.go::fixedTypeMatch/initFixed3`；不改官方输入或比较器。

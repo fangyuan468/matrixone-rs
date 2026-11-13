@@ -64,6 +64,56 @@ impl Dialect for MoDialect {
         // YEAR_MONTH and the compound clock units. The binder checks the set.
         true
     }
+    fn parse_prefix(&self, parser: &mut Parser) -> Option<std::result::Result<Expr, ParserError>> {
+        // MO's substr_option gives MID and SUBSTR the same FROM/FOR grammar
+        // as SUBSTRING. Keep the spelling for projection headings.
+        let Token::Word(word) = parser.peek_token().token else {
+            return None;
+        };
+        if word.quote_style.is_some()
+            || !matches!(word.value.to_ascii_lowercase().as_str(), "mid" | "substr")
+            || parser.peek_nth_token(1).token != Token::LParen
+        {
+            return None;
+        }
+        parser.next_token();
+        Some(parser.parse_substring_expr().and_then(|expr| {
+            let Expr::Substring {
+                expr,
+                substring_from,
+                substring_for,
+                ..
+            } = expr
+            else {
+                unreachable!()
+            };
+            if substring_from.is_none() && substring_for.is_some() {
+                return Err(ParserError::ParserError(
+                    "substring requires a starting position".into(),
+                ));
+            }
+            let mut args = vec![*expr];
+            args.extend(substring_from.map(|expr| *expr));
+            args.extend(substring_for.map(|expr| *expr));
+            Ok(Expr::Function(Function {
+                name: ObjectName(vec![Ident::new(word.value)]),
+                uses_odbc_syntax: false,
+                parameters: FunctionArguments::None,
+                args: FunctionArguments::List(FunctionArgumentList {
+                    duplicate_treatment: None,
+                    args: args
+                        .into_iter()
+                        .map(|expr| FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)))
+                        .collect(),
+                    clauses: vec![],
+                }),
+                filter: None,
+                null_treatment: None,
+                over: None,
+                within_group: vec![],
+            }))
+        }))
+    }
     fn parse_statement(
         &self,
         parser: &mut Parser,
@@ -522,6 +572,7 @@ pub(crate) fn validate_from(from: &[TableWithJoins]) -> Result<()> {
                 || !matches!(
                     join.join_operator,
                     JoinOperator::CrossJoin
+                        | JoinOperator::Inner(JoinConstraint::None)
                         | JoinOperator::Inner(JoinConstraint::On(_))
                         | JoinOperator::LeftOuter(JoinConstraint::On(_))
                         | JoinOperator::RightOuter(JoinConstraint::On(_))
@@ -1360,7 +1411,12 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             };
             supported(
                 &statement,
-                format!("INSERT INTO {}{} {source_sql}", insert.table_name, cols),
+                format!(
+                    "INSERT {}{}{} {source_sql}",
+                    if insert.into { "INTO " } else { "" },
+                    insert.table_name,
+                    cols
+                ),
             )?;
             Ok(Command::Insert(insert.clone(), count))
         }

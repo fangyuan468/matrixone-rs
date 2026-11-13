@@ -4,6 +4,37 @@
 
 
 
+## 2026-11-14 LENGTH 子范围及 FORMAT/SUBSTRING 定向接续
+
+**Confirmed：十文件子范围已实际提交推送为 `f9e8c7855ce54f119d9f3227002bf9137020c597`，本地与真实远端核对一致。随后只推进指定六文件中的产品缺口。最终二进制 `3fa16f8bf103f2a6294df89fe6f2dd91ac6ba220e1cf7c29a07a1a254d9878c8` 上只串行执行 LENGTH 和 FORMAT，LENGTH 新增严格完整通过 1 份；FORMAT 仍失败。原 34 另 32 份、全部其余 1007 份及历史守护未在最终候选执行，不与 bbd 十文件或不同候选结果相加。LENGTH 子范围通过，双文件阶段及字符串整块仍未通过。**
+
+| 原文件 | 本轮 bbd 六文件基线：成功/失败/忽略/异常 | 最终 3fa 候选 | 严格完整通过 |
+|---|---|---|---|
+| `function/func_string_length.test` | 53/2/0/0 | 55/0/0/0 | 是，新增 1 份（原 34 内） |
+| `function/func_string_format.test` | 68/151/0/0 | 207/12/0/0 | 否 |
+
+两份均无异常或 infra，官方 case/result/resources、tester classes/jars 及比较模式前后摘要一致。369 份最终构建输入与回放逐一核对。最终报告的 `selected_scope_accepted=false` 保留，不能因 LENGTH 通过而把双文件或 FORMAT 阶段改为通过。原始日志：`target/mo-regression/writer-string-next-final-2-20261114-000`、`001`。
+
+六文件基线也实际在 bbd 上串行执行过：REPEAT `107/1/0/0`、RTRIM/LTRIM `152/2/0/0`、SPACE `55/0/2/0`、SUBSTRING `237/22/0/0`。SPACE 是含忽略的 passed 文件，六份中严格完整通过 0。中间 `7b9d2722…` 上只回放 LENGTH `55/0/0/0`、SUBSTRING `253/6/0/0`、FORMAT `199/20/0/0`。这些记录均保留自己的二进制，SUBSTRING 等未在最终 3fa 重跑，不作为最终验收结果；也不沿用更旧的 FORMAT 65/154、SUBSTRING 181/78 数字。
+
+| 关键缺口与实验 | 源码依据或复用方案 | 实际结果及边界 |
+|---|---|---|
+| LENGTH 原行 39 无 ON 的 INNER JOIN，行 61 HAVING 未分组列 | 固定 MO `mysql_sql.y::join_table` 的可选条件、`query_builder.go` INNER/CROSS 分支；`base_binder.go:466` 的来源列标签。复用现有 JOIN executor、聚合诊断接口及预算 | 两处在最终原文件中均通过；窄测另覆盖有行连接、别名诊断、外连接缺 ON 仍拒绝 |
+| SUBSTRING 省略 INTO 写入、MID FROM/FOR、嵌套 unsigned CAST 标签 | sqlparser 0.53 `parse_substring_expr` 与方言钩子；MO `mysql_sql.y::substr_option`；已有 `numeric_cast::label` | 7b 回放原文件失败 22→6；剩余 2 处 IN BOOL/标签及 4 处 BLOB 元数据差异，3fa 未重跑 |
+| FORMAT locale、数字前缀、科学计数、NULL 及舍入 | MO `pkg/vectorize/format/format.go`、`func_binary.go::formatCheck/FormatWith2Args/FormatWith3Args`；Rust 标准库和已有类型化字符串展示 | 直接运行固定 Go 源码 8 组，再在 3fa 的真实 MySQL 预处理入口逐项对照，8 组一致；包括 scale=0 截断、负数舍入丢负号及非法前缀固定小数点等源码现有语义。不证明整文件通过 |
+| FORMAT 原行 224、280 文本到 BIGINT 写入及 6 处级联 | MO `func_cast.go::castFromString/strToSigned`；本地 `schema::coerce` guard 接上已有受检数值 CAST | 20 项相关窄测通过；最终原文件这 8 处不再失败，不将 6 处级联当独立能力 |
+| FORMAT 剩余原行 122/123/124/126/133/134/167/168 | MO `list_builtIn.go` 的数学重载、`func_builtin.go::builtInSin/builtInSinh`、`func_binary.go::CeilFloat64/FloorFloat64/RoundFloat64` | **Confirmed**：8 处仍为本地数学函数/表达式未实现；未自动合并保全数学分支，不用 FORMAT 的独立实现掩盖依赖失败 |
+| FORMAT 剩余原行 176 | MO `func_cast.go::strToSigned` 及 `list_operator.go`；本地 arithmetic owner | **Confirmed**：文本 MOD 转换仍未实现；原期待非法整数转换错误，本地在类型绑定拒绝，保留失败 |
+| FORMAT 剩余原行 81/152/153 | 失败原句分别为重复建表、溢出字面量插入、NOT NULL 写入；MO `moerr/error.go` 的 table exists 诊断已核对 | **Confirmed**：三种非法操作均拒绝但诊断不同。后两处固定源码精确诊断 **Unverified**，不仿造旧文案；保留实际失败 |
+| REPEAT 原行 63、RTRIM/LTRIM 原行 173/174 | 固定 tester `ResultParser.java::normalizeSeparators/convertToRSSet` 将四空格替为分列符，`RSMetaData.equals` 拒绝宽度不同；同 classes/jars 的已有反射探针和本轮 bbd 错误输出 | **Confirmed**：expected 表头误拆 2 列，实际为正确 1 列及值。仍 failed，不改 tester、产品标签、官方 expected 或 upstream-ignore；最终 3fa 未重跑 |
+| SUBSTRING 的 BLOB / IN 剩余 6 处 | MO `list_builtIn.go::SUBSTRING` 明确返回 BLOB；`list_operator.go::IN` 明确返回 BOOL。本地存量视图按 `views::schema` 保存 INT、`view_query::same_columns` 严格校验 | **Confirmed**：7b 中 BLOB 四处值正确而旧 expected 为 VARCHAR；IN 两处值为 1 但类型/表头不同。保留正确 BLOB 重载，IN 类型升级需单独处理存量视图契约，不改 wire 凑过 |
+
+本接续先通过 7b 输入上的 35 项关联 Rust 窄测（aggregate/conditional/string_composition/string_functions），补齐 BIGINT 后通过最终输入上的 20 项受影响窄测（numeric_cast/string_functions），不相加或宣称全部在最终输入重跑。最终内核库 Clippy、`make build`、格式及 inventory 通过；360 个代码文件、82706 行，逐文件物理行数见 [inventory](code-size-report.md)。首次新测试表头大小写断言失败（101）及一次测试目标名拼错（101）已更正，失败日志保留；没有隐去命令失败。
+
+没有运行 `make check`、1009、历史守护、Go race/vet 全仓检查或旧读取器条件项。此前工程门禁只覆盖已交付 f9 的 bbd 输入，不冒充新源码全仓验证。本补丁无新依赖、ABI 或存储格式；沿用 ABI 14/v63，未部署、不操作现有 MO 容器。FORMAT 非 ASCII 数字明确拒绝，结果受 4 MiB 预算，持久函数视图仍拒绝；完整 wire 元数据未全面核验，tester 的旧标签/零行盲区不计能力完成。
+
+证据：[六文件基线](../compatibility/results/2026-11-14-string-next-baseline-regression-macos-arm64.json)、[中间三文件](../compatibility/results/2026-11-14-string-next-final-regression-macos-arm64.json)、[最终两文件](../compatibility/results/2026-11-14-string-next-final-2-regression-macos-arm64.json)、[逐处失败、源码/客户端实验与工程审计](../compatibility/results/2026-11-14-string-next-audit-macos-arm64.json)。下列十文件及更早阶段均保留各自版本，不覆盖最终候选结果。
+
 ## 2026-11-14 字符串十文件子范围统一验收
 
 **Confirmed：本轮在同一个二进制 `bbd670089ebd5c73f67e10cdd353c9bd6ffb326e381b3b764602ceeeba5a9424` 上严格串行重跑指定十份未改官方原文件，十份均严格完整通过，无忽略、异常或基础设施错误。十份均属于原 34 目标，另 24 份未执行；全部其余 999 份及历史守护未执行。不与不同候选的历史结果相加。该子范围可独立提交，字符串整块与 MO 替代未完成。**

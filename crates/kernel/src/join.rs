@@ -415,7 +415,9 @@ pub(crate) fn select(
         for join in &table.joins {
             visible += 1;
             let (mode, condition) = match &join.join_operator {
-                JoinOperator::CrossJoin => (Mode::Inner, None),
+                JoinOperator::CrossJoin | JoinOperator::Inner(JoinConstraint::None) => {
+                    (Mode::Inner, None)
+                }
                 JoinOperator::Inner(JoinConstraint::On(expr)) => (Mode::Inner, Some(expr.clone())),
                 JoinOperator::LeftOuter(JoinConstraint::On(expr)) => {
                     (Mode::Left, Some(expr.clone()))

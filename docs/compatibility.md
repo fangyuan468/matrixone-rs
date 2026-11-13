@@ -1,5 +1,9 @@
 # MO 替代能力矩阵
 
+Confirmed（本次有界接续）：最终 `3fa16f8b…` 仅串行回放 LENGTH `55/0/0/0`（新增严格完整通过 **1**）及 FORMAT `207/12/0/0`（仍失败），原 34 另 32 份未执行，无忽略、异常或 infra。前一 `7b9d2722…` 上 SUBSTRING `253/6/0/0`，最终未重跑，不视为当前验收；不继承已推送 `f9e8c78` 的 bbd 十文件通过数。LENGTH 子范围通过，FORMAT 和字符串整块仍未通过。[逐文件及关键缺口](mo-regression.md#2026-11-14-length-子范围及-formatsubstring-定向接续)。
+
+补入无条件 INNER JOIN、单表 HAVING 来源诊断、省略 INTO 的 INSERT、MID/SUBSTR 的 FROM/FOR、嵌套 CAST 标签和文本到 BIGINT 的受检转换；FORMAT 复用固定 MO `pkg/vectorize/format/format.go` 的 locale、数字前缀和 scale/舍入规则，受 4 MiB 预算，非 ASCII 数字和持久函数视图仍拒绝。35 项窄测在前一候选通过，BIGINT 改动后 20 项受影响窄测、最终库 Clippy 和构建通过；8 组源码探针与真实 MySQL 预处理客户端一致，不等于整文件通过。FORMAT 余 8 处数学依赖、1 处文本 MOD 转换、3 处拒绝诊断差异；SUBSTRING 的 IN BOOL 元数据涉及存量视图类型，BLOB 四处旧 VARCHAR 预期与固定源码冲突。未重跑全仓门禁、旧读取器、历史守护或全量，无依赖/ABI/格式/部署变动，未改官方文件或 tester。
+
 Confirmed（十文件子范围）：本轮在同一 `bbd67008…` 二进制上严格串行重跑 SPLIT_PART、CONCAT_WS、LPAD/RPAD、OCTET_LENGTH、REPLACE、REVERSE、SUBSTR、INSTR、MID、SUBSTRING_INDEX 十份未改官方原文件，**10 份严格完整通过**，无忽略、异常或基础设施错误；均属于原 34 目标，另 24 份本轮未执行。这是统一候选上的验收，不是历史冻结结果相加，也不代表字符串整块或 MO 替代完成。368 份构建输入与此前通过 `make check` 的源码一致，本轮仅运行指定原文件，不重跑全仓门禁、历史守护或 1009。按当前明确授权提交推送这部分实现及证据，保留其余限制；完整 wire 元数据仍未核验，ABI 14/v63 不是部署授权。[逐文件与子范围边界](mo-regression.md#2026-11-14-字符串十文件子范围统一验收)。下文未提交冻结描述均为历史时点记录。
 
 Confirmed：最新未提交冻结 `bbd67008…` 只串行回放两份官方原文件：SPLIT_PART 102/0/0/0、预处理事务 101/0/0/0，均严格完整通过，无忽略、异常或基础设施错误。实际 d5f 基线亦均通过，因此原 34 目标本轮新增严格完整通过 **0**；原范围只执行 SPLIT_PART、另 33 份未执行，预处理事务在范围外。其余全部 1007 份及历史守护未跑，不加总旧结果。两文件子阶段通过，字符串整块仍未验收，未提交推送、未跑全量。一次集中 `make check` 返回 0（Rust 433 通过、0 失败、46 条件忽略；Go race/vet、真实客户端及恢复通过），368 份构建输入与回放一致；旧读取器条件项单独执行 0 项，完整 wire 元数据未核验。[逐文件、基线与冻结证据](mo-regression.md#2026-11-14-字符串-dml-准备期绑定共同依赖定向验收)。
