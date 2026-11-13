@@ -19,6 +19,11 @@ pkg/sql/plan/function/func_unary.go::QuoteString and func_binary.go::Insert at
 the MatrixOne reference commit above. Copyright 2022 Matrix Origin,
 Apache-2.0; attribution is retained beside the adapted functions.
 
+The same file adapts ASCII, ORD, CHAR and UNHEX semantics from
+func_unary.go::StringSingle/IntSingle/UintSingle/OrdString/unhexToBytes and
+func_builtin.go::builtInChar at that reference commit. Copyright 2021 - 2022
+Matrix Origin, Apache-2.0; Rust stdlib handles byte comparison and decoding.
+
 crates/kernel/src/number_format.rs adapts locale mappings and FORMAT semantics
 from pkg/vectorize/format/format.go at the MatrixOne reference commit above.
 Copyright 2022 Matrix Origin, Apache-2.0; the source header is retained.

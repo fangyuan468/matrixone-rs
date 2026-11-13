@@ -4,6 +4,40 @@
 
 
 
+## 2026-11-14 字符串字节转换子范围验收
+
+Confirmed：起点为已交付 `a85c859` / `4e23b53f…`，先串行复现下列五份未改官方原文件；四函数确有未实现缺口。完成固定 MO 源码及标准库实验后实施，在同一最终二进制 `3b52375a8b5b2570fbdb8e0d7209ff3b064c3f74ab0e1cf2bfb180322fa259ff` 上串行回放五份目标及上一轮六份直接相关文件。**当前候选严格完整通过 10 份，新增 4 份均在原 34 之外；失败 1 份，无忽略、异常或 infra。** 四函数子范围已验收，11 文件整组的 `selected_scope_accepted=false` 保留，先前五/六文件阶段和字符串整块仍不通过。
+
+| 官方原文件 | 4e23 本次实际基线：成功/失败/忽略/异常 | 最终候选 | 新增严格完整通过 |
+|---|---|---|---|
+| `function/func_ascii.sql` | 2/39/0/0 | 41/0/0/0 | 是，原 34 外 |
+| `function/func_string_ord.test` | 6/10/0/0 | 16/0/0/0 | 是，原 34 外 |
+| `function/func_string_char.test` | 6/15/0/0 | 21/0/0/0 | 是，原 34 外 |
+| `function/func_unhex.sql` | 0/7/0/0 | 7/0/0/0 | 是，原 34 外 |
+| `function/func_hex_unhex.sql` | 49/90/0/0 | 138/1/0/0 | 否，仍失败 |
+| `function/func_string_quote.test` | 已交付，本次未跑基线 | 18/0/0/0 | 否，保持 |
+| `function/func_string_strcmp.test` | 已交付，本次未跑基线 | 50/0/0/0 | 否，保持 |
+| `function/func_string_insert.test` | 已交付，本次未跑基线 | 22/0/0/0 | 否，保持 |
+| `function/func_string_format.test` | 已交付，本次未跑基线 | 219/0/0/0 | 否，保持 |
+| `function/func_string_length.test` | 已交付，本次未跑基线 | 55/0/0/0 | 否，保持 |
+| `function/func_string_replace.test` | 已交付，本次未跑基线 | 119/0/0/0 | 否，保持 |
+
+原 34 只执行 FORMAT/LENGTH/REPLACE，新增严格完整通过 **0**、另 31 份未执行；全部其余 998 份未在最终候选执行，两者重叠不相加。每文件独立引擎/JVM 串行回放，不是跨领域端到端；不与不同候选或已交付范围加总。官方 case/result/resources、tester 源码和 classes/jars 摘要不变，375 份构建输入与回放前后一致。`metadata_compared=true` 只表示固定 tester 的比较方式，标签/零行盲区和完整 wire 未核的限制保留。
+
+| 关键缺口及代码实验 | 固定 MO 源码或成熟方案 | 实际结果与边界 |
+|---|---|---|
+| ASCII 与 ORD | `pkg/sql/plan/function/func_unary.go::StringSingle/IntSingle/UintSingle/OrdString`、`list_builtIn.go`；Rust 原字节和 `utf8_chunks` | ASCII 返回 UINT8 首字节，ORD 返回首字符字节小端 INT64；`你` 为 228/10534372，`🙂` 为 240/2191106032，非法首序列只取一个原字节，空串为 0，NULL 传播。两个原文件严格完整通过 |
+| CHAR 参数匹配及字节生成 | `func_builtin.go::builtInCharCheck/builtInChar`、`type_check.go` 和 `list_builtIn.go`；复用已有受检数值转换 | 负数输出 0，非负数取低 8 位；UINT64 按固定 getter wrapping 为 INT64，`CHAR(UINT64_MAX)` 为零字节，任一 NULL 返回 NULL；FLOAT/DECIMAL/文本转 INT64，BOOL/日期拒绝。CHAR 原文件严格完整通过，未接入的二进制到数值转换仍明确拒绝 |
+| UNHEX | `func_unary.go::unhexToBytes` / Go `hex.DecodeString`；Rust std `from_str_radix` | `abc` 解码 `0a bc`，`Ff00` 解码 `ff 00`，奇数位补零，非法输入 NULL，空串为空字节；返回 BLOB，4 MiB 输出预算，原文件严格完整通过，不修改 wire |
+| 匹配器与纯函数实验 | 固定 `f964de9…` 的真实类型初始化/匹配器，提取四函数纯逻辑；独立 Rust std 夹具 | 17 种来源 × ASCII/UNHEX/CHAR 共 51 条匹配器结果；37 组非 NULL Go/Rust 对照一致，CHAR NULL 另有 Go 和产品测试。仅为固定源码实验，不是完整 MO 服务执行 |
+| HEX/UNHEX 唯一剩余失败，原行 80 | 固定 `ResultParser::convertToRSSet`、`RSMetaData.equals`；原 `.result` 两行片段和现成只读反射探针 | 原表头四空格被误拆成两列，反射实际得到 expected width=2、投影 width=1，正确单列值仍相同。保留 failed，不改官方输入、tester、wire 或 upstream-ignore；不计整文件通过 |
+
+实施沿用 string_functions owner、精确展示、预算和 DML 原子性，不新增依赖、ABI、持久格式或部署。CHAR 校验复用 conditional 的谓词识别，修复共享 binder 的整数表示掩盖 BOOL 的问题；不改存量谓词或持久视图类型。新增函数持久视图仍拒绝；完整转换、字符集和协议等不扩大为本轮前置。此前 REPEAT/RTRIM 表头拆列、SUBSTRING 正确 BLOB 与旧 expected 差异、SPACE 忽略、LIKE/INSERT with function 和 TEXT 缺口本轮未重跑，状态不提升。
+
+验证：27 项 Rust 定向测试（新字节转换 4、已有编辑 4、string_functions 19）、普通/预处理真实客户端窄测 1 项、内核库 Clippy、build/fmt/inventory 通过；366 个代码文件、84208 行，逐文件物理行数见 [inventory](code-size-report.md)。本次改动的 `conditional.rs` 396 行、`string_functions.rs` 1691 行、新 Rust 测试 166 行、新 Go 测试 74 行。首次 Rust 实验夹具的负号括号/借用写法编译失败，修正后通过；首次产品窄测 `CHAR(1=1)` 失败，复用谓词 owner 后相关 27 项通过。失败日志保留，未隐去。未运行 make check、1009、历史守护、全仓 Go race/vet 或旧读取器条件项；旧工程门禁不能覆盖本轮源码，完整 wire 元数据未核。
+
+机器证据：[五文件基线](../compatibility/results/2026-11-14-string-byte-codecs-baseline-regression-macos-arm64.json)、[同候选 11 文件报告](../compatibility/results/2026-11-14-string-byte-codecs-final-regression-macos-arm64.json)、[源码实验、失败归因和工程审计](../compatibility/results/2026-11-14-string-byte-codecs-audit-macos-arm64.json)。原日志：`target/mo-regression/writer-string-byte-codecs-baseline-20261114-000` 至 `004`、`writer-string-byte-codecs-final-20261114-000` 至 `010`；开发及反射日志：`target/string-byte-codecs-20261114/`。
+
 ## 2026-11-14 字符串编辑函数子范围验收
 
 Confirmed：先在已交付 `663fdc7` / `7986f924…` 上串行复现原 34 中两份 TEXT 文件，均失败；未将其分页/UPDATE LIMIT/UNION/协议元数据缺口扩成共同前置。随后在同一起点串行复现三份纯字符串文件，补齐其明确的函数缺口。最终同一二进制 `4e23b53f084907cc909ea634beab602f1596593434211d7596368947c8fa4b6e` 只串行执行下列六份未改官方原文件，**6 份严格完整通过，新增 3 份均在原 34 之外**，不与旧候选或已交付文件加总。三函数子范围已验收；此前五文件/六文件阶段和字符串整块仍未通过。

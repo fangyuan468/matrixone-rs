@@ -41,7 +41,7 @@ fn integer_type(kind: &Kind) -> Option<(bool, u8)> {
 
 // The shared binder uses integer kinds for some predicates. Conditional
 // result metadata and comparison validation need their boolean SQL type.
-fn boolean_expr(expr: &Expr) -> bool {
+pub(crate) fn boolean_expr(expr: &Expr) -> bool {
     match expr {
         Expr::Value(Value::Boolean(_)) => true,
         Expr::Nested(inner) => boolean_expr(inner),

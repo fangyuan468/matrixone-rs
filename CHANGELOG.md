@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-14 — ASCII、ORD、CHAR 与 UNHEX 字节转换
+
+- Added：ASCII 返回 UINT8 首字节，ORD 按固定 MO 首字符 UTF-8 字节小端次序返回 INT64；CHAR 以数值参数生成原字节，UNHEX 解码奇数位十六进制、非法输入返回 NULL，并保持 BLOB 类型。沿用预算、类型化转换和写入原子性，新增持久函数视图仍拒绝；无新依赖、ABI、格式或部署。
+- Validation / Limitations：先在已交付 `4e23b53f…` 串行复现五份原文件，再完成固定源码匹配器及 37 组 Go/Rust 标准库对照实验。最终同一 `3b52375a…` 上 ASCII `41/0/0/0`、ORD `16/0/0/0`、CHAR `21/0/0/0`、UNHEX `7/0/0/0` 新增严格完整通过，均在原 34 外；上一轮六份保持通过。HEX/UNHEX `138/1/0/0` 仍失败，行 80 的表头拆列经固定 tester 反射确认，不改忽略状态；11 文件整组不通过，不提升既有五/六文件阶段或字符串整块。27 项 Rust 窄测、普通/预处理客户端窄测、库 Clippy、build/fmt/inventory 通过；首次 CHAR 谓词测试失败后复用条件 owner 修正，日志保留。不跑 make check、1009、历史守护或全仓 Go race/vet，完整 wire 未核；不改官方输入/tester/wire。[逐文件与实验](docs/mo-regression.md#2026-11-14-字符串字节转换子范围验收)。
+
 ### 2026-11-14 — QUOTE、STRCMP 与 INSERT 字符串子范围
 
 - Added：QUOTE 复用固定 MO 转义规则，STRCMP 按字节比较并返回 INT8，INSERT 按字符位置替换；BINARY 字面量接入既有转换。保留 NULL、精确展示、结果预算、失败写入原子性及新持久视图拒绝，无新依赖、ABI、格式或部署。

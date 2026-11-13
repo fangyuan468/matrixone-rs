@@ -52,6 +52,10 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "quote"
             | "strcmp"
             | "insert"
+            | "ascii"
+            | "ord"
+            | "char"
+            | "unhex"
     )
 }
 
@@ -132,8 +136,9 @@ fn valid_arity(name: &str, count: usize) -> bool {
     match name {
         "length" | "octet_length" | "char_length" | "lengthutf8" | "ltrim" | "rtrim"
         | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" | "space"
-        | "quote" => count == 1,
+        | "quote" | "ascii" | "ord" | "unhex" => count == 1,
         "concat" | "concat_ws" => count >= 2,
+        "char" => count >= 1,
         "substring" | "substr" | "mid" => (2..=3).contains(&count),
         "left" | "right" | "repeat" | "instr" | "find_in_set" | "findinset" | "startswith"
         | "endswith" | "strcmp" => count == 2,
@@ -329,6 +334,15 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
         }
         return Ok(Kind::Varchar(65535));
     }
+    if name == "char" {
+        for (value, kind) in values.iter().zip(kinds) {
+            if crate::conditional::boolean_expr(value) || *kind == Kind::Bool {
+                return Err(Error::unsupported("CHAR boolean input is not supported"));
+            }
+            crate::numeric_cast::validate(&numeric_kind(value, kind)?, Kind::Int)?;
+        }
+        return Ok(Kind::Varchar(65535));
+    }
     if name == "oct" {
         if !crate::conditional::null_literal(values[0])
             && !numeric_kind(values[0], &kinds[0])?.is_number()
@@ -434,6 +448,9 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
         "char_length" | "lengthutf8" => Kind::Uint64,
         "instr" | "locate" => Kind::Int,
         "strcmp" => Kind::Int8,
+        "ascii" => Kind::Uint8,
+        "ord" => Kind::Int,
+        "unhex" => Kind::Blob,
         "find_in_set" | "findinset" => Kind::Uint64,
         "empty" | "startswith" | "endswith" => Kind::Bool,
         "substring" | "substr" | "mid" => match &kinds[0] {
@@ -523,6 +540,47 @@ fn hex_bytes(value: &[u8]) -> Result<Cell> {
         write!(&mut result, "{byte:02X}").expect("writing to String cannot fail");
     }
     Ok(Cell::Text(result))
+}
+
+// MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
+// func_unary.go::OrdString/unhexToBytes and func_builtin.go::builtInChar.
+// Copyright 2021 - 2022 Matrix Origin, Apache-2.0 (see LICENSE and NOTICE).
+fn ord(value: &[u8]) -> i64 {
+    if value.is_empty() {
+        return 0;
+    }
+    // DecodeRune consumes one byte for an invalid leading UTF-8 sequence.
+    let size = value
+        .utf8_chunks()
+        .next()
+        .and_then(|chunk| chunk.valid().chars().next())
+        .map_or(1, char::len_utf8);
+    value[..size]
+        .iter()
+        .enumerate()
+        .map(|(i, byte)| i64::from(*byte) << (8 * i))
+        .sum()
+}
+
+fn unhex(value: &[u8]) -> Result<Cell> {
+    // DecodeString rejects whitespace, prefixes and non-ASCII digits.
+    if !value.iter().all(u8::is_ascii_hexdigit) {
+        return Ok(Cell::Null);
+    }
+    let size = value.len().div_ceil(2);
+    if size > MAX_RESULT {
+        return Err(Error::resource("UNHEX result exceeds 4 MiB"));
+    }
+    let text = std::str::from_utf8(value).expect("hex digits are ASCII");
+    let mut result = Vec::with_capacity(size);
+    let offset = value.len() % 2;
+    if offset == 1 {
+        result.push(u8::from_str_radix(&text[..1], 16).expect("validated hex digit"));
+    }
+    for i in (offset..value.len()).step_by(2) {
+        result.push(u8::from_str_radix(&text[i..i + 2], 16).expect("validated hex pair"));
+    }
+    Ok(Cell::Binary(result))
 }
 
 fn slice_index(value: Cell) -> Result<Option<i64>> {
@@ -1046,6 +1104,8 @@ where
             std::cmp::Ordering::Equal => 0,
             std::cmp::Ordering::Greater => 1,
         }),
+        "ascii" => Cell::Int(i64::from(args[0].first().copied().unwrap_or(0))),
+        "ord" => Cell::Int(ord(args[0])),
         "locate" => Cell::Int(locate(args[1], args[0], counted.then_some(count))?),
         "find_in_set" | "findinset" => Cell::UInt(
             args[1]
@@ -1082,6 +1142,34 @@ where
     if name == "bin" {
         return bin(numeric_value(values[0], &eval)?);
     }
+    if name == "char" {
+        let mut result = Vec::new();
+        let mut has_null = false;
+        for value in values {
+            let number = match numeric_value(value, &eval)? {
+                // MO's integer getters preserve unsigned inputs, then convert
+                // uint64 to int64 with two's-complement wrapping.
+                Cell::UInt(value) => Some(value as i64),
+                value => slice_index(value)?,
+            };
+            if let Some(number) = number {
+                append_bytes(&mut result, &[if number < 0 { 0 } else { number as u8 }])?;
+            } else {
+                has_null = true;
+            }
+        }
+        return Ok(if has_null {
+            Cell::Null
+        } else {
+            byte_cell(result)
+        });
+    }
+    if name == "unhex" {
+        return match expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)? {
+            Some(value) => unhex(&value),
+            None => Ok(Cell::Null),
+        };
+    }
     if name == "quote" {
         return match expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)? {
             Some(value) => quote(&value),
@@ -1114,6 +1202,8 @@ where
     if matches!(
         name,
         "replace"
+            | "ascii"
+            | "ord"
             | "strcmp"
             | "instr"
             | "locate"

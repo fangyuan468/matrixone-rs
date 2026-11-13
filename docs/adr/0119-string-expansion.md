@@ -2,6 +2,14 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+## ASCII / ORD / CHAR / UNHEX 字节转换（2026-11-14）
+
+复用 string_functions 的类型化字符串、受检整数转换和结果预算；无新依赖、ABI 或持久格式。固定 MO `func_unary.go::StringSingle/IntSingle/UintSingle/OrdString/unhexToBytes`、`func_builtin.go::builtInChar/Check` 和 `list_builtIn.go` 为依据。ASCII 返回 UINT8 首字节（空串 0），ORD 返回首字符 UTF-8 字节的小端 INT64（非法 UTF-8 只取首字节），CHAR 返回 VARCHAR 字节串，负数为零、非负数取低字节、UINT64 按固定 getter 转 INT64。UNHEX 奇数位左补零、非法十六进制返回 NULL，保持 BLOB 返回类型和原字节，不改 wire 迎合旧 expected。
+
+CHAR 布尔/日期等固定匹配器拒绝的来源继续拒绝，尚未接入的二进制到数值等转换不扩为前置；NULL 传播，新增函数持久视图继续拒绝。先在同一已交付候选复现五份原文件，再以提取源码和 std 对照实验确认后实施，只做窄测与对应原文件。五份均在原 34 之外，独立子范围不提升先前五/六文件阶段或字符串整块。
+
+验收：同一 `3b52375a…` 上 ASCII、ORD、CHAR、UNHEX 四份原文件均新增严格完整通过，上一轮六份直接回归保持。HEX/UNHEX 组合文件 `138/1/0/0` 的第 80 行仍因固定 tester 将表头四空格拆成两列而失败；反射调用原解析器确认正确单列元数据被拒绝，不改工具、expected、wire 或忽略状态。四函数子范围通过，11 文件整组和字符串整块仍不通过；[逐文件、实验及限制](../mo-regression.md#2026-11-14-字符串字节转换子范围验收)。CHAR 校验复用 conditional 的谓词识别，避免部分共享绑定器以整数表示谓词而误接受 BOOL；不改变存量条件表达式行为或持久类型。
+
 ## QUOTE / STRCMP / INSERT 有界扩展（2026-11-14）
 
 沿用 string_functions owner 和现有类型化字符串/整数转换、4 MiB 结果预算，不新增依赖、ABI 或持久格式。固定 MO `f964de9…` 的 `func_unary.go::QuoteString`、`func_binary.go::strcmp/Insert` 及 `list_builtIn.go` 是语义依据：QUOTE 双写单引号并转义控制字符，STRCMP 按字节字典序返回 INT8，INSERT 按 Unicode 字符的 1 起始位置替换，非正长度只插入，无效位置原样返回。NULL 传播；无效 UTF-8 按 Go 每个非法字节替换，INSERT 的 replacement 字节原样保留。长度安全截到剩余字符，拒绝复制固定 Go 极端长度溢出 panic。

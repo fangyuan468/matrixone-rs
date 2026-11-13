@@ -1,5 +1,11 @@
 # MO 全功能缺口账本
 
+Confirmed（字节转换子范围，`3b52375a…`）：ASCII、ORD、CHAR、UNHEX 四份官方原文件新增严格完整通过，**均在原 34 外**；上一轮六份直接相关文件保持，不计新增。同一候选仅串行回放 11 份，严格完整 10、失败 1，无忽略、异常或 infra。原 34 只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行，全部其余 998 份未在最终候选执行，不与旧候选或重叠范围加总。四函数子范围通过，11 文件整组、此前五/六文件阶段及字符串整块仍不通过。[逐文件与代码实验](mo-regression.md#2026-11-14-字符串字节转换子范围验收)。
+
+HEX/UNHEX `138/1/0/0` 唯一剩余失败为原行 80：固定 tester 将单列表头四空格误拆成两列，原值正确；原解析器反射实验确认 expected width=2、实际 width=1，保留 failed，不改工具/expected/wire、不登记为 upstream-ignore。四函数字节转换已非整体未实现，CHAR 的二进制到数值等未接入转换、新增持久函数视图仍拒绝，完整转换/字符集/wire 仍有边界。本次未重跑历史 REPEAT/RTRIM/SUBSTRING/SPACE、LIKE、INSERT with function、TEXT 失败范围，不提高其状态。27 项 Rust 和普通/预处理客户端窄测、库 Clippy/build/fmt/inventory 通过；未跑 make check、1009 或历史守护，无新依赖、ABI、格式或部署。
+
+以下为各自历史候选。
+
 Confirmed（字符串编辑子范围，`4e23b53f…`）：QUOTE、STRCMP、INSERT 三份官方原文件新增严格完整通过，**均在原 34 之外**；FORMAT/LENGTH/REPLACE 三份保持严格通过，不计新增。同一候选只串行执行上述六份，原 34 新增 0、另 31 份未执行，其余 1003 份未在最终候选执行；无忽略、异常或 infra。三函数子范围通过，不提升此前五/六文件或字符串整块状态。[逐文件及代码实验](mo-regression.md#2026-11-14-字符串编辑函数子范围验收)。
 
 本次先在 `7986f924…` 复现 `dtype/text.test` 96/7/0/0、`dtype/text_1.sql` 231/37/0/0，涉及分页/UPDATE LIMIT、文本算术、TEXT 元数据/主键、CHAR/TIMESTAMP 转换及 UNION；本次不扩为这些共同前置，未在最终候选重跑。QUOTE/STRCMP/INSERT 已不再是整体未实现；完整转换/字符集/协议、持久函数视图仍不宣称完成。保留既有 LIKE/INSERT with function 失败、REPEAT/RTRIM tester 表头拆列、SUBSTRING BLOB/旧 VARCHAR 预期冲突和 SPACE 忽略的历史状态，本次未重跑。未跑 make check、1009 或历史守护，无部署或格式变化。
