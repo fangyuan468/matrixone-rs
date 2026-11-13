@@ -1,5 +1,385 @@
 # MO 原始用例回归与缺口
 
+口径更正：下文历史记录的 45 份 `passed` 守护文件中，严格完整通过（无忽略、失败或异常语句）为 **42 份**；另外 **3 份含上游忽略**：`function/func_starlark.sql`、`table/drop_table.test`、`window/cube.sql`。这 3 份不能算严格完整通过，21 条忽略不能据文件状态省略。历史 JSON 保留原样。当前继续同一字符串扩展主线；最新候选的定向结果见下文，历史候选的工程通过不能覆盖后续改动。
+
+
+
+## 2026-11-14 字符串十文件子范围统一验收
+
+**Confirmed：本轮在同一个二进制 `bbd670089ebd5c73f67e10cdd353c9bd6ffb326e381b3b764602ceeeba5a9424` 上严格串行重跑指定十份未改官方原文件，十份均严格完整通过，无忽略、异常或基础设施错误。十份均属于原 34 目标，另 24 份未执行；全部其余 999 份及历史守护未执行。不与不同候选的历史结果相加。该子范围可独立提交，字符串整块与 MO 替代未完成。**
+
+| 官方原文件 | 成功 / 失败 / 忽略 / 异常 |
+|---|---|
+| `function/function_split_part.sql` | 102/0/0/0 |
+| `function/func_string_concat_ws.test` | 53/0/0/0 |
+| `function/func_string_lpad_rpad.test` | 110/0/0/0 |
+| `function/func_string_octet_length.test` | 23/0/0/0 |
+| `function/func_string_replace.test` | 119/0/0/0 |
+| `function/func_string_reverse.test` | 79/0/0/0 |
+| `function/func_substr.sql` | 89/0/0/0 |
+| `function/function_instr.sql` | 91/0/0/0 |
+| `function/function_mid.sql` | 91/0/0/0 |
+| `function/function_substring_index.sql` | 97/0/0/0 |
+
+368 份构建输入与此前已通过的工程门禁逐一相同，沿用其证据（Rust 433 通过、0 失败、46 条件忽略；Go race/vet、真实客户端及恢复通过），本轮没有再次运行 `make check`。`make inventory` 的 359 文件/82261 行清单仍适用。本次逐文件 counts、ignored、比较错误与 infra 已读取，十份错误日志为空；固定 MO/tester 版本、classes/jars、官方 case/result/resources、夹具及参数与之前记录一致，输入运行前后摘要不变。每文件独立临时引擎和 JVM，是定向串行验收，不是跨领域端到端或 1009 全量。
+
+本次提交包含累计字符串函数及其现有共同依赖、ABI 14/v63 和恢复门禁证据；只声明表中十份原文件完整通过，其他函数/转换/协议和对象能力不随之视为完成。当前完整 wire 元数据未与 live MO 全面对照，固定 tester 的标签和零行盲区仍在；旧读取器条件项本轮未补跑。未改原 case/result、tester 或比较器，未部署或操作现有 MO 容器，未合入两条保全分支。后续范围限定为 LENGTH、REPEAT、RTRIM/LTRIM、SPACE、FORMAT、SUBSTRING，先在当前候选复现；tester 错误不改记 upstream-ignore、不阻挡本子范围提交。
+
+[统一候选逐文件证据、构建输入与未执行清单](../compatibility/results/2026-11-14-string-release-regression-macos-arm64.json)。原始日志为 `target/mo-regression/writer-string-release-20261114-000` 至 `009`。下文均为历史阶段原始记录，其“未提交”是当时状态，不覆盖本次子范围交付。
+
+## 2026-11-14 字符串 DML 准备期绑定共同依赖定向验收
+
+**Confirmed：未提交冻结 `bbd67008…` 只串行回放两份未改官方原文件，SPLIT_PART 102/0/0/0、预处理事务 101/0/0/0，均严格完整通过，无忽略、异常或基础设施错误。实际执行的 d5f 基线亦均通过，因此原 34 本轮新增严格完整通过为 0。原范围只执行 SPLIT_PART、另 33 份未执行；预处理事务在范围外。全部其余 1007 份及历史守护未执行，不加总旧结果。两文件回归子阶段通过，字符串整块仍未验收，未提交推送、未跑 1009 全量。**
+
+| 官方原文件 | 实跑 d5f 基线：成功 / 失败 / 忽略 / 异常 | 新候选 | 严格完整通过 |
+|---|---|---|---|
+| `function/function_split_part.sql` | 102/0/0/0 | 102/0/0/0 | 是（保持，原 34 内） |
+| `prepare/prepare_transaction.sql` | 101/0/0/0 | 101/0/0/0 | 是（保持，原 34 外） |
+
+接续 d5f 的全部未提交工作，复用 write/bind/string_cast 的目标/schema、WHERE、UPDATE 赋值/默认值和字符串转换类型校验，SQL/协议 PREPARE 经 Session 共用该路径；INSERT VALUES 先绑定目标字符串转换，空表不能跳过现有静态校验。INSERT SELECT 准备期保留来源/目标类型绑定，仅跳过执行专用的直接字面量值转换。准备不扫描行、不写入、不分配序号；EXECUTE 重新绑定当前 schema、权限和实际参数，保持原临时表路由与事务生命周期。依据固定 MO `build_update.go::rewriteUpdateQueryLastNode`、`build_insert.go` 的计划构造和类型绑定边界；设计见 [ADR 0119](adr/0119-string-expansion.md#字符串-dml-准备期绑定共同依赖接续中)。无新依赖、ABI 或持久格式，仍沿用候选 ABI 14/v63。
+
+已读四次执行的逐文件 counts、ignored、比较错误与 infra，错误日志均为空；每个二进制、每份原文件使用独立临时引擎和 JVM，严格串行。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`，官方 case/result/resources、tester/classes/jars、参数和夹具在两侧一致且运行前后未变。这是定向隔离回归，不是跨领域端到端执行；两份文件基线本已通过，不能将新绑定检查归因为新增官方完整通过。这些原文件也不能替代非法 PREPARE 边界窄测或证明全部 DML 转换与参数语义对齐。
+
+一次集中 `make check` 返回 0：**Rust 433 通过、0 失败、46 条件忽略**；Python 18 项、格式、Clippy、发布构建、Go race/vet、普通/预处理真实客户端及 native/SQL 强杀恢复检查通过。开发中最终相关 Rust 窄测 14 通过、0 失败，真实客户端窄测通过，计数不与门禁相加。新增内核/客户端测试覆盖空表非法表达式、错误来源限定名、不能写入的视图、默认值、参数数/结果列数、不在准备期求值超长/除零/超宽字节数值、不写入或消耗序号、临时表遮蔽、失败原子性、回滚、撤权和 DDL 后执行重新绑定。开发 `narrow-rust-2.log` 曾返回 101：旧 string_slices 仍要求非法 UPDATE PREPARE 成功；改为准备期直接缺列错误后 `narrow-rust-3.log` 通过，原失败日志及增量输入保留于 `target/string-dml-binding-dependencies-dev/`。
+
+`make inventory` 为 **359 个代码文件、82261 行**，每个代码文件实际物理行数见[清单](code-size-report.md)，跨语言边界及内核依赖无环检查通过。冻结二进制 SHA-256 `bbd670089ebd5c73f67e10cdd353c9bd6ffb326e381b3b764602ceeeba5a9424`，Rust 归档 `cfbd3541b10f8340a6318482de53d514e425eb20ea7ea85d5924232bc5589ebb`。368 份构建输入、源码归档、增量差异、二进制及官方输入在门禁/回放一致；启动前 d5f 的 366 份输入与保留冻结一致。d5f 二进制与旧证据保全，本轮冻结目录为 `target/string-dml-binding-dependencies-final/`。本地、origin tracking 和真实远端仍为 `e05e9f8`，两保全分支未动；新 SHA 是未提交二进制，不是 git 提交，未部署或操作现有 MO 容器。
+
+参数准备仍使用 NULL 替换而非完整类型推导，非字符串完整赋值转换和其它不支持 DML 仍有缺口；准备不求值不能视为所有实际参数均合法。TEXT 列/字面量类型区别、完整转换与隐式重载、字符集、完整 wire 元数据、DECIMAL256/除法/取余及混合算术、普通直接字面量类型推导仍待补齐；动态 UTC 精度、新表达式持久视图继续拒绝。外键及级联、CTE、位聚合、持久 JOIN 视图、LOAD_FILE、完整主键/类型转换等缺口保留。完整 wire 元数据未与 live MO 对照，固定 tester 的标签/零行盲区仍在；客户端窄测仅核验受影响的参数/结果列数、错误、行值和生命周期，不能据此宣称完整协议等价。本轮旧读取器条件项单独执行 0 项。历史 RTRIM/LTRIM、REPEAT 表头拆列失败未重跑、未改记 upstream-ignore；历史守护严格 42、含忽略 3 未执行，不与本轮相加。
+
+来源、未执行列表、官方原始记录及构建摘要见[机器证据](../compatibility/results/2026-11-13-string-dml-binding-dependencies-regression-macos-arm64.json)。任务于 11 月 13 日启动，验收于 14 日完成，证据文件名保留启动日期。
+
+## 2026-11-13 字符串组合共同依赖定向验收
+
+**Confirmed：未提交冻结 `d5f0c1a7…` 只串行回放 CONCAT_WS 一份未改官方原文件，53/0/0/0 严格完整通过，无忽略、异常或基础设施错误。实际执行的 e202 基线为 46/7/0/0，原 34 目标新增严格完整通过 1 份，另 33 份、全部其余 1008 份和历史守护未执行，不加总历史或重叠结果。单文件子阶段通过，字符串整块仍未验收，未提交推送、未跑 1009 全量。**
+
+| 官方原文件 | 实跑 e202 基线：成功 / 失败 / 忽略 / 异常 | 新候选 | 严格完整通过 |
+|---|---|---|---|
+| `function/func_string_concat_ws.test` | 46/7/0/0 | 53/0/0/0 | 是（本轮新增，原 34 内） |
+
+接续 e202 的全部未提交工作，ANY_VALUE 复用现有聚合重写与 4 MiB 状态预算，保留来源类型、首个非 NULL、空输入及全 NULL 的结果；DISTINCT 按固定 MO 忽略。GROUP BY 在别名/序号解析后拒绝当前查询层聚合，子查询独立绑定；未分组列诊断沿用源列/表别名，不泄漏 JOIN 的合成列名。DECIMAL64/128 加减乘复用锁定 BigDecimal 和既有 decimal owner，精确恢复算术参数中的小数及超宽整数，对齐 scale、检查物理有符号系数，乘法按固定 MO 截断减少的 scale，CAST/赋值仍校验声明 precision。向量分派保留原 owner。UTC_TIMESTAMP 复用 EvalContext 与 chrono，每条语句捕获一次时间，所有行、派生/独立子查询及 SET 同批赋值共享；返回 UTC DATETIME，默认精度 0，只接受 0–6 的整数精度字面量。设计及固定 MO 源码依据见 [ADR 0119](adr/0119-string-expansion.md#字符串组合的聚合及精确中间计算接续中)。无新依赖、ABI 或持久格式，仍为候选 ABI 14/v63。
+
+已读双方逐文件 counts、ignored、全部比较错误与 infra。e202 的 7 处失败为原文件行 8（ANY_VALUE）、13/15/17（GROUP BY 内聚合拒绝）、101（UTC 函数未实现掩盖原非法日期比较）、107（超宽十进制减法）及 123（JOIN HAVING 未分组列诊断）；新候选全部不再出现，错误日志为空。两次回放均使用固定 MO/tester 版本、相同 classes/jars、官方 case/result/resources 和夹具，每次独立临时引擎与 JVM，严格串行，是定向隔离验收，不是跨领域端到端执行。e202 前测确实执行过，未借用更早 CONCAT_WS 历史失败数归因。未修改官方文件、tester、比较器、输出标签或忽略状态。
+
+最终集中 `make check` 返回 0：**Rust 428 通过、0 失败、46 条件忽略**，Python 18 项、格式、Clippy、发布构建、Go race/vet、普通/预处理真实客户端及 native/SQL 强杀恢复检查通过。新增内核测试覆盖精确大数、乘法截断、NULL、空输入、聚合/子查询、4 MiB 状态预算、失败批次与回滚；客户端检查受影响值、类型、charset、宽度、scale、flags 及 UTC 同刻。窄测与门禁计数不相加。完整 wire 元数据未与 live MO 对照，固定 tester 的标签/零行比较盲区仍在，语句成功数不能证明完整协议或全部错误语义一致；本轮旧读取器条件项单独执行 0 项。
+
+失败及修正保全：开发中的漏调用参数、错误夹具和旧拒绝断言日志在 `target/string-composition-dependencies-dev/development-history.json`。首次集中门禁主动中止（make check 2；部分 Rust 106 通过、7 条件忽略），发现 binary_columns 旧断言仍要求拒绝精确中间值转换；第二次集中门禁失败（make check 2、cargo test 101；部分 Rust 175 通过、1 失败、20 条件忽略），decimal_columns 仍要求 `a+1` 拒绝。相应 Go UPDATE 旧断言也改为正确精确值、类型与事务回滚/重启验证，原溢出、未实现转换及格式检查保留。两次来源归档与日志在 `target/string-composition-dependencies-final/`、`final-2/`，均未执行官方回放；修正后相关窄测与第三次完整门禁通过，不把部分执行或中止算通过。
+
+`make inventory` 为 **357 个代码文件、81843 行**，逐文件物理行数见[清单](code-size-report.md)，跨语言边界及内核无环检查通过。最终二进制 SHA-256 `d5f0c1a7cbf9a9ce1fa312d87db0903be930c090b00b5f796f1c709f22622277`，Rust 归档 `83b33ce9d5cc26fd72784103e2d6f0ba22faee15ddd5b3f16d9c7ea9ddcda683`。366 份构建输入、源码归档、增量差异、二进制和原始官方输入在门禁/回放中一致；启动前 364 份输入与 e202 冻结一致。最终冻结与审计位于 `target/string-composition-dependencies-final-3/`，此前冻结及所有未提交工作保留。本地、origin tracking 和真实远端仍为 `e05e9f8`，两条保全分支未动；`d5f0c1a7…` 是二进制而非 git 提交。未部署或操作现有 MO 容器。
+
+剩余关键缺口包括 TEXT 类型区别、完整转换与隐式重载、DML 预绑定、字符集及完整协议元数据；DECIMAL256、除法/取余、浮点/文本/BOOL 混合算术、普通直接字面量类型推导和完整类型化参数仍受限。动态 UTC 精度与新增表达式持久视图明确拒绝。外键及级联、CTE、位聚合、持久 JOIN 视图、LOAD_FILE、完整主键/类型转换仍待打通。RTRIM/LTRIM 与 REPEAT 的历史 tester 表头拆列失败未重跑，不改为 upstream-ignore；历史 45 份 passed 守护中严格 42、含忽略 3 均未重跑，不与本轮新增加总。
+
+[逐文件、实际基线、工程及冻结证据](../compatibility/results/2026-11-13-string-composition-dependencies-regression-macos-arm64.json)。官方原始日志位于 `target/mo-regression/writer-string-composition-20261113-e202-baseline-000/` 与 `writer-string-composition-20261113-candidate-000/`。
+
+## 2026-11-13 字符串切片及绑定共同依赖定向验收
+
+**Confirmed：未提交冻结 `e202c722…` 仅串行回放两份未改官方原文件，均严格完整通过，无忽略、异常或基础设施错误。相对实际 `eda52db9…` 基线新增严格完整通过 SUBSTR 1 份，MID 保持；两份均在原 34 目标内，另 32 份、全部其余 1007 份及历史守护未执行。两文件子阶段通过，字符串整块仍未验收，未提交推送、未跑 1009 全量。**
+
+| 官方原文件 | 成功 / 失败 / 上游忽略 / 异常 | 严格完整通过 |
+|---|---|---|
+| `function/func_substr.sql` | 89/0/0/0 | 是（相对 eda 新增） |
+| `function/function_mid.sql` | 91/0/0/0 | 是（保持） |
+
+接续 `8ae8fcf6…` 的现有未提交工作，SUBSTRING/SUBSTR/MID 的 CHAR 输入按固定 MO 返回默认 CHAR(255)，二进制/BLOB 输入按 Go rune 切片并返回 BLOB，逐无效 UTF-8 字节替换 U+FFFD，零字节保留。位置/长度复用 numeric_cast 受检 INT64、精确 DECIMAL 和原始数字字面量入口，LEFT/RIGHT、SPLIT_PART 共用该转换。随后按固定 MO `base_binder.go::bindColRef` 和 `query_builder.go::appendSelectList` 补齐通用缺列表达式诊断与未命名投影标签：单表、聚合、JOIN 与关系绑定共用 `bind::unparenthesized`，只去最外层括号，保留内部括号、求值和显式别名。底层 schema 的 DDL/DML 目标查找契约不变。设计见 [ADR 0119](adr/0119-string-expansion.md#字符串切片类型及位置转换共同依赖接续中)。
+
+首个切片冻结 `eda52db9…` 的工程门禁通过（Rust 423 通过、46 条件忽略），MID 91/0/0/0 严格通过，SUBSTR 85/4/0/0 失败。已逐条读过四处失败：第 49、50 行为缺列表达式诊断，第 69、70 行为 DISTINCT 投影表头多最外层括号；原值与类型一致。这是真实执行过的通用绑定改动前测，最终四处均消除。首次便携记录、原始错误、二进制与审计在 [首个切片证据](../compatibility/results/2026-11-13-string-slice-dependencies-regression-macos-arm64.json) 和 `target/string-slice-dependencies-final/`，保留不覆盖。更早 `67b74e74…` 的 SUBSTR 53/36、MID 63/28 仅是历史对照；没有在 `8ae8fcf6…` 上补跑这两份，不能将累计差异全归于此次切片修改。
+
+最终集中 `make check` 返回 0：**Rust 424 通过、0 失败、46 条件忽略**，Python 18 项、格式、Clippy、发布构建、Go race/vet、普通/预处理真实 MySQL 客户端及 native/SQL 强杀恢复检查通过。相关七目标窄测 35 通过、1 旧读取器条件忽略；受影响恢复测试 1 项、helper 移动后切片窄测 4 项及两项真实客户端测试分别通过，测试数不相加。客户端另行检查 NULL/空结果、普通/预处理值和受影响类型、字符集、宽度、flags 及标签；没有与 live MO 做完整 wire 元数据对照，旧 tester 的标签/零行结果比较盲区也仍在，不能以匹配数证明完整元数据。旧读取器条件项本轮单独执行 0 项。
+
+失败记录保全：新增窄测曾因假定 UPDATE PREPARE 已完成表达式绑定而返回 101，核对 engine prepare 分支后改为验证普通 UPDATE 与预处理执行拒绝；完整 DML 预绑定仍是兼容缺口，未将延后绑定声明为 MO 正确行为。第一次集中 `make inventory` 返回 2（记录脚本返回 1），发现 helper 放在 sql 高层造成 `aggregate -> sql -> aggregate` 环，make check 尚未启动；将 helper 移入已有 bind owner 后窄测、inventory 与最终门禁通过，未改依赖检查器。日志在 `target/string-slice-binding-dependencies-dev/`、`target/string-slice-dependencies-final-2/inventory.log`，未删除失败或重写首次证据。
+
+`make inventory` 为 **355 个代码文件、80937 行**，逐文件物理行数见[清单](code-size-report.md)，跨语言边界和内核无环检查通过。最终二进制 SHA-256 `e202c7222f24189f0ecc2133956848660a90a6e09f10a38383f171e332c6336d`，Rust 归档 `56ee1dac9b60538deca98d99ef5e53a9b3ad6d69824b9923d2d15fb0c1082a34`。364 份构建输入、来源归档、二进制与原 case/result/resources 在门禁、回放和最终审计中一致；MO/tester 固定版本和 classes/jars 输入相同。已读逐文件 counts、ignored、全部错误（均空）与基础设施状态。每文件独立临时引擎与 JVM，是串行隔离定向验收，不是跨领域端到端执行。历史 45 份 passed 守护的严格 42、含忽略 3 均未重跑，不与本表加总。本地与真实远端仍为 `e05e9f8`，两条保全分支未动，所有冻结候选和未提交工作保留；`e202c722…` 是二进制，不是 git 提交。
+
+本组补入切片 CHAR/BLOB 重载、精确位置转换，以及表达式缺列诊断和单表/聚合/JOIN/派生表未命名投影的通用外层括号规则，复用现有 bind、numeric_cast 和字符串 owner，无新依赖、ABI 或持久格式（仍 ABI 14/v63）。TEXT 三参数结果类型仍与未类型化字面量混用，UPDATE PREPARE 仍延后绑定表达式；完整转换/隐式重载、字符集、完整协议元数据、DECIMAL 中间计算/类型化参数、外键及级联、CTE、位聚合、持久 JOIN 视图、LOAD_FILE 和完整主键等缺口保留。新增持久切片视图仍拒绝。RTRIM/LTRIM、REPEAT 的 tester 表头拆列历史失败未在新候选重跑，保留原失败记录，未改原 case/result、比较器或 upstream-ignore 状态。
+
+[最终逐文件、工程与冻结证据](../compatibility/results/2026-11-13-string-slice-binding-dependencies-regression-macos-arm64.json)；本机原始回放在 `target/mo-regression/writer-string-slice-binding-20261113-000`、`001`，最终源码、二进制、门禁、增量差异和审计在 `target/string-slice-dependencies-final-3/`。未部署或操作现有 MO 容器。
+
+## 2026-11-13 字符串数值转换及位运算共同依赖定向验收
+
+**Confirmed：未提交冻结候选 `8ae8fcf6…` 仅串行回放 REVERSE、RTRIM/LTRIM 两份未改官方原文件。严格完整通过 1 份、失败 1 份，无上游忽略、异常或基础设施错误；本轮新增严格完整通过为 0。两份均在原 34 目标内，另 32 份、全部其余 1007 份及历史守护未执行。两文件子阶段和字符串整块仍未通过验收，未提交推送，未启动 1009 全量。**
+
+| 官方原文件 | 匹配 / 失败 / 上游忽略 / 异常 | 文件状态 | 严格完整通过 |
+|---|---|---|---|
+| `function/func_string_reverse.test` | 79/0/0/0 | passed | 是（保持） |
+| `function/func_string_rtrim_ltrim.test` | 152/2/0/0 | failed | 否 |
+
+接续 `0ea7413d…` 的现有源码，补齐文本、整数、BOOL、DECIMAL 及直接十进制字面量到显式 DECIMAL/NUMERIC/DEC CAST，以及 DECIMAL 到受检整数/浮点 CAST。复用 BigDecimal、HalfUp、原始字面量精度、精度/scale 校验和既有输入/指数预算；列赋值与 CAST 共用固定 MO 的 ASCII 空格处理。原 XOR 入口扩展整数 AND/OR/XOR 和等长 BINARY/VARBINARY 字节重载，保留 NULL、零字节、非 UTF-8 与失败写入原子性；二进制结果类型默认宽度按固定 MO 为 BINARY 255 / VARBINARY 65535，实际结果字节不额外补齐。DATE 失败诊断使用 TrimSpace 后输入，无效日期仍拒绝。无新依赖、ABI 或持久格式，继续沿用候选 ABI 14/v63；新增持久 CAST/位运算视图仍明确拒绝。设计见 [ADR 0119](adr/0119-string-expansion.md#字符串数值转换及位运算共同依赖接续中)。
+
+已读全部逐文件 counts、ignored、比较错误及基础设施状态。相对 `0ea7413d…`，RTRIM/LTRIM 从 147/7/0/0 变为 152/2/0/0；第 12、13 行 CAST 返回精确 20.06，第 19、20 行 NULL 位运算可执行，第 164 行无效日期错误去除前后空白。本轮启动的 361 份构建输入与 `0ea7413d…` 逐一相同，官方 case/result 清单、resources、tester 源码补丁及 classes/jars 摘要也相同；此比较有冻结基线，不借用其他旧候选结果。
+
+**匹配数仍有比较盲区，不能据此宣称完整元数据或旧错误预期一致。** 固定 tester 的 `ResultParser.convertToRSSet` 把第 19、20 行旧的 `&` 不支持文本当作单列表头、零行数据；`RSMetaData.equals` 对含特殊字符的旧标签跳过文本比较，故可接受正确执行产生的空 SELECT 结果。第 13 行旧 DECIMAL 标签中的引号/逗号空格差异也被跳过。独立反射探针已验证这两条路径，不执行数据库、不改 tester；实际精确值、嵌套 CAST、整数边界、精度/scale、普通/预处理行值另有内核和 Go 客户端断言。产品遵循固定 MO 已注册的位运算和 AST 展示，不仿造旧拒绝或按 result 切换标签。
+
+剩余失败仅为原文件第 173、174 行：未改 tester 把单列表头内四个空格误拆为两列，正确单列结果被拒绝。本轮复核上阶段反射探针输入/日志摘要、相同原文件与 tester，**未重新执行该旧探针**；本轮两处实际失败保留，不改原 case/result、标签、比较器或 upstream-ignore 状态。两文件子阶段仍失败，不能把这一归因计为文件通过。
+
+集中 `make check` 返回 0：**Rust 420 通过、46 条件忽略**，Python 18 项、格式、Clippy、发布构建、Go race/vet、普通/预处理真实 MySQL 客户端及 native/SQL 强杀恢复通过。新内核测试 3 项与相关五目标窄测试（32 通过、2 条件忽略）分别保留；各次测试数不相加。旧读取器条件项本轮单独执行 0 项，历史 v62 拒读结果不迁移为本轮新验证；完整协议元数据仍未核验。
+
+开发失败和中止如实保留：`cargo test --locked -p mors-kernel --test string_numeric_dependencies` 的新增标签断言曾返回 101，错误地要求将大写函数名转小写；核对 MO `FuncExpr.Format` 后修正测试预期，产品规则未改变。第一轮 `make check` 在 Clippy 阶段主动终止，子进程退出 -15，用于修正新发现的 BINARY 结果默认宽度 255；未完成的门禁不计通过。修正后的窄测试及第二轮完整门禁通过，所有日志与各自来源归档保留。
+
+`make inventory` 为 **353 个代码文件、80478 行**，逐文件物理行数见[清单](code-size-report.md)，跨语言边界及内核无环检查通过。完整二进制 SHA-256 `8ae8fcf6d6eaa633572b8e48ad3a4d2e518faa92526c897092bb0e10988c4930`，Rust 归档 `b15328c6f2d3a11f5f4622318391e8c8e40617abb34dcef35abce425bda38a7c`。362 份最终源码/构建输入、来源归档及官方输入在门禁/回放前后一致。每文件独立临时引擎与 JVM，属于串行隔离定向验收，不是一次跨领域端到端运行。历史 45 份 passed 守护的严格 42、含忽略 3 本轮均未执行；不加总任何旧候选或重叠范围。
+
+[逐文件、工程、失败归因及比较盲区证据](../compatibility/results/2026-11-13-decimal-string-dependencies-regression-macos-arm64.json)；本机官方日志 `target/mo-regression/writer-decimal-string-20261113-000`、`001`，最终冻结二进制、构建输入归档、增量/累计差异及工程日志在 `target/decimal-string-dependencies-final-2/`，第一轮中止及开发失败在 `target/decimal-string-dependencies-final/`。此前所有冻结候选完整保全。FLOAT/DOUBLE 或科学记数法数值字面量到 DECIMAL、普通二进制到 DECIMAL、完整文本转换/诊断、通用 DECIMAL 中间计算、类型化参数、完整隐式重载、位聚合、字符集、完整协议元数据，以及外键及级联、CTE、持久 JOIN 视图、LOAD_FILE、完整主键等缺口继续保留；其他 32 份目标不继承旧通过状态。
+
+## 2026-11-13 Unicode 名称共同依赖定向验收
+
+**Confirmed：未提交冻结候选 `0ea7413d…` 只串行执行两份直接相关官方原文件，严格完整通过 1 份（REVERSE）、失败 1 份（RTRIM/LTRIM），无上游忽略、异常或基础设施错误。两份均属原 34 目标，本次新增严格完整通过 REVERSE 1 份，另 32 份未执行；全部其余 1007 份及历史守护未重跑。两文件子阶段及字符串整块仍未通过验收，未提交推送，未启动 1009 全量。**
+
+| 官方原文件 | 匹配 / 失败 / 上游忽略 / 异常 | 文件状态 | 严格完整通过 |
+|---|---|---|---|
+| `function/func_string_reverse.test` | 79/0/0/0 | passed | 是（新增，原 34 内） |
+| `function/func_string_rtrim_ltrim.test` | 147/7/0/0 | failed | 否 |
+
+新增是相对有记录的历史冻结 `490a4c24…`（两份均失败），没有在 `e62c97ac…` 上补跑这两份作为变更前基线，不能把历史差异全归于此次名称改动。`e62c97ac…` 的 REPLACE、INSTR、SUBSTRING_INDEX、LOCATE 四文件结果仍是历史，不能覆盖新候选。历史 45 份 passed 守护为严格 42、含忽略 3，本次均未重跑，不与本表或重叠范围加总。
+
+本组接续字符串扩展，统一库、表、列、索引与视图名的 Unicode 字母/数字/组合标记子集、64 码点上限及固定 Unicode 15 简单小写绑定；SQL 读写、JOIN、分组、别名及子查询共用规则，不做 NFC/NFKC 归一。目录分隔符仍拒绝，不宣称完整标识符、字符集或 lower_case_table_names 设置兼容。首次有效持久化非 ASCII 名称，与格式前置表同事务升级最低读取版本至 v63；失败、无操作、回滚和会话临时表不升级主存储，删除不降级。授权/所有权恢复仅要求租户数字前缀为 ASCII，保留规范十六进制、分隔符、名称、对象和角色校验。复用既有目录、事务、权限 owner 及锁定 Unicode 包，无新依赖或 ABI 变动，无部署。设计见 [ADR 0119](adr/0119-string-expansion.md#unicode-名称共同依赖)。
+
+已读完逐文件 counts、ignored、全部比较错误及基础设施状态。RTRIM/LTRIM 的 7 处实际失败如下；级联或比较器原因均不计通过，不改记 upstream-ignore：
+
+| 原文件行 | 差异 | 已核实依据 |
+|---|---|---|
+| 12、13 | 文本到 DECIMAL(19,2) CAST 仍明确拒绝 | 实际返回 `type DECIMAL(19,2) is not implemented` |
+| 19、20 | 本地位运算未实现，拒绝文案也与旧预期不同 | 原 result 期待 `&` 不支持；固定 MO `list_operator.go` 已注册 INT64/BINARY/VARBINARY 的 OP_BIT_AND，不仿造旧拒绝凑通过 |
+| 164 | 非法日期仍拒绝，错误保留前后空白 | 固定 MO `types.ParseDateCast` 先 TrimSpace，本地错误仍含原空白 |
+| 173、174 | 固定 tester 把单列表头中的四个空格误拆为两列 | 未改 `ResultParser.convertToRSSet` 的反射探针，两处都得到 expected width=2，并拒绝正确的单列元数据 |
+
+最后两处独立复用已有 REPEAT 表头探针，未改 tester 源码、classes/jars、原文件或产品列标签；不能据此宣称完整协议元数据一致。原超大 SPACE 的两处拒绝在本候选中匹配，未放宽预算。原 `success.txt`、`error.txt`、全部包装器退出码 0/1 和首次不匹配均保留；记录脚本返回 0 仅表示记录成功。
+
+集中 `make check` 返回 0：**Rust 417 通过、46 条件忽略**，Python 18 项、格式、Clippy、发布构建、Go race/vet、普通/预处理真实 MySQL 客户端及 native/SQL 强杀恢复检查通过。新增 Unicode 名称集成 6 项、内部恢复测试及 9 类名称变化 × 3 checkpoint × fail/crash 的 54 个场景通过；实际 v62 读取器拒读 v63 的条件测试单独执行 1 项，内部覆盖库、表、列、索引四场景。其余旧读取器条件项未逐一补跑。Go 只验证受影响的 UTF-8 标签、类型名及普通/预处理行值，**完整协议元数据仍未核验**。
+
+开发中 `cargo test --locked -p mors-kernel --test unicode_identifiers` 与 `cargo test --locked -p mors-kernel --lib unicode_name_storage_tests` 曾返回 101，分别纠正既有 HAVING 别名限制/账号目录夹具假设，以及 ADD COLUMN 后错误检查末列的断言；首次两条交互失败没有独立 raw log，不能声称完整日志齐备。后续账号管理员身份夹具失败有 `focused-2.log`，改为在真实账号中显式创建 reader 验证所有权后通过；原限制和权限断言未弱化。窄测试、最终门禁及 `development-history.json` 分别保留。测试启动延迟的采样停在 `_dyld_start`，后续自行完成，根因 **Unverified**，未据此改产品。
+
+`make inventory` 为 **352 个代码文件、80021 行**，逐文件物理行数见[清单](code-size-report.md)，跨语言边界及内核无环检查通过。完整二进制 SHA-256 `0ea7413df5a1b38935100b64339b50550b1683c7bb629d2ff5e7881b2f028884`，Rust 归档 `cad62d75734e59d259d6f095ab83eae29676d6191deaa984b222ea64afa99a24`。361 份源码/构建输入与归档在工程门禁、官方回放前后一致；官方 case/result 全清单、resources 树及 tester 输入与 `e62c97ac…` 相同，回放前后也未改。每文件独立临时引擎与 JVM，属于串行隔离定向验收，**不是一次跨领域端到端运行**。
+
+[逐文件、工程及失败归因证据](../compatibility/results/2026-11-13-unicode-names-dependencies-regression-macos-arm64.json)；本机官方日志 `target/mo-regression/writer-unicode-names-20261113-000`、`001`，冻结二进制、构建输入归档、累计差异、门禁/旧读取器/故障恢复日志及表头探针在 `target/unicode-names-dependencies-final/`。此前 `e62c97ac…`、`8379a7e3…`、`61d323a6…`、`9963233b…`、`0d5922df…` 均保全。完整转换、DECIMAL 中间计算与类型化参数、位运算/位聚合、字符集、完整协议元数据、外键及级联、CTE、持久 JOIN 视图、LOAD_FILE、完整主键等缺口继续保留；不把未重跑的旧文件结果迁移到本候选。
+
+## 2026-11-13 REPLACE 目录与时间提取共同依赖定向验收
+
+**Confirmed：未提交冻结候选 `e62c97ac…` 的四份直接官方原文件均严格完整通过：REPLACE 119/0/0/0、INSTR 91/0/0/0、SUBSTRING_INDEX 97/0/0/0、LOCATE 95/0/0/0，无忽略、异常或基础设施错误。原 34 目标实际执行三份、新增严格完整通过 REPLACE 1 份，另 31 份未执行；LOCATE 在范围外。其余全部 1005 份及历史守护未重跑，不与旧候选或重叠范围加总。四文件子阶段通过，字符串整块仍未验收、未提交推送、未启动 1009 全量。工程门禁通过（Rust 409 通过、45 条件忽略；Go race/vet、真实客户端及恢复通过），真实 v61 读取器拒读 v62 已单独通过；其余旧读取器条件项未逐一补跑，完整协议元数据仍未核验。**
+
+| 官方原文件 | 匹配 / 失败 / 上游忽略 / 异常 | 文件状态 | 严格完整通过 |
+|---|---|---|---|
+| `function/func_string_replace.test` | 119/0/0/0 | passed | 是（新增，原 34 内） |
+| `function/function_instr.sql` | 91/0/0/0 | passed | 是（保持，原 34 内） |
+| `function/function_substring_index.sql` | 97/0/0/0 | passed | 是（保持，原 34 内） |
+| `function/func_locate.sql` | 95/0/0/0 | passed | 是（保持，原 34 外） |
+
+本组实现持久列注释及 v62 读取门禁、分来源 EXTRACT、文本除法/DIV，以及列依赖 UPDATE/显式投影 INSERT SELECT 的文本超长诊断。现有检查、常量与直接 VALUES 路径及失败原子性保持，无新增依赖或 ABI。完整转换、字符集、完整协议元数据、外键及级联、CTE、位聚合、持久 JOIN 视图、LOAD_FILE、完整主键、DECIMAL 中间计算与类型化参数等关键缺口继续保留。 列注释覆盖 1024 字符校验、CREATE/ALTER ADD 特殊反斜杠及引号、SHOW COLUMNS/FULL COLUMNS/CREATE、默认/空注释、事务回滚、临时表隔离、单调 v62 读取门禁及重启。EXTRACT 保留 DATE 的 UINT32 与其余来源 VARCHAR、月份零填充、组合单位及 TIMESTAMP 会话时区。文本除法提升 DOUBLE，向量分派继续由原 vector_ops owner 负责。新增持久表达式视图、文本 MOD 及未实现来源仍拒绝，ABI 仍为候选 14。设计见 [ADR 0119](adr/0119-string-expansion.md#replace-目录与时间提取共同依赖实施中)。
+
+前一冻结 `8379a7e3…` 工程门禁通过（Rust 408 通过、45 条件忽略），同组四文件中 REPLACE 118/1/0/0，其余三份严格通过；该阶段失败证据保留，不与本候选加总。唯一 REPLACE 差异是 UPDATE 超长 CHAR 的列来源转换诊断，原非法写入已被拒绝；对照固定 MO `strToStr/formatCastError` 与原 result 后修正。常量表达式、显式 CAST、数字来源、二进制目标及 wildcard 投影的完整转换诊断仍有缺口，未扩大成功写入范围。 原 REPLACE 第 109 行及固定 MO 源码都没有 tester 错误展示中的 `[12,0,0]` 后缀；`RSSet/RSMetaData` 展示和 Executor 将原预期文本转为错误比较的路径已核对，产品输出没有添加该后缀。官方 case/result、resources、tester 源码补丁和 classes/jars 摘要在各次运行间均一致，没有修改比较器或将失败改记为 upstream-ignore。
+
+最终 `make check` 返回 0：**Rust 409 通过、45 条件忽略**，Python 18 项、格式、Clippy、发布构建、Go race/vet、普通/预处理真实 MySQL 客户端及 native/SQL 强杀恢复通过。列注释的格式、故障注入、恢复及真实 v61 拒读 v62 测试通过。开发窄测试首组 13 通过、1 条件忽略，聚合及混合 wildcard 补测后的赋值目标 5 项通过；最终冻结源码由上述完整工程门禁覆盖。普通/参数化、CHAR/VARCHAR 目标及 VARCHAR/TEXT/VARBINARY 来源、Unicode 字节长度、NULL、语句与事务原子性及原常量/VALUES/CAST/数字/非 UTF-8 拒绝路径均有断言。条件测试首次过滤名错误、实际执行 0 项，不计验证；修正为准确名称与 `MORS_V61_BINARY` 后执行 1 项并通过，两个日志保留。其余旧读取器条件项未逐一补跑。
+
+此前三轮工程检查分别为主动中止的未完成检查、旧文本 DIV 拒绝断言与新增支持冲突、真实向量分派回归；失败或中止的退出码、日志及各自冻结输入保留。修复向量分派时保留原错误码断言，未弱化原子性或恢复检查。第四轮 `8379a7e3…` 工程通过、四文件阶段失败；本候选第五轮工程及四文件子阶段通过。这些记录按各自来源分别统计，不合并测试数或文件数。
+
+`make inventory` 为 **349 个代码文件、79329 行**，逐文件物理行数见[清单](code-size-report.md)，跨语言边界及内核模块无环检查通过。完整二进制 SHA-256 `e62c97ac3579c6d66094f6cead23d5d6aafe37afaa4d85f448cf217650f1f1ca`，Rust 归档 `a74412ddc7b8a1bb4a00169c863ab436e921650a87981eecfc955ae61a33c874`。354 份源码/构建输入在工程门禁与官方运行前后一致，整个来源归档的 765 份文件（含各 crate Cargo.toml）也已逐一核对不变；完整官方 case/result 清单与 resources 树摘要一致。每文件独立临时引擎及 JVM，属于串行隔离定向验收，**不是一次跨领域端到端运行**。固定 tester 旧表头只覆盖列标签；补充 Go 测试仅覆盖受影响类型名及行值，完整类型、长度、字符集及 flags 元数据未核验。
+
+[最终逐文件及工程证据](../compatibility/results/2026-11-13-replace-assignment-regression-macos-arm64.json)、[前一 REPLACE 失败证据](../compatibility/results/2026-11-13-replace-dependencies-regression-macos-arm64.json)均保留真实包装器退出码、ignored、基础设施状态、全部比较错误、源码清单、摘要与脚本。最终本机日志 `target/mo-regression/writer-replace-assignment-20261113-000` 至 `003`；前一失败日志 `writer-replace-dependencies-20261113-000` 至 `003`。最终冻结二进制、来源归档、累计差异、`make-check-5.log` 与执行脚本在 `target/replace-dependencies-final-5/`；前四次门禁及 `0d5922df…`、`9963233b…`、`61d323a6…` 候选完整保全。记录脚本返回 0 只代表保存成功，文件验收按上表无忽略的实际结果。
+
+未重跑的 HEX、LPAD/RPAD、CHAR_LENGTH、BINARY、OCTET_LENGTH、SPACE、REPEAT、BIN 等旧结果不迁移到本候选。历史 45 份 passed 守护为严格 42、含忽略 3，本候选未重跑，不加总。REPEAT 历史固定 tester 表头误拆列仍保留原失败，旧 BINARY 的乱码及长度边界差异也保留实际失败；本次未修改 wire 编码或弱化检查。字符串整块还有完整转换、字符集及协议等上述缺口，不能据四文件子阶段提升整体兼容声明，也未进行容器替换或其它部署。
+
+## 2026-11-13 会话临时表及解析共同依赖定向验收
+
+**Confirmed：冻结候选 `61d323a6…` 串行执行三份直接相关官方原文件，严格完整通过 3 份，无失败、上游忽略、异常或基础设施错误。相比上一候选 `9963233b…` 新增严格完整通过 LOCATE 1 份，但该文件在原 34 份目标之外；原范围仅执行 INSTR、SUBSTRING_INDEX 两份，新增严格完整通过为 0，另 32 份未执行。三文件子阶段通过，字符串整块仍未验收；未提交推送，未启动 1009 全量。其余全部 1006 份及历史守护未重跑，不与旧候选、领域/隔离混合或重叠范围加总。**
+
+| 官方原文件 | 匹配 / 失败 / 上游忽略 / 异常 | 文件状态 | 严格完整通过 |
+|---|---|---|---|
+| `function/function_instr.sql` | 91/0/0/0 | passed | 是（保持） |
+| `function/function_substring_index.sql` | 97/0/0/0 | passed | 是（保持） |
+| `function/func_locate.sql` | 95/0/0/0 | passed | 是（新增，原 34 之外） |
+
+已逐文件读取 counts、ignored、全部比较错误和基础设施状态，三份包装器真实退出码均为 0，错误文本与首个不匹配列表均为空。同原 case/result、resources、tester 源码补丁与 classes/jars 对照 `9963233b…`，LOCATE 原第 176 行的非法 SQL 保持拒绝且语法诊断对齐；第 181 行临时表建立及第 182–192 行后续语句通过。此前 11 处级联消除，不将其计为 11 项独立能力或新增文件。官方输入和 tester 均未修改，不以产品输出或比较器改写凑通过。
+
+本接续复用 redb InMemoryBackend、既有 schema/write/query/索引与类型转换，实现会话私有临时表和内存序列、同名遮蔽、普通 DROP 后永久对象重现、混合来源查询和 INSERT SELECT、预处理重绑定。临时写语句独立提交或 abort，显式事务以 ephemeral savepoint 恢复会话状态；数据库 DROP 的提交代际阻止跨会话旧临时表在删库重建后复活，事务内重建的新临时表在 COMMIT 保留、ROLLBACK 恢复旧状态。身份、权限和数据库目录仍从 durable 视图读取，永久来源逐个鉴权；持久视图不捕获临时来源、执行时排除临时覆盖。SHOW TABLES/系统目录不展示临时表，SHOW CREATE 保留 TEMPORARY。详见 [ADR 0119](adr/0119-string-expansion.md)。本接续没有新依赖、ABI 或持久格式，不更改此前候选的 ABI 14/v61 契约。
+
+解析错误适配来自固定 MO scanner/lexer/moerr 契约，使用 sqlparser token span 计算原 SQL 字节位置和 near 片段，不按 LOCATE 文本分支。首次 `make check` 返回 2（cargo test 返回 101）：既有字符串资源测试复现本地左结合 AST 深度预算被误改写成语法错误；现以共享预算诊断常量在适配前保留，原测试未弱化。修复后 `cargo test --locked -p mors-kernel --test string_functions --test temporary_tables` 22 项通过。第二次 `make check` 仅因 rustfmt 格式返回 2（fmt 返回 1），尚未运行 Rust 测试，规范格式后最终第三次门禁通过。两次失败的日志、源码归档和 manifest 均保留，不计通过；首轮原包装器只汇总 ok 测试块的计数遗漏已在独立 failure 记录中按原日志补明，原记录不覆盖。
+
+最终 `make check` 返回 0：Rust **401 通过、44 条件忽略**，Python 18 项、格式、Clippy、发布构建、Go race/vet、真实 MySQL 客户端及 native/SQL 强杀恢复检查通过。临时表预算、权限、视图、数据库代际与事务边界均在最终 Rust 测试中通过；Go 普通/预处理和恢复路径使用最终归档。额外 native 关闭会话探针使用同一静态归档，验证活动临时保存点随 Session.Close 释放、未提交永久写回滚、临时遮蔽消失及写者许可释放。最小开发测试另为 24 通过、1 条件忽略；早期 `cargo check -p mors-kernel` 的 redb API/trait 编译失败，以及临时表小测试的私有错误字段和错误预算前置条件失败，修复和日志均保留于工程证据。旧读取器条件测试未单独补跑；历史 v60 结果不覆盖本候选。
+
+`make inventory` 为 **346 个代码文件、78214 行**，逐文件物理行数见[清单](code-size-report.md)，跨语言边界及内核模块无环检查通过。基底与远端分支核对仍为 `e05e9f8`；完整二进制 SHA-256 `61d323a6d1c056b3e9a755aad0d85077bcbda5621e26993b43641c3b22ea5440`，Rust 归档 SHA-256 `9da892448c5d0c4acb1c767f6ba4078de2b7cdfcc6dbcbf4fc86aaecd4195b47`。351 份源码/构建输入在工程门禁与官方运行前后摘要一致，官方 case/result 全清单和 resources 树摘要一致。每文件独立临时引擎和 JVM，属于串行隔离定向结果，不是跨领域端到端。固定 tester 旧表头只覆盖列标签，`metadata_compared: true` 不能证明完整类型、长度、字符集和 flags；**完整协议元数据仍未核验**。
+
+[逐文件与工程冻结证据](../compatibility/results/2026-11-13-string-session-dependencies-regression-macos-arm64.json)包含真实退出码、ignored、空比较错误、源码清单、冻结摘要、运行脚本及两次失败门禁记录；本机官方日志为 `target/mo-regression/writer-string-session-20261113-000` 至 `002`，冻结二进制、最终 `make-check-3.log`、前两次失败、源码归档与关闭探针在 `target/string-session-dependencies-final/`。此前 `0d5922df…`、`9963233b…` 冻结候选保持完整。证据记录脚本返回 0 仅代表记录成功，文件验收依据上表逐文件状态和无忽略计数。
+
+临时 ALTER、TRUNCATE、后建索引、DROP TEMPORARY TABLE、CTAS、外键及既有未实现查询仍明确拒绝；每会话最多 128 张临时表，主存储 64 MiB、临时序列 8 MiB 页预算不代表进程 RSS 上限。完整转换及通用错误、字符集、完整协议元数据、外键及级联、CTE、位聚合、持久 JOIN 视图、LOAD_FILE、完整主键、DECIMAL 中间计算与类型化参数等仍未闭环。未重跑的 HEX、LPAD/RPAD、CHAR_LENGTH、BINARY、OCTET_LENGTH、SPACE、REPEAT、REPLACE、BIN 等不继承旧结果；REPEAT 历史 tester 表头误拆列仍保留原失败，不改记 upstream-ignore。历史 45 份 passed 守护为严格 42、含忽略 3，本候选均未重跑，不加总。
+
+## 2026-11-13 类型化字符串赋值共同依赖定向验收
+
+**Confirmed：冻结候选 `9963233b…` 串行执行三份直接相关官方原文件，严格完整通过 2 份、失败 1 份，无忽略、异常或基础设施错误。原 34 份目标仅执行 INSTR、SUBSTRING_INDEX 两份，新增严格完整通过 1 份（SUBSTRING_INDEX），另 32 份未执行；LOCATE 在原 34 之外。其余全部 1006 份及历史守护未重跑，不与旧候选、领域/隔离混合或重叠范围加总。三文件阶段及字符串整块仍未通过验收；未提交推送，未启动 1009 全量。**
+
+| 官方原文件 | 匹配 / 失败 / 上游忽略 / 异常 | 文件状态 | 严格完整通过 |
+|---|---|---|---|
+| `function/function_instr.sql` | 91/0/0/0 | passed | 是（保持） |
+| `function/function_substring_index.sql` | 97/0/0/0 | passed | 是（新增） |
+| `function/func_locate.sql` | 82/13/0/0 | failed | 否 |
+
+本候选统一 VALUES、UPDATE、INSERT SELECT 及默认值的文本/二进制赋值边界，复用已有类型化字符串转换，保留 FLOAT 精度、DECIMAL scale、日期时间小数位和 TIMESTAMP 会话时区。直接 VALUES 字面量保留数值拼写，BOOL 按固定 MO 为 1/0；列数校验覆盖混合空行、显式列名空行及准备阶段，错误行号从 1 开始。直接字符超长错误复用固定 MO 的 INSERT 专用格式，仍按码点检查宽度、报告原字节长度；UTF-8 拒绝、CHAR 尾空格契约和失败批次原子性保留。新文本默认值归一为已有字符串 SQL 与 Cell，无新依赖、ABI 或持久格式。设计、来源及限制见 [ADR 0119](adr/0119-string-expansion.md#类型化字符串赋值接续设计实施中)。
+
+与 `0d5922df…` 冻结候选核对同一原 case/result、resources、tester 源码补丁及 classes/jars：SUBSTRING_INDEX 两处 INSERT 列数与 VARCHAR 超长错误差异消除，INSTR 保持严格通过；LOCATE 两处超长错误差异消除。已逐条读完 LOCATE 的 13 处失败：原文件第 176 行无效 SQL 仍被拒绝，但解析错误文案不同；第 181 行临时表建表拒绝，随后第 182–192 行有 11 处级联（含未能重建的预处理语句）。级联不计为独立缺口或通过。不改官方 case/result、tester、产品输出迎合比较器，也不把失败改记为上游忽略。
+
+最终 `make check` 返回 0：Rust **393 通过、44 条件忽略**，Python 18 项、格式、Clippy、发布构建、Go race/vet、真实 MySQL 客户端及 native/SQL 强杀恢复检查通过。相关最小测试命令 `cargo test --locked -p mors-kernel --test string_assignments --test varchar --test char_columns --test binary_columns --test insert_select --test sql_prepare --test scalar_float --test string_functions` 最终 **43 通过、2 条件忽略**。开发中两次小测试返回 101：首次为 BOOL 转文本的错误 true 预期（固定 `boolToStr` 为 1/0）；第二次实际复现 FLOAT 参数增加 DOUBLE CAST 后改变既有 FLOAT 列比较语义，改用透明分组保持原浮点字面量规则后通过。失败日志保留，未把中间候选结果算作最终验收。首次失败命令为 `cargo test --locked -p mors-kernel --test string_assignments --test varchar --test char_columns --test binary_columns --test insert_select`，第二次失败使用上列最终八目标命令；均返回 101，后续同组修复后返回 0。旧读取器条件测试未单独补跑；没有新的持久 SQL 表示，历史 v60 结果不覆盖本候选。
+
+`make inventory` 为 **343 个代码文件、77057 行**，逐文件行数见[清单](code-size-report.md)，跨语言边界及内核模块无环检查通过。基底与远端分支仍为 `e05e9f8`；完整二进制 SHA-256 `9963233bf0460874b59d2b60b367929b702786f5ca3066883681dc26c59a3c01`，Rust 归档 SHA-256 `ff0742915fea9f7164a95313a1b7a4b0572508456caa573f9f02c109f4e7c66c`。348 份源码/构建输入在工程门禁与官方运行前后摘要一致，完整官方 case/result 清单及 resources 树摘要一致。每文件独立临时引擎及 JVM，属于串行隔离定向结果，不是跨领域端到端。旧格式表头比较仍不能证明完整类型、长度、字符集与 flags 对齐。
+
+[逐文件与工程冻结证据](../compatibility/results/2026-11-13-string-assignment-dependencies-regression-macos-arm64.json)包含包装器真实退出码 0/0/1、全部错误、来源清单、摘要与执行脚本；记录脚本返回 0 仅表示证据保存成功。日志为 `target/mo-regression/writer-string-assignment-20261113-000` 至 `002`，冻结二进制、源码归档和工程日志在 `target/string-assignment-dependencies-final/`。此前 `0d5922df…` 候选完整保留。完整转换及其通用错误、类型化 DECIMAL 参数、字符集与协议元数据仍未闭环；外键及级联、CTE、临时表、位聚合、持久 JOIN 视图、LOAD_FILE、完整主键和 DECIMAL 中间运算等关键缺口继续保留。未重跑的 HEX、LPAD/RPAD、CHAR_LENGTH、BINARY、OCTET_LENGTH、SPACE、REPEAT、REPLACE、BIN 等旧结果不迁移到本候选；历史守护也不加总。
+
+## 2026-11-13 字符串标量表达式共同依赖定向验收
+
+**Confirmed：冻结候选 `0d5922df…` 串行执行三份直接相关官方原文件，严格完整通过 1 份（INSTR），失败 2 份；无忽略、异常或基础设施错误。原 34 份目标中本候选只执行 INSTR、SUBSTRING_INDEX 两份，新增严格完整通过 1 份，另 32 份未执行。LOCATE 不在原 34 份范围。其余全部 1006 份及历史守护未重跑，不与前一六文件、旧候选或重叠范围加总。三文件阶段及整块均未通过验收；未提交推送，未启动 1009 全量。**
+
+| 官方原文件 | 匹配 / 失败 / 上游忽略 / 异常 | 文件状态 | 严格完整通过 |
+|---|---|---|---|
+| `function/function_instr.sql` | 91/0/0/0 | passed | 是 |
+| `function/function_substring_index.sql` | 95/2/0/0 | failed | 否 |
+| `function/func_locate.sql` | 80/15/0/0 | failed | 否 |
+
+本候选接续前一搜索块的共同依赖：独立单列标量子查询保留真实输出类型，零行返回 NULL，单行返回原值，多行显式报错；ISNULL 验证子表达式后按 NULL 判断返回 BOOL。复用既有子查询事务视图、逐来源鉴权、作用域、缓存、取消及物化预算；普通、预处理、嵌套与聚合、原始字节、DECIMAL scale、授权撤销、租户、事务及 INSERT SELECT 失败原子性均有相关测试。相关引用、行值、LIMIT、UPDATE/DELETE/VALUES 子查询及新表达式持久视图仍拒绝。无新依赖、ABI 或存储格式变更，设计与固定 MO 依据见 [ADR 0119](adr/0119-string-expansion.md#搜索及切分冻结验收与标量表达式接续)。
+
+剩余失败已逐条核对：SUBSTRING_INDEX 两处均为 INSERT 的列数和 VARCHAR 超长错误文案，原失败写入仍被拒绝；该文件本轮标量子查询失败已消除，但文件仍为 failed。LOCATE 有两处 VARCHAR 超长错误文案、一处解析错误文案、一处临时表建表拒绝及十一处级联。级联不作为独立能力缺口，更不计通过。前一候选的 REPLACE、BIN、EMPTY、LPAD/RPAD、HEX、SPACE、REPEAT、OCTET_LENGTH 等均未在本候选重跑；BIN 无 ORDER BY 行序差异、REPEAT 固定 tester 表头误拆列及旧 BINARY 乱码/长度边界差异仍保留原失败，不修改产品或原 case/result/比较器迎合。
+
+最终 `make check` 返回 0：Rust **389 通过、44 条件忽略**，Python 18 项、格式、Clippy、发布构建、Go race/vet、真实 MySQL 客户端及 native/SQL 强杀恢复检查通过。相关最小测试命令 `cargo test --locked -p mors-kernel --test predicate_subqueries --test string_search --test joins` 最终 19 项通过。开发中这些测试先后三次失败（101），分别为错误的 wire kind 预期、字段标签大小写预期及使用未实现的 CAST AS JSON；修正测试后通过，失败日志保留。一次过早启动的 `make check` 在读到小测试失败后主动中止（143），不计通过；最终门禁使用后续冻结源码，未重复计入旧结果。本接续没有新持久表示，旧读取器条件测试未单独重跑，历史 v60 拒读结果不覆盖当前源码。
+
+`make inventory` 为 **342 个代码文件、76657 行**，逐文件物理行数见[清单](code-size-report.md)，跨语言边界及内核模块无环检查通过。基底仍为 `e05e9f8`；完整二进制 SHA-256 `0d5922df132773c75881cd9100fd1951667d74c0c51b483b2e64d1d8c4992896`，Rust 归档 SHA-256 `804eecae694764ec9be90a51116e5f27b4349c558ff2e9402d91eb7cae24ae2b`；347 份源码/构建输入与工程门禁和官方运行前后相同，官方 case/result 全清单及 resources 树摘要一致。每份使用独立临时引擎与 JVM，属于串行隔离定向结果，不是跨领域端到端执行。固定 tester 旧表头格式只比较列标签，`metadata_compared: true` 不证明完整类型、长度、字符集或 flags 对齐。
+
+[逐文件及工程冻结证据](../compatibility/results/2026-11-13-string-scalar-dependencies-regression-macos-arm64.json)包含全部失败、各文件包装器真实退出码（0/1/1）、工程日志摘要、源码清单及执行脚本。本机日志在 `target/mo-regression/writer-string-scalar-20261113-000` 至 `002`；冻结二进制及工程日志在 `target/string-scalar-dependencies-final/`。记录脚本返回 0 仅代表成功保存证据，不把两份 failed 算作通过。外键及级联、CTE、临时表、位聚合、列 COMMENT、EXTRACT、持久 JOIN 视图、LOAD_FILE、完整主键/类型转换、DECIMAL 中间计算与类型化参数、字符集及协议元数据仍是整块关键缺口。
+
+## 2026-11-13 字符串搜索、替换及切分共同依赖定向验收
+
+**Confirmed：冻结候选 `9286ae29…` 串行执行六份直接相关官方原文件，严格完整通过 1 份（EMPTY），失败 5 份；无忽略、异常或基础设施错误。EMPTY、BIN、LOCATE 不在原 34 份范围，原范围实际执行 3 份、严格完整通过 0，另 31 份未执行。其余全部 1003 份及历史守护未重跑；不与历史或重叠范围加总，未启动 1009 全量。整块未通过，未提交推送。**
+
+| 官方原文件 | 匹配 / 失败 / 忽略 / 异常 | 严格完整通过 |
+|---|---|---|
+| `function/func_string_replace.test` | 87/32/0/0 | 否 |
+| `function/function_instr.sql` | 83/8/0/0 | 否 |
+| `function/function_substring_index.sql` | 91/6/0/0 | 否 |
+| `function/func_string_bin.test` | 33/1/0/0 | 否 |
+| `function/func_string_empty.test` | 11/0/0/0 | 是（原 34 之外） |
+| `function/func_locate.sql` | 75/20/0/0 | 否 |
+
+本候选连续补齐搜索、替换、切分、集合/前后缀及 BIN，复用类型化字符串展示、Unicode 简单映射、`memchr` 和原查询入口；DATE_FORMAT、ABS 与 UINT64 MOD 是原文件实际使用的共同依赖。工程门禁完成：Rust 386 通过、44 条件忽略，Python 18 项、格式、Clippy、发布构建、Go race/vet、真实客户端及 SQL/native 强杀恢复通过。该接续没有新增持久表示，旧读取器条件项未单独重跑；历史 v60 拒读结果不覆盖当前源码。`make inventory` 为 342 文件，逐文件行数见清单。完整二进制 SHA 为 `9286ae29e1cf48edb380af6dea3dae9df03b025142682498908fb582ee923c7b`，工程与官方源码摘要一致、原 case/result 及资源树前后不变。固定 tester 的普通表头比较不能证明完整 wire 元数据。
+
+剩余失败已逐条读取：REPLACE 被列 COMMENT 建表拒绝及其级联、EXTRACT、NULL 字符结果除法和语法错误文案阻断；INSTR 的 7 处为独立标量子查询，其余为缺列文案；SUBSTRING_INDEX 有 4 处同类子查询及 2 处 DML 错误文案；LOCATE 为 ISNULL、临时表及级联和错误文案。BIN 单处实际行值多重集相同、分组行序相反，原 SQL 没有 ORDER BY，保留真实失败，不改排序或比较器凑通过。原 34 中其他类型、外键、CTE、位聚合、持久 JOIN 视图、LOAD_FILE、完整转换、DECIMAL、字符集及协议仍未闭环。
+
+[冻结逐文件与工程证据](../compatibility/results/2026-11-13-string-search-dependencies-regression-macos-arm64.json)包含原始错误、摘要、执行脚本和源码清单；后续代码变化须单独验证，不能继承此候选通过。
+
+## 2026-11-13 字符串扩展字面量共同入口定向验收
+
+**Confirmed：本未提交候选 SHA `35d38860…` 仅串行运行 4 份直接相关官方原文件：严格完整通过 2 份、失败 2 份。其余 1005 份未执行，原 34 目标中另 32 份未执行；历史守护未重跑，不与旧候选或重叠范围加总。整块尚未验收通过，未提交推送、未启动 1009 全量。**
+
+接续已有 BINARY/VARBINARY/BLOB 持久列、v61 与 ABI 14 候选，在同一块连续补齐 B'...' / 0b... 的原字节与数值上下文、DATE/TIME/TIMESTAMP 字面量及单参数函数、UINT64 长度组合算术。字节数值转换复用原 CAST owner，覆盖计数、截取、OCT、算术、数值列写入及默认值；INSERT SELECT 只保留显式投影直接字面量的数值属性，不扩大到普通二进制列或派生表达式。字符串两侧加法继续遵循 MO 的 CONCAT 规则。没有新增依赖、部署或改变本接续前的 ABI/存储格式。
+
+基底 `e05e9f8`；最终二进制 SHA-256 `35d38860cf9af7254b404f064f86faba90c1909ce5d86f5eb8d260aa906adecd`；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。
+
+| 本候选官方原文件 | 匹配 / 失败 / 上游忽略 / 异常 | 文件状态 | 严格完整通过 |
+| --- | --- | --- | --- |
+| `dtype/binary.test` | 428 / 108 / 0 / 0 | failed | 否 |
+| `function/func_hex.test` | 9 / 0 / 0 / 0 | passed | 是 |
+| `function/func_string_char_length.test` | 75 / 3 / 0 / 0 | failed | 否 |
+| `function/func_string_lpad_rpad.test` | 110 / 0 / 0 / 0 | passed | 是 |
+
+同原输入对照上一冻结候选 `473b4333…`，HEX 新增严格完整通过，LPAD/RPAD 保持严格通过；HEX 不属于原 34 目标。原 34 目标本候选仅运行 BINARY 和 LPAD/RPAD，未新增严格完整通过文件，其余 32 份未执行；不能把 HEX 算入该目标范围，也不能沿用旧 OCTET_LENGTH 的通过补齐本候选。CHAR_LENGTH 的长度组合已通过，剩余 3 处为外键建表失败及两处级联。
+
+每文件串行使用独立临时引擎及 JVM，属于隔离定向结果，不是跨领域端到端。官方 case/result 全清单与 resources 树前后摘要一致，346 份源码/构建输入与门禁及最终产物一致。原始 summary、逐项失败及工程日志摘要见[新候选完整证据](../compatibility/results/2026-11-13-string-literal-dependencies-regression-macos-arm64.json)。本机日志为 `target/mo-regression/writer-string-literals-20261113-000` 至 `003`，冻结二进制 `target/string-literal-dependencies/candidate-mors`，Rust 归档 SHA-256 `5c1af3612946d4a06f2127582eb252fea0dae078a77c92afec766e700493b6dc`。
+
+固定 tester 的旧格式主要比较字段标签，且忽略大小写；`metadata_compared: true` 不能证明完整 wire 类型、长度、字符集及 flags 对齐。当前仍未通过完整协议元数据验收。REPEAT、SPACE、OCTET_LENGTH、BLOB 及其他未重跑文件的旧结果均不移到本候选；REPEAT 旧表头解析歧义继续保留 failed，不能改原输入、tester、产品输出或登记为 upstream-ignore。
+
+最终 `make check` 返回 0：Rust 381 通过、44 条件忽略，Python 18 项、格式、Clippy、发布构建、Go race/vet、真实客户端及 native/SQL 强杀恢复检查通过。真实 v60 读取器拒读 v61 的建表/ALTER/视图条件测试已单独通过；其余旧读取器条件项未逐一补跑。`make inventory` 为 341 个代码文件、75486 行，逐文件物理行数、跨语言边界及模块无环检查通过。
+
+相关小测试 35 通过、2 条件忽略。首个 temporal 小测试修正了查询出口时区的错误预期；新增数值入口小测试先复现 REPEAT 计数绑定遗漏，随后一次编译发现闭包生命周期约束、一次运行发现默认值形状遗漏，均修复后通过；最终门禁前的检查在补齐共同入口时主动中止（143），不计通过。原日志保留于 `target/string-literal-dependencies/`，具体失败命令及摘要在新工程证据中。
+
+关键缺口仍有外键及级联、CTE、临时表、位聚合、持久 JOIN 视图、LOAD_FILE、完整主键/类型转换、DECIMAL 中间计算与类型化参数、字符集及协议元数据。UINT64 与 BIGINT 混算需 DECIMAL128；UINT64 除法、通配符投影字节到数字、普通二进制列到数字及新表达式持久视图仍拒绝。旧 BINARY 预期部分中文为乱码及赋值边界与固定源码不同，保留实际失败，不改 wire 编码或弱化长度检查。精确剩余失败以本候选逐项错误为准。
+
+## 2026-11-13 字符串扩展二进制列与表达式定向验收
+
+本节是 SHA `473b4333…` 的冻结历史；后续源码及验收见上节，不能用本节结果覆盖新候选。
+
+**Confirmed：最终未提交候选仅运行 6 份直接相关官方原文件，严格完整通过 2 份、失败 4 份；没有异常、忽略、漏报或基础设施错误。整块字符串扩展尚未通过验收，未提交推送，未启动 1009 全量。**
+
+基底仍为 `e05e9f8`，最终二进制 SHA-256 `473b4333280ea16a2e0db0fd3e23d0590cd682c364240f7fc5ea9ad9b2577be1`；固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。接续已有字符串及 ABI 14 候选，连续补齐 BINARY/VARBINARY/BLOB 持久列、v61 读取门禁、原始字节组合、类型化转换，再依据首批官方失败补入 UINT64 长度结果的受检整数赋值、HEX 与有效 UTF-8 的二进制 LIKE。没有新增依赖或改变 C 布局和所有权。
+
+| 最终候选官方原文件 | 匹配 / 失败 / 上游忽略 / 异常 | 文件状态 | 严格完整通过 |
+| --- | --- | --- | --- |
+| `dtype/binary.test` | 422 / 114 / 0 / 0 | failed | 否 |
+| `dtype/blob.test` | 35 / 5 / 0 / 0 | failed | 否 |
+| `function/func_hex.test` | 8 / 1 / 0 / 0 | failed | 否 |
+| `function/func_string_char_length.test` | 74 / 4 / 0 / 0 | failed | 否 |
+| `function/func_string_lpad_rpad.test` | 110 / 0 / 0 / 0 | passed | 是 |
+| `function/func_string_octet_length.test` | 23 / 0 / 0 / 0 | passed | 是 |
+
+每份文件串行使用独立临时引擎及 JVM，保留原元数据比较规则，不是跨领域端到端运行。完整 case/result 清单及 resources 树前后摘要一致，346 份源码/构建输入在工程门禁、构建和官方运行间一致，二进制与静态归档摘要已核对。[逐文件、原始比较错误、完整输入与工程证据](../compatibility/results/2026-11-13-string-binary-expressions-regression-macos-arm64.json)；本机原日志为 `target/mo-regression/writer-string-bytes-20261113-000` 至 `005`，冻结二进制为 `target/string-binary-expressions/candidate-mors`。
+
+本候选另有 **1003 份未执行**；原 34 份目标中仅本表的 OCTET_LENGTH、LPAD/RPAD 和 BINARY 共 3 份被运行，其余 **31 份未执行**。不使用其他二进制的旧结果补齐这些文件。历史 45 份 passed 守护（严格 42、含忽略 3）未重跑，也不与本表加总；文件通过仍只表示固定 tester 的原比较通过，不能代替完整协议元数据验收。
+
+首批冻结候选 SHA `ffb3453995e9f199cb6121acb80db9357634031f00946805809c3aa63440085d` 先运行 8 份直接原文件，严格通过 2 份，另 1 份 passed 含忽略、5 份失败，无异常或基础设施错误；其余 1001 份未执行。该批结果与后续源码分开保存于[二进制列冻结证据](../compatibility/results/2026-11-13-string-binary-storage-regression-macos-arm64.json)，不能与最终 6 份合并统计。REPEAT 在该批仍为 107/1/0/0；最终候选未重跑 REPEAT、SPACE 或 LENGTH。此前已独立复现的 REPEAT 表头解析歧义仍保留失败，不修改官方预期、tester 或产品输出，不登记为 upstream-ignore。
+
+关键缺口：CHAR_LENGTH 的 UINT64 算术与外键及其级联查询仍不支持；BLOB 文件的 LOAD_FILE 及依赖数据仍失败；BINARY 文件仍有 CTE、临时表、USING/持久 JOIN 视图、位聚合、ANY_VALUE、完整主键/转换等缺口。旧 BINARY result 部分中文为乱码，并接受固定源码边界之外的赋值；保留实际失败，不按旧预期弱化长度检查或改 wire 编码。非 UTF-8 LIKE 明确拒绝，MO 常量模式按字节优化与现有码点规则仍有差异；非 UTF-8 文本列赋值、通用 DECIMAL 中间计算、类型化 DECIMAL 参数、完整日期转换、字符集及协议元数据也未完成。
+
+最终 `make check` 返回 0：Rust **377 通过、44 条件忽略**，Python 18 项、格式、Clippy、发布构建、Go race/vet、真实客户端及 native/SQL 强杀恢复检查通过。真实旧 v60 候选 `6a29e56a…` 已单独运行 v61 建表/ALTER/视图拒读测试并通过；其余条件项未逐一单独补跑，不能说全部旧读取器门禁已验证。Rust 静态归档 SHA-256 `e4202574cd2f1a7a21790dc2dddee4546e81fd61227b8a05589e71c4e6841f61`；日志及摘要见工程证据。`make inventory` 记录 [341 个代码文件、74780 行及逐文件物理行数](code-size-report.md)，跨语言边界和模块无环检查通过。
+
+初次工程检查在发现嵌套 CAST 校验问题后主动中止（130），第二次因旧向量测试仍拒绝合法 TEXT CAST 而失败（2）；修正为合法文本成功、真实向量转 TEXT 拒绝后，小测试与后续门禁通过，失败日志均保留。初批 8 份运行后发现的 UINT64 赋值与 BLOB LIKE 缺口，在同一块内继续实现并以小测试及工程门禁验证，再集中运行最终 6 份；没有逐补丁运行全量。没有部署、替换容器或修改现有数据、官方输入、全局配置及保全分支。
+
+## 2026-11-13 字符串扩展共同依赖定向验收
+
+本节为 SHA `6a29e56a…` 的冻结历史结果。后续二进制持久列及共同转换接续已修改源码，不能沿用本节工程或官方通过作为新候选验收；新记录另列。
+
+**Confirmed：当前未提交候选新增严格完整通过 1 份：`function/func_string_lpad_rpad.test`。SPACE 文件状态 passed，但有 2 条上游忽略，不计完整通过；REPEAT 仍失败，三文件阶段未全部通过，未提交或推送。** 不将历史守护结果加到当前候选：历史 45 份 passed 中严格完整通过 42、含忽略 3，本轮没有重跑这些守护上下文。
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`，候选 SHA-256 为 `6a29e56a239c1d5d3afaa02e24bcb83200eb61c08f2e35d0bddf418bbfc10bdc`。接续有界填充与重复，连续补齐文本别名及赋值、TRIM/SPLIT_PART/OCT、真实 GROUP_CONCAT、日期解析与 UNIX 转换、二进制标量及 ABI、布尔和位运算、混合比较及聚合标签后，仅集中运行以下三份直接目标原文件，每份使用临时引擎及 JVM，开启元数据比较。
+
+| 官方原文件 | 匹配 / 失败 / 上游忽略 / 异常 | 文件状态 | 严格完整通过 |
+| --- | --- | --- | --- |
+| `function/func_string_lpad_rpad.test` | 110 / 0 / 0 / 0 | passed | 是 |
+| `function/func_string_repeat.sql` | 107 / 1 / 0 / 0 | failed | 否 |
+| `function/func_string_space.test` | 55 / 0 / 2 / 0 | passed，含忽略 | 否 |
+
+三份均有报告，无异常、未执行或记录的基础设施错误。原 case/result 清单及 resources 树前后摘要一致，运行前后 337 个代码文件及构建输入摘要未变；本轮其他 **1006 份未执行**，包括原 34 目标中的另 31 份。没有启动 1009 全量；这是逐文件隔离定向验收，不能当成跨领域端到端，也不能提升整个字符串能力或完整 MO 替代声明。[逐文件、源码摘要、原输入证明及解析器复现](../compatibility/results/2026-11-13-string-dependencies-regression-macos-arm64.json)。
+
+REPEAT 剩余一处已确认为固定 tester 的旧格式结果解析歧义：原 `.result` 中 `repeat(trim(...), 100)` 的字段标签含连续六个空格，`ResultParser.normalizeSeparators` 将其中四个空格当作分隔符，生成两列预期。对实际固定版本的私有 `convertToRSSet` 反射调用及严格列宽比较独立复现：正确的单列元数据被拒绝；候选完整字段标签及行值与原文件逐字相同。保留文件 failed，不改官方 case/result、tester 解析与比较，不改变产品输出去迎合错误列宽，也不将该失败登记为 upstream-ignore。原失败及完整证据保留。
+
+最终 `make check` 返回 0：Rust 366 项通过、43 项条件忽略，Python 18 项、格式、Clippy、发布构建、Go race/vet、真实客户端及 native/SQL 强杀恢复检查通过。工程检查后的二进制、Rust 归档和源码摘要均与定向验收及 ABI 混链证据一致；`make inventory` 记录 [337 个代码文件、73212 行及逐文件物理行数](code-size-report.md)，跨语言边界及模块无环检查通过。旧版读取器条件测试未单独执行：未配置对应的 `MORS_OLD_BINARY` / `MORS_TIME_OLD_BINARY`，不能用 ABI 混链验证替代这些测试。
+
+此前一次 `make check` 发现空表 BETWEEN 常量转换校验回归，已修复并通过小测试；两次后续工程检查在继续发现 OCT 舍入、持久视图及聚合标签问题后主动中止，日志及摘要保留，不计通过。聚合标签断言曾失败，迁移标签代码一度引入模块反向依赖，均已修复；字符串和聚合 23 项、BETWEEN 3 项小测试通过。ABI 13/14 四组真实交叉链接：同版本两组通过，两个混版本组均拒绝，[独立证据](../compatibility/results/2026-11-13-string-binary-abi-gate-macos-arm64.json)。
+
+二进制持久列、非 UTF-8 隐式文本转换、二进制 GROUP_CONCAT、通用 DECIMAL 中间计算与类型化参数、持久视图、完整日期转换及协议元数据仍有缺口。当前 ABI 为 14，C 布局、缓冲区所有权、能力位和存储格式不变，Go/Rust 主版本须配套；没有部署或修改现有容器、数据、全局配置及保全分支。
+
+## 2026-11-13 字符串扩展接续验收
+
+**Confirmed：本轮新增完整通过文件为 0；此前 45 份通过文件全部保持，34 份目标仍全部失败。** 有界实现通过工程门禁，字符串相关官方文件的能力闭环尚未完成；没有启动 1009 文件全量，也不能用本轮范围替换此前历史全量口径。
+
+沿用 `codex/rust-kernel` 的未提交工作，以 `e05e9f8` 为基底，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和最终二进制 SHA-256 `67b74e74bca68dbf3fc0f2ca6ef84261c71762b63c822fb75662fb3155bd06c3`。补齐精确 DECIMAL 计数、浮点与日期时间展示、字符串加法和表达式深度保护后，集中串行运行 34 份目标原文件及原 45 份通过项的 28 个历史守护上下文。元数据比较开启，原 case/result 清单及资源树前后摘要一致；336 个代码文件摘要与工程验证摘要保存在[最终阶段证据](../compatibility/results/2026-11-13-string-expansion-final-regression-macos-arm64.json)。
+
+| 范围 | 文件通过 / 失败 / 上游忽略 / 异常 / 未执行 | 语句匹配 / 不一致 / 上游忽略 / 异常 |
+| --- | --- | --- |
+| 34 份目标 | 0 / 34 / 0 / 0 / 0 | 2427 / 3834 / 5 / 0 |
+| 45 份通过项守护 | 45 / 0 / 0 / 0 / 0 | 1795 / 0 / 21 / 0 |
+| 483 份范围内混合报告 | 45 / 420 / 1 / 16 / 1 | 16809 / 17213 / 419 / 1500 |
+
+范围有重叠，不能相加；混合报告优先采用同一文件的较窄运行，不是一次跨领域端到端执行。其余 **526 份未进入本轮范围**，不将其登记为本轮已执行文件。范围内 17 份含异常语句，文件失败优先于异常分类；16 份以异常分类的文件均位于 `zz_accesscontrol`，`function/udf.sql` 仅有注释而未执行。没有记录启动失败、超时、未报告文件或基础设施错误。45 份守护文件内的 21 条上游忽略语句不改变这些文件已通过的状态。
+
+| 直接目标原文件 | 继承候选匹配 / 不一致 | 最终版匹配 / 不一致 | 剩余关键缺口 |
+| --- | --- | --- | --- |
+| `function/func_string_lpad_rpad.test` | 87 / 23 | 103 / 7 | FROM_UNIXTIME、二进制字符串、IS NOT FALSE、位运算及混合比较 |
+| `function/func_string_repeat.sql` | 66 / 42 | 66 / 42 | OCT、TRIM、SPLIT_PART、GROUP_CONCAT、文本类型、赋值与错误/元数据 |
+| `function/func_string_space.test` | 47 / 8 | 54 / 1 | TO_DATE；另有 2 条上游忽略语句 |
+
+同一夹具下，最终版相对继承候选新增 27 次成功 SQL 多重集匹配、丢失 0 次；相对 `e05e9f8` 的已核验旧二进制新增 222 次、丢失 0 次。匹配包含预期错误和清理。中间候选曾错拒绝 `REPEAT(s,float_column*0.2)`；绑定层区分实际 FLOAT 提升和纯 DECIMAL 中间计算后，最终版已重新匹配该原 SQL。中间[探针](../compatibility/results/2026-11-13-string-expansion-completion-probe-macos-arm64.json)和[回归](../compatibility/results/2026-11-13-string-expansion-completion-regression-macos-arm64.json)、继承阶段证据均保留原样。
+
+`make check` 最终返回 0：Rust 362 项通过、43 项默认条件忽略，Python 18 项、格式、Clippy、发布构建、Go race/vet、真实客户端及 native/SQL 强杀恢复检查通过。旧版读取器条件测试本轮未单独运行：未配置相应旧版二进制的 `MORS_OLD_BINARY` / `MORS_TIME_OLD_BINARY`，未运行对应的 `cargo test -- --ignored`。`make inventory` 记录 [336 个代码文件、71939 行及每文件物理行数](code-size-report.md)，跨语言边界与模块无环检查通过。此前两次 `make check` 分别因 Clippy `cmp_owned` 和新增长链测试触发 SIGABRT 失败，修复后通过；开发期间仅做编译及本功能小测试，整块实现后集中跑相关官方文件，没有逐补丁启动全量。
+
+最终二进制重放了捕获的 MO 4.2.8 / Connector/J [补充探针](../compatibility/results/2026-11-13-string-expansion-final-probe-macos-arm64.json)，未启动或修改任何 MO 容器。主探针 63 步有 11 处完整输出不同：10 处整数协议 flags、1 处建库 affected rows；转换探针 39 步有 28 处元数据差异，行值/错误无差异；边界探针 24 步有 17 处完整输出不同，行值/错误差异为 3 处 signed hex 转换。镜像与固定源码同版性仍为 **Unverified**，不能替代官方原 case。完整协议元数据、二进制/文本类型、通用 DECIMAL 表达式及上述共同依赖仍列为缺口，未宣称字符串能力或 MO 替代完成。
+
+## 2026-11-13 字符串填充与重复阶段回归
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和候选二进制 SHA-256 `83e835bc9462f6485f81d70c97874da91243792c77a6dd2d6ee5f968260318f8`，不修改原 case/result，开启元数据比较。全量证据中函数未实现错误与四个函数名共现的 34 份目标逐份在临时服务及 JVM 中运行；共现可能有连锁错误，不能预测收益。此前 45 份通过文件在原单文件或领域上下文中守护。
+
+| 范围 | 文件通过 / 失败 / 上游忽略 / 异常 / 未执行 | 语句匹配 / 不一致 / 上游忽略 / 异常 |
+| --- | --- | --- |
+| 34 份目标 | 0 / 34 / 0 / 0 / 0 | 2400 / 3861 / 5 / 0 |
+| 45 份通过项守护 | 45 / 0 / 0 / 0 / 0 | 1795 / 0 / 21 / 0 |
+| 483 份范围内混合报告 | 45 / 420 / 1 / 16 / 1 | 16782 / 17240 / 419 / 1500 |
+
+混合报告对同一文件优先采用范围更窄的实际运行，并非一次跨领域端到端执行；其余 **526 份未进入本阶段运行范围**。范围内的 `function/udf.sql` 只有注释而未执行；17 份含异常语句，文件失败优先于异常分类。`function/func_mo.sql` 清理连接发生一次超时，作为基础设施错误与其失败状态重叠；守护文件本身无基础设施错误，守护领域的其他文件不能据此判为通过。无启动失败、超时或未报告范围。
+
+同一单文件夹具下，34 份目标的旧版语句匹配/不一致/忽略/异常为 **2205/4056/5/0**；新版成功 SQL 多重集新增 **195** 次、丢失 **0** 次。匹配包含预期错误和清理，不能当作新增功能数量。`func_string_lpad_rpad.test` 为 **21/89 → 87/23**，`func_string_repeat.sql` 为 **27/81 → 66/42**，`func_string_space.test` 为 **26/29 → 47/8**（匹配/不一致，忽略另计），均仍失败；剩余错误包括整数溢出文案、未实现的嵌套函数、类型与混合运算。原 case/result 清单及资源树前后摘要一致。[逐文件、编排及混合汇总源码](../compatibility/results/2026-11-13-string-expansion-regression-macos-arm64.json)。
+
+开发方式审计：此前阶段的候选修正曾重复启动 tester；本阶段把四个共用字符串转换的函数合并验证，先固定旧版同夹具结果，在二进制、输入、夹具、tester、Java 和各产物摘要核验后复用 **34 次旧版结果**，只对候选启动 34 次目标和 28 次守护范围。复用的 tester 计时之和 **27.46 秒**是任务时间，不代表墙钟节省；不同领域与单文件夹具不能互换。独立 MO 镜像的 [63 步补充差分](../compatibility/results/2026-11-13-string-expansion-probe-macos-arm64.json)中旧版/候选分别有 **60/12** 步完整输出不同，候选的 12 步包括 10 处整数协议 flags、1 处 `SPACE(2.5)` 明确拒绝和 1 处建库 affected rows；镜像与固定源码是否同版 **Unverified**，不能替代原用例。
+
 ## 2026-11-13 日期时间字段提取二进制全量与隔离复跑
 
 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、官方 tester `309a0ca650e0c55e90292767fd61e4976818d66d` 和最终二进制 SHA-256 `ba70c2b64c0a5c920eed0dc477c560d24cc52fc157b4795b77e1314497bef04d`，不修改原 case/result，开启元数据比较。72 个领域分别使用临时服务和 JVM，1009 份原文件均有领域报告；234 份含异常文件使用同一二进制逐份隔离复跑，均有报告，无超时或待复跑项。混合口径用隔离结果替换领域结果，**不是一次跨领域端到端运行**。

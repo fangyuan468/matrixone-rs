@@ -510,7 +510,7 @@ fn vector_cast_limits_errors_and_storage_reader_version() {
         "SELECT CAST('[1e40]' AS VECF32(1))",
         "SELECT TRY_CAST('[1]' AS VECF64(1))",
         "SELECT CAST(NULL AS VECF64(0))",
-        "SELECT CAST('[1]' AS TEXT)",
+        "SELECT CAST(CAST('[1]' AS VECF32(1)) AS TEXT)",
         "SELECT vector_dims()",
         "SELECT vector_dims(1)",
         "SELECT l2_distance_sq('[1]','[1,2]')",
@@ -520,6 +520,10 @@ fn vector_cast_limits_errors_and_storage_reader_version() {
             "silently accepted {text}"
         );
     }
+    assert_eq!(
+        sql(&mut s, "SELECT CAST('[1]' AS TEXT)").rows,
+        vec![vec![Cell::Text("[1]".into())]]
+    );
     assert_eq!(
         s.execute(
             "SELECT l2_distance_sq(CAST('[1e200]' AS VECF64(1)), '[0]')",

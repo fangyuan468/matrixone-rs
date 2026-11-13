@@ -32,6 +32,7 @@ mod session_vars;
 mod subquery;
 mod sync_commit;
 mod system_catalog;
+mod temporary;
 mod user_locks;
 mod view_query;
 pub use accounts::InternalAccountIdentity;
@@ -44,6 +45,8 @@ pub struct Engine {
     writing: AtomicBool,
     cache_epoch: AtomicU64,
     privilege_cache_globals: RwLock<BTreeMap<u64, bool>>,
+    // Transient generations prevent session aliases surviving DROP/recreate.
+    temporary_database_versions: RwLock<BTreeMap<String, u64>>,
     stopped: AtomicBool,
 }
 struct Permit(Arc<Engine>);
@@ -69,6 +72,8 @@ pub struct Session {
     privilege_cache_hits: std::cell::Cell<u64>,
     pub(crate) database: String,
     transaction: Option<WriteTransaction>,
+    temporary: Option<temporary::Temporary>,
+    dropped_databases: Vec<String>,
     permit: Option<Permit>,
     autocommit: bool,
     pub cancel: Arc<AtomicBool>,
@@ -97,7 +102,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=60) {
+            if !matches!(version, 1..=63) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -126,6 +131,7 @@ impl Engine {
         password_history::validate(&tx, version)?;
         let privilege_cache_globals = privilege_cache::load(&tx, version)?;
         tx.open_table(CATALOG).map_err(storage)?;
+        crate::storage::validate_schema_version(&tx, version)?;
         crate::sequences::validate_slots(&tx, version)?;
         tx.open_table(ROWS).map_err(storage)?;
         tx.open_table(DATABASES)
@@ -140,6 +146,7 @@ impl Engine {
             writing: AtomicBool::new(false),
             cache_epoch: AtomicU64::new(0),
             privilege_cache_globals: RwLock::new(privilege_cache_globals),
+            temporary_database_versions: RwLock::new(BTreeMap::new()),
             stopped: AtomicBool::new(false),
         }))
     }
@@ -160,6 +167,8 @@ impl Engine {
             privilege_cache_hits: std::cell::Cell::new(0),
             database: "default".into(),
             transaction: None,
+            temporary: None,
+            dropped_databases: Vec::new(),
             permit: None,
             autocommit: true,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -418,6 +427,16 @@ impl Session {
         } else {
             crate::password_policy::Policy::default()
         };
+        if !prepare
+            && matches!(&command, crate::sql::Command::Create(create) if create.temporary)
+            && self.temporary.is_none()
+        {
+            let mut temporary = temporary::Temporary::new(self.tenant)?;
+            if self.transaction.is_some() {
+                temporary.begin()?;
+            }
+            self.temporary = Some(temporary);
+        }
         let like_patterns = crate::like::Patterns::default();
         let context = EvalContext {
             database: &self.database,
@@ -436,6 +455,7 @@ impl Session {
             privilege_cache_global: self.engine.privilege_cache_global(self.tenant),
             view_security_invoker: self.view_security_invoker,
             time_zone: &self.time_zone,
+            statement_time: std::time::SystemTime::now(),
             password_policy,
             division_by_zero_is_error: false,
             cancel: &self.cancel,
@@ -445,6 +465,11 @@ impl Session {
         };
         let drops_current = !prepare
             && matches!(&command, crate::sql::Command::DropDatabase(name, _) if name == &self.database);
+        let dropped_database = if let crate::sql::Command::DropDatabase(name, _) = &command {
+            Some(name.clone())
+        } else {
+            None
+        };
         let mut result = match command {
             crate::sql::Command::Begin => {
                 if prepare {
@@ -525,26 +550,38 @@ impl Session {
                 crate::catalog_query::show_names(names, label, filter, context, prepare)
             }
             crate::sql::Command::ExplainTable(name) => {
-                if self.principal.is_some() {
-                    return Err(roles::denied());
-                }
                 if prepare {
                     return Err(crate::types::bad(
                         "prepared DESC/DESCRIBE/EXPLAIN TABLE is not supported",
                     ));
                 }
                 self.with_view(|view| {
+                    if self.principal.is_some()
+                        && view
+                            .temporary(&crate::schema::table_name(&name, &self.database)?)?
+                            .is_none()
+                    {
+                        return Err(roles::denied());
+                    }
                     crate::catalog_query::describe(&view, &name, &self.database, false, false)
                 })
             }
             crate::sql::Command::Describe(name, full) => self.with_view(|view| {
-                if self.principal.is_some() {
+                if self.principal.is_some()
+                    && view
+                        .temporary(&crate::schema::table_name(&name, &self.database)?)?
+                        .is_none()
+                {
                     return Err(roles::denied());
                 }
                 crate::catalog_query::describe(&view, &name, &self.database, full, prepare)
             }),
             crate::sql::Command::ShowCreate(name) => self.with_view(|view| {
-                if self.principal.is_some() {
+                if self.principal.is_some()
+                    && view
+                        .temporary(&crate::schema::table_name(&name, &self.database)?)?
+                        .is_none()
+                {
                     return Err(roles::denied());
                 }
                 crate::catalog_query::show_create(&view, &name, &self.database, prepare)
@@ -673,6 +710,8 @@ impl Session {
                     ),
                     ..context
                 };
+                let is_temporary =
+                    self.with_view(|view| temporary::target(&command, &view, &self.database))?;
                 if prepare {
                     if let Some(principal) = &self.principal {
                         self.with_view(|view| {
@@ -693,21 +732,56 @@ impl Session {
                             )
                         })?;
                     }
-                    if insert_select::source(&command).is_some() {
-                        self.with_view(|view| {
-                            insert_select::materialize(self, &command, &view, context, true)
-                        })?;
-                    }
                     let command = crate::relation_bind::write(command)?;
+                    self.with_view(|view| {
+                        crate::write::validate_prepare(&command, &view, context)?;
+                        if insert_select::source(&command).is_some() {
+                            insert_select::materialize(self, &command, &view, context, true)?;
+                        }
+                        Ok(())
+                    })?;
                     return Ok(Reply {
                         parameters: command.parameters(),
                         in_transaction: self.transaction.is_some(),
                         ..Default::default()
                     });
                 }
-                if let Some(tx) = &self.transaction {
+                if is_temporary {
+                    // Capture before opening the durable source snapshot. A
+                    // concurrent DROP can invalidate this alias, never revive it.
+                    let versions_guard = self
+                        .engine
+                        .temporary_database_versions
+                        .read()
+                        .map_err(|_| storage("temporary database versions lock poisoned"))?;
+                    let versions = self.temporary_versions(&versions_guard)?;
+                    drop(versions_guard);
+                    self.with_view(|view| {
+                        if let Some(principal) = &self.principal {
+                            roles::authorize(
+                                &view,
+                                principal,
+                                &command,
+                                &self.database,
+                                self.secondary_roles,
+                                &self.cancel,
+                            )?;
+                        }
+                        let selected_rows =
+                            insert_select::materialize(self, &command, &view, context, false)?;
+                        self.temporary
+                            .as_ref()
+                            .expect("temporary create initializes session storage")
+                            .write(command, selected_rows, context, &versions)
+                    })
+                } else if let Some(tx) = &self.transaction {
+                    let temporary = self
+                        .temporary
+                        .as_ref()
+                        .map(temporary::Temporary::read)
+                        .transpose()?;
                     if let Some(principal) = &self.principal {
-                        let view = View::Write(tx, self.tenant);
+                        let view = View::Write(tx, self.tenant, temporary.as_ref());
                         roles::check(
                             &view,
                             principal,
@@ -724,7 +798,7 @@ impl Session {
                             &self.cancel,
                         )?;
                     }
-                    let view = View::Write(tx, self.tenant);
+                    let view = View::Write(tx, self.tenant, temporary.as_ref());
                     let selected_rows =
                         insert_select::materialize(self, &command, &view, context, false)?;
                     crate::write::execute(
@@ -738,7 +812,13 @@ impl Session {
                     )
                 } else {
                     let (tx, _permit) = self.engine.write()?;
-                    let view = View::Write(&tx, self.tenant);
+                    self.invalidate_temporary()?;
+                    let temporary = self
+                        .temporary
+                        .as_ref()
+                        .map(temporary::Temporary::read)
+                        .transpose()?;
+                    let view = View::Write(&tx, self.tenant, temporary.as_ref());
                     view.check_tenant()?;
                     if let Some(principal) = &self.principal {
                         roles::check(
@@ -826,8 +906,20 @@ impl Session {
                     if index_drop {
                         crate::ownership::checkpoint("index_drop_before_commit")?;
                     }
+                    let mut versions = dropped_database
+                        .as_ref()
+                        .map(|_| {
+                            self.engine
+                                .temporary_database_versions
+                                .write()
+                                .map_err(|_| storage("temporary database versions lock poisoned"))
+                        })
+                        .transpose()?;
                     tx.commit()
                         .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
+                    if let (Some(name), Some(versions)) = (&dropped_database, &mut versions) {
+                        temporary::record_drop(versions, self.tenant, name)?;
+                    }
                     #[cfg(test)]
                     if owned_ddl {
                         crate::ownership::checkpoint("after_commit")?;
@@ -857,6 +949,14 @@ impl Session {
             }
         };
         if let Ok(reply) = &mut result {
+            if !prepare && let Some(name) = dropped_database {
+                if let Some(temporary) = &self.temporary {
+                    temporary.remove_database(self.tenant, &name)?;
+                }
+                if self.transaction.is_some() {
+                    self.dropped_databases.push(name);
+                }
+            }
             if reply.insert_id != 0 {
                 self.last_insert_id = reply.insert_id;
             }
@@ -872,9 +972,30 @@ impl Session {
     }
 
     fn with_view_epoch<T>(&self, f: impl FnOnce(View<'_>, Option<u64>) -> Result<T>) -> Result<T> {
+        // DROP publishes generations under the write guard around commit.
+        // Hold the read guard only until both relation snapshots are acquired.
+        let versions = self
+            .temporary
+            .as_ref()
+            .map(|_| {
+                self.engine
+                    .temporary_database_versions
+                    .read()
+                    .map_err(|_| storage("temporary database versions lock poisoned"))
+            })
+            .transpose()?;
+        if let (Some(temporary), Some(versions)) = (&self.temporary, &versions) {
+            temporary.invalidate(self.tenant, &self.temporary_versions(versions)?)?;
+        }
+        let temporary = self
+            .temporary
+            .as_ref()
+            .map(temporary::Temporary::read)
+            .transpose()?;
         match &self.transaction {
             Some(tx) => {
-                let view = View::Write(tx, self.tenant);
+                let view = View::Write(tx, self.tenant, temporary.as_ref());
+                drop(versions);
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
                     roles::check(&view, principal, false, false, &self.cancel)?;
@@ -885,8 +1006,10 @@ impl Session {
                 let before = self.engine.cache_epoch.load(Ordering::SeqCst);
                 let tx = self.engine.db.begin_read().map_err(storage)?;
                 let after = self.engine.cache_epoch.load(Ordering::SeqCst);
-                let epoch = (before == after && before.is_multiple_of(2)).then_some(before);
-                let view = View::Read(&tx, self.tenant);
+                drop(versions);
+                let epoch = (temporary.is_none() && before == after && before.is_multiple_of(2))
+                    .then_some(before);
+                let view = View::Read(&tx, self.tenant, temporary.as_ref());
                 view.check_tenant()?;
                 if let Some(principal) = &self.principal {
                     roles::check(&view, principal, false, false, &self.cancel)?;
@@ -898,29 +1021,77 @@ impl Session {
 
     fn begin_transaction(&mut self) -> Result<()> {
         let (tx, permit) = self.engine.write()?;
-        View::Write(&tx, self.tenant).check_tenant()?;
+        View::Write(&tx, self.tenant, None).check_tenant()?;
+        if let Some(temporary) = &mut self.temporary {
+            temporary.begin()?;
+        }
         self.transaction = Some(tx);
         self.permit = Some(permit);
         Ok(())
     }
 
+    fn invalidate_temporary(&self) -> Result<()> {
+        if let Some(temporary) = &self.temporary {
+            let versions = self
+                .engine
+                .temporary_database_versions
+                .read()
+                .map_err(|_| storage("temporary database versions lock poisoned"))?;
+            temporary.invalidate(self.tenant, &self.temporary_versions(&versions)?)?;
+        }
+        Ok(())
+    }
+
+    fn temporary_versions(
+        &self,
+        committed: &BTreeMap<String, u64>,
+    ) -> Result<BTreeMap<String, u64>> {
+        let mut versions = committed.clone();
+        // A table created after DROP/recreate in this transaction belongs to
+        // the new generation. Publish it only if the durable commit succeeds.
+        for database in &self.dropped_databases {
+            temporary::record_drop(&mut versions, self.tenant, database)?;
+        }
+        Ok(versions)
+    }
+
     fn finish_transaction(&mut self, commit: bool) -> Result<()> {
-        let result = if let Some(tx) = self.transaction.take() {
-            if commit {
-                #[cfg(test)]
-                crate::ownership::checkpoint("transaction_before_commit")?;
-                tx.commit()
-                    .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
-                #[cfg(test)]
-                crate::ownership::checkpoint("transaction_after_commit")?;
-                Ok(())
-            } else {
-                tx.abort().map_err(storage)
-            }
-        } else {
-            Ok(())
-        };
+        let result =
+            (|| {
+                if let Some(tx) = self.transaction.take() {
+                    if commit {
+                        #[cfg(test)]
+                        crate::ownership::checkpoint("transaction_before_commit")?;
+                        let mut versions =
+                            if self.dropped_databases.is_empty() {
+                                None
+                            } else {
+                                Some(self.engine.temporary_database_versions.write().map_err(
+                                    |_| storage("temporary database versions lock poisoned"),
+                                )?)
+                            };
+                        tx.commit()
+                            .map_err(|e| storage(format!("commit outcome unknown: {e}")))?;
+                        if let Some(versions) = &mut versions {
+                            for name in &self.dropped_databases {
+                                temporary::record_drop(versions, self.tenant, name)?;
+                            }
+                        }
+                        #[cfg(test)]
+                        crate::ownership::checkpoint("transaction_after_commit")?;
+                        Ok(())
+                    } else {
+                        tx.abort().map_err(storage)
+                    }
+                } else {
+                    Ok(())
+                }
+            })();
+        self.dropped_databases.clear();
         self.permit.take();
+        if let Some(temporary) = &mut self.temporary {
+            temporary.finish(commit && result.is_ok())?;
+        }
         result
     }
 }

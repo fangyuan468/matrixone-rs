@@ -1,0 +1,37 @@
+{
+  "method": "actual native.go with only link paths and package adjusted in temporary harness; both compatible controls and incompatible pairs",
+  "records": [
+    {
+      "go_major": 13,
+      "rust_major": 13,
+      "exit": 0,
+      "output": "ABI 13",
+      "go_source_sha256": "d7aa7455cd45171c79071d443082ee1b2005a36f8e374a7f21561ecb86286117",
+      "archive_sha256": "77e9deceb395d351bb854d46bbb9151acfc8db02264780c6a1445863d6910340"
+    },
+    {
+      "go_major": 13,
+      "rust_major": 14,
+      "exit": 1,
+      "output": "unsupported kernel ABI major: 14\nexit status 1",
+      "go_source_sha256": "d7aa7455cd45171c79071d443082ee1b2005a36f8e374a7f21561ecb86286117",
+      "archive_sha256": "4e108eb608362053aecf63de257532c1638ebcd78183ebedce72f187be8f766f"
+    },
+    {
+      "go_major": 14,
+      "rust_major": 13,
+      "exit": 1,
+      "output": "unsupported kernel ABI major: 13\nexit status 1",
+      "go_source_sha256": "272749abf1255442bb5bd8d4a46d248326f27805fbb299014e10a68f64c9abb4",
+      "archive_sha256": "77e9deceb395d351bb854d46bbb9151acfc8db02264780c6a1445863d6910340"
+    },
+    {
+      "go_major": 14,
+      "rust_major": 14,
+      "exit": 0,
+      "output": "ABI 14",
+      "go_source_sha256": "272749abf1255442bb5bd8d4a46d248326f27805fbb299014e10a68f64c9abb4",
+      "archive_sha256": "4e108eb608362053aecf63de257532c1638ebcd78183ebedce72f187be8f766f"
+    }
+  ]
+}

@@ -399,6 +399,11 @@ func (s *Session) execute(ctx context.Context, sql string, args []any, prepare b
 	// Successful durable writes stay successful even if their context was cancelled after commit.
 	return result, err
 }
+
+// Binary is an explicit byte-string parameter. Ordinary []byte parameters
+// retain their existing UTF-8 text contract. A nil Binary represents SQL NULL.
+type Binary []byte
+
 func parameter(value any) (Cell, error) {
 	var kind string
 	switch v := value.(type) {
@@ -461,6 +466,17 @@ func parameter(value any) (Cell, error) {
 			return Cell{Type: "null"}, nil
 		}
 		return parameter(string(v))
+	case Binary:
+		if v == nil {
+			return Cell{Type: "null"}, nil
+		}
+		// []byte marshals as base64, whereas the native Cell uses a byte array.
+		bytes := make([]uint16, len(v))
+		for i, b := range v {
+			bytes[i] = uint16(b)
+		}
+		value = bytes
+		kind = "binary"
 	default:
 		return Cell{}, fmt.Errorf("unsupported parameter type %T", value)
 	}

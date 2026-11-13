@@ -181,7 +181,7 @@ pub(crate) fn can_grant(
     }
     let key = key(tenant, role);
     match view {
-        View::Read(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
+        View::Read(tx, _, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
             find(
                 &tx.open_table(GRANTS).map_err(storage)?,
                 &tx.open_table(OPTIONS).map_err(storage)?,
@@ -189,7 +189,7 @@ pub(crate) fn can_grant(
                 privilege,
             )
         }),
-        View::Write(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
+        View::Write(tx, _, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
             find(
                 &tx.open_table(GRANTS).map_err(storage)?,
                 &tx.open_table(OPTIONS).map_err(storage)?,
@@ -234,7 +234,7 @@ pub(crate) fn allows(
     }
     let key = key(tenant, role);
     match view {
-        View::Read(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, |version| {
+        View::Read(tx, _, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, |version| {
             find(
                 &tx.open_table(GRANTS).map_err(storage)?,
                 &key,
@@ -242,7 +242,7 @@ pub(crate) fn allows(
                 version,
             )
         }),
-        View::Write(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, |version| {
+        View::Write(tx, _, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, |version| {
             find(
                 &tx.open_table(GRANTS).map_err(storage)?,
                 &key,

@@ -123,6 +123,23 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Charset = 33
 			field.ColumnLength = *col.Length * 3
 			field.Flag = 0
+		case "binary":
+			field.Type = mysql.MYSQL_TYPE_VARCHAR
+			// MO maps BINARY to VARCHAR and applies its varchar charset.
+			field.Charset = 33
+			field.ColumnLength = math.MaxUint32
+			if col.Length != nil {
+				if *col.Length > 65535 {
+					return nil, fmt.Errorf("invalid native binary length")
+				}
+				field.ColumnLength = *col.Length * 3
+			}
+			field.Flag = 0
+		case "blob":
+			field.Type = mysql.MYSQL_TYPE_BLOB
+			field.Charset = 63
+			field.ColumnLength = 64 * 1024 * 1024 * 3
+			field.Flag = 0
 		case "system_bool", "system_variable":
 			field.Type = mysql.MYSQL_TYPE_BLOB
 			field.Charset = 33
@@ -191,6 +208,14 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 	kind := column.Kind
 	var text []byte
 	switch cell.Type {
+	case "binary":
+		if kind != "binary" && kind != "blob" && kind != "text" && kind != "char" && kind != "varchar" {
+			return nil, fmt.Errorf("binary/schema mismatch")
+		}
+		if err := json.Unmarshal(cell.Value, &text); err != nil {
+			return nil, err
+		}
+		return mysql.PutLengthEncodedString(text), nil
 	case "uint":
 		if kind != "uint64" {
 			return nil, fmt.Errorf("unsigned integer/schema mismatch")

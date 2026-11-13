@@ -14,6 +14,45 @@ pub(crate) const SYSTEM_ACCOUNT_TABLE: &str = "mo_catalog.mo_account";
 pub(crate) const SYSTEM_DATABASE_TABLE: &str = "mo_catalog.mo_database";
 pub(crate) const SYSTEM_TABLES_TABLE: &str = "mo_catalog.mo_tables";
 
+pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Result<()> {
+    let databases = tx.open_table(DATABASES).map_err(storage)?;
+    for entry in databases.iter().map_err(storage)? {
+        let (key, _) = entry.map_err(storage)?;
+        if version < 63 && !key.value().is_ascii() {
+            return Err(storage("Unicode database name requires storage format v63"));
+        }
+    }
+    let catalog = tx.open_table(CATALOG).map_err(storage)?;
+    for entry in catalog.iter().map_err(storage)? {
+        let (key, value) = entry.map_err(storage)?;
+        let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
+        if version < 63
+            && (!key.value().is_ascii()
+                || schema.fields.iter().any(|field| !field.name.is_ascii())
+                || schema.indexes.iter().any(|index| !index.name.is_ascii()))
+        {
+            return Err(storage("Unicode schema name requires storage format v63"));
+        }
+        for field in &schema.fields {
+            if !field.comment.is_empty() && version < 62 {
+                return Err(storage("column comment requires storage format v62"));
+            }
+            if field.comment.chars().count() > 1024 {
+                return Err(storage("invalid persisted column comment length"));
+            }
+            if field.kind.is_binary() && version < 61 {
+                return Err(storage("binary schema requires storage format v61"));
+            }
+            if matches!(field.kind, Kind::FixedBinary(n) if n > 255)
+                || matches!(field.kind, Kind::Varbinary(n) if n > 65535)
+            {
+                return Err(storage("invalid persisted binary length"));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SystemTable {
     User,
@@ -36,10 +75,39 @@ pub(crate) fn tenant_key(tenant: u64, name: &str) -> String {
     format!("{}{name}", prefix(tenant))
 }
 pub(crate) enum View<'a> {
-    Read(&'a ReadTransaction, u64),
-    Write(&'a WriteTransaction, u64),
+    Read(&'a ReadTransaction, u64, Option<&'a ReadTransaction>),
+    Write(&'a WriteTransaction, u64, Option<&'a ReadTransaction>),
 }
 impl View<'_> {
+    pub(crate) fn without_temporary(&self) -> View<'_> {
+        match self {
+            Self::Read(tx, tenant, _) => View::Read(tx, *tenant, None),
+            Self::Write(tx, tenant, _) => View::Write(tx, *tenant, None),
+        }
+    }
+
+    pub(crate) fn temporary(&self, name: &str) -> Result<Option<View<'_>>> {
+        let (tenant, temporary) = match self {
+            Self::Read(_, tenant, temporary) | Self::Write(_, tenant, temporary) => {
+                (*tenant, *temporary)
+            }
+        };
+        let Some(tx) = temporary else { return Ok(None) };
+        let key = tenant_key(tenant, name);
+        if tx
+            .open_table(CATALOG)
+            .map_err(storage)?
+            .get(key.as_str())
+            .map_err(storage)?
+            .is_some()
+        {
+            self.database_exists(name.split('.').next().unwrap())?;
+            Ok(Some(View::Read(tx, tenant, None)))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Existing user-created databases retain precedence over the new virtual
     /// system namespace so an upgrade cannot hide preexisting data.
     pub(crate) fn virtual_system_database(&self, name: &str) -> Result<bool> {
@@ -48,13 +116,13 @@ impl View<'_> {
         }
         let key = self.key(name);
         let exists = match self {
-            Self::Read(tx, _) => tx
+            Self::Read(tx, _, _) => tx
                 .open_table(DATABASES)
                 .map_err(storage)?
                 .get(key.as_str())
                 .map_err(storage)?
                 .is_some(),
-            Self::Write(tx, _) => tx
+            Self::Write(tx, _, _) => tx
                 .open_table(DATABASES)
                 .map_err(storage)?
                 .get(key.as_str())
@@ -79,7 +147,7 @@ impl View<'_> {
     }
 
     pub(crate) fn check_system_table_visibility(&self, name: &str) -> Result<()> {
-        if matches!(self, Self::Read(_, tenant) | Self::Write(_, tenant) if *tenant != 0)
+        if matches!(self, Self::Read(_, tenant, _) | Self::Write(_, tenant, _) if *tenant != 0)
             && self.virtual_system_table(name)? == Some(SystemTable::Account)
         {
             return Err(Error::new(
@@ -104,19 +172,22 @@ impl View<'_> {
             }
         }
         match self {
-            Self::Read(_, 0) | Self::Write(_, 0) => Ok(()),
-            Self::Read(tx, tenant) => check(&tx.open_table(TENANTS).map_err(storage)?, *tenant),
-            Self::Write(tx, tenant) => check(&tx.open_table(TENANTS).map_err(storage)?, *tenant),
+            Self::Read(_, 0, _) | Self::Write(_, 0, _) => Ok(()),
+            Self::Read(tx, tenant, _) => check(&tx.open_table(TENANTS).map_err(storage)?, *tenant),
+            Self::Write(tx, tenant, _) => check(&tx.open_table(TENANTS).map_err(storage)?, *tenant),
         }
     }
 
     pub(crate) fn key(&self, name: &str) -> String {
         let tenant = match self {
-            Self::Read(_, tenant) | Self::Write(_, tenant) => *tenant,
+            Self::Read(_, tenant, _) | Self::Write(_, tenant, _) => *tenant,
         };
         tenant_key(tenant, name)
     }
     pub(crate) fn schema(&self, name: &str) -> Result<Schema> {
+        if let Some(temporary) = self.temporary(name)? {
+            return temporary.schema(name);
+        }
         self.check_system_table_visibility(name)?;
         if let Some(table) = self.virtual_system_table(name)? {
             let fields = match table {
@@ -128,6 +199,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        comment: String::new(),
                     },
                     Field {
                         name: "status".into(),
@@ -136,6 +208,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        comment: String::new(),
                     },
                     Field {
                         name: "login_attempts".into(),
@@ -144,6 +217,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        comment: String::new(),
                     },
                     Field {
                         name: "user_host".into(),
@@ -152,6 +226,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        comment: String::new(),
                     },
                 ],
                 SystemTable::Role | SystemTable::Account => vec![Field {
@@ -166,6 +241,7 @@ impl View<'_> {
                     auto_increment: false,
                     sequence_slot: None,
                     default: None,
+                    comment: String::new(),
                 }],
                 SystemTable::Database | SystemTable::Tables => {
                     let mut fields = vec![Field {
@@ -175,6 +251,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        comment: String::new(),
                     }];
                     let names: &[&str] = if table == SystemTable::Database {
                         &["datname"]
@@ -188,6 +265,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        comment: String::new(),
                     }));
                     fields
                 }
@@ -212,12 +290,12 @@ impl View<'_> {
             serde_json::from_slice(bytes.value()).map_err(storage)
         }
         match self {
-            Self::Read(tx, _) => get(
+            Self::Read(tx, _, _) => get(
                 &tx.open_table(CATALOG).map_err(storage)?,
                 name,
                 &self.key(name),
             ),
-            Self::Write(tx, _) => get(
+            Self::Write(tx, _, _) => get(
                 &tx.open_table(CATALOG).map_err(storage)?,
                 name,
                 &self.key(name),
@@ -230,6 +308,9 @@ impl View<'_> {
         cancel: &AtomicBool,
         point: Option<i64>,
     ) -> Result<Vec<(String, Row)>> {
+        if let Some(temporary) = self.temporary(name)? {
+            return temporary.rows(name, cancel, point);
+        }
         fn scan(
             table: &impl ReadableTable<&'static str, &'static [u8]>,
             name: &str,
@@ -264,8 +345,10 @@ impl View<'_> {
         }
         let name = self.key(name);
         match self {
-            Self::Read(tx, _) => scan(&tx.open_table(ROWS).map_err(storage)?, &name, cancel, point),
-            Self::Write(tx, _) => {
+            Self::Read(tx, _, _) => {
+                scan(&tx.open_table(ROWS).map_err(storage)?, &name, cancel, point)
+            }
+            Self::Write(tx, _, _) => {
                 scan(&tx.open_table(ROWS).map_err(storage)?, &name, cancel, point)
             }
         }
@@ -289,8 +372,10 @@ impl View<'_> {
                 .collect()
         }
         let mut names = match self {
-            Self::Read(tx, tenant) => list(&tx.open_table(DATABASES).map_err(storage)?, *tenant),
-            Self::Write(tx, tenant) => list(&tx.open_table(DATABASES).map_err(storage)?, *tenant),
+            Self::Read(tx, tenant, _) => list(&tx.open_table(DATABASES).map_err(storage)?, *tenant),
+            Self::Write(tx, tenant, _) => {
+                list(&tx.open_table(DATABASES).map_err(storage)?, *tenant)
+            }
         }?;
         if !names.iter().any(|name| name == SYSTEM_DATABASE) {
             names.push(SYSTEM_DATABASE.into());
@@ -317,7 +402,7 @@ impl View<'_> {
                 "mo_tables".into(),
                 "mo_user".into(),
             ];
-            if matches!(self, Self::Read(_, 0) | Self::Write(_, 0)) {
+            if matches!(self, Self::Read(_, 0, _) | Self::Write(_, 0, _)) {
                 names.insert(0, "mo_account".into());
             }
             return Ok(names);
@@ -337,8 +422,8 @@ impl View<'_> {
         }
         let prefix = self.key(&format!("{database}."));
         match self {
-            Self::Read(tx, _) => list(&tx.open_table(CATALOG).map_err(storage)?, &prefix),
-            Self::Write(tx, _) => list(&tx.open_table(CATALOG).map_err(storage)?, &prefix),
+            Self::Read(tx, _, _) => list(&tx.open_table(CATALOG).map_err(storage)?, &prefix),
+            Self::Write(tx, _, _) => list(&tx.open_table(CATALOG).map_err(storage)?, &prefix),
         }
     }
 }

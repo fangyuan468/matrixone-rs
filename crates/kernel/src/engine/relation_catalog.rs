@@ -249,14 +249,14 @@ macro_rules! collect {
 
 pub(super) fn databases(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
     match view {
-        View::Read(tx, tenant) => collect!(tx, tenant, cancel, false),
-        View::Write(tx, tenant) => collect!(tx, tenant, cancel, false),
+        View::Read(tx, tenant, _) => collect!(tx, tenant, cancel, false),
+        View::Write(tx, tenant, _) => collect!(tx, tenant, cancel, false),
     }
 }
 
 pub(super) fn tables(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
     match view {
-        View::Read(tx, tenant) => collect!(tx, tenant, cancel, true),
-        View::Write(tx, tenant) => collect!(tx, tenant, cancel, true),
+        View::Read(tx, tenant, _) => collect!(tx, tenant, cancel, true),
+        View::Write(tx, tenant, _) => collect!(tx, tenant, cancel, true),
     }
 }

@@ -1,7 +1,7 @@
-//! Bounded exact decimal conversion for stored columns.
+//! Bounded exact decimal conversion for columns and explicit casts.
 use crate::types::*;
 use bigdecimal::{BigDecimal, RoundingMode};
-use sqlparser::ast::{Expr, UnaryOperator, Value};
+use sqlparser::ast::{BinaryOperator, DataType, ExactNumberInfo, Expr, UnaryOperator, Value};
 use std::cmp::Ordering;
 use std::str::FromStr;
 
@@ -9,6 +9,48 @@ use std::str::FromStr;
 // SQL requests already have a 64 KiB limit; this tighter bound limits per-cell work.
 const MAX_INPUT: usize = 1024;
 const MAX_EXPONENT: i32 = 1024;
+
+pub(crate) fn target(data_type: &DataType) -> Result<Option<Kind>> {
+    let (DataType::Decimal(info) | DataType::Numeric(info) | DataType::Dec(info)) = data_type
+    else {
+        return Ok(None);
+    };
+    let (precision, scale) = match info {
+        ExactNumberInfo::None => (38, 0),
+        ExactNumberInfo::Precision(p) => (*p, 0),
+        ExactNumberInfo::PrecisionAndScale(p, s) => (*p, *s),
+    };
+    if !(1..=65).contains(&precision) || scale > precision {
+        return Err(bad(
+            "DECIMAL precision must be 1..65 and scale must not exceed precision",
+        ));
+    }
+    Ok(Some(Kind::Decimal(precision as usize, scale as usize)))
+}
+
+pub(crate) fn validate_cast(input: &Kind, literal: bool, target: Kind) -> Result<Kind> {
+    if literal
+        || input.is_integer()
+        || input.is_text()
+        || matches!(input, Kind::Bool | Kind::Decimal(..))
+    {
+        Ok(target)
+    } else {
+        Err(Error::unsupported(
+            "DECIMAL CAST from this type is not implemented",
+        ))
+    }
+}
+
+pub(crate) fn cast(value: Cell, target: &Kind) -> Result<Cell> {
+    let Kind::Decimal(precision, scale) = target else {
+        unreachable!();
+    };
+    if value == Cell::Null {
+        return Ok(Cell::Null);
+    }
+    coerce(value, *precision, *scale)
+}
 
 fn parse(value: &str) -> Result<Option<BigDecimal>> {
     if value.len() > MAX_INPUT {
@@ -23,6 +65,26 @@ fn parse(value: &str) -> Result<Option<BigDecimal>> {
         }
     }
     Ok(BigDecimal::from_str(value).ok())
+}
+
+pub(crate) fn unix_time_parts(value: &str) -> Result<Option<(i64, u32)>> {
+    let Some(number) = parse(value)? else {
+        return Ok(None);
+    };
+    if number < 0 || number > 32_536_771_199i64 {
+        return Ok(None);
+    }
+    let whole = number.with_scale(0);
+    let seconds = whole
+        .to_string()
+        .parse()
+        .map_err(|_| bad("invalid UNIX seconds"))?;
+    let micros = ((number - whole) * BigDecimal::from(1_000_000))
+        .with_scale(0)
+        .to_string()
+        .parse()
+        .map_err(|_| bad("invalid UNIX microseconds"))?;
+    Ok(Some((seconds, micros)))
 }
 
 // Only a literal and its unary signs are intercepted; other expressions keep
@@ -48,6 +110,160 @@ pub(crate) fn literal(expr: &Expr) -> Option<String> {
     }
 }
 
+// Arithmetic operands recover the exact SQL decimal literal before the general
+// scalar literal evaluator can classify it as DOUBLE or reject a wide integer.
+pub(crate) fn arithmetic_literal(expr: &Expr) -> Result<Option<Kind>> {
+    let Some(value) = literal(expr) else {
+        return Ok(None);
+    };
+    if value.contains(['e', 'E'])
+        || (!value.contains('.') && (value.parse::<i64>().is_ok() || value.parse::<u64>().is_ok()))
+    {
+        return Ok(None);
+    }
+    let number = parse(&value)?.ok_or_else(|| bad("invalid DECIMAL literal"))?;
+    let (_, scale) = number.as_bigint_and_exponent();
+    if !(0..=38).contains(&scale) {
+        return Err(Error::unsupported(
+            "arithmetic DECIMAL literal scale over 38 is not implemented",
+        ));
+    }
+    let precision = if value.len() < 18 && scale < 18 {
+        18
+    } else {
+        38
+    };
+    check_coefficient(&number, precision)?;
+    Ok(Some(Kind::Decimal(precision, scale as usize)))
+}
+
+// Return None for the existing integer/float/vector owners. Mixed decimal/float
+// and decimal/string coercions need their own fixed-MO conversion rules.
+pub(crate) fn arithmetic_kind(
+    op: &BinaryOperator,
+    left: &Expr,
+    l: &Kind,
+    right: &Expr,
+    r: &Kind,
+) -> Result<Option<Kind>> {
+    if !matches!(
+        op,
+        BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+    ) {
+        return Ok(None);
+    }
+    // Vector/scalar operations use their existing floating conversion owner.
+    if matches!(l, Kind::Vector(_) | Kind::Vector64(_))
+        || matches!(r, Kind::Vector(_) | Kind::Vector64(_))
+    {
+        return Ok(None);
+    }
+    let typed_decimal = matches!(l, Kind::Decimal(..)) || matches!(r, Kind::Decimal(..));
+    let l = arithmetic_literal(left)?.unwrap_or_else(|| l.clone());
+    let r = arithmetic_literal(right)?.unwrap_or_else(|| r.clone());
+    if !matches!(l, Kind::Decimal(..)) && !matches!(r, Kind::Decimal(..)) {
+        return Ok(None);
+    }
+    // A true floating operand and a decimal literal already used DOUBLE in the
+    // existing evaluator. Explicit DECIMAL mixed with floating values stays out.
+    if !typed_decimal
+        && (matches!(l, Kind::Float | Kind::Float32) || matches!(r, Kind::Float | Kind::Float32))
+    {
+        return Ok(None);
+    }
+    fn null(expr: &Expr) -> bool {
+        match expr {
+            Expr::Value(Value::Null) => true,
+            Expr::Nested(inner) => null(inner),
+            _ => false,
+        }
+    }
+    fn boolean(expr: &Expr) -> bool {
+        match expr {
+            Expr::Value(Value::Boolean(_)) => true,
+            Expr::Nested(inner) => boolean(inner),
+            _ => false,
+        }
+    }
+    let descriptor = |expr: &Expr, kind: &Kind| match kind {
+        _ if null(expr) => Ok((0, 0)),
+        _ if boolean(expr) => Err(Error::unsupported(
+            "DECIMAL arithmetic with BOOL is not implemented",
+        )),
+        Kind::Decimal(p, s) if *p <= 38 && *s <= 38 => Ok((if *p <= 18 { 18 } else { 38 }, *s)),
+        kind if kind.is_integer() => Ok((38, 0)),
+        _ => Err(Error::unsupported(
+            "DECIMAL arithmetic conversion or width is not implemented",
+        )),
+    };
+    let (lp, ls) = descriptor(left, &l)?;
+    let (rp, rs) = descriptor(right, &r)?;
+    let precision = if *op == BinaryOperator::Multiply {
+        38
+    } else {
+        lp.max(rp)
+    };
+    let scale = if *op == BinaryOperator::Multiply {
+        12.max(ls).max(rs).min(ls + rs)
+    } else {
+        ls.max(rs)
+    };
+    Ok(Some(Kind::Decimal(precision, scale)))
+}
+
+fn check_coefficient(value: &BigDecimal, precision: usize) -> Result<()> {
+    use bigdecimal::num_bigint::BigInt;
+    let (coefficient, _) = value.as_bigint_and_exponent();
+    let bits = if precision <= 18 { 64 } else { 128 };
+    let bound = BigInt::from(1u8) << (bits - 1);
+    if coefficient < -&bound || coefficient >= bound {
+        return Err(Error::new(
+            1690,
+            "22001",
+            format!("data out of range: DECIMAL{bits} arithmetic"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn arithmetic(
+    op: &BinaryOperator,
+    left: Cell,
+    right: Cell,
+    kind: &Kind,
+) -> Result<Cell> {
+    if left == Cell::Null || right == Cell::Null {
+        return Ok(Cell::Null);
+    }
+    let Kind::Decimal(precision, scale) = kind else {
+        unreachable!()
+    };
+    let number = |value: Cell| match value {
+        Cell::Int(v) => Ok(BigDecimal::from(v)),
+        Cell::UInt(v) => Ok(BigDecimal::from(v)),
+        Cell::Decimal(v) => parse(&v)?.ok_or_else(|| bad("invalid DECIMAL arithmetic operand")),
+        _ => Err(Error::unsupported(
+            "DECIMAL arithmetic operand is not implemented",
+        )),
+    };
+    let (mut left, mut right) = (number(left)?, number(right)?);
+    if *op != BinaryOperator::Multiply {
+        left = left.with_scale(*scale as i64);
+        right = right.with_scale(*scale as i64);
+        check_coefficient(&left, *precision)?;
+        check_coefficient(&right, *precision)?;
+    }
+    let result = match op {
+        BinaryOperator::Plus => left + right,
+        BinaryOperator::Minus => left - right,
+        BinaryOperator::Multiply => left * right,
+        _ => unreachable!(),
+    }
+    .with_scale(*scale as i64);
+    check_coefficient(&result, *precision)?;
+    Ok(Cell::Decimal(format!("{result:.scale$}")))
+}
+
 pub(crate) fn comparison_literal(expr: &Expr) -> Result<Option<String>> {
     let Some(value) = literal(expr) else {
         return Ok(None);
@@ -69,6 +285,40 @@ pub(crate) fn comparison_literal(expr: &Expr) -> Result<Option<String>> {
         ));
     }
     Ok(Some(value))
+}
+
+// MO rounds signed decimal casts, but truncates unsigned decimal casts.
+// A floating intermediate would lose integer boundary bits here.
+pub(crate) fn integer(value: &str, unsigned: bool) -> Result<Cell> {
+    let number = parse(value)?.ok_or_else(|| bad("invalid DECIMAL value"))?;
+    let rounded = number.with_scale_round(
+        0,
+        if unsigned {
+            RoundingMode::Down
+        } else {
+            RoundingMode::HalfUp
+        },
+    );
+    let display = if unsigned && number < 0 && rounded == 0 {
+        "-0".to_string()
+    } else {
+        format!("{rounded:.0}")
+    };
+    let range = || {
+        Error::new(
+            1690,
+            "22001",
+            format!(
+                "data out of range: data type {}, value '{display}'",
+                if unsigned { "uint64" } else { "int64" }
+            ),
+        )
+    };
+    if unsigned {
+        display.parse::<u64>().map(Cell::UInt).map_err(|_| range())
+    } else {
+        display.parse::<i64>().map(Cell::Int).map_err(|_| range())
+    }
 }
 
 pub(crate) fn coerce(value: Cell, precision: usize, scale: usize) -> Result<Cell> {
@@ -103,7 +353,12 @@ pub(crate) fn coerce(value: Cell, precision: usize, scale: usize) -> Result<Cell
             ),
         )
     };
-    let Some(number) = parse(&value)? else {
+    // MO Parse64/Parse128/Parse256 skip ASCII spaces, including interior ones.
+    // Check the original input first so spaces cannot bypass the work budget.
+    if value.len() > MAX_INPUT {
+        return Err(Error::resource("DECIMAL input exceeds 1024 bytes"));
+    }
+    let Some(number) = parse(&value.replace(' ', ""))? else {
         return Err(out_of_range());
     };
     let rounded = number.with_scale_round(scale as i64, RoundingMode::HalfUp);

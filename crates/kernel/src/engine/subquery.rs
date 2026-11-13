@@ -1,4 +1,4 @@
-//! Independent predicate subqueries within the caller's transaction view.
+//! Independent scalar and predicate subqueries within the caller's transaction view.
 use super::*;
 use crate::context::Subqueries;
 use crate::types::{Row, Schema};

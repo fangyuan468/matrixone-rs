@@ -33,14 +33,14 @@ pub(crate) fn validate_slots(tx: &WriteTransaction, version: u64) -> Result<()> 
 }
 
 pub(crate) struct Sequences {
-    path: PathBuf,
+    path: Option<PathBuf>,
     db: Mutex<Option<Database>>,
 }
 
 impl Sequences {
     pub(crate) fn open(path: &Path, expected: Option<Identity>) -> Result<Self> {
         let sequences = Self {
-            path: path.join("sequences.redb"),
+            path: Some(path.join("sequences.redb")),
             db: Mutex::new(None),
         };
         if let Some(expected) = expected {
@@ -53,22 +53,51 @@ impl Sequences {
         Ok(sequences)
     }
 
+    pub(crate) fn memory() -> Self {
+        Self {
+            path: None,
+            db: Mutex::new(None),
+        }
+    }
+
+    fn check_memory_budget(&self, tx: &WriteTransaction) -> Result<()> {
+        if self.path.is_none() {
+            let stats = tx.stats().map_err(storage)?;
+            if stats
+                .allocated_pages()
+                .saturating_mul(stats.page_size() as u64)
+                > 8 * 1024 * 1024
+            {
+                return Err(Error::resource(
+                    "session temporary sequences exceed 8 MiB page budget",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn lock(&self, create: bool) -> Result<MutexGuard<'_, Option<Database>>> {
         let mut guard = self
             .db
             .lock()
             .map_err(|_| storage("sequence lock poisoned"))?;
         if guard.is_none() {
-            let exists = self.path.try_exists().map_err(storage)?;
+            let exists = self
+                .path
+                .as_ref()
+                .map(|path| path.try_exists())
+                .transpose()
+                .map_err(storage)?
+                .unwrap_or(false);
             if !exists && !create {
                 return Err(storage("required sequence store is missing"));
             }
             let mut builder = Database::builder();
             builder.set_cache_size(512 * 1024);
-            let db = if exists {
-                builder.open(&self.path)
-            } else {
-                builder.create(&self.path)
+            let db = match &self.path {
+                Some(path) if exists => builder.open(path),
+                Some(path) => builder.create(path),
+                None => builder.create_with_backend(redb::backends::InMemoryBackend::new()),
             }
             .map_err(storage)?;
             let mut tx = db.begin_write().map_err(storage)?;
@@ -137,6 +166,7 @@ impl Sequences {
             }
         }
         // A failed main DDL can leave an unreachable object. Never reuse its identity.
+        self.check_memory_budget(&tx)?;
         tx.commit()
             .map_err(|e| storage(format!("sequence commit outcome unknown: {e}")))?;
         let mut format = main.open_table(FORMAT).map_err(storage)?;
@@ -253,6 +283,7 @@ impl Sequences {
         if test_unsigned {
             crate::ownership::checkpoint("uint64_sequence_before_commit")?;
         }
+        self.check_memory_budget(&tx)?;
         tx.commit()
             .map_err(|e| storage(format!("sequence commit outcome unknown: {e}")))?;
         #[cfg(test)]

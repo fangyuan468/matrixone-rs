@@ -79,8 +79,8 @@ pub(super) fn roles(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
         }};
     }
     match view {
-        View::Read(tx, tenant) => collect!(tx, tenant),
-        View::Write(tx, tenant) => collect!(tx, tenant),
+        View::Read(tx, tenant, _) => collect!(tx, tenant),
+        View::Write(tx, tenant, _) => collect!(tx, tenant),
     }
 }
 
@@ -112,8 +112,8 @@ pub(super) fn accounts(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(Stri
         }};
     }
     match view {
-        View::Read(tx, _) => collect!(tx),
-        View::Write(tx, _) => collect!(tx),
+        View::Read(tx, _, _) => collect!(tx),
+        View::Write(tx, _, _) => collect!(tx),
     }
 }
 
@@ -246,7 +246,7 @@ pub(super) fn users(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String,
         }};
     }
     match view {
-        View::Read(tx, tenant) => collect!(tx, tenant),
-        View::Write(tx, tenant) => collect!(tx, tenant),
+        View::Read(tx, tenant, _) => collect!(tx, tenant),
+        View::Write(tx, tenant, _) => collect!(tx, tenant),
     }
 }

@@ -46,7 +46,7 @@ impl Source {
     fn matches(&self, name: &Ident) -> bool {
         self.name
             .as_ref()
-            .is_some_and(|source| source.eq_ignore_ascii_case(&name.value))
+            .is_some_and(|source| crate::schema::name_eq(source, &name.value))
     }
 
     fn column(&self, parts: &[Ident]) -> Result<Ident> {
@@ -163,9 +163,14 @@ pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
                 if source.expression(expr, !remove_alias)?
                     && !matches!(original, Expr::CompoundIdentifier(_))
                 {
+                    let heading = crate::bind::unparenthesized(&original);
                     *projection = SelectItem::ExprWithAlias {
                         expr: expr.clone(),
-                        alias: Ident::with_quote('`', original.to_string()),
+                        alias: Ident::with_quote(
+                            '`',
+                            crate::string_functions::label(heading)
+                                .unwrap_or_else(|| heading.to_string()),
+                        ),
                     };
                 }
             }

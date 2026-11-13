@@ -79,15 +79,24 @@ fn decimal_values_recovery_and_failure_are_atomic() {
             original.rows
         );
     }
+    let arithmetic = sql(&mut session, "SELECT a+1 FROM d ORDER BY id");
+    assert_eq!(arithmetic.columns[0].kind, "decimal");
+    assert_eq!(arithmetic.columns[0].length, Some(38));
+    assert_eq!(arithmetic.columns[0].scale, Some(2));
     assert_eq!(
-        session
-            .execute("SELECT a+1 FROM d", &[], false)
-            .unwrap_err()
-            .code,
-        1235
+        arithmetic.rows,
+        vec![
+            vec![Cell::Decimal("2.24".into())],
+            vec![Cell::Decimal("-0.24".into())],
+            vec![Cell::Null]
+        ]
     );
     sql(&mut session, "BEGIN");
-    sql(&mut session, "UPDATE d SET a=3.125 WHERE id=1");
+    sql(&mut session, "UPDATE d SET a=a+1 WHERE id=1");
+    assert_eq!(
+        sql(&mut session, "SELECT a FROM d WHERE id=1").rows,
+        vec![vec![Cell::Decimal("2.24".into())]]
+    );
     sql(&mut session, "ROLLBACK");
     assert_eq!(
         sql(&mut session, "SELECT a,b FROM d ORDER BY id").rows,

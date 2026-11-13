@@ -1,6 +1,6 @@
 # Go / Rust 原生接口契约
 
-当前 ABI **13.0**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
+当前 ABI **14.0**，权威声明为 [mors.h](../api/native/mors.h)。只有 internal/kernel 使用 cgo，只有 crates/bridge 导出 C ABI。
 Rust 内核不依赖 C 指针、Go 对象或 MySQL wire 类型。
 
 ## 已实现
@@ -15,13 +15,13 @@ int32_t mors_buffer_free(uint64_t token);
 
 前三个只读接口保留 1.0 行为；版本字符串静态、不可释放。
 能力位 `31`：bit 0 为已验证本地 SQL 子集，bit 1 为精确 f32 向量查询子集，bit 2 为精确 f64 向量查询子集，bit 3 为 signed INT/BIGINT 自增子集，bit 4 为本地 VARCHAR 子集，**不代表 MO 对齐**。
-Go 校验 major=13 和必需能力位 31，不凭版本字符串推断功能；不同主版本的 Go 和内核不可混用。
+Go 校验 major=14 和必需能力位 31，不凭版本字符串推断功能；不同主版本的 Go 和内核不可混用。
 
 mors_call 同步借用最多 64 KiB UTF-8 JSON，不保存 Go 指针；拒绝未知操作与额外字段。
 MorsBuffer 为 struct_size:u32 / status:i32 / data:pointer / len:u64 / token:u64，由 C 头文件和 repr(C) 保证布局。
 status=0 时 data/len 指向 Rust 持有的不可变响应，最多 4 MiB；响应为 value 或 error(code/state/message) 信封。
 非零 status 表示无法构造响应，不能解引用 data。Go 验证布局/长度，复制到 Go 后释放 token。
-整数保留 i64 或 u64，不经 JSON float64；值显式标记 null/int/uint/float/decimal/date/date_time/timestamp/time/json/text/vector/vector64。
+整数保留 i64 或 u64，不经 JSON float64；值显式标记 null/int/uint/float/decimal/date/date_time/timestamp/time/json/text/binary/vector/vector64。
 1.2 的 vector64 保存 f64 元素；vector 仍为 f32。参数绑定保留两者类型，不先转换为默认 f32 文本；C 布局与释放协议不变。
 1.3 新增 reply.insert_id:u64；非零为本条成功 INSERT 最后一列的最后生成值，Go 写入 OK packet。零不清空 Rust 会话 LAST_INSERT_ID；prepare/失败语句不更新，回滚不恢复。带参数 LAST_INSERT_ID 未实现。
 1.4 新增 Column.kind="varchar"，值仍为 text，不增加 C 结构或值标签；长度约束由 Rust schema 负责。1.5 经隔离 MO 4.2.8 实测将其字段 charset 从 46 修正为 33，仍为 VAR_STRING、length=u32::MAX；不把内部长度当成 wire precision。
@@ -46,6 +46,7 @@ status=0 时 data/len 指向 Rust 持有的不可变响应，最多 4 MiB；响�
 11.0 新增 `uint64` 列及 `uint` 值标签，参数和结果保存完整 u64；Go 按无符号类型编码文本及二进制结果。实际 ABI 10 Go/11 Rust 与 ABI 11 Go/10 Rust 双向交叉链接均在版本检查时拒绝。C 布局、所有权和能力位不变，类型及持久化限制见 [ADR 0089](adr/0089-unsigned-bigint.md)。
 12.0 新增 `json` 列和值标签，非空值为规范 JSON 文本，与 SQL NULL 区分；Go 校验后按 MySQL JSON 类型返回。实际 ABI 11 Go/12 Rust 与 ABI 12 Go/11 Rust 双向交叉链接均在版本检查时拒绝。C 布局、所有权和能力位不变，范围见 [ADR 0090](adr/0090-json-columns.md)。
 13.0 新增 `time` 列和值标签，列携带 scale，非空值为有符号微秒数。实际 ABI 12 Go/13 Rust 与 ABI 13 Go/12 Rust 双向交叉链接均在版本检查时拒绝。C 布局、所有权和能力位不变，范围及存储门禁见 [ADR 0112](adr/0112-time-columns.md)。
+14.0 未发布候选新增 `binary` 值标签，非空值为 0–255 整数的 JSON 数组，可包含零字节、非 UTF-8 和空数组，与 SQL NULL 区分。`binary` 列带 length 时表示 BINARY/VARBINARY 声明宽度，无 length 时表示原有 BINARY 标量；新增 `blob` 列。字符函数或显式文本 CAST 的逻辑 text/char/varchar 列也可返回 binary 值，Go 按原始字节编码。Go 的显式 `kernel.Binary` 参数保持字节，nil 为 NULL、空切片为空字节串；普通 `[]byte` 仍沿用 UTF-8 文本契约。BLOB wire 参数保留二进制，字符 wire 参数中非 UTF-8 字节使用 binary，不能据此声明完整参数类型/字符集兼容。C 布局、所有权、能力位不变；二进制持久列使用存储 v61。此前 ABI 13/14 双向混链拒绝、同版本控制组通过只覆盖该次冻结产物；接续验证见 [ADR 0119](adr/0119-string-expansion.md)。
 账号删除使用现有 SQL 请求，不增加 ABI；实际删除升级存储到 v9。已认证租户会话的后续内核命令会核对租户，读/写事务各自复核；协议空闲连接不主动关闭。并发边界及旧读取器门禁见 [ADR 0021](adr/0021-account-deletion.md)。
 bridge/kernel 的 serde_json 均启用 float_roundtrip，避免有损 JSON 解析；跨 C 边界测试包含曾出现 ULP 偏移的小数。
 

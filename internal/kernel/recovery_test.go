@@ -52,7 +52,10 @@ func TestSQLCrashWorker(t *testing.T) {
 	execute("INSERT INTO flags VALUES(1,false)")
 	execute("CREATE TABLE indexed(id INT PRIMARY KEY, v INT UNIQUE, KEY(v))")
 	execute("INSERT INTO indexed VALUES(1,10)")
+	execute("CREATE TEMPORARY TABLE ephemeral(id BIGINT PRIMARY KEY AUTO_INCREMENT,s VARBINARY(8))")
+	execute("INSERT INTO ephemeral(s) VALUES(X'00ff')")
 	execute("BEGIN")
+	execute("UPDATE ephemeral SET s=X'0100'")
 	execute("UPDATE indexed SET v=20 WHERE id=1")
 	execute("UPDATE flags SET b=true WHERE id=1")
 	execute("UPDATE dates SET d='2021-12-31' WHERE id='2024-02-29'")
@@ -119,6 +122,9 @@ func TestSQLProcessCrashRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer session.Close()
+			if _, err := session.Execute(context.Background(), "SELECT * FROM ephemeral"); err == nil {
+				t.Fatalf("temporary table survived process death at %s", stage)
+			}
 			indexed, err := session.Execute(context.Background(), "SELECT v FROM indexed WHERE id=1")
 			wantIndex := "10"
 			if stage == "committed" {

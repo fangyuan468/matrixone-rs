@@ -16,6 +16,27 @@ use std::ops::ControlFlow;
 #[derive(Debug)]
 struct MoDialect;
 
+const EXPRESSION_DEPTH_ERROR: &str = "SQL expression depth exceeds 24";
+
+// Parser recursion limits do not bound left-associative ASTs. Check before
+// parse_infix clones its left operand, and again before binding/displaying ASTs.
+struct ExpressionDepth(usize);
+impl Visitor for ExpressionDepth {
+    type Break = ();
+    fn pre_visit_expr(&mut self, _: &Expr) -> ControlFlow<()> {
+        self.0 += 1;
+        if self.0 > 24 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+    fn post_visit_expr(&mut self, _: &Expr) -> ControlFlow<()> {
+        self.0 -= 1;
+        ControlFlow::Continue(())
+    }
+}
+
 impl Dialect for MoDialect {
     fn dialect(&self) -> std::any::TypeId {
         std::any::TypeId::of::<MySqlDialect>()
@@ -37,6 +58,11 @@ impl Dialect for MoDialect {
     }
     fn supports_numeric_prefix(&self) -> bool {
         MySqlDialect {}.supports_numeric_prefix()
+    }
+    fn allow_extract_custom(&self) -> bool {
+        // sqlparser 0.53 lists the simple units, while MO also accepts
+        // YEAR_MONTH and the compound clock units. The binder checks the set.
+        true
     }
     fn parse_statement(
         &self,
@@ -66,6 +92,9 @@ impl Dialect for MoDialect {
         expr: &Expr,
         precedence: u8,
     ) -> Option<std::result::Result<Expr, ParserError>> {
+        if expr.visit(&mut ExpressionDepth(0)).is_break() {
+            return Some(Err(ParserError::ParserError(EXPRESSION_DEPTH_ERROR.into())));
+        }
         let op = if parser.parse_keyword(Keyword::DIV) {
             BinaryOperator::MyIntegerDivide
         } else if parser.parse_keyword(Keyword::MOD) {
@@ -137,16 +166,124 @@ fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
     let mut tokens = tokenize(sql, legacy)?;
     if !legacy {
         normalize_cast_integer_aliases(&mut tokens);
+        for token in &mut tokens {
+            if let Token::Word(word) = &token.token
+                && word.quote_style.is_none()
+                && let Some(bits) = word
+                    .value
+                    .strip_prefix("0b")
+                    .or_else(|| word.value.strip_prefix("0B"))
+            {
+                // MO treats both 0b... and B'...' as byte strings. Keep the
+                // digits until binding; converting to an integer here loses
+                // leading zero bytes and changes HEX/length/string results.
+                if bits.is_empty() {
+                    return Err(bad("empty 0b literal"));
+                }
+                crate::string_functions::bit_literal(bits)?;
+                token.token = Token::SingleQuotedByteStringLiteral(bits.to_owned());
+            }
+        }
     }
-    let mut statements = Parser::new(dialect)
+    let locations = (!legacy).then(|| tokens.clone());
+    let mut parser = Parser::new(dialect)
         .with_recursion_limit(24)
-        .with_tokens_with_locations(tokens)
-        .parse_statements()
-        .map_err(|e| bad(e.to_string()))?;
+        .with_tokens_with_locations(tokens);
+    let mut statements = parser.parse_statements().map_err(|error| {
+        if let Some(tokens) = &locations {
+            syntax_error(sql, tokens, &error, parser.peek_token())
+        } else {
+            bad(error.to_string())
+        }
+    })?;
     if statements.len() != 1 {
         return Err(Error::unsupported("exactly one SQL statement is required"));
     }
-    Ok(statements.remove(0))
+    let statement = statements.remove(0);
+    if statement.visit(&mut ExpressionDepth(0)).is_break() {
+        return Err(bad(EXPRESSION_DEPTH_ERROR));
+    }
+    Ok(statement)
+}
+
+// Adapt the parser's unexpected-token location to MO's scanner contract:
+// PrePos is the end of the preceding token, and Col is the byte position after
+// scanning the unexpected token. Keep this at the parsing boundary; semantic
+// validation errors and recursion budgets retain their own diagnostics.
+fn syntax_error(
+    sql: &str,
+    tokens: &[TokenWithSpan],
+    error: &ParserError,
+    fallback: TokenWithSpan,
+) -> Error {
+    let ParserError::ParserError(message) = error else {
+        return bad(error.to_string());
+    };
+    // Our dialect uses this variant for its AST budget, not a grammar error.
+    if message == EXPRESSION_DEPTH_ERROR {
+        return bad(message);
+    }
+    let location = message
+        .rsplit_once(" at Line: ")
+        .and_then(|(_, at)| {
+            let (line, column) = at.split_once(", Column: ")?;
+            Some((line.parse::<u64>().ok()?, column.parse::<u64>().ok()?))
+        })
+        .unwrap_or((fallback.span.start.line, fallback.span.start.column));
+    let index = tokens.iter().position(|t| {
+        !matches!(t.token, Token::Whitespace(_))
+            && (t.span.start.line, t.span.start.column) == location
+    });
+    let unexpected = index.map_or(&fallback, |i| &tokens[i]);
+    let offset = |location: sqlparser::tokenizer::Location| {
+        let mut line = 1;
+        let mut column = 1;
+        for (offset, ch) in sql.char_indices() {
+            if (line, column) == (location.line, location.column) {
+                return offset;
+            }
+            if ch == '\n' {
+                line += 1;
+                column = 1;
+            } else {
+                column += 1;
+            }
+        }
+        sql.len()
+    };
+    let end = offset(unexpected.span.end);
+    let preceding = index.map_or(tokens, |i| &tokens[..i]);
+    let pre = preceding
+        .iter()
+        .rev()
+        .find(|t| {
+            !matches!(
+                t.token,
+                Token::Whitespace(Whitespace::Space | Whitespace::Newline | Whitespace::Tab)
+                    | Token::EOF
+            )
+        })
+        .map_or(0, |t| offset(t.span.end));
+    let near = &sql[pre..];
+    let mut limit = near.len().min(1024);
+    while !near.is_char_boundary(limit) {
+        limit -= 1;
+    }
+    let line = sql[..end].bytes().filter(|&b| b == b'\n').count() + 1;
+    let column = sql[..end].rfind('\n').map_or(end, |newline| end - newline);
+    Error::new(
+        1064,
+        "HY000",
+        format!(
+            "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line {line} column {column} near \"{}\"{};",
+            &near[..limit],
+            if near.len() > limit {
+                format!(" (total length {})", near.len())
+            } else {
+                String::new()
+            }
+        ),
+    )
 }
 
 // sqlparser accepts CAST(... AS SIGNED), but not MO's optional INT/INTEGER.
@@ -265,6 +402,13 @@ fn supported(statement: &Statement, canonical: String) -> Result<()> {
         Err(Error::unsupported("statement contains unsupported clauses"))
     } else {
         Ok(())
+    }
+}
+fn clear_comment_values(column: &mut ColumnDef) {
+    for option in &mut column.options {
+        if let ColumnOption::Comment(value) = &mut option.option {
+            value.clear();
+        }
     }
 }
 fn join<T: std::fmt::Display>(values: &[T]) -> String {
@@ -465,9 +609,18 @@ impl VisitorMut for Bind<'_> {
                 },
                 Cell::UInt(v) => Expr::Value(Value::Number(v.to_string(), false)),
                 Cell::Float(v) if v.is_finite() => {
-                    Expr::Value(Value::Number(format!("{v:e}"), false))
+                    // Keep the existing floating-literal comparison/coercion
+                    // rules. A transparent grouping excludes the generated
+                    // spelling from the direct VALUES string-literal path.
+                    Expr::Nested(Box::new(Expr::Value(Value::Number(
+                        format!("{v:e}"),
+                        false,
+                    ))))
                 }
                 Cell::Text(v) => Expr::Value(Value::SingleQuotedString(v)),
+                Cell::Binary(v) => Expr::Value(Value::HexStringLiteral(
+                    v.iter().map(|b| format!("{b:02x}")).collect(),
+                )),
                 Cell::Decimal(v) => Expr::Value(Value::SingleQuotedString(v)),
                 Cell::Date(v) => Expr::Value(Value::SingleQuotedString(v)),
                 Cell::DateTime(v) => Expr::Value(Value::SingleQuotedString(v)),
@@ -549,7 +702,7 @@ fn compile_with_legacy_strings(
     };
     if matches!(&statement, Statement::ShowVariable { variable }
         if variable.first().is_some_and(|name| ["INDEX", "INDEXES", "KEYS"]
-            .iter().any(|index| name.value.eq_ignore_ascii_case(index))))
+            .iter().any(|index| crate::schema::name_eq(&name.value, index))))
         && let Some(name) = show_index(sql)?
     {
         if !params.is_empty() {
@@ -936,16 +1089,24 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                     "parameters in CREATE TABLE are not implemented",
                 ));
             }
-            let mut definitions = create
+            // Comments are validated and retained by schema(), not by this
+            // clause-shape comparison. AST Display is not a lossless MySQL
+            // string serializer (notably for a backslash before a quote).
+            let mut shape = create.clone();
+            for column in &mut shape.columns {
+                clear_comment_values(column);
+            }
+            let mut definitions = shape
                 .columns
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>();
             definitions.extend(create.constraints.iter().map(ToString::to_string));
             supported(
-                &statement,
+                &Statement::CreateTable(shape),
                 format!(
-                    "CREATE TABLE {}{} ({}){}",
+                    "CREATE {}TABLE {}{} ({}){}",
+                    if create.temporary { "TEMPORARY " } else { "" },
                     if create.if_not_exists {
                         "IF NOT EXISTS "
                     } else {
@@ -1018,7 +1179,16 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             location: None,
             on_cluster: None,
         } if operations.len() == 1 && count == 0 => {
-            supported(&statement, format!("ALTER TABLE {name} {}", operations[0]))?;
+            // As for CREATE, only the cloned shape may lose COMMENT values.
+            // The original column definition below retains its actual text.
+            let mut shape = statement.clone();
+            if let Statement::AlterTable { operations, .. } = &mut shape {
+                if let AlterTableOperation::AddColumn { column_def, .. } = &mut operations[0] {
+                    clear_comment_values(column_def);
+                }
+                let canonical = format!("ALTER TABLE {name} {}", operations[0]);
+                supported(&shape, canonical)?;
+            }
             let (column_def, column_position) = match &operations[0] {
                 AlterTableOperation::DropColumn {
                     column_name,

@@ -31,8 +31,8 @@ pub(super) fn validate(policy: Policy, password: &str, target: &str, actor: &str
 
 pub(super) fn read(view: &View<'_>) -> Result<Policy> {
     match view {
-        View::Read(tx, tenant) => read_table(&tx.open_table(FORMAT).map_err(storage)?, *tenant),
-        View::Write(tx, tenant) => read_table(&tx.open_table(FORMAT).map_err(storage)?, *tenant),
+        View::Read(tx, tenant, _) => read_table(&tx.open_table(FORMAT).map_err(storage)?, *tenant),
+        View::Write(tx, tenant, _) => read_table(&tx.open_table(FORMAT).map_err(storage)?, *tenant),
     }
 }
 
@@ -264,7 +264,7 @@ pub(super) fn execute(
         .filter(|v| *v <= spec.max)
         .ok_or_else(|| Error::new(20101, "HY000", "invalid password policy value"))?;
     let (tx, _permit) = session.engine.write()?;
-    View::Write(&tx, session.tenant).check_tenant()?;
+    View::Write(&tx, session.tenant, None).check_tenant()?;
     roles::prepare_view_objects_format(&tx)?;
     if setting >= 8 {
         super::login_control::initialize(&tx)?;

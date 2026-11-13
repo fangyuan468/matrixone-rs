@@ -19,6 +19,7 @@ pub(crate) fn show_names(
             auto_increment: false,
             sequence_slot: None,
             default: None,
+            comment: String::new(),
         }],
         primary: None,
         indexes: vec![],
@@ -162,6 +163,13 @@ pub(crate) fn show_index(
 
 fn type_name(kind: &Kind, show_create: bool) -> String {
     match (kind, show_create) {
+        (Kind::Binary, _) => "binary".into(),
+        (Kind::FixedBinary(n), true) => format!("binary({n})"),
+        (Kind::Varbinary(n), true) => format!("varbinary({n})"),
+        (Kind::Blob, true) => "blob".into(),
+        (Kind::FixedBinary(n), false) => format!("BINARY({n})"),
+        (Kind::Varbinary(n), false) => format!("VARBINARY({n})"),
+        (Kind::Blob, false) => "BLOB(0)".into(),
         (Kind::Bool, true) => "bool".into(),
         (Kind::Bool, false) => "BOOL(0)".into(),
         (Kind::Int, true) => "bigint".into(),
@@ -291,7 +299,7 @@ pub(crate) fn describe(
                 if full {
                     row.push(Cell::Text("select,insert,update,references".into()));
                 }
-                row.push(Cell::Text(String::new()));
+                row.push(Cell::Text(field.comment.clone()));
                 row
             })
             .collect()
@@ -336,6 +344,11 @@ pub(crate) fn show_create(
                         definition.push_str(" DEFAULT NULL");
                     }
                 }
+                if !field.comment.is_empty() {
+                    definition.push_str(" COMMENT '");
+                    definition.push_str(&field.comment.replace('\\', "\\\\").replace('\'', "''"));
+                    definition.push('\'');
+                }
                 definition
             })
             .collect::<Vec<_>>();
@@ -355,7 +368,15 @@ pub(crate) fn show_create(
                 index.name
             ));
         }
-        let ddl = format!("CREATE TABLE `{table}` (\n{}\n)", definitions.join(",\n"));
+        let ddl = format!(
+            "CREATE {}TABLE `{table}` (\n{}\n)",
+            if view.temporary(&table_name(name, database)?)?.is_some() {
+                "TEMPORARY "
+            } else {
+                ""
+            },
+            definitions.join(",\n")
+        );
         vec![vec![Cell::Text(table), Cell::Text(ddl)]]
     };
     Ok(Reply {

@@ -28,9 +28,12 @@ mod sequences;
 mod series;
 mod sql;
 mod storage;
+mod string_cast;
 mod string_functions;
 mod table_privileges;
 mod temporal_components;
+mod temporal_conversion;
+mod temporal_extract;
 mod time;
 mod time_zone;
 mod timestamp;
@@ -41,6 +44,13 @@ mod vector_metrics;
 mod vector_ops;
 mod views;
 mod write;
+
+#[cfg(test)]
+mod binary_storage_tests;
+#[cfg(test)]
+mod comment_storage_tests;
+#[cfg(test)]
+mod unicode_name_storage_tests;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

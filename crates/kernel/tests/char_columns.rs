@@ -77,12 +77,16 @@ fn char_values_metadata_transactions_and_restart() {
     assert_eq!(description.rows[1][1], Cell::Text("CHAR(3)".into()));
     assert_eq!(description.rows[2][1], Cell::Text("CHAR(1)".into()));
     assert_eq!(description.rows[3][1], Cell::Text("CHAR(0)".into()));
-    for statement in [
-        "INSERT INTO chars VALUES(5,'中🙂文字','x','')",
-        "UPDATE chars SET a='ab c' WHERE id=1",
+    for (statement, code, state) in [
+        (
+            "INSERT INTO chars VALUES(5,'中🙂文字','x','')",
+            20101,
+            "HY000",
+        ),
+        ("UPDATE chars SET a='ab c' WHERE id=1", 1406, "22001"),
     ] {
         let error = session.execute(statement, &[], false).unwrap_err();
-        assert_eq!((error.code, error.state), (1406, "22001"));
+        assert_eq!((error.code, error.state), (code, state));
         assert_eq!(
             sql(&mut session, "SELECT a,b,c FROM chars ORDER BY id").rows,
             result.rows

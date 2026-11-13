@@ -48,7 +48,7 @@ fn execute(
         }
         let mut names = HashSet::new();
         for field in &schema.fields {
-            if !names.insert(field.name.to_ascii_lowercase()) {
+            if !names.insert(crate::schema::fold_name(&field.name)) {
                 return Err(Error::new(
                     20301,
                     "HY000",
@@ -73,7 +73,8 @@ fn execute(
             .collect();
         let bound = crate::relation_bind::query(query, false)?;
         if crate::aggregate::needed(&bound) {
-            let (rewritten, output, plan) = crate::aggregate::plan(&bound, Some(&schema), context)?;
+            let (rewritten, output, plan) =
+                crate::aggregate::plan(&bound, Some(&schema), context, &[])?;
             let SetExpr::Select(select) = bound.body.as_ref() else {
                 unreachable!()
             };
@@ -122,7 +123,8 @@ fn execute(
         let schema = crate::series::schema();
         let bound = crate::relation_bind::query(query, false)?;
         if crate::aggregate::needed(&bound) {
-            let (rewritten, output, plan) = crate::aggregate::plan(&bound, Some(&schema), context)?;
+            let (rewritten, output, plan) =
+                crate::aggregate::plan(&bound, Some(&schema), context, &[])?;
             let SetExpr::Select(select) = bound.body.as_ref() else {
                 unreachable!()
             };

@@ -3,6 +3,89 @@ use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
 
 #[test]
+fn group_concat_aggregates_rows_nulls_distinct_tuples_and_nested_expansion() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE c(g INT, a VARCHAR(10), b VARCHAR(10))",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT GROUP_CONCAT(a,b) FROM c").rows,
+        vec![vec![Cell::Null]]
+    );
+    sql(
+        &mut session,
+        "INSERT INTO c VALUES (1,'a','bc'),(1,'ab','c'),(1,'a','bc'),(1,NULL,'x'),(2,NULL,NULL),(3,'',''),(3,'','')",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT g,GROUP_CONCAT(DISTINCT a,b SEPARATOR '|') FROM c GROUP BY g ORDER BY g"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("abc|abc".into())],
+            vec![Cell::Int(2), Cell::Null],
+            vec![Cell::Int(3), Cell::Text("".into())]
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT REPEAT(GROUP_CONCAT('a','b'),2),GROUP_CONCAT(1.20),GROUP_CONCAT(NULL)"
+        )
+        .rows,
+        vec![vec![
+            Cell::Text("abab".into()),
+            Cell::Text("1.20".into()),
+            Cell::Null
+        ]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT GROUP_CONCAT(a SEPARATOR ':') FROM c WHERE g=3"
+        )
+        .rows,
+        vec![vec![Cell::Text(":".into())]]
+    );
+    for text in [
+        "SELECT GROUP_CONCAT(a ORDER BY a) FROM c",
+        "SELECT GROUP_CONCAT(*) FROM c",
+        "SELECT GROUP_CONCAT(MAX(a)) FROM c",
+        "CREATE VIEW cv AS SELECT GROUP_CONCAT(a) AS x FROM c",
+    ] {
+        assert!(
+            session.execute(text, &[], false).is_err(),
+            "accepted {text}"
+        );
+    }
+    assert!(
+        session
+            .execute(
+                "SELECT GROUP_CONCAT(REPEAT('a',60000)) FROM generate_series(1,80) g",
+                &[],
+                false
+            )
+            .is_err()
+    );
+    assert!(
+        session
+            .execute(
+                "SELECT GROUP_CONCAT(CONCAT(REPEAT('a',65535),'b'))",
+                &[],
+                false
+            )
+            .is_err()
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM c").rows,
+        vec![vec![Cell::Int(7)]]
+    );
+}
+
+#[test]
 fn numeric_aggregates_bind_types_and_handle_empty_groups_and_distinct() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

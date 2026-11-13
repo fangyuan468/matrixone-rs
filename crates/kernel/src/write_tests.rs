@@ -644,6 +644,9 @@ fn alter_fault_child() {
         Ok("date") => "ALTER TABLE t ADD COLUMN n DATE FIRST",
         Ok("datetime") => "ALTER TABLE t ADD COLUMN n DATETIME(3) FIRST",
         Ok("time") => "ALTER TABLE t ADD COLUMN n TIME(3) DEFAULT '-12:34:56.1235' FIRST",
+        Ok("binary") => "ALTER TABLE t ADD COLUMN n BINARY(3) DEFAULT X'ff' FIRST",
+        Ok("varbinary") => "ALTER TABLE t ADD COLUMN n VARBINARY(3) DEFAULT X'ff00' FIRST",
+        Ok("blob") => "ALTER TABLE t ADD COLUMN n BLOB DEFAULT X'ff0080' FIRST",
         Ok("timestamp") => {
             "ALTER TABLE t ADD COLUMN n TIMESTAMP(3) DEFAULT '2024-01-01 12:00:00' FIRST"
         }
@@ -658,8 +661,7 @@ fn alter_fault_child() {
 
 #[test]
 fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
-    let executable = std::env::current_exe().unwrap();
-    for kind in [
+    alter_recovery(&[
         "int",
         "narrow",
         "uint32",
@@ -675,7 +677,17 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
         "json",
         "default",
         "sequence",
-    ] {
+    ]);
+}
+
+#[test]
+fn binary_alter_schema_and_rows_recover_together_after_fault_or_kill() {
+    alter_recovery(&["binary", "varbinary", "blob"]);
+}
+
+fn alter_recovery(kinds: &[&str]) {
+    let executable = std::env::current_exe().unwrap();
+    for &kind in kinds {
         for transaction in [false, true] {
             let stages: &[&str] = if transaction {
                 &["alter_catalog_written", "alter_rows_written"]
@@ -783,6 +795,12 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                         Cell::Timestamp("2024-01-01 04:00:00.000000".into())
                     } else if kind == "time" {
                         Cell::Time(-45_296_124_000)
+                    } else if kind == "binary" {
+                        Cell::Binary(vec![255, 0, 0])
+                    } else if kind == "varbinary" {
+                        Cell::Binary(vec![255, 0])
+                    } else if kind == "blob" {
+                        Cell::Binary(vec![255, 0, 128])
                     } else {
                         Cell::Null
                     };
@@ -817,6 +835,8 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "date" => "date",
                                     "datetime" => "datetime",
                                     "time" => "time",
+                                    "binary" | "varbinary" => "binary",
+                                    "blob" => "blob",
                                     "timestamp" => "timestamp",
                                     "boolean" => "boolean",
                                     "json" => "json",
@@ -849,6 +869,16 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                 Cell::Timestamp("2024-01-01 04:00:00.000000".into()),
                             ),
                             "time" => ("INSERT INTO t(id) VALUES(7)", Cell::Time(-45_296_124_000)),
+                            "binary" => {
+                                ("INSERT INTO t(id) VALUES(7)", Cell::Binary(vec![255, 0, 0]))
+                            }
+                            "varbinary" => {
+                                ("INSERT INTO t(id) VALUES(7)", Cell::Binary(vec![255, 0]))
+                            }
+                            "blob" => (
+                                "INSERT INTO t(id) VALUES(7)",
+                                Cell::Binary(vec![255, 0, 128]),
+                            ),
                             "boolean" => ("INSERT INTO t(id) VALUES(7)", Cell::Int(1)),
                             "json" => (
                                 "INSERT INTO t(n,id) VALUES('{\"a\":1}',7)",
@@ -889,7 +919,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                 )
                                 .unwrap_err()
                                 .code,
-                            1054
+                            20301
                         );
                     }
                     if kind == "sequence" {
@@ -935,6 +965,7 @@ fn alter_schema_and_rows_recover_together_after_fault_or_kill() {
                                     "date" => 51,
                                     "datetime" => 52,
                                     "time" => 60,
+                                    "binary" | "varbinary" | "blob" => 61,
                                     "timestamp" => 54,
                                     "boolean" => 55,
                                     "json" => 57,

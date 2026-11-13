@@ -11,7 +11,11 @@ uint64_t mors_feature_bits(void);
 /* Static process-lifetime UTF-8 string. Never free or modify. */
 const char *mors_kernel_version(void);
 
-/* ABI 9.0: bounded JSON request and owned batch reply, not an Arrow stream.
+/* ABI 14.0: bounded JSON request and owned batch reply, not an Arrow stream.
+ * Binary scalar projections use binary column/cell kinds; cell values are JSON
+ * arrays of byte integers, including zero and non-UTF-8 bytes. NULL is distinct.
+ * ABI 13 gateways do not know binary kinds and must not be mixed.
+ * C layout, buffer ownership and feature bits are unchanged.
  * DATETIME projections use datetime column and date_time string cell kinds.
  * ABI 8 gateways do not know DATETIME column/value kinds and must not be mixed.
  * DATE projections use date column and date string cell kinds.

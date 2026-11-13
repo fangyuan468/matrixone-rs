@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	server "github.com/fangyuan468/matrixone-rs/internal/gateway/mysqlproto"
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
@@ -355,6 +356,18 @@ func (h *handler) HandleStmtExecute(context any, query string, args []any) (*mys
 				}
 			} else {
 				args[i] = value.Bytes
+				switch value.Type {
+				case mysql.MYSQL_TYPE_BLOB, mysql.MYSQL_TYPE_TINY_BLOB, mysql.MYSQL_TYPE_MEDIUM_BLOB, mysql.MYSQL_TYPE_LONG_BLOB:
+					args[i] = kernel.Binary(value.Bytes)
+				case mysql.MYSQL_TYPE_STRING, mysql.MYSQL_TYPE_VAR_STRING, mysql.MYSQL_TYPE_VARCHAR:
+					if !utf8.Valid(value.Bytes) {
+						args[i] = kernel.Binary(value.Bytes)
+					}
+				}
+				if raw, ok := args[i].(kernel.Binary); ok && raw == nil {
+					// A TypedBytes value is non-NULL, including an empty BLOB.
+					args[i] = kernel.Binary{}
+				}
 			}
 		}
 	}

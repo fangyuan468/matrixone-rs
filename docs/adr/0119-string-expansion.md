@@ -1,0 +1,265 @@
+# ADR 0119：字符串扩展及共同表达式依赖
+
+日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
+
+## 十文件子范围交付边界
+
+2026-11-14 在构建输入未变的 `bbd67008…` 上只串行重跑指定十份原文件，全部严格完整通过，无忽略、异常或基础设施错误；完整清单见[统一验收](../mo-regression.md#2026-11-14-字符串十文件子范围统一验收)。原 34 另 24 份未执行，不以不同候选结果或历史守护加总。按用户本轮明确授权提交推送已验收子范围及累计共同依赖；其它已实现但未验收路径仍保留限制，不将后续能力总清单作为阻挡本子范围交付的前置条件。此前未提交冻结、失败和工程记录保留为历史事实。沿用相同源码已经通过的工程门禁，本轮不再执行 `make check` 或 1009；后续字符串文件先复现、窄测、对应官方原文件验收，不扩展到外键/CTE/窗口/几何。ABI 14 和持久格式最高 v63 继续遵从已记录的拒读和恢复契约，不部署。
+
+## 搜索、替换及切分共同能力接续（实施中）
+
+接续现有 owner 实现 REPLACE、INSTR、LOCATE、SUBSTRING_INDEX，及原字符串用例共同依赖 FIND_IN_SET/FINDINSET、EMPTY、STARTSWITH、ENDSWITH 和 BIN。依据固定 MO `func_binary.go::Replace/FindInSet/subStrIndex/getCount/StartsWith/EndsWith`、`vectorize/instr.Single`、`func_locate.go`、`func_unary.go::Bin/BinFloat/Empty` 与 `type_check.go::fixedTypeMatch/initFixed3`；不改官方输入或比较器。
+
+REPLACE、分隔符及集合匹配、前后缀保留原始字节，大小写敏感；空搜索串不替换，空集合字符串仍有一个空项。INSTR 的 ASCII 快路径和 Unicode 简单小写规则、LOCATE 的简单大写及字符位置复用固定 Unicode 15 数据；LOCATE 三参数保留源码的字节长度预检查和字符起点规则。SUBSTRING_INDEX 按从左开始的非重叠分隔符选择前/后段，浮点计数向零截断、UINT64 超范围饱和，最小负整数返回整串。BIN 的文本参数复用受检 signed CAST，DECIMAL 按重载转 DOUBLE，浮点在 int64 范围内截断，负整数输出 64 位补码；普通二进制列到数值等未接入转换仍明确拒绝。
+
+字节查找使用锁文件已存在的 `memchr = 2.8.3` 的安全 memmem API（MIT/Unlicense），提升为直接依赖；该库无网络、文件或凭证入口，Finder 仅借用输入且常量额外空间、线性最坏搜索时间。REPLACE 先扫描计算并检查输出预算，切分不构造全部片段数组；Unicode 展开沿用 4 MiB 上限。单次扫描受既有输入预算约束，不增加后台任务或取消机制。绑定、嵌套、写入、聚合及普通/预处理报文复用既有入口，新增函数继续拒绝持久视图，无 ABI 或持久格式变动。工程及官方结果须对新源码单独验证；此前 SHA `35d38860…` 的结果保留为历史，不覆盖本接续。
+
+同组原文件还依赖 `DATE_FORMAT(REPLACE(...),...)`、`SUBSTRING_INDEX(...,ABS(-2))` 和 UINT64 计数取余。复用 chrono、已有日期/时区转换、算术 owner 及 fixedTypeCastRule1 补入 DATE_FORMAT 常用日历/时钟 token、受检标量 ABS 的整数/浮点/文本子集和 UINT64 MOD；不合入保全数学分支。DATE_FORMAT 暂只接受字面量或参数格式，周编号 token 显式拒绝；未知 token 按 MO 输出该字符、尾 `%` 丢弃。ABS 的 DECIMAL 及中间表达式仍拒绝，向量重载保持原行为。UINT64 MOD 的窄整数组合沿用 UINT64 提升；与 BIGINT 的组合按 fixedTypeCastRule1 返回 DECIMAL(38,0)，源值范围完整落在 Rust i128 中，复用标准整数余数实现精确结果，未扩展通用 DECIMAL 中间运算。按原 session/DML 除零策略处理，窄 signed 来源的负数到 unsigned 和 UINT64 除法仍拒绝。新定义同样拒绝持久视图。
+
+## 字面量共同入口接续（实施中）
+
+同块补齐长度结果组合：固定 `type_check.go::fixedTypeCastRule1` 将 UINT64 与 UINT64 或小于 BIGINT 的整数提升至 UINT64。复用原算术 owner 及数值 CAST 的范围检查实现加、减、乘，使用 Rust checked 运算；NULL 传播，越界不截断，语句失败不保留部分写入。UINT64 与 BIGINT 的组合需 DECIMAL128，除法及完整隐式转换仍拒绝；新增 UINT64 算术的持久视图拒绝，保留旧读取器契约。
+
+冻结 SHA `473b4333…` 的 6 文件中 HEX 为 8/1/0/0，唯一失败是 B'...' 表达式入口，不能归因于 tester；BINARY 也存在 DATE/TIMESTAMP 类型化字面量入口缺失。该候选源码与后续改动分开验收，冻结证据保留原样。
+
+固定 MO `mysql_sql.y:12291–12349` 将 DATE/TIME/TIMESTAMP 后的字符串转成同名单参数函数；本实现让 sqlparser 的 TypedString 与这些函数共享既有 calendar、duration 与 session zone owner。支持已实现的字符串、日期和日期时间来源，以及 TIME 的整数/DECIMAL 和 TIMESTAMP 的既有 timestamp 来源；其他类型显式拒绝。字符串在 scale 6 解析，函数结果元数据按 MO 的 scale 0 展示，TIMESTAMP 的日期时间及瞬时来源截断至秒。既有时间类型的日期范围、错误和完整协议限制仍适用。
+
+固定 `base_binder.go:2470–2478` 与 `util/eval_expr_util.go::DecodeBinaryString` 将 B'...' 和 0b... 都保留为左补零的原始字节。候选改为保留 sqlparser 字节字面量 AST，复用标准 Rust 受检运算和现有结果预算，按原位串显示字段标签；字面量在数值 CAST、XOR、整数比较、字符串计数及截取位置、OCT、算术和一元正负号中按数值上下文转换，不将普通二进制列解释成数字。两个字符串的加法仍遵循 MO binder 的 CONCAT 规则，包括字节字面量；字符串输入保留前导零及非 UTF-8。空串及超八字节的数值转换明确拒绝，纯字节结果仍可保留任意预算内长度。新持久视图继续拒绝，不扩展旧读取器必须理解的新表达式 SQL。
+
+整数和浮点列的直接字面量赋值复用数值 CAST；默认值转换后归一为普通数值及对应 SQL，不给旧读取器留下需执行的新语法。INSERT SELECT 在既有授权、准备与物化路径中仅给顶层显式投影的直接字面量保留数值属性，并在空输入及 prepare 时也校验范围；普通二进制列、派生表达式及带通配符投影的字节到数值转换明确拒绝。格式和 ABI 仍沿用此前 v61/14，本接续不新增依赖。
+
+补充小测试实际复现了 REPEAT 的位串计数被绑定拒绝，以及默认值的语法形状检查遗漏；接入共同数值入口和默认形状校验后，35 项相关测试通过、2 项旧读取器条件忽略。一次编译因闭包借用生命周期约束失败，改为沿用求值器的推断生命周期后通过；原日志保留。此前工程检查在补齐这些入口前中止（143），不计作最终门禁。
+
+## 决定
+
+在现有字符串表达式绑定、求值和结果元数据路径实现 `LPAD`、`RPAD`、`REPEAT` 和 `SPACE`。填充长度按 Unicode 码点计数，超出 0–65535 返回 NULL；需要扩展而填充值为空时返回空字符串。重复次数为非正数时返回空字符串，结果字节数超过 65535 返回 NULL；乘法溢出和空串的大次数无需分配大结果。`SPACE` 对负整数返回空串，超过 8000 返回错误。表达式结果仍受现有 4 MiB 上限约束。
+
+字符串位置支持已有整数、BOOL、浮点、DECIMAL、DATE、DATETIME、TIMESTAMP、TIME、字符及 NULL 子集。直接 DECIMAL 字面量在通用浮点求值前保留原文本并复用有界精确转换；填充/重复计数按 MO signed cast 四舍五入，`SPACE` 的 DECIMAL 走 unsigned cast 向零截断，负数返回范围错误；整数负数仍为空串，显式浮点按 signed cast 四舍五入。计数在其他 NULL 参数前执行转换，不能吞掉错误。浮点文本复用 MO `floatToBytes` 的阈值和 FLOAT/DOUBLE 最短精度规则；日期时间按声明小数位展示，TIMESTAMP 使用会话时区。只拦截直接数值字面量及其括号/正负号，不伪装为通用 DECIMAL 表达式求值；纯 DECIMAL 中间计算仍明确拒绝；绑定层按实际子表达式类型允许 FLOAT/DOUBLE 与直接小数字面量的加、减、乘，内部纯 DECIMAL 子表达式不会因外层浮点操作数而放行，字面量最多 65 位、scale 最多 38。完整类型和二进制字符串、错误及字符集仍待对齐。持久视图沿用字符串函数的拒绝策略，以免旧读取器执行不支持的新定义。新函数在可绕过常规绑定的用户变量赋值和 LIMIT 入口也验证参数。
+
+接入相加时的 70 段链测试实际触发调试测试进程栈溢出：parser 的递归上限不限制左结合 AST。SQL owner 因此在 infix 克隆左操作数前及完整 AST 进入绑定前检查表达式深度，上限为 24；宽而浅的表达式仍由 4 MiB 结果预算约束。超过深度会显式返回解析错误；这也限制其他 SQL 及旧持久定义中的过深表达式，是登记的资源兼容差异，不等同 MO 的资源模型。
+
+同块补齐 MO binder 的字符串两侧 `+` → CONCAT 规则，复用现有追加预算和 NULL 规则；不改变数值相加。持久视图按绑定后的类型拒绝字符串相加，已有数值和向量运算视图维持既有契约。现有参数替换把 DECIMAL 值变成字符串，且通用 DECIMAL CAST 不支持；本块不改变该独立参数契约，预处理验证使用 DECIMAL 列，不能将其声明为完整的类型化参数支持。
+
+## 参考与取舍
+
+- 固定 MO 源码 [`doLpad`、`doRpad` 和 `builtInRepeat`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_builtin.go#L1392)、[`FillSpaceNumber`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_unary.go#L4392)、[`list_builtIn.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/list_builtIn.go) 和 [`MaxVarcharLen`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/container/types/bytes.go) 给出函数、重载和长度规则；官方原 case/result 是行为回归依据。复用现有的字符截取、受检整数转换和结果预算，并用 Rust 标准库迭代码点及受检乘法实现，不引入新依赖或复制 MO 向量执行器。
+- 独立无挂载 MO 4.2.8 / Connector/J 补充探针覆盖普通、预处理、NULL、无效转换及边界。镜像与固定源码是否同版 **Unverified**。镜像中 `SPACE(2.5)` 得到两个空格、`SPACE(CAST(2.5 AS DOUBLE))` 得到三个；固定源码的 [`strToSigned`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_cast.go#L5001) 只识别没有符号前缀的 `0x`，镜像对字符串 `'-0x1'` 却按负数处理。当前沿用固定源码的字符串转换，后续须在同版服务确认差异。
+
+- 浮点提升依据：固定源码 [`fixedTypeCastRule2` 的 float32/decimal → float64 规则](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/type_check.go#L1517)。字符串求值 owner 不依赖 binder；复合表达式检查放在绑定层，非常规求值入口验证整个函数，避免错拒绝 `REPEAT(s,float_column*0.2)` 或放行 `(0.1+0.2)*float_column`。其他含隐式 DECIMAL 的复合函数转换仍受限。
+
+- 接续依据：固定源码 [`decimal64ToSigned/decimal128ToSigned`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_cast.go#L3912)、[`decimalToUnsigned`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_cast.go#L4052)、[`floatToBytes`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_cast.go#L6411)、[`datetimeToStr/timestampToStr`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/func_cast.go#L3700) 和 [`BaseBinder` 的字符串加法重写](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L1680)。复用现有 `bigdecimal` 和数值 CAST owner，不新增依赖。
+
+## 验证
+
+继承候选的 34 份目标原文件均仍失败，候选同夹具新增 195 次匹配、丢失 0 次；45 份既有通过项保持。范围内其他文件仍有异常与一份清理连接错误，526 份未在本阶段运行。精确口径、逐文件及补充差分见[阶段回归](../mo-regression.md#2026-11-13-字符串填充与重复阶段回归)。普通和预处理查询、列及 NULL、失败写入原子性、受限视图、无效参数与非常规求值入口均有真实客户端或内核测试；逐行重绑的性能未测量。
+
+
+## 接续实现与验收
+
+2026-11-13：同一工作树、单一 writer 接续上述代码；先完成共同转换和表达式接入，再集中运行工程门禁、补充探针及相关官方原文件。继承的 probe/regression JSON 保留原样，本轮结果另存，不能把旧二进制结果算作本轮通过。
+
+最终二进制 `67b74e74bca68dbf3fc0f2ca6ef84261c71762b63c822fb75662fb3155bd06c3` 的 `make check` 返回 0，Rust 362 项通过、43 项条件忽略；旧版读取器条件测试未单独运行。34 份目标原文件仍全部失败，45 份既有通过文件保持，新增完整通过为 0；继承候选中的 FLOAT 乘小数字面量退步已修复，最终对继承候选丢失匹配为 0。未执行 1009 文件全量；完整字符串能力验收尚未完成，继续保留缺口。范围、各类文件状态、原输入不变证明和补充差分见[接续验收](../mo-regression.md#2026-11-13-字符串扩展接续验收)。
+
+
+## 字符串扩展共同依赖
+
+MO parser 将 TINYTEXT/MEDIUMTEXT/LONGTEXT 与 TEXT 归一到同一类型，故复用现有 Text 的存储、DDL、协议路径，不增加持久表示。整数写入 TEXT 与字符串写入有界整数复用既有数值 CAST 的范围检查。TRIM 按完整子串反复去除，SPLIT_PART 使用 UTF-8 字符与正整数位置，OCT 返回 DECIMAL(38,0)。GROUP_CONCAT 接入原聚合 owner，逐行连接多个参数，任一参数 NULL 则跳过该行，支持 tuple DISTINCT 和字面量 SEPARATOR；聚合内 ORDER BY 等未实现修饰显式拒绝，受 65535 字节单行与既有 4 MiB 分组预算限制。新函数持久视图继续拒绝。参考 MO `func_binary.go` 的 Trim/SplitPart、`func_unary.go` 的 Oct 和 `colexec/aggexec/concat2.go`、`agg_payload.go`，不新增依赖。
+
+历史守护口径为文件状态 passed 45，其中严格完整通过 42、含忽略 3；当前候选的三文件定向结果及剩余验收阻塞见本 ADR 末节，不与历史守护加总。
+
+
+2026-11-13 共同依赖接续：新增 FROM_UNIXTIME 单数值参数、TO_DATE/STR_TO_DATE 字符串解析，复用 chrono 日历校验、bigdecimal 精确拆秒及会话时区；支持数字年月日、月份名、时分秒、小数秒、12 小时制、复合时间及跳过字符 token，未实现的格式化版 FROM_UNIXTIME 明确拒绝。动态格式按 MO binder 返回 DATE。解析失败返回 NULL；零年不在现有日期类型范围。新增 BINARY 标量及十六进制字节字面量，普通/预处理结果可携带零字节和非 UTF-8；该阶段填充转换只接受有效 UTF-8，二进制列与二进制 GROUP_CONCAT 未实现；后续扩展及验证见末节。IS TRUE/FALSE 族、二进制整数字面量、signed XOR 及整数/文本比较复用检查转换。新增定义继续拒绝持久视图，不变更现有存储格式。Go/Rust JSON ABI 因 binary 值变体升至 14，双向混链门禁已验证；工程门禁结果另行登记，三文件阶段仍未通过。
+
+OCT 的 DECIMAL 参数按固定源码 `type_check.go:2077` 的低成本 DOUBLE 转换，再复用 `func_unary.go:5973` 的偶数舍入；纯 DECIMAL 中间表达式仍拒绝，不能借 OCT 绕过绑定限制。整数/文本字面量比较在空表上也校验常量转换；新混合比较视图拒绝，保留原 UINT64/text 视图契约。
+
+GROUP_CONCAT 的字段标签按 MO `mysql_sql.y:11641` 将显式或默认分隔符追加到函数参数展示，包含嵌套 REPEAT；不修改官方预期。BINARY(NULL) 与空字节串分开，补普通和预处理结果验证。
+
+字段标签由字符串 owner 统一供查询和聚合使用；移入后去除对 binder 的反向依赖，`make inventory` 的模块无环检查通过。首个标签断言暴露聚合仍使用原 AST 展示的问题，修正后字符串及聚合 23 项小测试通过；最终工程与官方阶段结果另行登记。
+
+ABI 14 混链门禁已通过：实际 ABI 13/14 的 Go 源码及 Rust 静态归档组成四组，13/13 与 14/14 成功，两种跨版本组合在版本检查拒绝；仅调整临时测试包名和链接路径，不修改版本判断。见[独立证据](../../compatibility/results/2026-11-13-string-binary-abi-gate-macos-arm64.json)。
+
+## 前一候选三文件定向验收状态
+
+此前候选 SHA `6a29e56a…` 最终 `make check` 返回 0：Rust 366 项通过、43 项条件忽略，Python、格式、Clippy、发布构建、Go race/vet、真实客户端和 native/SQL 强杀恢复检查通过；旧读取器条件测试未单独执行。二进制及 Rust 归档摘要与官方三文件和 ABI 门禁所用产物一致，源码及官方输入也未变。`make inventory` 记录 337 文件、73212 行，边界和无环检查通过；失败及中止的前次检查日志保留，不计通过。
+
+该旧候选三份直接原文件仅 LPAD/RPAD 严格完整通过；SPACE 有 2 条上游忽略，REPEAT 仍有 1 条失败。REPEAT 的原表头连续六空格被固定 tester 误拆为两列；已独立调用实际解析器和严格列宽比较复现，候选原始字段标签及行值与原文件一致。该文件仍记 failed，不修改原 case/result 或比较器。三文件阶段未全部通过，不提交推送；其余 31 份目标、历史守护及全量未重跑。最终工程结果见[定向验收](../mo-regression.md#2026-11-13-字符串扩展共同依赖定向验收)，不将历史候选结果覆盖当前源码。
+
+## 二进制持久列接续设计（工程已验证，官方整块未闭环）
+
+在上述未提交候选上继续复用 `Cell::Binary`，增加 BINARY(n)、VARBINARY(n) 和 BLOB 列；BINARY 未写长度时按固定 MO `build_util.go` 默认为 1，分别保留固定宽度、可变宽度及 BLOB 的目录类型。固定宽度赋值按字节补零，显式 BINARY CAST 按 `func_cast.go::explicitCastToBinary` 截断后补零；不把显式 CAST 的截断规则套入赋值。BINARY 函数按 `func_unary.go::doBinary` 截断到 255 字节。文本/二进制 CAST 共用现有数值与时间展示、精确字面量和长度校验，不引入另一套数值或日期实现。
+
+持久化继续使用现有 redb 目录及带类型 JSON 行。首次有效建列、添加列或保存带二进制字段的普通视图，在同一事务中提升最低读取格式至 v61；失败、回滚及无操作不升级，删除后不降级。复用 v58 二级索引和现有写集预算，BINARY/VARBINARY 唯一键比较保留补零后的原始字节；BLOB 索引及非整数主键仍按未实现路径拒绝。增加新格式恢复、故障注入、进程强杀及真实 v60 读取器拒读验证后才能声明该子能力可持久化。
+
+Go 仅处理二进制参数和结果报文，Rust 实现转换与存储。仍属未发布的 ABI 14 候选，C 布局和缓冲区所有权不变；补充二进制列类型及字节参数契约，保留现有通用 Go `[]byte` 文本参数行为。官方结果与 tester 均不修改；前一候选工程通过及三文件验收不能覆盖本节后续源码。
+
+固定 `func_cast.go::strToStr` 和官方 `dtype/binary.result` 确认普通字符来源按 rune 数校验，之后仅按字节补零，所以“时”可写 BINARY(2) 并保留三个字节；不能按声明宽度截断该赋值。数字和时间来源按渲染字节检查，BOOL 沿源码只补零。宽度零的字符串来源跳过长度检查，数字/时间来源仍受检查。错误码/文案、完整混合比较及字符集还没有全部对齐。
+
+普通字符串函数的字符串参数也共用既有类型化展示：FLOAT、DOUBLE、精确 DECIMAL、日期和各精度的时间类型；SUBSTRING 的位置、长度仍沿用原整数转换，不能将整个函数都按字符串处理。直接 DECIMAL 字面量保留原文本，纯 DECIMAL 中间表达式依旧拒绝。验证只在绑定结果为数值时应用该拒绝，避免把 `LENGTH(SPACE(2.5))` 的字符串结果误当作 DECIMAL 中间计算。逻辑文本结果中的 binary 值可以继续连接与进入条件函数；文本列赋值仍拒绝非 UTF-8。
+
+## 二进制表达式及无符号长度共同接入
+
+冻结候选 `ffb34539…` 的工程门禁通过（375 通过、44 条件忽略），真实 v60 读取器拒读 v61 测试单独通过；8 份定向官方原文件中严格通过 OCTET_LENGTH、LPAD/RPAD，SPACE 含 2 条忽略，另外 5 份失败。见[冻结证据](../../compatibility/results/2026-11-13-string-binary-storage-regression-macos-arm64.json)。这份记录不覆盖其后源码。
+
+逐条官方失败确认 CHAR_LENGTH 的 UINT64 结果被整数列赋值边界拒绝；复用 numeric_cast 的整数范围检查接入全部整数目标，保留目标 Cell 表示和批次原子性，不把长度结果改成 signed。固定 MO `func_cast.go::numericToNumeric/overflowForNumericToNumeric` 同样先验证边界再转换；UINT64 算术仍是缺口。
+
+HEX 复用字符串函数 owner，文本及二进制按原始字节输出大写十六进制；整数采用 64 位补码，FLOAT/DOUBLE 及 DECIMAL 到 DOUBLE 的路径按 `func_unary.go::HexFloat32/HexFloat64` 的 math.Round 转换，区别于 OCT 的偶数舍入。超出已有受检整数转换范围明确拒绝；输出分配前检查两倍字节数和 4 MiB 预算，纯 DECIMAL 中间计算及新持久函数视图仍拒绝。使用标准格式化，不增加依赖。
+
+BINARY/VARBINARY/BLOB 的有效 UTF-8（含零字节）可进入已有 LIKE/NOT LIKE 和 ASCII ILIKE 路径；非 UTF-8 输入明确拒绝，不替换字节后比较。固定 MO `func_builtin_regexp.go` 的 `likeFn/regularMatchForLikeOp` 复用正则，但常量优化部分按字节处理 `_` 等模式；本次保留既有正则 owner 的码点规则，完整常量优化、非 UTF-8 和 ILIKE Unicode 语义仍为已登记差异。现有 LIKE 预算、缓存、取消与持久视图拒绝策略保持，后续工程与原文件结果另行登记。
+
+## 最终二进制列与表达式定向结果
+
+最终候选（SHA `473b4333…`）集中执行 6 份直接原文件：严格完整通过 2、失败 4，无忽略、异常或基础设施错误；其余 1003 份（含原 34 目标另 31 份）未执行，历史守护未重跑。整块未通过验收，未提交推送、未启动全量。最终 `make check` 返回 0，Rust 377 通过、44 条件忽略，Go race/vet、真实客户端及恢复检查通过；真实 v60 读取器拒读 v61 单独通过，其余条件项未逐一补跑。 存储故障注入和强杀恢复、格式边界、真实客户端及重启均通过工程检查；341 个代码文件、74780 行，边界及模块无环检查通过。冻结初批 8 份与最终 6 份按各自二进制独立统计，不与历史守护加总。最终二进制 `473b4333280ea16a2e0db0fd3e23d0590cd682c364240f7fc5ea9ad9b2577be1`，原始输入及源码摘要一致；[逐文件、失败日志和剩余缺口](../mo-regression.md#2026-11-13-字符串扩展二进制列与表达式定向验收)。
+
+## 字面量共同入口最终定向结果
+
+本未提交候选 SHA `35d38860…` 仅串行运行 4 份直接相关官方原文件：严格完整通过 2 份、失败 2 份。其余 1005 份未执行，原 34 目标中另 32 份未执行；历史守护未重跑，不与旧候选或重叠范围加总。整块尚未验收通过，未提交推送、未启动 1009 全量。最终 `make check` 返回 0：Rust 381 通过、44 条件忽略，Python 18 项、格式、Clippy、发布构建、Go race/vet、真实客户端及 native/SQL 强杀恢复检查通过。真实 v60 读取器拒读 v61 的建表/ALTER/视图条件测试已单独通过；其余旧读取器条件项未逐一补跑。`make inventory` 为 341 个代码文件、75486 行，逐文件物理行数、跨语言边界及模块无环检查通过。 [原始逐文件、工程及剩余缺口](../mo-regression.md#2026-11-13-字符串扩展字面量共同入口定向验收)。
+
+## 搜索及切分冻结验收与标量表达式接续
+
+冻结候选 `9286ae29…` 的六文件为严格完整通过 1（EMPTY，原 34 之外）、失败 5；原 34 实际执行 3 份、通过 0、另 31 份未执行。工程门禁 Rust 386 通过、44 条件忽略；全量及历史守护未运行，不提交推送。详见[逐文件与根因](../mo-regression.md#2026-11-13-字符串搜索替换及切分共同依赖定向验收)。
+
+继续补齐同组字符串表达式的独立单列标量子查询与 ISNULL 入口。复用 ADR 0106 的事务视图、逐来源授权、作用域、准备/执行分离、查询缓存、取消、深度/个数及物化预算；单列的零行结果为 NULL、一行为该值、多行按固定 MO hashjoin/loopjoin 的 internal error 拒绝。类型保留子查询输出，不把行值转成 SQL 字面量。相关引用、行值、UPDATE/DELETE/VALUES 和 LIMIT 子查询仍明确拒绝；INSERT SELECT 复用已有源查询执行。持久视图继续拒绝，避免旧读取器执行新表达式。ISNULL 共用 IS NULL 的求值及 BOOL 类型，不能绕过子表达式绑定。无新依赖、ABI 或格式变动。本接续的工程及三文件结果见下节，前一搜索冻结结果不覆盖本候选。
+
+依据固定源码的 [`baseBindSubquery`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L516)、[`hashjoin` 的单行基数检查](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/colexec/hashjoin/join.go#L463)及 [`ISNULL` 重载](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/function/list_operator.go)。子查询字段标签使用现有 sqlparser AST 展示及 GenericDialect tokenizer，避免重复解码反斜杠；关键字小写、字符串去引号，保留字面量及标识符内容。该路径只生成结果标签，SQL 执行继续使用原 AST，不新建解析或执行实现；完整协议元数据仍需单独验收。
+
+
+## 标量表达式共同依赖冻结结果
+
+冻结候选 `0d5922df…` 三份直接官方原文件为 INSTR 91/0/0/0、SUBSTRING_INDEX 95/2/0/0、LOCATE 80/15/0/0（匹配/失败/忽略/异常）；严格完整通过 1 份、失败 2 份，无忽略、异常或基础设施错误。原 34 只执行两份，新增严格完整通过 INSTR 1 份，另 32 份未执行；LOCATE 在原范围之外。其余 1006 份及历史守护未重跑，不与前一搜索候选或重叠范围加总。三文件阶段及整块未通过，未提交推送、未启动全量。最终 `make check` 返回 0，Rust 389 通过、44 条件忽略，Go race/vet、真实客户端和恢复检查通过；旧读取器条件测试未单独重跑。`make inventory` 为 342 个代码文件、76657 行，逐文件行数、边界与无环检查通过。本候选不新增依赖、ABI 或持久表示，347 份源码/构建输入及原 case/result、resources 摘要在工程与官方验收前后一致。官方旧表头比较不能证明完整 wire 元数据；源码清单、失败及中止日志、最小测试和原文件包装器真实退出码见[完整记录](../mo-regression.md#2026-11-13-字符串标量表达式共同依赖定向验收)与[冻结证据](../../compatibility/results/2026-11-13-string-scalar-dependencies-regression-macos-arm64.json)。
+
+
+## 类型化字符串赋值接续设计（实施中）
+
+复用 `string_cast` 的既有类型化展示及边界，在 INSERT/UPDATE、INSERT SELECT、默认值与 ALTER 回填中统一 CHAR/VARCHAR/TEXT 的转换入口，保留 FLOAT 精度、DECIMAL scale、时间小数位及 TIMESTAMP 会话时区。文本列继续拒绝非 UTF-8，原 CHAR 超出部分仅 ASCII 空格可裁剪的已登记契约不扩大；二进制赋值长度及显式 BINARY CAST 的不同规则保留。默认值若需要新的转换，先归一为已有文本/字节字面量及 Cell，再持久化，不保存新函数表达式，无新格式或 ABI。
+
+INSERT VALUES 的直接字面量复用固定 MO `sql/util/eval_expr_util.go::SetInsertValueString` 的路径：数值文本保留原值，BOOL 为 1/0，与固定 `func_cast.go::boolToStr` 的一般转换一致。超长直接字符字面量按 `FormatCastErrorForInsertValue` 返回 internal error，按码点判断宽度、消息报告原字节长度、展示最多 100 码点并附省略号；不能把该格式套到 UPDATE 或普通 CAST 的列错误。列数、混合空行及显式列名的空行按 `bind_insert.go::initInsertReplaceStmt` 检查，错误行号从 1 开始；不通过改变错误文本放行非法写入。未执行新的官方文件，此前冻结候选只作为历史。
+
+接续小测试核实固定 `boolToStr` 输出 1/0；错误的 true 预期已修正。原生 FLOAT 参数用透明括号保留既有浮点字面量比较规则，同时不进入直接 VALUES 字面量拼写路径；改用 DOUBLE CAST 的中间候选曾造成 FLOAT 列比较回退，已由原 scalar_float 测试复现并修复。新的文本默认值规范为已有字符串 SQL，拒绝超过既有 65 位/38 位 scale 或非有限浮点的输入，不增加旧读取器所需语法。
+
+类型化赋值最终冻结候选 `9963233b…`：工程门禁通过（Rust 393 通过、44 条件忽略），最小相关测试 43 通过、2 条件忽略；旧读取器未单独补跑。三份官方原文件中 INSTR 91/0/0/0、SUBSTRING_INDEX 97/0/0/0 严格完整通过，LOCATE 82/13/0/0 仍失败。原 34 只执行两份，新增严格完整通过 SUBSTRING_INDEX 1 份，另 32 份未执行；LOCATE 在原范围之外。其余 1006 份及历史守护未重跑，不与历史加总。LOCATE 剩余解析文案、临时表及 11 处级联，通用错误与完整转换、字符集和协议元数据仍有缺口；三文件阶段及字符串整块未通过，未提交推送、未启动全量。[精确记录](../mo-regression.md#2026-11-13-类型化字符串赋值共同依赖定向验收)。
+
+
+## 会话临时表共同依赖（有界实现）
+
+固定 MO `frontend/session.go` 以会话别名管理临时表并在 Close 时清理；`temporary_table_session.sql` 要求会话隔离、同名遮蔽、DROP 后永久表重现、SHOW TABLES 隐藏临时表，`temporary_table_advanced.sql` 要求临时数据参与事务回滚。Rust Session 使用已有 redb 的 InMemoryBackend，复用 schema、write、query、索引和类型转换；不增加持久格式、ABI 或 Go SQL 路径。临时序列同样使用独立内存 redb，保留已有不随事务回滚的序列语义。
+
+查询 View 增加可选的会话临时目录快照，仅 schema/rows 解析优先命中临时表；数据库目录、身份和权限始终读取原 durable 快照。临时表创建沿用数据库 CREATE TABLE 授权，后续仅创建会话可访问；混合查询和 INSERT SELECT 的永久来源仍分别授权。持久视图创建拒绝引用临时表，执行既有持久视图时移除临时覆盖，防止同名注入。
+
+每个临时写语句单独使用 redb 写事务，错误直接 abort；显式事务开始保存 redb ephemeral savepoint，ROLLBACK 在新写事务中恢复，COMMIT 释放保存点。不能在长期 dirty 写事务中反复创建 savepoint（redb 明确拒绝）。会话销毁释放整个内存数据库，服务强杀或重启无需磁盘清扫。临时数据库提交前检查 allocated_pages × page_size，预算 64 MiB；这不是进程 RSS 上限，历史保存点、redb 缓存及当条语句的候选分配还受各自现有预算约束。TRUNCATE、ALTER 等未核准的临时表 DDL 显式拒绝；不把普通持久 DDL 静默套用。后续验证和更窄的限制按实际结果记录。
+
+
+数据库 DROP 的提交与会话临时目录快照在具体的数据库代际锁下配对；提交成功后才推进代际，事务回滚不发布。创建会话立即清除已删除数据库的临时对象，其他会话下一次获取快照时清除旧代际，防止 DROP/recreate 后同名临时表复活；锁只覆盖获取快照及 DROP 提交，不覆盖查询执行。现有全局单写事务限制未改变。128 张临时表/会话，临时序列另有 8 MiB 页预算；不支持的临时 DDL（包括 DROP TEMPORARY TABLE、ALTER、TRUNCATE、后建索引）、CTAS、外键和既有未实现查询明确拒绝。普通 DROP TABLE 优先删除同会话临时对象。
+
+解析错误适配引用固定 MO `parsers/dialect/mysql/mysql_lexer.go::Lexer.Error`、`scanner.go::PositionedErr.Error` 和 moerr ErrParseError：复用 sqlparser 的拒绝及 token span，把错误位置换为原 SQL 的 UTF-8 字节列及前一 scanner token 的末尾，返回 1064/HY000 和 MO 语法错误前缀。没有按 LOCATE SQL 或官方期望文本分支；非法语句继续拒绝。未改变词法错误、语义/范围拒绝、递归预算或旧存储 SQL 读取规则。sqlparser 与 MO grammar 的拒绝位置仍可能不同，1024 字节截断保持有效 UTF-8 并报告真实长度，不复现 MO 的 total-length=0 缺陷；不宣称全部 parser 错误对齐。
+
+
+事务内 DROP/recreate 后新建的临时表使用待提交代际，后续语句可见；COMMIT 后保留，ROLLBACK 恢复旧临时目录且不发布代际。最小测试已覆盖该边界、跨会话未提交 DROP 的旧快照和提交失效、撤权后的旧连接、预算拒绝后的原子性、临时类型不提升 durable v1 读取门禁、不生成磁盘序列侧库。真实 MySQL 普通/预处理和进程强杀路径的开发测试通过；最终冻结候选工程与原文件验收另行记录，不借用开发二进制结果。
+
+首次工程检查复现新错误适配将 MoDialect 的左结合 AST 深度预算错误误判为普通语法错误，原字符串资源测试失败。该预算在 parser 扩展内使用 ParserError::ParserError 携带本地诊断；现以共享常量标识并在 MO 语法适配前保留，sqlparser 自身递归预算及后置 AST 预算继续使用原拒绝路径。保留失败工程日志及原冻结源码，不将这次中止计为工程通过。
+
+修复后的字符串及临时表 22 项小测试通过；第二次工程检查仅在 rustfmt 门禁因该常量调用格式停止，尚未运行 Rust 测试，已按 rustfmt 修正并保留第二次冻结输入与日志。
+
+## 会话临时表共同依赖冻结结果
+
+
+最终冻结候选 `61d323a6…`：INSTR 91/0/0/0、SUBSTRING_INDEX 97/0/0/0、LOCATE 95/0/0/0 均严格完整通过，无忽略、异常或基础设施错误。LOCATE 新增但在原 34 范围之外；原范围实际只执行两份、新增严格完整通过 0、另 32 份未执行，其余 1006 份及历史守护未重跑，不加总。三文件子阶段通过，字符串整块仍未验收，未提交推送、未启动全量。
+
+最终 `make check` 返回 0（Rust 401 通过、44 条件忽略；Go race/vet、真实客户端及 native/SQL 强杀恢复通过），同归档关闭会话探针通过，确认活动临时保存点释放、永久写回滚及写者许可释放。两次失败门禁和源码归档保留；旧读取器条件测试未补跑，完整 wire 元数据仍未核验。346 个代码文件、78214 行，351 份源码/构建输入与工程及官方运行一致，原 case/result、resources 和 tester 输入未改。本接续无新依赖、ABI 或持久表示，未支持的临时 DDL、完整转换、字符集及原整块缺口继续保留。[完整冻结证据与限制](../mo-regression.md#2026-11-13-会话临时表及解析共同依赖定向验收)。
+
+## REPLACE 目录与时间提取共同依赖（实施中）
+
+接续 `61d323a6…`，不重做已冻结实现。下一子能力以原 REPLACE 文件为验收入口，连续补齐列注释、文本除法与 EXTRACT。固定 MO `build_ddl.go`/`build_alter_add_column.go` 按 1024 个字符限制列注释；在现有 Field 保存注释，由 SHOW COLUMNS/FULL COLUMNS 和 SHOW CREATE 展示，复用原 DDL/ALTER 事务与临时表隔离。空注释归一为空，不新增依赖或 ABI。非空注释首次落目录时同事务提升最低读取版本到 v62，防止真实 v61 读取器反序列化后丢弃元数据；失败、回滚、无操作不升级，删除不降级。读取时同时校验版本与注释长度；格式、故障/强杀恢复与真实旧读取器须验证后才能声明持久化。
+
+CREATE 与 ALTER ADD 的结构校验仅清空克隆 AST 的 COMMENT 字符串，schema owner 校验并保存原 AST 元数据，避免 sqlparser Display 对反斜杠后引号的有损回转。首轮工程检查期间，直接调用已编译内核复现 ALTER ADD 仍拒绝该注释，而 CREATE 成功；主动中止未完成门禁、保留日志和冻结输入，再补齐 ALTER 路径及实际注释、SHOW CREATE、重启回读测试。该中止不记为工程通过，官方验收尚未启动。
+
+除法和整数 DIV 的文本输入按固定 `list_operator.go` 的 fixedTypeCastRule2 提升到 DOUBLE，复用 numeric_cast 与既有除零/DML 原子性策略；不通过识别 REPLACE(NULL) 常量规避绑定。MOD 使用不同规则，DECIMAL 中间运算、二进制列数值转换及其它未实现来源继续拒绝。EXTRACT 复用 sqlparser AST、chrono、既有日期/时长解析和会话时区；按 `list_builtIn.go` 和 `func_binary.go::ExtractFrom*` 区分 DATE 的 UINT32 与其余来源的 VARCHAR，并保留零填充及组合单位格式。新增表达式持久视图继续拒绝。开发期间仅窄测试；实现闭合后再集中工程门禁及少量原文件验收，不沿用旧候选结果。
+
+第二次工程门禁发现旧 scalar_division 测试仍将文本 DIV 放在拒绝列表，返回 2（cargo test 101）；核对固定 MO INTEGER_DIV 的类型提升与 INT64 返回契约后，改成准确值及类型断言，拒绝列表保留文本 MOD 及其它非法输入。未修改官方 case/result；该门禁失败及来源快照单独保留，不计工程通过。
+
+第三次工程门禁由既有 vector_ops 错误码断言发现文本除法入口提前截获向量/文本向量字面量；标量分派须排除向量，保留原 vector_ops owner 的绑定、类型、除零与执行规则。普通及参数化 VECF32/VECF64 与文本标量混合查询补测；不通过更改原错误码断言消除该回归。该失败与输入单独保存，工程及官方验收须在修正后重新冻结。
+
+冻结 `8379a7e3…` 的四文件回放中，REPLACE 为 118/1/0/0，其余 INSTR、SUBSTRING_INDEX、LOCATE 分别为 91/0/0/0、97/0/0/0、95/0/0/0；阶段未通过。唯一 REPLACE 差异为 UPDATE 超长 CHAR 的转换诊断，非法写入仍拒绝。固定 `func_cast.go::strToStr/formatCastError` 与原 result 一致，普通列和常量使用不同诊断，长度判断按码点、错误消息报告字节。接续在 `string_cast` 内复用现有长度检查，为列依赖的字符串赋值增加该诊断，UPDATE 和 INSERT SELECT 共用。调用者用已有无行 schema 的绑定识别标量常量，不重复求值；聚合及子查询作为列来源；wildcard 投影缺少逐表达式来源信息，保持原诊断，避免将混合投影中的常量误称为列。直接 VALUES 保持专用格式；wildcard、普通 CAST、其余常量表达式、二进制目标、数字来源及完整转换错误仍是未闭环范围，不扩大成功转换或持久格式。
+
+
+
+REPLACE 共同依赖最终冻结 `e62c97ac…`：四份官方原文件均严格完整通过，REPLACE 新增 1 份（原 34 内），INSTR、SUBSTRING_INDEX、LOCATE 保持通过；原 34 仅执行三份、另 31 份未执行，LOCATE 在范围外。最终工程门禁通过（Rust 409 通过、45 条件忽略），真实 v61 读取器拒读 v62 单独通过，其余条件项未逐一补跑，完整 wire 元数据未核验。四文件子阶段通过、字符串整块未验收；未提交推送、未跑 1009 全量或历史守护。前一 `8379a7e3…` 的 REPLACE 118/1/0/0、前三轮失败/中止及全部旧候选完整保全；不同候选和重叠范围不加总。349 个代码文件、79329 行，354 份源码/构建输入与官方输入在门禁/回放前后一致。详见 [冻结结果](../mo-regression.md#2026-11-13-replace-目录与时间提取共同依赖定向验收)。
+
+## Unicode 名称共同依赖
+
+REVERSE 与 RTRIM/LTRIM 原文件中的全角表、列名称被 `schema::ident` 的 ASCII 限制拒绝，并引发后续级联。沿用 ADR 0083 的目录键及事务 owner，扩展至 Unicode 字母、数字和组合标记；名称上限为 64 个码点，仍拒绝结构分隔符 `.`、`/`、内部标记、空白及其他标点。此范围不代表完整 MO 标识符或字符集兼容。固定 MO `pkg/sql/parsers/tree/cstr.go` 的 `NewCStr` 在 lower 非零时使用 Go `strings.ToLower`，lower 为零时保留原名；本项目扩展既有折叠模式，不宣称实现完整 lower_case_table_names 设置。名称折叠复用现有锁定的 `unicode-case-mapping 0.5.0` Unicode 15 简单映射，字符类别复用已有 `unicode-general-category 1.1.0`，不引入依赖或规范等价归一。SQL 绑定、JOIN、分组及别名解析使用同一折叠规则，结果标签保留原有展示路径。
+
+首次持久化非 ASCII 库、表、列、索引或视图名时，同一事务准备既有格式前置表并升级最低读取版本至 v63；失败、回滚、无操作及会话临时表不得升级 durable 数据。旧 v62 二进制必须拒读，版本不降级，无自动迁移或部署。授权和所有权键仅要求租户数字前缀为 ASCII，名称仍由 schema 校验，不能因允许 UTF-8 而放宽前缀或分隔符。需要验证普通与预处理查询、大小写碰撞、邻接键/跨租户/授权、重启、故障注入和强杀恢复；本段设计不构成验证或官方通过声明。
+
+冻结 `0ea7413d…` 的集中工程门禁通过（Rust 417 通过、46 条件忽略；Go race/vet、真实客户端和恢复通过），Unicode 集成及九类名称变更的 54 个故障/强杀场景通过；真实 v62 拒读 v63 的条件测试单独执行 1 项，覆盖库、表、列、索引四场景，其余旧读取器条件项未逐一补跑。普通/预处理仅验证受影响的 UTF-8 标签、类型名与行值，完整协议元数据未核验。352 个代码文件、80021 行，361 份构建输入在门禁/官方回放前后一致。
+
+只集中回放 REVERSE、RTRIM/LTRIM 两份未改官方原文件：79/0/0/0 严格通过、147/7/0/0 仍失败；无忽略、异常或基础设施错误。原 34 本轮执行两份、新增严格完整通过 REVERSE 1 份，另 32 份及历史守护未执行，不加总旧结果；新增相对历史 `490a4c24…`，未在 e62 冻结上补跑变更前基线。剩余 DECIMAL CAST、位运算、日期诊断与 tester 表头拆列未闭环，全部保留失败。表头拆列复用既有反射探针独立复现，未改列标签、原文件、tester 源码或 classes/jars。两文件阶段和字符串整块仍未通过验收，未提交推送、未启动 1009 全量；此前候选全部保全。开发夹具失败及两次无 raw log 的交互命令如实记录，不把修正夹具计为新增产品能力。[逐文件结果、失败归因与冻结证据](../mo-regression.md#2026-11-13-unicode-名称共同依赖定向验收)。
+
+
+## 字符串数值转换及位运算共同依赖（接续中）
+
+在现有 DECIMAL owner 共用列声明与 CAST 的精度校验（默认 38,0，precision 1–65，scale 不超过 precision），将文本、整数、BOOL、DECIMAL 列/表达式及直接十进制数值字面量接入显式 DECIMAL/NUMERIC/DEC CAST。直接字面量保留原始拼写，复用 BigDecimal、HalfUp、1024 字节输入及指数绝对值 1024 的既有预算，舍入后再次检查位宽。固定 MO `types.Parse64/Parse128/Parse256` 跳过 ASCII 空格；列赋值和 CAST 共用该入口，资源校验先检查未去空格的原输入。NULL 传播。DECIMAL 到已有整数 CAST 复用精确有符号舍入/无符号截断及目标宽度检查，转 FLOAT/DOUBLE 使用十进制解析及已有有限值/范围检查；转字符串沿用已有类型化展示。
+
+依据固定源码 `function/func_cast.go` 的 strToDecimal、decimalToSigned/Unsigned/Float 与 `types/decimal.go` 的解析/缩放；复用锁定 bigdecimal，不新增依赖。FLOAT/DOUBLE 或科学记数法数值字面量到 DECIMAL 继续明确拒绝：固定 MO 的 Decimal64/128FromFloat64 有独立缩放舍入算法，不能用最短浮点文本声称等价。普通二进制到 DECIMAL、完整 MO 文本语法/诊断、通用 DECIMAL 中间计算和类型化参数仍有缺口。显式 CAST 可给现有文本参数恢复声明的结果类型，不改变 ABI 中 DECIMAL 参数被替换为文本的既有契约。
+
+同组复用原 XOR 入口补入 `&`/`|`，支持有界 INT64 转换与 NULL，以及 BINARY/VARBINARY 的逐字节 AND/OR/XOR。两侧字节长度必须相等，保留零字节与无效 UTF-8；不匹配按固定 MO `func_compare.go::operatorOpBitAnd/Or/XorStrFn` 返回错误；结果仍受 4 MiB 上限。直接字节字面量保持原有数值上下文，在含真实二进制值的表达式中使用字节重载；混合类型和完整隐式提升仍有缺口，位聚合未实现。新增持久 CAST/位运算视图明确拒绝，未改变持久 SQL 表示或存储/ABI 版本，现有 v63/ABI14 候选不变。
+
+DECIMAL CAST 的列标签复用已有字符串 AST 展示，按固定 MO `tree.CastExpr.Format/InternalType.Format` 使用小写 CAST/类型名及 precision/scale 间的逗号空格，函数名依 FuncExpr.Format 保留原拼写；不按旧 result 中不一致的空格切换格式。
+
+DATE 写入解析失败的诊断使用与固定 MO `types.ParseDateCast` 一致的 TrimSpace 后输入；无效日期仍拒绝，批次保持原子性，不放宽日历校验。验证先覆盖精确边界、嵌套函数、列、NULL、失败批次、预处理及受影响结果字段，工程门禁后再集中回放直接相关原文件。冻结结果见下，不继承旧候选通过数。
+
+本组最终冻结 `8ae8fcf6…` 的工程门禁通过（Rust 420 通过、46 条件忽略；Go race/vet、普通/预处理真实客户端及 native/SQL 强杀恢复通过）。仅回放 REVERSE、RTRIM/LTRIM 两份未改官方原文件：79/0/0/0 保持严格完整通过，152/2/0/0 仍失败，无忽略、异常或基础设施错误。本轮新增严格完整通过 0，原 34 另 32 份、全部其余 1007 份及历史守护未执行，不加总旧结果。两文件阶段和字符串整块仍未验收，未提交推送、未启动全量。353 个代码文件、80478 行，362 份最终构建输入及官方输入在门禁和回放前后一致；本轮未单独执行旧读取器条件项，完整 wire 元数据未核验。
+
+RTRIM/LTRIM 剩余第 173、174 行是固定 tester 表头四空格拆列；复核上阶段独立探针和相同输入，未重跑旧探针，保留本轮真实失败。第 12、13 行精确 CAST、第 19、20 行 NULL 位运算和第 164 行日期诊断已可执行并被 tester 记为 success，但旧格式含特殊字符标签不比较文本；旧 `&` 不支持文本还会被当作单列表头、零行数据，接受正确的空 SELECT。新的独立反射探针验证了该比较盲区，不执行数据库、不改比较器或原文件；不得把语句匹配当作完整协议、旧错误行为或整文件通过。产品值、精度/scale、边界和失败原子性由内核及客户端断言另行验证。
+
+开发新增标签断言曾返回 101，核对固定 MO 保留函数拼写后仅修正错误预期；第一轮工程门禁在 Clippy 阶段主动终止（-15），随后将 BINARY 位运算结果类型修正为固定 MO 默认宽度 255，实际字节不补齐，VARBINARY 默认 65535。修正后的窄测试和集中门禁通过，原失败/中止与冻结输入全部保全。本组未增依赖、ABI 或持久表示；完整转换、位聚合、DECIMAL 中间计算、类型化参数、字符集及完整协议元数据等缺口保留。[逐文件、工程和比较盲区证据](../mo-regression.md#2026-11-13-字符串数值转换及位运算共同依赖定向验收)。
+
+
+## 字符串切片类型及位置转换共同依赖（接续中）
+
+接续冻结 `8ae8fcf6…`，SUBSTRING/SUBSTR/MID 的 CHAR 来源选择固定 MO `list_builtIn.go` 的 CHAR 重载，返回默认 CHAR(255)，不沿用输入宽度或对实际结果补空格；BLOB 与二进制来源按 `fixedTypeMatch` 及隐式转换优先级选择 BLOB 重载。固定 `func_binary.go::SubStringWith2Args/SubStringWith3Args` 使用 Unicode rune 切片，非 UTF-8 字节逐个替换为 U+FFFD，零字节保留；BLOB 结果沿用已有原始字节 Cell/ABI，Go 只编码既有类型，不加入 SQL 逻辑。位置/长度共用 numeric_cast 的受检 INT64 转换及精确 DECIMAL 舍入，直接数值字面量复用 expansion_value，避免超宽整数在一般求值前丢失诊断或精度。LEFT/RIGHT 与 SPLIT_PART 复用该参数入口，不扩大一般 DECIMAL 中间计算。
+
+无新依赖、ABI 或持久格式；持久切片视图继续拒绝。现有 Kind::Text 同时表示文本列和普通字面量，TEXT 三参数返回类型仍有缺口，本轮不以猜测来源替代类型绑定；完整字符集、隐式类型提升、协议元数据及类型化参数仍未闭环。先验证字符/字节、嵌套、列/聚合/派生表、NULL/空结果、精确边界、失败批次和普通/预处理真实客户端，形成子能力后再串行回放对应未改原文件。旧候选结果只保留为历史。
+
+
+首个切片冻结 `eda52db9…` 的集中工程门禁通过（Rust 423 通过、46 条件忽略），两份原文件为 MID 91/0/0/0 严格通过、SUBSTR 85/4/0/0 失败；两文件阶段仍未通过。完整来源、日志和首次审计在 `target/string-slice-dependencies-final/`，便携记录保留不覆盖。SUBSTR 第 49、50 行为已拒绝的缺列表达式诊断，第 69、70 行为未命名投影的外层括号标签；值和类型相同，不能算文件通过。
+
+继续同一组共同依赖：固定 MO `base_binder.go::bindColRef` 对缺失表达式列返回 InvalidInput，`query_builder.go::appendSelectList` 在没有显式别名时递归剥去投影最外层 ParenExpr，再生成 heading。沿用现有 bind owner，仅将表达式查找失败映射到已有 20301/HY000，底层 schema 的 DDL/DML 目标列查找契约不变。query、聚合、JOIN 投影标签及 relation_bind 合成的原表达式别名共用 bind::unparenthesized 去除最外层括号，保留内部运算括号、表达式求值和显式别名；不按 DISTINCT、函数名、原 case 行号或 expected 文本分支。先补空表/NULL、派生表、普通/预处理及失败写入的窄测试，再集中门禁和同两份原文件验证。无新持久表示、依赖或 ABI。
+
+新增窄测曾因将 UPDATE PREPARE 误认为已完成表达式绑定而返回 101；核对 engine 的 prepare 分支后，改为分别验证普通 UPDATE 与 SQL PREPARE 后 EXECUTE 的拒绝。UPDATE PREPARE 仍延后绑定，不把该行为登记为 MO 已兼容，也不扩大本组为完整 DML 预绑定。原失败日志保留在 target/string-slice-binding-dependencies-dev/rust-narrow-1.log。
+
+首次集中 inventory 返回 2，发现将括号辅助函数放在 sql 高层造成 aggregate -> sql -> aggregate 环；make check 尚未启动。辅助函数移入现有 bind 表达式 owner，四处标签入口只增加对既有绑定层的依赖，不新增模块、不修改依赖检查器。原日志保留在 target/string-slice-dependencies-final-2/inventory.log。
+
+最终未提交冻结 `e202c722…` 的集中工程门禁通过（Rust 424 通过、0 失败、46 条件忽略；Go race/vet、真实客户端及恢复检查通过），364 份构建输入与回放一致。SUBSTR 89/0/0/0、MID 91/0/0/0 两份未改原文件均严格完整通过，无忽略、异常或 infra；相对真实 eda 基线新增 SUBSTR 1 份，MID 保持。原 34 另 32 份和历史守护未执行，未跑全量，不加总旧候选。两文件子阶段通过，字符串整块未验收，不提交推送；TEXT 三参数类型、完整转换、UPDATE PREPARE 预绑定、字符集和完整 wire 元数据等限制保留。首次 eda 失败证据及 inventory 环失败保全；最终来源、逐文件、失败日志和审计见 [定向验收](../mo-regression.md#2026-11-13-字符串切片及绑定共同依赖定向验收)。无新依赖、ABI、持久格式或部署。
+
+## 字符串组合的聚合及精确中间计算（接续中）
+
+接续 e202 冻结，沿用 aggregate 的分组/重写及 4 MiB 状态预算，补入 ANY_VALUE。固定 MO `list_agg.go::ReturnFirstArgType` 和 `aggexec/any2.go::BatchFill` 保留来源类型并选取首个非 NULL 值；空输入/全 NULL 返回 NULL，不承诺无 ORDER BY 的任意值顺序。嵌套字符串投影复用现有聚合重写，不在字符串函数内执行聚合。分组别名与序号解析后，按 `group_binder.go` 拒绝当前查询层内的聚合；子查询独立绑定。未分组列诊断按 `having_binder.go` 生成通用列名错误，不特判官方语句。
+
+DECIMAL64/128 的加、减、乘复用已锁定 BigDecimal/BigInt 与现有 decimal owner。类型与结果 scale 依据固定 `type_check.go::fixedTypeCastRule1`、`list_operator.go`；小数字面量与超宽整数字面量在算术参数绑定/求值时恢复精确类型，不经 f64。普通直接字面量投影仍有既有类型缺口。加减先对齐 scale 并检查物理有符号系数位宽；乘法以宽中间值计算，按固定 `arith_decimal_fast.go` 截断 scale，再检查结果位宽。赋值/显式 CAST 继续按声明 precision 舍入和校验，不能将表达式的物理位宽与列精度混为一谈。DECIMAL256、浮点混合转换、除法/取余及完整类型化参数仍受限，未知语义明确拒绝。
+
+新增聚合与精确算术持久视图继续拒绝，不增加持久表示、依赖或 ABI。先完成列、嵌套字符串、聚合、NULL/空输入、资源边界、失败写入原子性及真实客户端窄测，再集中工程门禁与直接官方原文件；本段不构成新验收，历史结果不迁移到新候选。
+
+UTC_TIMESTAMP 复用现有 temporal_conversion、chrono 和 EvalContext：每条执行语句捕获一次 SystemTime，所有行、派生查询和独立子查询共享该时刻；SET 用户变量的同批赋值同样共享。返回 UTC DATETIME，默认 scale 0，只接受 0–6 的整数精度字面量，按精度截断；不受 session time_zone 影响。负精度与超过 6 的诊断依据固定 MO list_builtIn.go/func_unary.go；动态精度和完整类型化参数仍明确拒绝。持久视图不接受该函数，不引入时钟服务、依赖或格式变化。DECIMAL 分派保留既有向量/标量浮点 owner，不能提前截获原向量重载。
+
+开发失败保留在 target/string-composition-dependencies-dev/：首次聚合接口变动漏了 derived_query 两处调用（101），随后新夹具误用单参数 CONCAT、误将 CONCAT_WS 的全 NULL 输出写为空串（101），对照固定源码修正；旧测试仍期待显式 CAST 后精确算术 DIV 被拒绝，改为正确值断言；三处新 SET 结果读取误用尚不支持的 SELECT @变量，改由已有 SQL PREPARE/EXECUTE USING 验证。上述失败不计验收通过，官方原文件和 tester 未修改。
+
+新增 ANY_VALUE 状态预算夹具曾用超出 REPEAT 既有 65535 字节上限的单次输出，实际正确返回 NULL，故 unwrap_err 失败（rust-narrow-8.log，101）。改由 CONCAT 拼接合法 REPEAT 块形成 4 MiB 标量，验证 group/DISTINCT 状态预算拒绝及后续查询可用；第九次窄测通过。此修正未改变 REPEAT 语义。
+
+首次集中门禁 inventory、Python、格式及 Clippy 通过，Rust 测试编译和已执行的 106 项通过、7 条件忽略；在尚未完成门禁时，核对发现 binary_columns 两组本地断言仍要求拒绝精确中间值的 TEXT/BINARY/HEX 转换，已主动终止自有测试子进程（make check 2，未计通过）。快照、归档和中止日志保留在 target/string-composition-dependencies-final/，该目录未执行官方回放。对照既有转换 owner 与固定 MO HEX 浮点重载，将旧断言补为精确值及 EXECUTE USING 赋值验证，不放宽产品转换或修改官方文件。
+
+第二次集中门禁在 decimal_columns 的旧 `SELECT a+1` 拒绝断言失败（make check 2，cargo test 101），实际返回精确 2.24/-0.24/NULL。部分执行的 175 通过、1 失败、20 条件忽略不算门禁通过，来源及日志保留在 target/string-composition-dependencies-final-2/，未执行官方回放。全面检索本地 DECIMAL 测试后，将该断言及 Go 同类 UPDATE 拒绝改为精确值、precision/scale、事务回滚与重启检查；溢出、未实现转换和格式检查保留。相关内核窄测 6 通过、1 旧读取器条件忽略，最终集中门禁另行记录。
+
+最终冻结 `d5f0c1a7…` 的集中门禁返回 0（Rust 428 通过、0 失败、46 条件忽略；Go race/vet、普通/预处理客户端及恢复通过）。仅对 CONCAT_WS 一份未改原文件实际串行执行 e202 基线 46/7/0/0 与新候选 53/0/0/0，新增严格完整通过 1 份（原 34 内），无忽略、异常或 infra；原 34 另 33 份、全部其余 1008 份及历史守护未执行，不加总旧结果。单文件子阶段通过，字符串整块未验收，未提交推送、未跑全量。357 个代码文件、81843 行，366 份构建输入及官方输入在门禁/回放一致，旧 e202 输入和冻结保全。旧读取器条件项单独执行 0 项，完整 wire 元数据未核验，固定 tester 标签/零行盲区保留。全部来源、失败日志及逐文件结果见[定向验收](../mo-regression.md#2026-11-13-字符串组合共同依赖定向验收)。无新依赖、ABI、格式或部署；动态 UTC 精度、DECIMAL256、除法/取余、完整混合转换、TEXT/预绑定/字符集及类型化参数等限制保留。
+
+
+## 字符串 DML 准备期绑定共同依赖（接续中）
+
+Confirmed（变更前）：普通 UPDATE/DELETE 已在行扫描前绑定 WHERE，UPDATE 亦绑定赋值；但 Session 的 PREPARE 分支只检查权限、关系限定名和 INSERT 列数，没有检查 UPDATE/DELETE 目标 schema、赋值与谓词，INSERT VALUES 也没有绑定目标字符串转换。这会让非法 DML 在准备期被接受，错误推迟至执行。沿用固定 MO `build_update.go::rewriteUpdateQueryLastNode`、`build_insert.go` 的计划构造及类型绑定边界，不在 Go 侧解析 SQL。
+
+准备期与执行共用 write owner 的目标/schema、谓词、赋值目标/重复检测及字符串转换类型校验。PREPARE 仅绑定，不扫描行、不求值参数或值表达式、不分配自增序号、不修改表或事务；SQL PREPARE 与协议 PREPARE 复用 Session 入口。关系限定名先由现有 relation_bind 归一，权限仍先在原命令上检查；临时表使用当前会话 View，永久表、视图写入和系统表保护规则保持。INSERT SELECT 复用现有源查询绑定和目标转换，准备时跳过仅用于执行的字面量值转换；执行仍重新编译/绑定实际参数和当前 schema/权限。
+
+参数继续遵从既有 NULL 代入的准备契约，尚不新增完整参数类型推导或缓存计划。长度、数值溢出、除零等值错误在执行期校验；准备期不将 NULL 代入当成已验证所有实际参数。复用现有 binder/string_cast，不新增依赖、ABI、格式或持久表达式能力。先补内核和真实客户端的空表/过滤、错误限定名、默认值、参数、撤权/DDL 及事务/临时表隔离窄测，子能力稳定后再集中工程门禁和少量直接相关未改官方文件。整块仍未验收，不提交推送，不跑全量。
+
+实现沿用 [ADR 0018](0018-session-sql-prepare.md) 的成功后登记/失败保留旧语句、执行重绑定契约和 [ADR 0096](0096-single-relation-binding.md) 的限定来源归一。新增 5 项内核测试与真实客户端测试覆盖准备期错误、不求值不写入/不消耗序号、默认值、事务和临时表、撤权及 DDL 后执行。旧切片窄测曾因仍要求非法 UPDATE PREPARE 延迟报错而返回 101；修改该本地断言后 14 项相关窄测通过，失败日志保全，不改官方文件。
+
+最终未提交冻结 `bbd67008…` 的一次集中 `make check` 返回 0（Rust 433 通过、0 失败、46 条件忽略；Go race/vet、真实客户端及恢复通过）。仅串行实际执行 d5f 基线和新候选各两份未改原文件：SPLIT_PART 均为 102/0/0/0，预处理事务均为 101/0/0/0，均严格完整通过，无忽略、异常或 infra。两份是功能/事务回归，不能证明全部非法 PREPARE 或类型转换兼容；原 34 只执行 SPLIT_PART，新增严格完整通过 0、另 33 份未执行，预处理事务在原范围外。全部其余 1007 份及历史守护未跑，不加总历史。两文件子阶段通过，字符串整块未验收，未提交推送、未跑全量。359 个代码文件、82261 行，368 份构建输入及官方输入在门禁/回放一致；旧 d5f 来源、冻结与证据保全，旧读取器条件项单独执行 0 项，完整 wire 元数据未核验。完整参数类型推导、非字符串完整转换、TEXT/字符集/协议及其它整块缺口仍在；无新依赖、ABI、格式或部署。详细来源、失败日志与逐文件结果见[定向验收](../mo-regression.md#2026-11-14-字符串-dml-准备期绑定共同依赖定向验收)。

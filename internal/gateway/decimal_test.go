@@ -51,9 +51,22 @@ func TestDecimalTextPreparedAndRestart(t *testing.T) {
 			t.Fatalf("rounded overflow: %v", err)
 		}
 	}
-	if _, err := db.Exec("UPDATE d SET a=a+1 WHERE id=1"); err == nil {
-		t.Fatal("unsupported decimal arithmetic accepted")
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE d SET a=a+1 WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	var updated string
+	if err := tx.QueryRow("SELECT a FROM d WHERE id=1").Scan(&updated); err != nil || updated != "2.24" {
+		t.Fatalf("exact arithmetic assignment: %q %v", updated, err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	check()
 	stop()
 	db, stop = startTestServer(t, path)
 	check()

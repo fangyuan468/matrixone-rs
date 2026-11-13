@@ -70,7 +70,7 @@ func TestVarcharTextBinaryUnicodeConstraintsAndRestart(t *testing.T) {
 	assertRows(db)
 	_, err = db.Exec("INSERT INTO names(name) VALUES('ok'),('四个字符')")
 	var mysqlError *driver.MySQLError
-	if !errors.As(err, &mysqlError) || mysqlError.Number != 1406 || string(mysqlError.SQLState[:]) != "22001" {
+	if !errors.As(err, &mysqlError) || mysqlError.Number != 20101 || string(mysqlError.SQLState[:]) != "HY000" {
 		t.Fatalf("overlong error: %v", err)
 	}
 	assertRows(db)

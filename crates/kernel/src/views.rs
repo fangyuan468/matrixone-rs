@@ -76,12 +76,15 @@ fn version(view: &View<'_>) -> Result<u64> {
             .map_or(1, |v| v.value()))
     }
     match view {
-        View::Read(tx, _) => get(&tx.open_table(FORMAT).map_err(storage)?),
-        View::Write(tx, _) => get(&tx.open_table(FORMAT).map_err(storage)?),
+        View::Read(tx, _, _) => get(&tx.open_table(FORMAT).map_err(storage)?),
+        View::Write(tx, _, _) => get(&tx.open_table(FORMAT).map_err(storage)?),
     }
 }
 
 pub(crate) fn definition(view: &View<'_>, name: &str) -> Result<Option<Definition>> {
+    if view.temporary(name)?.is_some() {
+        return Ok(None);
+    }
     if version(view)? < 34 {
         return Ok(None);
     }
@@ -97,8 +100,8 @@ pub(crate) fn definition(view: &View<'_>, name: &str) -> Result<Option<Definitio
     }
     let key = view.key(name);
     let found = match view {
-        View::Read(tx, _) => read(&tx.open_table(DEFINITIONS).map_err(storage)?, &key)?,
-        View::Write(tx, _) => read(&tx.open_table(DEFINITIONS).map_err(storage)?, &key)?,
+        View::Read(tx, _, _) => read(&tx.open_table(DEFINITIONS).map_err(storage)?, &key)?,
+        View::Write(tx, _, _) => read(&tx.open_table(DEFINITIONS).map_err(storage)?, &key)?,
     };
     if found.is_some() && !view.schema(name)?.view {
         return Err(storage("view definition does not match catalog"));
@@ -138,7 +141,7 @@ pub(crate) fn altered_column_schemas(
     if version(view)? < 34 {
         return Ok(Vec::new());
     }
-    let View::Write(tx, _) = view else {
+    let View::Write(tx, _, _) = view else {
         return Err(storage("ALTER TABLE requires a write transaction"));
     };
     let definitions = tx.open_table(DEFINITIONS).map_err(storage)?;
@@ -252,6 +255,7 @@ pub(crate) fn altered_column_schemas(
                     view_field.auto_increment = false;
                     view_field.sequence_slot = None;
                     view_field.default = None;
+                    view_field.comment.clear();
                     schema.fields.insert(index, view_field);
                 }
                 ColumnChange::Drop => {
@@ -375,6 +379,39 @@ pub(crate) fn schema(
         ));
     }
     // Older readers must still understand every persisted view definition.
+    struct NewExpressions(bool);
+    impl Visitor for NewExpressions {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if matches!(expr, Expr::Function(f) if crate::temporal_conversion::supports(&f.name.to_string().to_ascii_lowercase()) || f.name.to_string().eq_ignore_ascii_case("isnull"))
+                || matches!(
+                    expr,
+                    Expr::TypedString { .. }
+                        | Expr::Extract { .. }
+                        | Expr::IsTrue(_)
+                        | Expr::IsFalse(_)
+                        | Expr::IsNotTrue(_)
+                        | Expr::IsNotFalse(_)
+                        | Expr::BinaryOp {
+                            op: sqlparser::ast::BinaryOperator::BitwiseAnd
+                                | sqlparser::ast::BinaryOperator::BitwiseOr
+                                | sqlparser::ast::BinaryOperator::BitwiseXor,
+                            ..
+                        }
+                )
+            {
+                self.0 = true;
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut temporal = NewExpressions(false);
+    let _ = query.visit(&mut temporal);
+    if temporal.0 {
+        return Err(Error::unsupported(
+            "stored views using new scalar conversions are not implemented",
+        ));
+    }
     // A format-gated aggregate view is a separate storage capability.
     if crate::aggregate::needed(query) {
         return Err(Error::unsupported(
@@ -392,12 +429,31 @@ pub(crate) fn schema(
         .map(|from| table_name(relation(from)?, context.database))
         .transpose()?;
     let source = source.as_ref().map(|name| view.schema(name)).transpose()?;
-    // Scalar division was not executable by older readers. Existing vector
-    // division views remain readable without requiring a new storage format.
-    struct ScalarDivide<'a>(Option<&'a Schema>);
-    impl Visitor for ScalarDivide<'_> {
+    // Older readers cannot execute scalar division or string addition.
+    // Existing vector/numeric arithmetic views keep their reader contract.
+    struct NewArithmetic<'a>(Option<&'a Schema>);
+    impl Visitor for NewArithmetic<'_> {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if matches!(expr, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("abs"))
+                && !matches!(crate::bind::validate_expr(expr, self.0), Ok(kind) if crate::vector_ops::is_vector(&kind))
+            {
+                return ControlFlow::Break(());
+            }
+            if matches!(
+                expr,
+                Expr::BinaryOp {
+                    op: sqlparser::ast::BinaryOperator::Plus
+                        | sqlparser::ast::BinaryOperator::Minus
+                        | sqlparser::ast::BinaryOperator::Multiply,
+                    ..
+                }
+            ) && matches!(
+                crate::bind::validate_expr(expr, self.0),
+                Ok(Kind::Uint64 | Kind::Decimal(..))
+            ) {
+                return ControlFlow::Break(());
+            }
             if matches!(
                 expr,
                 Expr::BinaryOp {
@@ -408,12 +464,47 @@ pub(crate) fn schema(
             {
                 return ControlFlow::Break(());
             }
+            if let Expr::BinaryOp { left, op, right } = expr
+                && matches!(
+                    op,
+                    sqlparser::ast::BinaryOperator::Eq
+                        | sqlparser::ast::BinaryOperator::NotEq
+                        | sqlparser::ast::BinaryOperator::Lt
+                        | sqlparser::ast::BinaryOperator::LtEq
+                        | sqlparser::ast::BinaryOperator::Gt
+                        | sqlparser::ast::BinaryOperator::GtEq
+                )
+                && let (Ok(left), Ok(right)) = (
+                    crate::bind::validate_expr(left, self.0),
+                    crate::bind::validate_expr(right, self.0),
+                )
+            {
+                let text =
+                    |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
+                // UINT64/text comparison already existed before this stage.
+                let integer = |kind: &Kind| kind.is_integer() && *kind != Kind::Uint64;
+                if (integer(&left) && text(&right)) || (integer(&right) && text(&left)) {
+                    return ControlFlow::Break(());
+                }
+            }
+            if matches!(
+                expr,
+                Expr::BinaryOp {
+                    op: sqlparser::ast::BinaryOperator::Plus,
+                    ..
+                }
+            ) && matches!(
+                crate::bind::validate_expr(expr, self.0),
+                Ok(Kind::Varchar(_))
+            ) {
+                return ControlFlow::Break(());
+            }
             ControlFlow::Continue(())
         }
     }
-    if query.visit(&mut ScalarDivide(source.as_ref())).is_break() {
+    if query.visit(&mut NewArithmetic(source.as_ref())).is_break() {
         return Err(Error::unsupported(
-            "stored views using scalar division are not implemented",
+            "stored views using new arithmetic or integer/text comparisons are not implemented",
         ));
     }
     let mut fields = Vec::new();
@@ -435,6 +526,7 @@ pub(crate) fn schema(
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        comment: String::new(),
                     });
                 }
             }
@@ -460,6 +552,7 @@ pub(crate) fn schema(
                     auto_increment: false,
                     sequence_slot: None,
                     default: None,
+                    comment: String::new(),
                 });
             }
             _ => return Err(Error::unsupported("view projection is not implemented")),
@@ -495,7 +588,7 @@ pub(crate) fn set_grant(
     grant: bool,
     with_option: bool,
 ) -> Result<()> {
-    let version = version(&View::Write(tx, tenant))?;
+    let version = version(&View::Write(tx, tenant, None))?;
     if with_option && version < 44 {
         return Err(storage("view grant option format is not initialized"));
     }
@@ -577,7 +670,7 @@ fn grant_allows(
         Ok(false)
     }
     match view {
-        View::Read(tx, _) => find(
+        View::Read(tx, _, _) => find(
             &tx.open_table(GRANTS).map_err(storage)?,
             tenant,
             scope,
@@ -585,7 +678,7 @@ fn grant_allows(
             require_option,
             version,
         ),
-        View::Write(tx, _) => find(
+        View::Write(tx, _, _) => find(
             &tx.open_table(GRANTS).map_err(storage)?,
             tenant,
             scope,
@@ -611,7 +704,7 @@ pub(crate) fn remove_object(tx: &WriteTransaction, tenant: u64, name: &str) -> R
 }
 
 pub(crate) fn remove_database(tx: &WriteTransaction, tenant: u64, database: &str) -> Result<()> {
-    if version(&View::Write(tx, tenant))? < 34 {
+    if version(&View::Write(tx, tenant, None))? < 34 {
         return Ok(());
     }
     let start = tenant_key(tenant, &format!("{database}."));
@@ -628,7 +721,7 @@ pub(crate) fn remove_database(tx: &WriteTransaction, tenant: u64, database: &str
 }
 
 pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
-    if version(&View::Write(tx, tenant))? < 34 {
+    if version(&View::Write(tx, tenant, None))? < 34 {
         return Ok(());
     }
     let start = tenant_key(tenant, "");
@@ -645,7 +738,7 @@ pub(crate) fn remove_tenant(tx: &WriteTransaction, tenant: u64) -> Result<()> {
 }
 
 pub(crate) fn remove_role(tx: &WriteTransaction, tenant: u64, role: u64) -> Result<()> {
-    if version(&View::Write(tx, tenant))? < 34 {
+    if version(&View::Write(tx, tenant, None))? < 34 {
         return Ok(());
     }
     let start = if tenant == 0 {
@@ -677,7 +770,7 @@ pub(crate) fn validate_catalog(
 ) -> Result<()> {
     fn key_parts(key: &str) -> Result<(u64, &str)> {
         if let Some(rest) = key.strip_prefix('\x01') {
-            if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+            if rest.len() < 18 || !rest.as_bytes()[..16].is_ascii() || rest.as_bytes()[16] != b'/' {
                 return Err(storage("invalid view tenant key"));
             }
             let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
@@ -735,7 +828,7 @@ pub(crate) fn validate_catalog(
                     || !fields.insert(&field.name)
             })
             || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
-            || View::Write(tx, tenant)
+            || View::Write(tx, tenant, None)
                 .database_exists(name.split('.').next().unwrap())
                 .is_err()
             || (!definition.database.is_empty()
@@ -787,7 +880,7 @@ pub(crate) fn validate_catalog(
             || !valid_grant(scope, marker.value(), version)
             || (tenant != 0 && tenants.get(tenant).map_err(storage)?.map(|v| v.value()) != Some(1))
             || (scope != "*"
-                && View::Write(tx, tenant)
+                && View::Write(tx, tenant, None)
                     .database_exists(scope.split('.').next().unwrap())
                     .is_err())
             || !exact_target_valid

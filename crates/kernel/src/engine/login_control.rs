@@ -222,8 +222,8 @@ fn inspect(
         }};
     }
     let state = match view {
-        View::Read(tx, _) => read!(tx),
-        View::Write(tx, _) => read!(tx),
+        View::Read(tx, _, _) => read!(tx),
+        View::Write(tx, _, _) => read!(tx),
     };
     Ok((password_policy::read(view)?, state))
 }
@@ -255,7 +255,7 @@ impl Engine {
 
     fn record_auth_attempt_inner(self: &Arc<Self>, attempt: &AuthAttempt) -> Result<()> {
         let tx = self.db.begin_read().map_err(storage)?;
-        let (policy, state) = inspect(&View::Read(&tx, attempt.tenant), attempt)?;
+        let (policy, state) = inspect(&View::Read(&tx, attempt.tenant, None), attempt)?;
         let now = time_ms()?;
         if locked(state, policy.0[9], now) {
             return Err(Error::new(
@@ -272,7 +272,7 @@ impl Engine {
         }
         drop(tx);
         let (tx, _permit) = self.write()?;
-        let (policy, mut state) = inspect(&View::Write(&tx, attempt.tenant), attempt)?;
+        let (policy, mut state) = inspect(&View::Write(&tx, attempt.tenant, None), attempt)?;
         let now = time_ms()?;
         if locked(state, policy.0[9], now) {
             return Err(Error::new(

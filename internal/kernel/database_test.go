@@ -142,3 +142,41 @@ func TestNativeVector64ParameterContract(t *testing.T) {
 		t.Fatalf("vector64 precision/type lost: %+v %v", row, values)
 	}
 }
+
+func TestBinaryParameterContract(t *testing.T) {
+	for _, item := range []struct {
+		input       any
+		kind, value string
+	}{
+		{Binary{0, 255, 128}, "binary", "[0,255,128]"},
+		{Binary{}, "binary", "[]"},
+		{Binary(nil), "null", ""},
+		{[]byte("text"), "text", `"text"`},
+		{[]byte(nil), "null", ""},
+	} {
+		got, err := parameter(item.input)
+		if err != nil || got.Type != item.kind || string(got.Value) != item.value {
+			t.Fatalf("%T: %+v %v", item.input, got, err)
+		}
+	}
+	if _, err := parameter([]byte{255}); err == nil {
+		t.Fatal("ordinary byte parameter accepted non-UTF-8 text")
+	}
+	engine, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	s, err := engine.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := s.Execute(context.Background(), "SELECT ?,?,?", Binary{0, 255, 128}, Binary{}, Binary(nil))
+	if err != nil || len(got.Rows) != 1 || len(got.Rows[0]) != 3 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if string(got.Rows[0][0].Value) != "[0,255,128]" || string(got.Rows[0][1].Value) != "[]" || got.Rows[0][2].Type != "null" {
+		t.Fatalf("binary ABI: %+v", got)
+	}
+}

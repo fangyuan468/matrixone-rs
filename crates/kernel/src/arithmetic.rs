@@ -3,6 +3,56 @@ use crate::types::*;
 use sqlparser::ast::{BinaryOperator, Expr, Value, Visit, Visitor};
 use std::ops::ControlFlow;
 
+// Direct byte literals retain the existing numeric-context conversion. Stored
+// binary values and BINARY casts select MO's byte-by-byte overload instead.
+pub(crate) fn binary_bitwise_kind(left: &Expr, l: &Kind, right: &Expr, r: &Kind) -> Option<Kind> {
+    let binary = |k: &Kind| matches!(k, Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_));
+    if !((binary(l) && crate::string_functions::binary_number(left).is_none())
+        || (binary(r) && crate::string_functions::binary_number(right).is_none()))
+        || !(binary(l) || crate::conditional::null_literal(left))
+        || !(binary(r) || crate::conditional::null_literal(right))
+    {
+        return None;
+    }
+    Some(
+        if matches!(l, Kind::Varbinary(_)) || matches!(r, Kind::Varbinary(_)) {
+            Kind::Varbinary(65535)
+        } else {
+            Kind::FixedBinary(255)
+        },
+    )
+}
+
+pub(crate) fn binary_bitwise(left: Cell, right: Cell, op: &BinaryOperator) -> Result<Cell> {
+    if left == Cell::Null || right == Cell::Null {
+        return Ok(Cell::Null);
+    }
+    let (Cell::Binary(mut left), Cell::Binary(right)) = (left, right) else {
+        return Err(Error::unsupported(
+            "binary bitwise operand type is not implemented",
+        ));
+    };
+    if left.len() != right.len() {
+        return Err(Error::new(
+            20101,
+            "HY000",
+            "internal error: Binary operands of bitwise operators must be of equal length",
+        ));
+    }
+    if left.len() > MAX_RESULT {
+        return Err(Error::resource("binary bitwise result exceeds 4 MiB"));
+    }
+    for (a, b) in left.iter_mut().zip(right) {
+        *a = match op {
+            BinaryOperator::BitwiseAnd => *a & b,
+            BinaryOperator::BitwiseOr => *a | b,
+            BinaryOperator::BitwiseXor => *a ^ b,
+            _ => unreachable!(),
+        };
+    }
+    Ok(Cell::Binary(left))
+}
+
 fn boolean_literal(expr: &Expr) -> bool {
     match expr {
         Expr::Value(Value::Boolean(_)) => true,
@@ -11,26 +61,21 @@ fn boolean_literal(expr: &Expr) -> bool {
     }
 }
 
-fn decimal_literal(expr: &Expr) -> bool {
-    crate::decimal::literal(expr)
-        .is_some_and(|value| value.contains('.') && !value.contains(['e', 'E']))
-}
-
 // The existing binder classifies decimal literals as floating point. Do not
 // silently use that approximation in division, even through another scalar
-// expression. A direct literal explicitly cast to a supported numeric type
-// has already chosen the existing CAST semantics.
-fn implicit_decimal(expr: &Expr) -> bool {
+// expression. A validated explicit CAST has already chosen its conversion;
+// its inner binder rejects decimal operations that are not implemented.
+pub(crate) fn implicit_decimal(expr: &Expr) -> bool {
     struct Find {
-        direct_cast_depth: usize,
+        cast_depth: usize,
     }
     impl Visitor for Find {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Cast { expr, .. } if decimal_literal(expr)) {
-                self.direct_cast_depth += 1;
+            if matches!(expr, Expr::Cast { .. }) {
+                self.cast_depth += 1;
             }
-            if self.direct_cast_depth == 0
+            if self.cast_depth == 0
                 && matches!(expr, Expr::Value(Value::Number(value, _)) if value.contains('.') && !value.contains(['e', 'E']))
             {
                 ControlFlow::Break(())
@@ -39,16 +84,13 @@ fn implicit_decimal(expr: &Expr) -> bool {
             }
         }
         fn post_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Cast { expr, .. } if decimal_literal(expr)) {
-                self.direct_cast_depth -= 1;
+            if matches!(expr, Expr::Cast { .. }) {
+                self.cast_depth -= 1;
             }
             ControlFlow::Continue(())
         }
     }
-    expr.visit(&mut Find {
-        direct_cast_depth: 0,
-    })
-    .is_break()
+    expr.visit(&mut Find { cast_depth: 0 }).is_break()
 }
 
 fn unsigned(kind: &Kind) -> bool {
@@ -65,6 +107,116 @@ fn width(kind: &Kind) -> u8 {
         Kind::Int24 | Kind::Uint24 | Kind::Int32 | Kind::Uint32 => 32,
         _ => 64,
     }
+}
+
+// String length returns UINT64. MO fixedTypeCastRule1 keeps UINT64 with
+// unsigned integers or signed integers up to INT32. BIGINT mixing requires
+// DECIMAL128, which remains outside this arithmetic subset.
+pub(crate) fn uint64_kind(
+    op: &BinaryOperator,
+    left: &Expr,
+    l: &Kind,
+    right: &Expr,
+    r: &Kind,
+) -> Result<Kind> {
+    if *op == BinaryOperator::Modulo
+        && ((*l == Kind::Uint64 && *r == Kind::Int) || (*r == Kind::Uint64 && *l == Kind::Int))
+    {
+        // fixedTypeCastRule1 promotes BIGINT/UINT64 to DECIMAL128. Both
+        // integer domains fit exactly in i128, including negative divisors.
+        return Ok(Kind::Decimal(38, 0));
+    }
+    let supported = |expr: &Expr, kind: &Kind| {
+        crate::conditional::null_literal(expr)
+            || matches!(
+                kind,
+                Kind::Uint64
+                    | Kind::Uint8
+                    | Kind::Uint16
+                    | Kind::Uint24
+                    | Kind::Uint32
+                    | Kind::Int8
+                    | Kind::Int16
+                    | Kind::Int24
+                    | Kind::Int32
+            )
+    };
+    if !matches!(
+        op,
+        BinaryOperator::Plus
+            | BinaryOperator::Minus
+            | BinaryOperator::Multiply
+            | BinaryOperator::Modulo
+    ) || !supported(left, l)
+        || !supported(right, r)
+    {
+        return Err(Error::unsupported(
+            "UINT64 arithmetic conversion or operator is not implemented",
+        ));
+    }
+    Ok(Kind::Uint64)
+}
+
+pub(crate) fn decimal_integer_modulo(left: Cell, right: Cell, zero_is_error: bool) -> Result<Cell> {
+    if left == Cell::Null || right == Cell::Null {
+        return Ok(Cell::Null);
+    }
+    let integer = |value| match value {
+        Cell::Int(value) => Ok(i128::from(value)),
+        Cell::UInt(value) => Ok(i128::from(value)),
+        _ => Err(Error::unsupported(
+            "DECIMAL remainder requires integer sources",
+        )),
+    };
+    let (left, right) = (integer(left)?, integer(right)?);
+    if right == 0 {
+        return if zero_is_error {
+            Err(Error::new(1365, "22001", "division by zero"))
+        } else {
+            Ok(Cell::Null)
+        };
+    }
+    // Inputs are at most 64 bits, so neither i128::MIN / -1 nor overflow
+    // is reachable. This is exact integer remainder, not decimal arithmetic.
+    Ok(Cell::Decimal((left % right).to_string()))
+}
+
+pub(crate) fn uint64_arithmetic(
+    op: &BinaryOperator,
+    left: Cell,
+    right: Cell,
+    division_by_zero_is_error: bool,
+) -> Result<Cell> {
+    if left == Cell::Null || right == Cell::Null {
+        return Ok(Cell::Null);
+    }
+    let (Cell::UInt(a), Cell::UInt(b)) = (
+        crate::numeric_cast::cast(left, &Kind::Uint64)?,
+        crate::numeric_cast::cast(right, &Kind::Uint64)?,
+    ) else {
+        unreachable!()
+    };
+    let result = match op {
+        BinaryOperator::Plus => a.checked_add(b),
+        BinaryOperator::Minus => a.checked_sub(b),
+        BinaryOperator::Multiply => a.checked_mul(b),
+        BinaryOperator::Modulo if b == 0 => {
+            return if division_by_zero_is_error {
+                Err(Error::new(1365, "22001", "division by zero"))
+            } else {
+                Ok(Cell::Null)
+            };
+        }
+        BinaryOperator::Modulo => a.checked_rem(b),
+        _ => {
+            return Err(Error::unsupported(
+                "UINT64 arithmetic operator is not implemented",
+            ));
+        }
+    };
+    result
+        .map(Cell::UInt)
+        .ok_or_else(|| Error::new(1690, "22001", "data out of range: UINT64 arithmetic"))
 }
 
 pub(crate) fn validate(
@@ -103,6 +255,23 @@ pub(crate) fn validate(
         return Err(Error::unsupported(
             "DECIMAL division and remainder are not implemented",
         ));
+    }
+    if matches!(op, BinaryOperator::Divide | BinaryOperator::MyIntegerDivide)
+        && (l.is_text() || r.is_text())
+    {
+        let supported = |kind: &Kind| {
+            kind.is_text() || kind.is_integer() || matches!(kind, Kind::Float | Kind::Float32)
+        };
+        if supported(l) && supported(r) {
+            return Ok(if *op == BinaryOperator::MyIntegerDivide {
+                Kind::Int
+            } else {
+                Kind::Float
+            });
+        }
+    }
+    if *op == BinaryOperator::Modulo && (*l == Kind::Uint64 || *r == Kind::Uint64) {
+        return uint64_kind(op, left, l, right, r);
     }
     let supported = |kind: &Kind| {
         (kind.is_integer() && *kind != Kind::Uint64) || matches!(kind, Kind::Float | Kind::Float32)
@@ -178,6 +347,23 @@ pub(crate) fn evaluate(
     if left == Cell::Null || right == Cell::Null {
         return Ok(Cell::Null);
     }
+    // fixedTypeCastRule2 promotes text division to DOUBLE. Use the same
+    // checked conversion as explicit CAST, including malformed text -> zero.
+    let (left, right) = if matches!(op, BinaryOperator::Divide | BinaryOperator::MyIntegerDivide)
+        && (matches!(left, Cell::Text(_)) || matches!(right, Cell::Text(_)))
+    {
+        (
+            crate::numeric_cast::cast(left, &Kind::Float)?,
+            crate::numeric_cast::cast(right, &Kind::Float)?,
+        )
+    } else {
+        (left, right)
+    };
+    if *op == BinaryOperator::Modulo
+        && (matches!(left, Cell::UInt(_)) || matches!(right, Cell::UInt(_)))
+    {
+        return uint64_arithmetic(op, left, right, division_by_zero_is_error);
+    }
     if let (Cell::Int(a), Cell::Int(b)) = (&left, &right) {
         if *b == 0 {
             return zero();
@@ -240,4 +426,42 @@ pub(crate) fn evaluate(
     } else {
         Ok(Cell::Float(value))
     }
+}
+
+// Scalar ABS is shared by the string slicing count expressions. Keep the
+// existing vector overload separate and refuse implicit decimal intermediates.
+pub(crate) fn abs_kind(expr: &Expr, kind: &Kind) -> Result<Kind> {
+    if boolean_literal(expr) || implicit_decimal(expr) {
+        return Err(Error::unsupported(
+            "ABS conversion for this type is not implemented",
+        ));
+    }
+    if kind.is_integer() {
+        return Ok(if unsigned(kind) || *kind == Kind::Uint64 {
+            Kind::Uint64
+        } else {
+            Kind::Int
+        });
+    }
+    match kind {
+        Kind::Float | Kind::Float32 => Ok(Kind::Float),
+        Kind::Text | Kind::Char(_) | Kind::Varchar(_) => Ok(Kind::Int),
+        _ => Err(Error::unsupported(
+            "ABS conversion for this type is not implemented",
+        )),
+    }
+}
+
+pub(crate) fn abs(value: Cell, kind: &Kind) -> Result<Cell> {
+    let value = crate::numeric_cast::cast(value, kind)?;
+    Ok(match value {
+        Cell::Null | Cell::UInt(_) => value,
+        Cell::Int(value) => Cell::Int(
+            value
+                .checked_abs()
+                .ok_or_else(|| Error::new(1690, "22001", "data out of range: ABS BIGINT"))?,
+        ),
+        Cell::Float(value) => Cell::Float(value.abs()),
+        _ => unreachable!(),
+    })
 }

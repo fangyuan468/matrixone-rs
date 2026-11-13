@@ -1,6 +1,9 @@
 //! Bounded string operations shared by scalar expressions and predicates.
 use crate::types::*;
-use sqlparser::ast::{Expr, Query, Visit, Visitor};
+use sqlparser::ast::{
+    CastKind, Expr, FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Query,
+    TrimWhereField, Value, Visit, Visitor,
+};
 use std::ops::ControlFlow;
 
 pub(crate) fn is_string_function(name: &str) -> bool {
@@ -26,18 +29,169 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "mid"
             | "left"
             | "right"
+            | "lpad"
+            | "rpad"
+            | "repeat"
+            | "space"
+            | "trim"
+            | "split_part"
+            | "oct"
+            | "binary"
+            | "hex"
+            | "bin"
+            | "replace"
+            | "instr"
+            | "locate"
+            | "substring_index"
+            | "find_in_set"
+            | "findinset"
+            | "empty"
+            | "startswith"
+            | "endswith"
     )
+}
+
+pub(crate) fn is_expansion(name: &str) -> bool {
+    matches!(name, "lpad" | "rpad" | "repeat" | "space")
+}
+
+pub(crate) fn binary_literal(value: &str) -> Result<Vec<u8>> {
+    if !value.len().is_multiple_of(2) || !value.is_ascii() {
+        return Err(bad("invalid hexadecimal byte literal"));
+    }
+    (0..value.len())
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&value[i..i + 2], 16)
+                .map_err(|_| bad("invalid hexadecimal byte literal"))
+        })
+        .collect()
+}
+
+pub(crate) fn bit_literal(value: &str) -> Result<Vec<u8>> {
+    if !value.bytes().all(|b| matches!(b, b'0' | b'1')) {
+        return Err(bad("invalid bit literal"));
+    }
+    let size = value.len().div_ceil(8);
+    if size > MAX_RESULT {
+        return Err(Error::resource("bit literal exceeds 4 MiB"));
+    }
+    // As in MO DecodeBinaryString, pad the first group on the left. Work
+    // backwards to avoid allocating an intermediate padded bit string.
+    let mut result = vec![0; size];
+    for (i, bit) in value.bytes().rev().enumerate() {
+        result[size - 1 - i / 8] |= (bit - b'0') << (i % 8);
+    }
+    Ok(result)
+}
+
+// MO marks byte literals for numeric conversion; ordinary text/binary columns
+// do not acquire that flag. Keep the distinction at the expression boundary.
+pub(crate) fn binary_number(expr: &Expr) -> Option<Result<Cell>> {
+    let bytes = match expr {
+        Expr::Nested(inner) => return binary_number(inner),
+        Expr::Value(Value::SingleQuotedByteStringLiteral(value)) => bit_literal(value),
+        Expr::Value(Value::HexStringLiteral(value)) => binary_literal(value),
+        _ => return None,
+    };
+    Some(bytes.and_then(|bytes| {
+        if bytes.is_empty() || bytes.len() > 8 {
+            return Err(Error::new(
+                1690,
+                "22001",
+                "binary literal outside integer range",
+            ));
+        }
+        let number = bytes.iter().fold(0u64, |n, b| (n << 8) | u64::from(*b));
+        Ok(i64::try_from(number).map_or(Cell::UInt(number), Cell::Int))
+    }))
+}
+
+pub(crate) fn numeric_kind(expr: &Expr, kind: &Kind) -> Result<Kind> {
+    Ok(match binary_number(expr) {
+        Some(value) => match value? {
+            Cell::UInt(_) => Kind::Uint64,
+            _ => Kind::Int,
+        },
+        None => kind.clone(),
+    })
+}
+
+pub(crate) fn numeric_value<'a, F>(expr: &'a Expr, eval: &F) -> Result<Cell>
+where
+    F: Fn(&'a Expr) -> Result<Cell>,
+{
+    binary_number(expr).unwrap_or_else(|| expansion_value(expr, eval))
 }
 
 fn valid_arity(name: &str, count: usize) -> bool {
     match name {
         "length" | "octet_length" | "char_length" | "lengthutf8" | "ltrim" | "rtrim"
-        | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" => count == 1,
+        | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" | "space" => {
+            count == 1
+        }
         "concat" | "concat_ws" => count >= 2,
         "substring" | "substr" | "mid" => (2..=3).contains(&count),
-        "left" | "right" => count == 2,
+        "left" | "right" | "repeat" | "instr" | "find_in_set" | "findinset" | "startswith"
+        | "endswith" => count == 2,
+        "lpad" | "rpad" | "split_part" | "replace" | "substring_index" => count == 3,
+        "locate" => (2..=3).contains(&count),
+        "trim" => (1..=2).contains(&count),
+        "oct" | "binary" | "hex" | "bin" | "empty" => count == 1,
         _ => false,
     }
+}
+
+pub(crate) fn trim_args<'a>(
+    expr: &'a Expr,
+    cut: Option<&'a Expr>,
+    characters: Option<&[Expr]>,
+) -> Result<Vec<&'a Expr>> {
+    if characters.is_some() {
+        return Err(Error::unsupported(
+            "TRIM character-list syntax is not implemented",
+        ));
+    }
+    let mut values = vec![expr];
+    values.extend(cut);
+    Ok(values)
+}
+
+pub(crate) fn trim<'a, F>(
+    values: &[&'a Expr],
+    direction: Option<TrimWhereField>,
+    kinds: &[Kind],
+    zone: &crate::time_zone::TimeZone,
+    eval: F,
+) -> Result<Cell>
+where
+    F: Fn(&'a Expr) -> Result<Cell>,
+{
+    let value = expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)?;
+    let cut = if let Some(cut) = values.get(1) {
+        expansion_bytes(expansion_value(cut, &eval)?, &kinds[1], zone)?
+    } else {
+        Some(vec![b' '])
+    };
+    let (Some(value), Some(cut)) = (value, cut) else {
+        return Ok(Cell::Null);
+    };
+    let mut part = value.as_slice();
+    if !cut.is_empty() {
+        if direction != Some(TrimWhereField::Trailing) {
+            while let Some(rest) = part.strip_prefix(cut.as_slice()) {
+                part = rest;
+            }
+        }
+        if direction != Some(TrimWhereField::Leading) {
+            while let Some(rest) = part.strip_suffix(cut.as_slice()) {
+                part = rest;
+            }
+        }
+    }
+    let mut result = Vec::new();
+    append_bytes(&mut result, part)?;
+    Ok(byte_cell(result))
 }
 
 pub(crate) fn substring_args<'a>(
@@ -66,8 +220,29 @@ pub(crate) fn in_query(query: &Query) -> bool {
     impl Visitor for Find {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Substring { .. })
-                || matches!(expr, Expr::Function(function) if is_string_function(&function.name.to_string()))
+            if matches!(
+                expr,
+                Expr::Substring { .. }
+                    | Expr::Trim { .. }
+                    | Expr::Value(
+                        Value::HexStringLiteral(_) | Value::SingleQuotedByteStringLiteral(_)
+                    )
+                    | Expr::Cast {
+                        data_type: sqlparser::ast::DataType::Char(_)
+                            | sqlparser::ast::DataType::Varchar(_)
+                            | sqlparser::ast::DataType::Text
+                            | sqlparser::ast::DataType::TinyText
+                            | sqlparser::ast::DataType::MediumText
+                            | sqlparser::ast::DataType::LongText
+                            | sqlparser::ast::DataType::Binary(_)
+                            | sqlparser::ast::DataType::Varbinary(_)
+                            | sqlparser::ast::DataType::Blob(_)
+                            | sqlparser::ast::DataType::TinyBlob
+                            | sqlparser::ast::DataType::MediumBlob
+                            | sqlparser::ast::DataType::LongBlob,
+                        ..
+                    }
+            ) || matches!(expr, Expr::Function(function) if is_string_function(&function.name.to_string()))
             {
                 self.0 = true;
                 return ControlFlow::Break(());
@@ -78,6 +253,14 @@ pub(crate) fn in_query(query: &Query) -> bool {
     let mut find = Find(false);
     let _ = query.visit(&mut find);
     find.0
+}
+
+fn boolean_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Nested(expr) => boolean_literal(expr),
+        Expr::Value(Value::Boolean(_)) => true,
+        _ => false,
+    }
 }
 
 pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<Kind> {
@@ -94,40 +277,142 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
             format!("invalid argument function {name}, bad value [{labels}]"),
         ));
     }
+    if is_expansion(name) {
+        let count = if name == "space" { 0 } else { 1 };
+        for (index, kind) in kinds.iter().enumerate() {
+            let allowed = if index == count {
+                let kind = numeric_kind(values[index], kind)?;
+                kind.is_number()
+                    || matches!(
+                        kind,
+                        Kind::Bool | Kind::Text | Kind::Char(_) | Kind::Varchar(_)
+                    )
+            } else {
+                kind.is_number()
+                    || matches!(
+                        kind,
+                        Kind::Bool
+                            | Kind::Text
+                            | Kind::Char(_)
+                            | Kind::Varchar(_)
+                            | Kind::Date
+                            | Kind::DateTime(_)
+                            | Kind::Timestamp(_)
+                            | Kind::Time(_)
+                            | Kind::Binary
+                            | Kind::FixedBinary(_)
+                            | Kind::Varbinary(_)
+                            | Kind::Blob
+                    )
+            };
+            if !allowed {
+                return Err(Error::unsupported(
+                    "string expansion conversion for this type is not implemented",
+                ));
+            }
+        }
+        return Ok(Kind::Varchar(65535));
+    }
+    if name == "oct" {
+        if !numeric_kind(values[0], &kinds[0])?.is_number() {
+            return Err(Error::unsupported(
+                "OCT for this input type is not implemented",
+            ));
+        }
+        return Ok(Kind::Decimal(38, 0));
+    }
+    if name == "bin" {
+        let kind = numeric_kind(values[0], &kinds[0])?;
+        if !boolean_literal(values[0]) && (kind.is_number() || kind.is_text()) {
+            return Ok(Kind::Varchar(65535));
+        }
+        return Err(Error::unsupported(
+            "BIN input conversion is not implemented",
+        ));
+    }
+    if name == "hex" {
+        if kinds[0].is_number() || kinds[0].is_text() || kinds[0].is_binary() {
+            return Ok(Kind::Varchar(65535));
+        }
+        return Err(Error::unsupported(
+            "HEX for this input type is not implemented",
+        ));
+    }
+    if name == "binary" {
+        let kind = &kinds[0];
+        if kind.is_number()
+            || kind.is_text()
+            || kind.is_binary()
+            || matches!(
+                kind,
+                Kind::Bool | Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_) | Kind::Time(_)
+            )
+        {
+            return Ok(Kind::Binary);
+        }
+        return Err(Error::unsupported(
+            "BINARY input conversion is not implemented",
+        ));
+    }
+    if name == "split_part" {
+        validate("concat", &values[..2], &kinds[..2])?;
+        crate::numeric_cast::validate(&numeric_kind(values[2], &kinds[2])?, Kind::Uint32)?;
+        return Ok(Kind::Varchar(65535));
+    }
+    if name == "substring_index" || (name == "locate" && values.len() == 3) {
+        validate("concat", &values[..2], &kinds[..2])?;
+        let kind = numeric_kind(values[2], &kinds[2])?;
+        if boolean_literal(values[2]) || (!kind.is_number() && !kind.is_text()) {
+            return Err(Error::unsupported(
+                "string search count conversion is not implemented",
+            ));
+        }
+        return Ok(if name == "locate" {
+            Kind::Int
+        } else {
+            Kind::Varchar(65535)
+        });
+    }
     let slicing = matches!(name, "substring" | "substr" | "mid" | "left" | "right");
     let strings = if slicing { &kinds[..1] } else { kinds };
     if strings.iter().any(|kind| {
-        !kind.is_integer()
+        !kind.is_binary()
+            && !kind.is_number()
             && !matches!(
                 kind,
-                Kind::Bool | Kind::Text | Kind::Char(_) | Kind::Varchar(_) | Kind::Date
+                Kind::Bool
+                    | Kind::Text
+                    | Kind::Char(_)
+                    | Kind::Varchar(_)
+                    | Kind::Date
+                    | Kind::DateTime(_)
+                    | Kind::Timestamp(_)
+                    | Kind::Time(_)
             )
     }) {
         return Err(Error::unsupported(
             "string function conversion for this type is not implemented",
         ));
     }
-    if slicing
-        && kinds[1..].iter().any(|kind| {
-            !kind.is_integer()
-                && !matches!(
-                    kind,
-                    Kind::Bool
-                        | Kind::Text
-                        | Kind::Char(_)
-                        | Kind::Varchar(_)
-                        | Kind::Float
-                        | Kind::Float32
-                )
-        })
-    {
-        return Err(Error::unsupported(
-            "string slice index conversion for this type is not implemented",
-        ));
+    if slicing {
+        for (value, kind) in values[1..].iter().zip(&kinds[1..]) {
+            let kind = numeric_kind(value, kind)?;
+            crate::numeric_cast::validate(&kind, Kind::Int)?;
+        }
     }
     Ok(match name {
         "length" | "octet_length" => Kind::Int,
         "char_length" | "lengthutf8" => Kind::Uint64,
+        "instr" | "locate" => Kind::Int,
+        "find_in_set" | "findinset" => Kind::Uint64,
+        "empty" | "startswith" | "endswith" => Kind::Bool,
+        "substring" | "substr" | "mid" => match &kinds[0] {
+            // MO's CHAR overload returns the default CHAR type, not the
+            // source width. Binary inputs prefer the BLOB overload.
+            Kind::Char(_) => Kind::Char(255),
+            kind if kind.is_binary() => Kind::Blob,
+            _ => Kind::Varchar(65535),
+        },
         _ => Kind::Varchar(65535),
     })
 }
@@ -136,6 +421,7 @@ fn text(value: Cell) -> Result<Option<String>> {
     match value {
         Cell::Null => Ok(None),
         Cell::Text(value) | Cell::Date(value) => Ok(Some(value)),
+        Cell::Binary(value) => unicode_text(&value).map(Some),
         Cell::Int(value) => Ok(Some(value.to_string())),
         Cell::UInt(value) => Ok(Some(value.to_string())),
         _ => Err(Error::unsupported(
@@ -144,7 +430,46 @@ fn text(value: Cell) -> Result<Option<String>> {
     }
 }
 
-fn append(result: &mut String, value: &str) -> Result<()> {
+fn bytes(value: Cell) -> Result<Option<Vec<u8>>> {
+    match value {
+        Cell::Binary(value) => Ok(Some(value)),
+        value => Ok(text(value)?.map(String::into_bytes)),
+    }
+}
+
+// Go's []rune replaces each invalid byte, including every byte of a truncated
+// sequence. Rust's from_utf8_lossy groups some errors, so use std's UTF-8 chunks.
+fn unicode_text(value: &[u8]) -> Result<String> {
+    let mut result = String::new();
+    for chunk in value.utf8_chunks() {
+        append(&mut result, chunk.valid())?;
+        for _ in chunk.invalid() {
+            append(&mut result, "\u{fffd}")?;
+        }
+    }
+    Ok(result)
+}
+
+pub(crate) fn byte_cell(value: Vec<u8>) -> Cell {
+    match String::from_utf8(value) {
+        Ok(value) => Cell::Text(value),
+        Err(error) => Cell::Binary(error.into_bytes()),
+    }
+}
+
+pub(crate) fn append_bytes(result: &mut Vec<u8>, value: &[u8]) -> Result<()> {
+    if result
+        .len()
+        .checked_add(value.len())
+        .is_none_or(|n| n > MAX_RESULT)
+    {
+        return Err(Error::resource("string expression exceeds 4 MiB"));
+    }
+    result.extend_from_slice(value);
+    Ok(())
+}
+
+pub(crate) fn append(result: &mut String, value: &str) -> Result<()> {
     if result
         .len()
         .checked_add(value.len())
@@ -156,51 +481,25 @@ fn append(result: &mut String, value: &str) -> Result<()> {
     Ok(())
 }
 
+fn hex_bytes(value: &[u8]) -> Result<Cell> {
+    use std::fmt::Write;
+    let length = value
+        .len()
+        .checked_mul(2)
+        .filter(|length| *length <= MAX_RESULT)
+        .ok_or_else(|| Error::resource("HEX result exceeds 4 MiB"))?;
+    let mut result = String::with_capacity(length);
+    for byte in value {
+        write!(&mut result, "{byte:02X}").expect("writing to String cannot fail");
+    }
+    Ok(Cell::Text(result))
+}
+
 fn slice_index(value: Cell) -> Result<Option<i64>> {
-    let out_of_range = |value: &str| {
-        Error::new(
-            1690,
-            "22001",
-            format!("data out of range: data type int64, value '{value}'"),
-        )
-    };
-    match value {
+    match crate::numeric_cast::cast(value, &Kind::Int)? {
         Cell::Null => Ok(None),
         Cell::Int(value) => Ok(Some(value)),
-        Cell::UInt(value) => i64::try_from(value)
-            .map(Some)
-            .map_err(|_| out_of_range(&value.to_string())),
-        Cell::Float(value) => {
-            let rounded = value.round();
-            if !rounded.is_finite() || rounded < i64::MIN as f64 || rounded >= -(i64::MIN as f64) {
-                return Err(out_of_range(&value.to_string()));
-            }
-            Ok(Some(rounded as i64))
-        }
-        Cell::Text(value) => {
-            let value = value.trim();
-            let result = if let Some(hex) = value
-                .strip_prefix("0x")
-                .or_else(|| value.strip_prefix("0X"))
-            {
-                i64::from_str_radix(hex, 16)
-            } else {
-                value.parse::<i64>()
-            };
-            result.map(Some).map_err(|error| match error.kind() {
-                std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
-                    out_of_range(value)
-                }
-                _ => Error::new(
-                    20203,
-                    "HY000",
-                    format!("invalid argument cast to int, bad value {value}"),
-                ),
-            })
-        }
-        _ => Err(Error::unsupported(
-            "string slice index conversion for this type is not implemented",
-        )),
+        _ => unreachable!("signed integer cast returned a non-integer"),
     }
 }
 
@@ -233,6 +532,216 @@ fn slice(value: &str, start: i64, length: Option<i64>) -> &str {
     &value[first..last]
 }
 
+fn pad(value: &str, length: i64, fill: &str, left: bool) -> Result<Cell> {
+    const MAX_VARCHAR: i64 = 65535;
+    if !(0..=MAX_VARCHAR).contains(&length) {
+        return Ok(Cell::Null);
+    }
+    let target = length as usize;
+    let current = value.chars().count();
+    if target <= current {
+        return Ok(Cell::Text(slice(value, 1, Some(length)).to_owned()));
+    }
+    if fill.is_empty() {
+        return Ok(Cell::Text(String::new()));
+    }
+    let mut result = String::new();
+    if !left {
+        append(&mut result, value)?;
+    }
+    for c in fill.chars().cycle().take(target - current) {
+        append(&mut result, c.encode_utf8(&mut [0; 4]))?;
+    }
+    if left {
+        append(&mut result, value)?;
+    }
+    Ok(Cell::Text(result))
+}
+
+fn repeat(value: &[u8], count: i64) -> Cell {
+    if count <= 0 || value.is_empty() {
+        return Cell::Text(String::new());
+    }
+    let Some(count) = usize::try_from(count).ok() else {
+        return Cell::Null;
+    };
+    if value.len().checked_mul(count).is_none_or(|n| n > 65535) {
+        return Cell::Null;
+    }
+    byte_cell(value.repeat(count))
+}
+
+fn space(value: Cell) -> Result<Cell> {
+    let count = match value {
+        Cell::Null => return Ok(Cell::Null),
+        Cell::UInt(n) => n,
+        value => slice_index(value)?.expect("NULL was handled above").max(0) as u64,
+    };
+    if count > 8000 {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            "invalid input: the space count is greater than max allowed value 8000",
+        ));
+    }
+    Ok(Cell::Text(" ".repeat(count as usize)))
+}
+
+// Preserve direct decimal literals before the general evaluator classifies
+// them as DOUBLE. Over-wide integers also need the count type's range error.
+pub(crate) fn expansion_value<'a, F>(expr: &'a Expr, eval: &F) -> Result<Cell>
+where
+    F: Fn(&'a Expr) -> Result<Cell>,
+{
+    if let Some(value) = crate::decimal::literal(expr)
+        && !value.contains(['e', 'E'])
+    {
+        if !value.contains('.') {
+            if let Ok(n) = value.parse::<i64>() {
+                return Ok(Cell::Int(n));
+            }
+            if let Ok(n) = value.parse::<u64>() {
+                return Ok(Cell::UInt(n));
+            }
+            return crate::decimal::coerce(Cell::Text(value), 65, 0);
+        }
+        let scale = value.split_once('.').unwrap().1.len();
+        if scale > 38 {
+            return Err(Error::unsupported(
+                "string expansion literal scale over 38 is not implemented",
+            ));
+        }
+        return crate::decimal::coerce(Cell::Text(value), 65, scale);
+    }
+    eval(expr)
+}
+
+pub(crate) fn expansion_text(
+    value: Cell,
+    kind: &Kind,
+    zone: &crate::time_zone::TimeZone,
+) -> Result<Option<String>> {
+    let value = match value {
+        Cell::Binary(value) => unicode_text(&value)?,
+        Cell::Decimal(value) => value,
+        Cell::DateTime(mut value) | Cell::Timestamp(mut value) => {
+            let scale = match kind {
+                Kind::DateTime(scale) => *scale,
+                Kind::Timestamp(scale) => {
+                    value = crate::timestamp::display(&value, zone)?;
+                    *scale
+                }
+                _ => return Err(bad("invalid datetime type")),
+            };
+            value.truncate(if scale == 0 { 19 } else { 20 + scale });
+            value
+        }
+        Cell::Time(value) => {
+            let Kind::Time(scale) = kind else {
+                return Err(bad("invalid TIME type"));
+            };
+            crate::time::format(value, *scale)
+        }
+        Cell::Float(value) => {
+            if !value.is_finite() {
+                return Err(Error::unsupported(
+                    "non-finite string expansion input is not implemented",
+                ));
+            }
+            // Match MO floatToBytes, including FLOAT's own shortest precision.
+            let scientific = value.abs() >= 1e15 || (value != 0.0 && value.abs() < 1e-13);
+            if scientific {
+                let raw = if *kind == Kind::Float32 {
+                    format!("{:E}", value as f32)
+                } else {
+                    format!("{value:E}")
+                };
+                let (number, exponent) = raw.split_once('E').unwrap();
+                format!("{number}E{:+03}", exponent.parse::<i32>().unwrap())
+            } else if *kind == Kind::Float32 {
+                (value as f32).to_string()
+            } else {
+                value.to_string()
+            }
+        }
+        value => return text(value),
+    };
+    Ok(Some(value))
+}
+
+pub(crate) fn expansion_bytes(
+    value: Cell,
+    kind: &Kind,
+    zone: &crate::time_zone::TimeZone,
+) -> Result<Option<Vec<u8>>> {
+    match value {
+        Cell::Binary(value) => Ok(Some(value)),
+        value => Ok(expansion_text(value, kind, zone)?.map(String::into_bytes)),
+    }
+}
+
+pub(crate) fn evaluate_binary(
+    value: Cell,
+    kind: &Kind,
+    zone: &crate::time_zone::TimeZone,
+) -> Result<Cell> {
+    Ok(match expansion_bytes(value, kind, zone)? {
+        None => Cell::Null,
+        Some(mut value) => {
+            value.truncate(255);
+            Cell::Binary(value)
+        }
+    })
+}
+
+pub(crate) fn evaluate_expansion<'a, F>(
+    name: &str,
+    values: &[&'a Expr],
+    kinds: &[Kind],
+    zone: &crate::time_zone::TimeZone,
+    eval: F,
+) -> Result<Cell>
+where
+    F: Fn(&'a Expr) -> Result<Cell>,
+{
+    validate(name, values, kinds)?;
+    let index = usize::from(name != "space");
+    let input = if name == "space" {
+        None
+    } else {
+        Some(expansion_bytes(
+            expansion_value(values[0], &eval)?,
+            &kinds[0],
+            zone,
+        )?)
+    };
+    let count = numeric_value(values[index], &eval)?;
+    let count = match count {
+        Cell::Decimal(value) => crate::decimal::integer(&value, name == "space")?,
+        Cell::UInt(_) | Cell::Int(_) | Cell::Null if name == "space" => count,
+        value => crate::numeric_cast::cast(value, &Kind::Int)?,
+    };
+    if name == "space" {
+        return space(count);
+    }
+    let fill = if values.len() == 3 {
+        expansion_text(expansion_value(values[2], &eval)?, &kinds[2], zone)?
+    } else {
+        None
+    };
+    let (Some(Some(input)), Cell::Int(count)) = (input, count) else {
+        return Ok(Cell::Null);
+    };
+    match name {
+        "repeat" => Ok(repeat(&input, count)),
+        "lpad" | "rpad" => match fill {
+            Some(fill) => pad(&unicode_text(&input)?, count, &fill, name == "lpad"),
+            None => Ok(Cell::Null),
+        },
+        _ => unreachable!(),
+    }
+}
+
 // The pinned Unicode 15 data also contains full mappings. Go's unicode.ToUpper
 // uses a simple, one-codepoint mapping; some Greek characters have a simple
 // uppercase in the titlecase slot even when their full uppercase expands.
@@ -254,24 +763,398 @@ fn simple_lower(c: char) -> char {
     char::from_u32(lower).filter(|c| *c != '\0').unwrap_or(c)
 }
 
-pub(crate) fn evaluate<'a, F>(name: &str, values: &[&'a Expr], mut eval: F) -> Result<Cell>
+fn replace_bytes(value: &[u8], from: &[u8], to: &[u8]) -> Result<Cell> {
+    if from.is_empty() {
+        let mut result = Vec::new();
+        append_bytes(&mut result, value)?;
+        return Ok(byte_cell(result));
+    }
+    let finder = memchr::memmem::Finder::new(from);
+    let count = finder.find_iter(value).count();
+    let size = value.len() - count * from.len();
+    let size = count
+        .checked_mul(to.len())
+        .and_then(|growth| size.checked_add(growth))
+        .filter(|size| *size <= MAX_RESULT)
+        .ok_or_else(|| Error::resource("REPLACE result exceeds 4 MiB"))?;
+    let mut result = Vec::with_capacity(size);
+    let mut start = 0;
+    for offset in finder.find_iter(value) {
+        result.extend_from_slice(&value[start..offset]);
+        result.extend_from_slice(to);
+        start = offset + from.len();
+    }
+    result.extend_from_slice(&value[start..]);
+    Ok(byte_cell(result))
+}
+
+fn substring_index(value: &[u8], delimiter: &[u8], count: i64) -> Result<Cell> {
+    if delimiter.is_empty() || count == 0 {
+        return Ok(Cell::Text(String::new()));
+    }
+    let finder = memchr::memmem::Finder::new(delimiter);
+    let part = if count > 0 {
+        let end = finder.find_iter(value).nth(count as usize - 1);
+        &value[..end.unwrap_or(value.len())]
+    } else {
+        // Split from the left even when selecting a suffix: right-to-left
+        // matching changes the result for overlapping delimiters.
+        let parts = finder.find_iter(value).count() + 1;
+        let wanted = count.unsigned_abs();
+        if wanted >= parts as u64 {
+            value
+        } else {
+            let offset = finder
+                .find_iter(value)
+                .nth(parts - wanted as usize - 1)
+                .unwrap();
+            &value[offset + delimiter.len()..]
+        }
+    };
+    let mut result = Vec::new();
+    append_bytes(&mut result, part)?;
+    Ok(byte_cell(result))
+}
+
+fn search_count(value: Cell, truncate: bool) -> Result<Cell> {
+    let value = match value {
+        Cell::Decimal(value) if truncate => Cell::Float(
+            value
+                .parse()
+                .map_err(|_| bad("invalid SUBSTRING_INDEX count"))?,
+        ),
+        Cell::Decimal(value) => return crate::decimal::integer(&value, false),
+        value => value,
+    };
+    if truncate {
+        match value {
+            // Rust float-to-int saturates and truncates; these are getCount's
+            // rules, rather than the rounded signed CAST used by LOCATE.
+            Cell::Float(value) if value.is_finite() => return Ok(Cell::Int(value as i64)),
+            Cell::UInt(value) => return Ok(Cell::Int(value.min(i64::MAX as u64) as i64)),
+            _ => {}
+        }
+    }
+    crate::numeric_cast::cast(value, &Kind::Int)
+}
+
+fn mapped_text(value: &[u8], upper: bool) -> Result<String> {
+    let mut result = String::new();
+    for ch in unicode_text(value)?.chars() {
+        let ch = if upper {
+            simple_upper(ch)
+        } else {
+            simple_lower(ch)
+        };
+        append(&mut result, ch.encode_utf8(&mut [0; 4]))?;
+    }
+    Ok(result)
+}
+
+fn instr(value: &[u8], needle: &[u8]) -> Result<i64> {
+    if value.is_ascii() && !needle.is_ascii() {
+        return Ok(0);
+    }
+    let value = mapped_text(value, false)?;
+    let needle = mapped_text(needle, false)?;
+    Ok(value
+        .find(&needle)
+        .map_or(0, |offset| value[..offset].chars().count() as i64 + 1))
+}
+
+fn locate(value: &[u8], needle: &[u8], position: Option<i64>) -> Result<i64> {
+    let value = mapped_text(value, true)?;
+    let needle = mapped_text(needle, true)?;
+    let start = if let Some(position) = position {
+        let Some(start) = position.checked_sub(1) else {
+            return Ok(0);
+        };
+        // Preserve MO's byte-length guard, including empty needles on Unicode
+        // strings, before interpreting the start as a character position.
+        if start < 0 || start > value.len() as i64 - needle.len() as i64 {
+            return Ok(0);
+        }
+        start as usize
+    } else {
+        0
+    };
+    if needle.is_empty() {
+        return Ok(start as i64 + 1);
+    }
+    let offset = value
+        .char_indices()
+        .nth(start)
+        .map_or(value.len(), |(i, _)| i);
+    let tail = &value[offset..];
+    Ok(tail
+        .find(&needle)
+        .map_or(0, |i| (start + tail[..i].chars().count() + 1) as i64))
+}
+
+fn bin(value: Cell) -> Result<Cell> {
+    let value = match value {
+        Cell::Decimal(value) => Cell::Float(value.parse().map_err(|_| bad("invalid BIN decimal"))?),
+        Cell::Text(_) => crate::numeric_cast::cast(value, &Kind::Int)?,
+        value => value,
+    };
+    let number = match value {
+        Cell::Null => return Ok(Cell::Null),
+        Cell::Int(value) => value as u64,
+        Cell::UInt(value) => value,
+        Cell::Float(value) => {
+            if !value.is_finite() || value < i64::MIN as f64 || value >= -(i64::MIN as f64) {
+                return Err(Error::new(
+                    20301,
+                    "HY000",
+                    "invalid input: The input value is out of range",
+                ));
+            }
+            (value as i64) as u64
+        }
+        _ => {
+            return Err(Error::unsupported(
+                "BIN input conversion is not implemented",
+            ));
+        }
+    };
+    Ok(Cell::Text(format!("{number:b}")))
+}
+
+fn evaluate_search<'a, F>(
+    name: &str,
+    values: &[&'a Expr],
+    kinds: &[Kind],
+    zone: &crate::time_zone::TimeZone,
+    eval: F,
+) -> Result<Cell>
 where
-    F: FnMut(&'a Expr) -> Result<Cell>,
+    F: Fn(&'a Expr) -> Result<Cell>,
+{
+    let counted = name == "substring_index" || (name == "locate" && values.len() == 3);
+    let strings = if counted { 2 } else { values.len() };
+    let args = values[..strings]
+        .iter()
+        .zip(kinds)
+        .map(|(value, kind)| expansion_bytes(expansion_value(value, &eval)?, kind, zone))
+        .collect::<Result<Vec<_>>>()?;
+    let count = if counted {
+        search_count(numeric_value(values[2], &eval)?, name == "substring_index")?
+    } else {
+        Cell::Int(1)
+    };
+    if args.iter().any(Option::is_none) || count == Cell::Null {
+        return Ok(Cell::Null);
+    }
+    let args = args
+        .iter()
+        .map(|arg| arg.as_deref().unwrap())
+        .collect::<Vec<_>>();
+    let Cell::Int(count) = count else {
+        unreachable!()
+    };
+    Ok(match name {
+        "replace" => return replace_bytes(args[0], args[1], args[2]),
+        "substring_index" => return substring_index(args[0], args[1], count),
+        "instr" => Cell::Int(instr(args[0], args[1])?),
+        "locate" => Cell::Int(locate(args[1], args[0], counted.then_some(count))?),
+        "find_in_set" | "findinset" => Cell::UInt(
+            args[1]
+                .split(|b| *b == b',')
+                .position(|part| part == args[0])
+                .map_or(0, |i| i as u64 + 1),
+        ),
+        "empty" => Cell::Int(i64::from(args[0].is_empty())),
+        "startswith" => Cell::Int(i64::from(args[0].starts_with(args[1]))),
+        "endswith" => Cell::Int(i64::from(args[0].ends_with(args[1]))),
+        _ => unreachable!(),
+    })
+}
+
+pub(crate) fn evaluate<'a, F>(
+    name: &str,
+    values: &[&'a Expr],
+    kinds: &[Kind],
+    zone: &crate::time_zone::TimeZone,
+    eval: F,
+) -> Result<Cell>
+where
+    F: Fn(&'a Expr) -> Result<Cell>,
 {
     if !valid_arity(name, values.len()) {
         return Err(bad("invalid string function arguments"));
+    }
+    if name == "trim" {
+        return trim(values, None, kinds, zone, eval);
+    }
+    if name == "binary" {
+        return evaluate_binary(expansion_value(values[0], &eval)?, &kinds[0], zone);
+    }
+    if name == "bin" {
+        return bin(numeric_value(values[0], &eval)?);
+    }
+    if matches!(
+        name,
+        "replace"
+            | "instr"
+            | "locate"
+            | "substring_index"
+            | "find_in_set"
+            | "findinset"
+            | "empty"
+            | "startswith"
+            | "endswith"
+    ) {
+        return evaluate_search(name, values, kinds, zone, eval);
+    }
+    if matches!(name, "oct" | "hex") {
+        let value = if name == "oct" {
+            numeric_value(values[0], &eval)?
+        } else {
+            expansion_value(values[0], &eval)?
+        };
+        let label = if name == "oct" { "OCT" } else { "HEX" };
+        if name == "hex" {
+            match &value {
+                Cell::Text(value) => return hex_bytes(value.as_bytes()),
+                Cell::Binary(value) => return hex_bytes(value),
+                _ => {}
+            }
+        }
+        // MO's fixed overload matcher prefers DECIMAL -> DOUBLE. OCT uses
+        // printf's round-to-even; HEX uses math.Round (ties away from zero).
+        let value = match value {
+            Cell::Decimal(value) => Cell::Float(
+                value
+                    .parse()
+                    .map_err(|_| bad(format!("invalid {label} decimal value")))?,
+            ),
+            value => value,
+        };
+        let number = match value {
+            Cell::Null => return Ok(Cell::Null),
+            Cell::Int(value) => value as u64,
+            Cell::UInt(value) => value,
+            Cell::Float(value) => {
+                let rounded = if name == "oct" {
+                    value.round_ties_even()
+                } else {
+                    value.round()
+                };
+                if !rounded.is_finite() || rounded < i64::MIN as f64 || rounded >= u64::MAX as f64 {
+                    return Err(bad(format!("{label} input is out of integer range")));
+                }
+                if rounded < 0.0 {
+                    (rounded as i64) as u64
+                } else {
+                    rounded as u64
+                }
+            }
+            _ => {
+                return Err(Error::unsupported(format!(
+                    "{label} for this input type is not implemented"
+                )));
+            }
+        };
+        return Ok(if name == "oct" {
+            Cell::Decimal(format!("{number:o}"))
+        } else {
+            Cell::Text(format!("{number:X}"))
+        });
+    }
+    let converted = |expr: &'a Expr| {
+        let index = values
+            .iter()
+            .position(|value| std::ptr::eq(*value, expr))
+            .unwrap();
+        let string = match name {
+            "substring" | "substr" | "mid" | "left" | "right" => index == 0,
+            "split_part" => index < 2,
+            _ => true,
+        };
+        if string {
+            Ok(
+                expansion_bytes(expansion_value(expr, &eval)?, &kinds[index], zone)?
+                    .map_or(Cell::Null, byte_cell),
+            )
+        } else {
+            numeric_value(expr, &eval)
+        }
+    };
+    let eval = converted;
+    if name == "split_part" {
+        let value = bytes(eval(values[0])?)?;
+        let separator = bytes(eval(values[1])?)?;
+        let count = crate::numeric_cast::cast(eval(values[2])?, &Kind::Uint32)?;
+        let (Some(value), Some(separator), Cell::Int(count)) = (value, separator, count) else {
+            return Ok(Cell::Null);
+        };
+        if count == 0 {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                "invalid input: split_part: field contains non-positive integer",
+            ));
+        }
+        let part = if separator.is_empty() {
+            // Go strings.SplitN with an empty separator splits UTF-8 codepoints,
+            // without Rust str::split's extra leading/trailing empty fields.
+            let mut wanted = count as usize;
+            let mut offset = 0;
+            let mut found = None;
+            'chunks: for chunk in value.utf8_chunks() {
+                for (position, ch) in chunk.valid().char_indices() {
+                    wanted -= 1;
+                    if wanted == 0 {
+                        found = Some(&value[offset + position..offset + position + ch.len_utf8()]);
+                        break 'chunks;
+                    }
+                }
+                offset += chunk.valid().len();
+                for _ in chunk.invalid() {
+                    wanted -= 1;
+                    if wanted == 0 {
+                        found = Some(&value[offset..offset + 1]);
+                        break 'chunks;
+                    }
+                    offset += 1;
+                }
+            }
+            found
+        } else {
+            let mut rest = value.as_slice();
+            let mut wanted = count;
+            loop {
+                let next = rest
+                    .windows(separator.len())
+                    .position(|part| part == separator);
+                if wanted == 1 {
+                    break Some(&rest[..next.unwrap_or(rest.len())]);
+                }
+                let Some(next) = next else {
+                    break None;
+                };
+                rest = &rest[next + separator.len()..];
+                wanted -= 1;
+            }
+        };
+        return Ok(part.map_or(Cell::Null, |part| byte_cell(part.to_vec())));
     }
     if matches!(
         name,
         "length" | "octet_length" | "char_length" | "lengthutf8"
     ) {
-        let Some(value) = text(eval(values[0])?)? else {
+        let Some(value) = bytes(eval(values[0])?)? else {
             return Ok(Cell::Null);
         };
         return Ok(if matches!(name, "length" | "octet_length") {
             Cell::Int(value.len() as i64)
         } else {
-            Cell::UInt(value.chars().count() as u64)
+            Cell::UInt(
+                value
+                    .utf8_chunks()
+                    .map(|c| c.valid().chars().count() + c.invalid().len())
+                    .sum::<usize>() as u64,
+            )
         });
     }
     if matches!(name, "substring" | "substr" | "mid" | "left" | "right") {
@@ -300,7 +1183,13 @@ where
         };
         let mut result = String::new();
         append(&mut result, part)?;
-        return Ok(Cell::Text(result));
+        return Ok(
+            if matches!(name, "substring" | "substr" | "mid") && kinds[0].is_binary() {
+                Cell::Binary(result.into_bytes())
+            } else {
+                Cell::Text(result)
+            },
+        );
     }
     if matches!(
         name,
@@ -314,6 +1203,22 @@ where
             | "to_lower"
             | "lcase"
     ) {
+        if matches!(name, "ltrim" | "rtrim") {
+            let Some(value) = bytes(eval(values[0])?)? else {
+                return Ok(Cell::Null);
+            };
+            let mut part = value.as_slice();
+            if name == "ltrim" {
+                while let Some(rest) = part.strip_prefix(b" ") {
+                    part = rest;
+                }
+            } else {
+                while let Some(rest) = part.strip_suffix(b" ") {
+                    part = rest;
+                }
+            }
+            return Ok(byte_cell(part.to_vec()));
+        }
         let Some(value) = text(eval(values[0])?)? else {
             return Ok(Cell::Null);
         };
@@ -341,31 +1246,204 @@ where
         return Ok(Cell::Text(result));
     }
     let (separator, inputs) = if name == "concat_ws" {
-        let Some(separator) = text(eval(values[0])?)? else {
+        let Some(separator) = bytes(eval(values[0])?)? else {
             return Ok(Cell::Null);
         };
         (Some(separator), &values[1..])
     } else {
         (None, values)
     };
-    let mut result = String::new();
+    let mut result = Vec::new();
     let mut found = false;
     for input in inputs {
-        let Some(value) = text(eval(input)?)? else {
+        let Some(value) = bytes(eval(input)?)? else {
             if separator.is_none() {
                 return Ok(Cell::Null);
             }
             continue;
         };
         if found && let Some(separator) = &separator {
-            append(&mut result, separator)?;
+            append_bytes(&mut result, separator)?;
         }
-        append(&mut result, &value)?;
+        append_bytes(&mut result, &value)?;
         found = true;
     }
     if found {
-        Ok(Cell::Text(result))
+        Ok(byte_cell(result))
     } else {
         Ok(Cell::Null)
+    }
+}
+
+pub(crate) fn label(expr: &Expr) -> Option<String> {
+    if let Expr::Extract { field, expr, .. } = expr {
+        return Some(format!(
+            "extract({}, {})",
+            field.to_string().to_ascii_lowercase(),
+            string_function_argument(expr)
+        ));
+    }
+    if let Expr::Subquery(query) = expr {
+        use sqlparser::{
+            dialect::GenericDialect,
+            keywords::Keyword,
+            tokenizer::{Token, Tokenizer},
+        };
+        // MO formats the query AST with lowercase SQL keywords and unquoted
+        // string values. Preserve identifier/literal case and whitespace;
+        // never lowercase or reparse the string contents as SQL.
+        let sql = query.to_string();
+        // AST Display doubles quotes, but does not escape backslashes. Use
+        // the tokenizer without MySQL backslash decoding on this rendering.
+        let tokens = Tokenizer::new(&GenericDialect {}, &sql).tokenize().ok()?;
+        let body = tokens
+            .into_iter()
+            .map(|token| match token {
+                Token::Word(word)
+                    if word.quote_style.is_none() && word.keyword != Keyword::NoKeyword =>
+                {
+                    word.value.to_ascii_lowercase()
+                }
+                Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) => value,
+                token => token.to_string(),
+            })
+            .collect::<String>();
+        return Some(format!("({body})"));
+    }
+    if let Expr::Value(Value::SingleQuotedByteStringLiteral(bits)) = expr {
+        return Some(format!("0b{bits}"));
+    }
+    if let Expr::TypedString { data_type, value } = expr
+        && let Some(name) = crate::temporal_conversion::typed_name(data_type)
+    {
+        return Some(format!("{name}({value})"));
+    }
+    if let Expr::Cast {
+        kind: CastKind::Cast,
+        data_type,
+        ..
+    } = expr
+        && matches!(
+            data_type,
+            sqlparser::ast::DataType::Binary(_)
+                | sqlparser::ast::DataType::Varbinary(_)
+                | sqlparser::ast::DataType::Blob(_)
+                | sqlparser::ast::DataType::TinyBlob
+                | sqlparser::ast::DataType::MediumBlob
+                | sqlparser::ast::DataType::LongBlob
+                | sqlparser::ast::DataType::Char(_)
+                | sqlparser::ast::DataType::Varchar(_)
+                | sqlparser::ast::DataType::Text
+                | sqlparser::ast::DataType::TinyText
+                | sqlparser::ast::DataType::MediumText
+                | sqlparser::ast::DataType::LongText
+                | sqlparser::ast::DataType::Decimal(_)
+                | sqlparser::ast::DataType::Numeric(_)
+                | sqlparser::ast::DataType::Dec(_)
+        )
+    {
+        return Some(string_function_argument(expr));
+    }
+    if let Expr::Trim {
+        expr,
+        trim_where,
+        trim_what,
+        ..
+    } = expr
+    {
+        return Some(format!(
+            "trim({}{}{})",
+            trim_where.as_ref().map_or(String::new(), |w| format!(
+                "{} ",
+                w.to_string().to_ascii_lowercase()
+            )),
+            trim_what.as_ref().map_or(String::new(), |w| format!(
+                "{} from ",
+                string_function_argument(w)
+            )),
+            string_function_argument(expr)
+        ));
+    }
+    if let Expr::Substring {
+        expr,
+        substring_from,
+        substring_for,
+        ..
+    } = expr
+    {
+        let args =
+            substring_args(expr, substring_from.as_deref(), substring_for.as_deref()).ok()?;
+        return Some(format!(
+            "substring({})",
+            args.iter()
+                .map(|arg| string_function_argument(arg))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let Expr::Function(function) = expr else {
+        return None;
+    };
+    let name = function.name.to_string();
+    if !is_string_function(&name)
+        && !crate::temporal_conversion::supports(&name.to_ascii_lowercase())
+        && !name.eq_ignore_ascii_case("group_concat")
+        && !name.eq_ignore_ascii_case("isnull")
+    {
+        return None;
+    }
+    let FunctionArguments::List(args) = &function.args else {
+        return None;
+    };
+    let mut labels = args
+        .args
+        .iter()
+        .map(|arg| match arg {
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(value)) => {
+                Some(string_function_argument(value))
+            }
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if name.eq_ignore_ascii_case("group_concat") {
+        // MO's parser appends the separator to its function expression args.
+        let separator = match args.clauses.as_slice() {
+            [] => ",",
+            [FunctionArgumentClause::Separator(Value::SingleQuotedString(value))] => value,
+            _ => return None,
+        };
+        labels.push(separator.to_owned());
+    } else if !args.clauses.is_empty() {
+        return None;
+    }
+    Some(format!("{name}({})", labels.join(", ")))
+}
+
+fn string_function_argument(expr: &Expr) -> String {
+    match expr {
+        Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
+            value.clone()
+        }
+        Expr::Value(Value::Null) => "null".into(),
+        Expr::Cast {
+            kind: CastKind::Cast,
+            expr,
+            data_type,
+            format: None,
+        } => {
+            let mut target = data_type.to_string().to_ascii_lowercase();
+            // MO tree.InternalType.Format separates decimal precision and
+            // scale with comma-space, independently of the original spelling.
+            if matches!(
+                data_type,
+                sqlparser::ast::DataType::Decimal(_)
+                    | sqlparser::ast::DataType::Numeric(_)
+                    | sqlparser::ast::DataType::Dec(_)
+            ) {
+                target = target.replace(',', ", ");
+            }
+            format!("cast({} as {target})", string_function_argument(expr))
+        }
+        _ => label(expr).unwrap_or_else(|| expr.to_string()),
     }
 }

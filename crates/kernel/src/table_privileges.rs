@@ -315,7 +315,7 @@ pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u
     let stored_bit = if extended { 1 } else { bit };
     let minimum_version = if extended { 42 } else { 18 };
     let allowed = match view {
-        View::Read(tx, _) => find(
+        View::Read(tx, _, _) => find(
             &tx.open_table(FORMAT).map_err(storage)?,
             minimum_version,
             || {
@@ -329,7 +329,7 @@ pub(crate) fn allows(view: &View<'_>, tenant: u64, name: &str, role: u64, bit: u
                 )
             },
         ),
-        View::Write(tx, _) => find(
+        View::Write(tx, _, _) => find(
             &tx.open_table(FORMAT).map_err(storage)?,
             minimum_version,
             || {
@@ -402,7 +402,7 @@ pub(crate) fn allows_option(
         Ok(false)
     }
     match view {
-        View::Read(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
+        View::Read(tx, _, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
             check(
                 &tx.open_table(OPTIONS).map_err(storage)?,
                 tenant,
@@ -411,7 +411,7 @@ pub(crate) fn allows_option(
                 bit,
             )
         }),
-        View::Write(tx, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
+        View::Write(tx, _, _) => lookup(&tx.open_table(FORMAT).map_err(storage)?, || {
             check(
                 &tx.open_table(OPTIONS).map_err(storage)?,
                 tenant,
@@ -479,7 +479,7 @@ pub(crate) fn allows_all(
         Ok(false)
     }
     match view {
-        View::Read(tx, _) => check(&tx.open_table(FORMAT).map_err(storage)?, || {
+        View::Read(tx, _, _) => check(&tx.open_table(FORMAT).map_err(storage)?, || {
             lookup(
                 &tx.open_table(ALL_GRANTS).map_err(storage)?,
                 tenant,
@@ -488,7 +488,7 @@ pub(crate) fn allows_all(
                 require_option,
             )
         }),
-        View::Write(tx, _) => check(&tx.open_table(FORMAT).map_err(storage)?, || {
+        View::Write(tx, _, _) => check(&tx.open_table(FORMAT).map_err(storage)?, || {
             lookup(
                 &tx.open_table(ALL_GRANTS).map_err(storage)?,
                 tenant,
@@ -632,7 +632,10 @@ pub(crate) fn validate(
             let (key, value) = item.map_err(storage)?;
             let raw = key.value();
             let (tenant, suffix) = if let Some(rest) = raw.strip_prefix('\x01') {
-                if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+                if rest.len() < 18
+                    || !rest.as_bytes()[..16].is_ascii()
+                    || rest.as_bytes()[16] != b'/'
+                {
                     return Err(storage("invalid table privilege tenant"));
                 }
                 let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;

@@ -169,6 +169,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
             }
             let mut staged = session.user_variables.clone();
             let like_patterns = crate::like::Patterns::default();
+            let statement_time = std::time::SystemTime::now();
             for (name, value) in assignments {
                 let cell = match value {
                     Expr::Identifier(other) if other.value.starts_with('@') => staged
@@ -198,6 +199,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                                 .privilege_cache_global(session.tenant),
                             view_security_invoker: session.view_security_invoker,
                             time_zone: &session.time_zone,
+                            statement_time,
                             password_policy: session
                                 .with_view(|view| super::password_policy::read(&view))?,
                             division_by_zero_is_error: false,
@@ -289,6 +291,7 @@ fn variable_bytes(values: &BTreeMap<String, Cell>) -> usize {
                     | Cell::Json(value)
                     | Cell::Timestamp(value) => value.len(),
                     Cell::Vector(value) => value.len() * 4,
+                    Cell::Binary(value) => value.len(),
                     Cell::Vector64(value) => value.len() * 8,
                 }
         })

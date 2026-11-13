@@ -42,6 +42,9 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
             .partial_cmp(b)
             .ok_or_else(|| bad("non-finite float comparison")),
         (Cell::Text(a), Cell::Text(b)) => Ok(a.cmp(b)),
+        (Cell::Binary(a), Cell::Binary(b)) => Ok(a.cmp(b)),
+        (Cell::Binary(a), Cell::Text(b)) => Ok(a.as_slice().cmp(b.as_bytes())),
+        (Cell::Text(a), Cell::Binary(b)) => Ok(a.as_bytes().cmp(b.as_slice())),
         (Cell::Date(a), Cell::Date(b)) => Ok(a.cmp(b)),
         (Cell::DateTime(a), Cell::DateTime(b)) => Ok(a.cmp(b)),
         (Cell::Timestamp(a), Cell::Timestamp(b)) => Ok(a.cmp(b)),
@@ -94,6 +97,33 @@ fn comparison_value_cached(
         return value.trim().parse::<u64>().map(Cell::UInt).map_err(|_| {
             Error::unsupported("unsigned integer text comparison is not implemented")
         });
+    }
+    if other_kind.is_integer()
+        && let Some(number) = crate::string_functions::binary_number(expr)
+    {
+        return crate::numeric_cast::cast(
+            number?,
+            if other_kind == Kind::Uint64 {
+                &Kind::Uint64
+            } else {
+                &Kind::Int
+            },
+        );
+    }
+    if other_kind.is_integer()
+        && matches!(
+            crate::bind::validate_expr_in(expr, schema, context)?,
+            Kind::Text | Kind::Char(_) | Kind::Varchar(_)
+        )
+    {
+        return crate::numeric_cast::cast(
+            value()?,
+            if other_kind == Kind::Uint64 {
+                &Kind::Uint64
+            } else {
+                &Kind::Int
+            },
+        );
     }
     if matches!(other_kind, Kind::Date) {
         return crate::date::comparison(value()?);
@@ -191,6 +221,23 @@ pub(crate) fn eval(
         }
         Expr::Value(Value::Null) => Ok(Cell::Null),
         Expr::Value(Value::Boolean(v)) => Ok(Cell::Int(i64::from(*v))),
+        Expr::Value(Value::HexStringLiteral(value)) => {
+            crate::string_functions::binary_literal(value).map(Cell::Binary)
+        }
+        Expr::Value(Value::SingleQuotedByteStringLiteral(value)) => {
+            crate::string_functions::bit_literal(value).map(Cell::Binary)
+        }
+        Expr::TypedString { data_type, value } => {
+            let name = crate::temporal_conversion::typed_name(data_type).ok_or_else(|| {
+                Error::unsupported("typed literal is not implemented for this type")
+            })?;
+            crate::temporal_conversion::unary(
+                name,
+                Cell::Text(value.clone()),
+                &Kind::Text,
+                context.time_zone,
+            )
+        }
         Expr::Value(Value::SingleQuotedString(v) | Value::DoubleQuotedString(v)) => {
             Ok(Cell::Text(v.clone()))
         }
@@ -254,7 +301,31 @@ pub(crate) fn eval(
             data_type,
             format: None,
         } => {
-            if let Some(target) = crate::numeric_cast::target(data_type) {
+            if let Some(target) = crate::string_cast::target(data_type, true)? {
+                // SET/other scalar entry points can evaluate without an earlier
+                // binder pass; apply the same argument and decimal checks here.
+                let input = crate::bind::validate_string_conversion(expr, schema, context)?;
+                crate::string_cast::validate(&input, target.clone())?;
+                crate::string_cast::convert(
+                    crate::string_functions::expansion_value(expr, &recurse)?,
+                    &input,
+                    &target,
+                    context.time_zone,
+                    true,
+                )
+            } else if let Some(target) = crate::decimal::target(data_type)? {
+                let input = crate::bind::validate_string_conversion(expr, schema, context)?;
+                let literal = crate::decimal::literal(expr).filter(|s| !s.contains(['e', 'E']));
+                crate::decimal::validate_cast(&input, literal.is_some(), target.clone())?;
+                let value = match literal {
+                    Some(value) => Cell::Decimal(value),
+                    None => recurse(expr)?,
+                };
+                crate::decimal::cast(value, &target)
+            } else if let Some(target) = crate::numeric_cast::target(data_type) {
+                if let Some(value) = crate::string_functions::binary_number(expr) {
+                    return crate::numeric_cast::cast(value?, &target);
+                }
                 crate::numeric_cast::cast(recurse(expr)?, &target)
             } else if *data_type == DataType::Date {
                 crate::date::cast(recurse(expr)?)
@@ -273,6 +344,16 @@ pub(crate) fn eval(
             }
         }
         Expr::IsNull(e) => Ok(Cell::Int(i64::from(recurse(e)? == Cell::Null))),
+        Expr::IsTrue(e) | Expr::IsFalse(e) | Expr::IsNotTrue(e) | Expr::IsNotFalse(e) => {
+            let value = crate::boolean::comparison(recurse(e)?)?;
+            let negated = matches!(expr, Expr::IsNotTrue(_) | Expr::IsNotFalse(_));
+            let require = matches!(expr, Expr::IsTrue(_) | Expr::IsNotFalse(_));
+            Ok(Cell::Int(i64::from(if value == Cell::Null {
+                negated
+            } else {
+                (value == Cell::Int(1)) == require
+            })))
+        }
         Expr::IsNotNull(e) => Ok(Cell::Int(i64::from(recurse(e)? != Cell::Null))),
         Expr::Like {
             expr: value_expr,
@@ -287,16 +368,15 @@ pub(crate) fn eval(
             ..
         } => match (recurse(value_expr)?, recurse(pattern)?) {
             (Cell::Null, _) | (_, Cell::Null) => Ok(Cell::Null),
-            (Cell::Text(value), Cell::Text(pattern)) => Ok(Cell::Int(i64::from(
+            (value, pattern) => Ok(Cell::Int(i64::from(
                 crate::like::matches(
-                    &value,
-                    &pattern,
+                    &crate::like::operand(value)?,
+                    &crate::like::operand(pattern)?,
                     matches!(expr, Expr::ILike { .. }),
                     context.cancel,
                     context.like_patterns,
                 )? ^ negated,
             ))),
-            _ => Err(Error::unsupported("LIKE requires text operands")),
         },
         Expr::Between {
             expr,
@@ -327,6 +407,26 @@ pub(crate) fn eval(
             Ok(result
                 .map(|value| Cell::Int(i64::from(value ^ negated)))
                 .unwrap_or(Cell::Null))
+        }
+        Expr::Subquery(query) => {
+            let executor = context
+                .subqueries
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
+            let rows = executor.rows(query)?;
+            match rows.as_slice() {
+                [] => Ok(Cell::Null),
+                [row] if row.len() == 1 => Ok(row[0].clone()),
+                [..] if rows.iter().any(|row| row.len() != 1) => Err(Error::new(
+                    1241,
+                    "21000",
+                    "Operand should contain 1 column(s)",
+                )),
+                _ => Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: scalar subquery returns more than 1 row",
+                )),
+            }
         }
         Expr::Exists { subquery, negated } => {
             let executor = context
@@ -409,7 +509,7 @@ pub(crate) fn eval(
                         .map_err(|_| Error::new(1264, "22003", "integer out of range"))?,
                 ));
             }
-            match recurse(e)? {
+            match crate::string_functions::binary_number(e).unwrap_or_else(|| recurse(e))? {
                 Cell::Null => Ok(Cell::Null),
                 Cell::Int(v) => v
                     .checked_neg()
@@ -432,7 +532,7 @@ pub(crate) fn eval(
         Expr::UnaryOp {
             op: UnaryOperator::Plus,
             expr: e,
-        } => recurse(e),
+        } => crate::string_functions::binary_number(e).unwrap_or_else(|| recurse(e)),
         Expr::UnaryOp {
             op: UnaryOperator::Not,
             expr: e,
@@ -440,6 +540,35 @@ pub(crate) fn eval(
             .map(|v| Cell::Int(i64::from(!v)))
             .unwrap_or(Cell::Null)),
         Expr::BinaryOp { left, op, right } => {
+            if matches!(
+                op,
+                BinaryOperator::BitwiseAnd | BinaryOperator::BitwiseOr | BinaryOperator::BitwiseXor
+            ) {
+                let kind = crate::bind::validate_expr_in(expr, schema, context)?;
+                if kind.is_binary() {
+                    return crate::arithmetic::binary_bitwise(recurse(left)?, recurse(right)?, op);
+                }
+                let cast = |expr| -> Result<Cell> {
+                    if let Some(number) = crate::string_functions::binary_number(expr) {
+                        return crate::numeric_cast::cast(number?, &Kind::Int);
+                    }
+                    match crate::string_functions::expansion_value(expr, &recurse)? {
+                        Cell::Decimal(value) => crate::decimal::integer(&value, false),
+                        value => crate::numeric_cast::cast(value, &Kind::Int),
+                    }
+                };
+                let a = cast(left)?;
+                let b = cast(right)?;
+                return Ok(match (a, b) {
+                    (Cell::Int(a), Cell::Int(b)) => Cell::Int(match op {
+                        BinaryOperator::BitwiseAnd => a & b,
+                        BinaryOperator::BitwiseOr => a | b,
+                        BinaryOperator::BitwiseXor => a ^ b,
+                        _ => unreachable!(),
+                    }),
+                    _ => Cell::Null,
+                });
+            }
             let comparison = matches!(
                 op,
                 BinaryOperator::Eq
@@ -449,15 +578,46 @@ pub(crate) fn eval(
                     | BinaryOperator::GtEq
                     | BinaryOperator::LtEq
             );
+            let arithmetic = matches!(
+                op,
+                BinaryOperator::Plus
+                    | BinaryOperator::Minus
+                    | BinaryOperator::Multiply
+                    | BinaryOperator::Divide
+                    | BinaryOperator::MyIntegerDivide
+                    | BinaryOperator::Modulo
+            );
+            let result_kind = if arithmetic {
+                Some(crate::bind::validate_expr_in(expr, schema, context)?)
+            } else {
+                None
+            };
+            let operand = |value| {
+                if result_kind
+                    .as_ref()
+                    .is_some_and(|kind| matches!(kind, Kind::Decimal(..)))
+                    && matches!(
+                        op,
+                        BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+                    )
+                {
+                    return crate::string_functions::numeric_value(value, &recurse);
+                }
+                if arithmetic && !result_kind.as_ref().is_some_and(Kind::is_text) {
+                    crate::string_functions::binary_number(value).unwrap_or_else(|| recurse(value))
+                } else {
+                    recurse(value)
+                }
+            };
             let a = if comparison {
                 comparison_value(left, right, schema, row, context)?
             } else {
-                recurse(left)?
+                operand(left)?
             };
             let b = if comparison {
                 comparison_value(right, left, schema, row, context)?
             } else {
-                recurse(right)?
+                operand(right)?
             };
             if matches!(op, BinaryOperator::And | BinaryOperator::Or) {
                 let a = truth(a)?;
@@ -480,6 +640,29 @@ pub(crate) fn eval(
                 return Ok(result
                     .map(|v| Cell::Int(i64::from(v)))
                     .unwrap_or(Cell::Null));
+            }
+            if result_kind == Some(Kind::Uint64) {
+                return crate::arithmetic::uint64_arithmetic(
+                    op,
+                    a,
+                    b,
+                    context.division_by_zero_is_error,
+                );
+            }
+            if let Some(kind @ Kind::Decimal(..)) = &result_kind
+                && matches!(
+                    op,
+                    BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+                )
+            {
+                return crate::decimal::arithmetic(op, a, b, kind);
+            }
+            if *op == BinaryOperator::Modulo && result_kind == Some(Kind::Decimal(38, 0)) {
+                return crate::arithmetic::decimal_integer_modulo(
+                    a,
+                    b,
+                    context.division_by_zero_is_error,
+                );
             }
             if a == Cell::Null || b == Cell::Null {
                 return Ok(Cell::Null);
@@ -525,6 +708,27 @@ pub(crate) fn eval(
                     }
                 };
                 return match (a, b) {
+                    (
+                        a @ (Cell::Text(_) | Cell::Binary(_)),
+                        b @ (Cell::Text(_) | Cell::Binary(_)),
+                    ) if *op == BinaryOperator::Plus
+                        && result_kind.as_ref().is_some_and(Kind::is_text) =>
+                    {
+                        let mut a = crate::string_functions::expansion_bytes(
+                            a,
+                            &Kind::Text,
+                            context.time_zone,
+                        )?
+                        .unwrap();
+                        let b = crate::string_functions::expansion_bytes(
+                            b,
+                            &Kind::Text,
+                            context.time_zone,
+                        )?
+                        .unwrap();
+                        crate::string_functions::append_bytes(&mut a, &b)?;
+                        Ok(crate::string_functions::byte_cell(a))
+                    }
                     (Cell::Int(a), Cell::Int(b)) => match op {
                         BinaryOperator::Plus => a.checked_add(b),
                         BinaryOperator::Minus => a.checked_sub(b),
@@ -583,6 +787,28 @@ pub(crate) fn eval(
                 _ => return Err(Error::unsupported("operator is not implemented")),
             })))
         }
+        Expr::Extract { field, expr, .. } => {
+            let kind = crate::bind::validate_expr_in(expr, schema, context)?;
+            crate::temporal_extract::evaluate(field, recurse(expr)?, &kind, context.time_zone)
+        }
+        Expr::Trim {
+            expr,
+            trim_where,
+            trim_what,
+            trim_characters,
+        } => {
+            let values = crate::string_functions::trim_args(
+                expr,
+                trim_what.as_deref(),
+                trim_characters.as_deref(),
+            )?;
+            let kinds = values
+                .iter()
+                .map(|value| crate::bind::validate_string_conversion(value, schema, context))
+                .collect::<Result<Vec<_>>>()?;
+            crate::string_functions::validate("trim", &values, &kinds)?;
+            crate::string_functions::trim(&values, *trim_where, &kinds, context.time_zone, recurse)
+        }
         Expr::Substring {
             expr,
             substring_from,
@@ -594,11 +820,60 @@ pub(crate) fn eval(
                 substring_from.as_deref(),
                 substring_for.as_deref(),
             )?;
-            crate::string_functions::evaluate("substring", &values, recurse)
+            let kinds = values
+                .iter()
+                .map(|value| crate::bind::validate_string_conversion(value, schema, context))
+                .collect::<Result<Vec<_>>>()?;
+            crate::string_functions::validate("substring", &values, &kinds)?;
+            crate::string_functions::evaluate(
+                "substring",
+                &values,
+                &kinds,
+                context.time_zone,
+                recurse,
+            )
         }
         Expr::Function(f) => {
             let values = args(f)?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                "isnull" if values.len() == 1 => {
+                    crate::bind::validate_expr_in(values[0], schema, context)?;
+                    Ok(Cell::Int(i64::from(recurse(values[0])? == Cell::Null)))
+                }
+                name if crate::temporal_conversion::supports(name) => {
+                    let kind = crate::bind::validate_expr_in(expr, schema, context)?;
+                    if name == "utc_timestamp" {
+                        let Kind::DateTime(scale) = kind else {
+                            unreachable!()
+                        };
+                        crate::temporal_conversion::utc_timestamp(context.statement_time, scale)
+                    } else if name == "date_format" {
+                        crate::temporal_conversion::date_format(
+                            recurse(values[0])?,
+                            recurse(values[1])?,
+                            context.time_zone,
+                        )
+                    } else if name == "from_unixtime" {
+                        crate::temporal_conversion::from_unix(
+                            crate::string_functions::expansion_value(values[0], &recurse)?,
+                            context.time_zone,
+                        )
+                    } else if matches!(name, "date" | "time" | "timestamp") {
+                        let input = crate::bind::validate_expr_in(values[0], schema, context)?;
+                        crate::temporal_conversion::unary(
+                            name,
+                            recurse(values[0])?,
+                            &input,
+                            context.time_zone,
+                        )
+                    } else {
+                        crate::temporal_conversion::parse(
+                            recurse(values[0])?,
+                            recurse(values[1])?,
+                            &kind,
+                        )
+                    }
+                }
                 name if crate::temporal_components::is_component(name) => {
                     // LIMIT and user-variable assignments can enter evaluation
                     // without the normal projection/predicate binding pass.
@@ -613,14 +888,24 @@ pub(crate) fn eval(
                     crate::temporal_components::evaluate(name, recurse(value)?, context.time_zone)
                 }
                 "mod" if values.len() == 2 => {
+                    let kind = crate::bind::validate_expr_in(expr, schema, context)?;
+                    let left = crate::string_functions::numeric_value(values[0], &recurse)?;
+                    let right = crate::string_functions::numeric_value(values[1], &recurse)?;
+                    if kind == Kind::Decimal(38, 0) {
+                        return crate::arithmetic::decimal_integer_modulo(
+                            left,
+                            right,
+                            context.division_by_zero_is_error,
+                        );
+                    }
                     let single = crate::bind::validate_expr_in(values[0], schema, context)?
                         == Kind::Float32
                         && crate::bind::validate_expr_in(values[1], schema, context)?
                             == Kind::Float32;
                     crate::arithmetic::evaluate(
                         &BinaryOperator::Modulo,
-                        recurse(values[0])?,
-                        recurse(values[1])?,
+                        left,
+                        right,
                         single,
                         context.division_by_zero_is_error,
                     )
@@ -673,7 +958,46 @@ pub(crate) fn eval(
                     crate::conditional::coerce(value, &kind)
                 }
                 name if crate::string_functions::is_string_function(name) => {
-                    crate::string_functions::evaluate(name, &values, recurse)
+                    if name == "binary" {
+                        crate::bind::validate_expr_in(expr, schema, context)?;
+                        let kind =
+                            crate::bind::validate_string_conversion(values[0], schema, context)?;
+                        let value = crate::string_functions::expansion_value(values[0], &recurse)?;
+                        return crate::string_functions::evaluate_binary(
+                            value,
+                            &kind,
+                            context.time_zone,
+                        );
+                    }
+                    if crate::string_functions::is_expansion(name) {
+                        // User-variable assignments and LIMIT can bypass the normal binder.
+                        crate::bind::validate_expr_in(expr, schema, context)?;
+                        let kinds = values
+                            .iter()
+                            .map(|value| crate::bind::validate_expr_in(value, schema, context))
+                            .collect::<Result<Vec<_>>>()?;
+                        return crate::string_functions::evaluate_expansion(
+                            name,
+                            &values,
+                            &kinds,
+                            context.time_zone,
+                            recurse,
+                        );
+                    }
+                    crate::bind::validate_expr_in(expr, schema, context)?;
+                    let kinds = values
+                        .iter()
+                        .map(|value| {
+                            crate::bind::validate_string_conversion(value, schema, context)
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    crate::string_functions::evaluate(
+                        name,
+                        &values,
+                        &kinds,
+                        context.time_zone,
+                        recurse,
+                    )
                 }
                 "version" => Ok(Cell::Text(format!(
                     "mo-rust-{}-local-alpha",
@@ -701,6 +1025,13 @@ pub(crate) fn eval(
                     )
                 }
                 name @ ("abs" | "sqrt") => {
+                    let kind = crate::bind::validate_expr_in(expr, schema, context)?;
+                    if name == "abs" && !crate::vector_ops::is_vector(&kind) {
+                        return crate::arithmetic::abs(
+                            crate::string_functions::numeric_value(values[0], &recurse)?,
+                            &kind,
+                        );
+                    }
                     let value = recurse(values[0])?;
                     if value == Cell::Null {
                         return Ok(Cell::Null);
@@ -778,9 +1109,7 @@ pub(crate) fn primary_key(
         (right.as_ref(), left.as_ref()),
     ] {
         if let Expr::Identifier(name) = column
-            && name
-                .value
-                .eq_ignore_ascii_case(&schema.fields[schema.primary?].name)
+            && crate::schema::name_eq(&name.value, &schema.fields[schema.primary?].name)
         {
             let value = eval(literal, None, &[], context).ok()?;
             if schema.fields[schema.primary?].kind == Kind::Uint64 {

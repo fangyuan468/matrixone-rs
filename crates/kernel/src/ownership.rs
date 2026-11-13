@@ -77,7 +77,7 @@ pub(crate) fn allows(
         Ok(false)
     }
     let found = match view {
-        View::Read(tx, _) => {
+        View::Read(tx, _, _) => {
             let version = tx.open_table(FORMAT).map_err(storage)?;
             if version
                 .get("version")
@@ -98,7 +98,7 @@ pub(crate) fn allows(
                 )?
             }
         }
-        View::Write(tx, _) => {
+        View::Write(tx, _, _) => {
             let version = tx.open_table(FORMAT).map_err(storage)?;
             if version
                 .get("version")
@@ -167,13 +167,13 @@ pub(crate) fn allows_view(
         Ok(false)
     }
     let version = match view {
-        View::Read(tx, _) => tx
+        View::Read(tx, _, _) => tx
             .open_table(FORMAT)
             .map_err(storage)?
             .get("version")
             .map_err(storage)?
             .map_or(1, |v| v.value()),
-        View::Write(tx, _) => tx
+        View::Write(tx, _, _) => tx
             .open_table(FORMAT)
             .map_err(storage)?
             .get("version")
@@ -184,14 +184,14 @@ pub(crate) fn allows_view(
         return Ok(false);
     }
     match view {
-        View::Read(tx, _) => find(
+        View::Read(tx, _, _) => find(
             &tx.open_table(OWNERS).map_err(storage)?,
             tenant,
             scope,
             role,
             option,
         ),
-        View::Write(tx, _) => find(
+        View::Write(tx, _, _) => find(
             &tx.open_table(OWNERS).map_err(storage)?,
             tenant,
             scope,
@@ -236,7 +236,7 @@ pub(crate) fn owns_view_as_table(
         Ok(false)
     }
     match view {
-        View::Read(tx, _) => {
+        View::Read(tx, _, _) => {
             let version = tx
                 .open_table(FORMAT)
                 .map_err(storage)?
@@ -253,7 +253,7 @@ pub(crate) fn owns_view_as_table(
                 definition.role,
             )
         }
-        View::Write(tx, _) => {
+        View::Write(tx, _, _) => {
             let version = tx
                 .open_table(FORMAT)
                 .map_err(storage)?
@@ -311,7 +311,7 @@ pub(crate) fn set_view(
     let object = format!("@{}:{scope}", if table_alias { 't' } else { 'v' });
     set_object(tx, tenant, &object, local, role, grant, with_option)?;
     if table_alias && !grant {
-        let view = View::Write(tx, tenant);
+        let view = View::Write(tx, tenant, None);
         let creator = crate::views::definition(&view, scope)?.and_then(|v| v.role);
         if creator != Some(role) {
             set_object(tx, tenant, scope, local, role, false, false)?;
@@ -562,7 +562,7 @@ pub(crate) fn validate_catalog(
             .ok_or_else(|| storage("invalid object ownership key"))?;
         let role = u64::from_str_radix(role_hex, 16).map_err(storage)?;
         let (tenant, object) = if let Some(rest) = object_key.strip_prefix('\x01') {
-            if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+            if rest.len() < 18 || !rest.as_bytes()[..16].is_ascii() || rest.as_bytes()[16] != b'/' {
                 return Err(storage("invalid object ownership tenant"));
             }
             let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;

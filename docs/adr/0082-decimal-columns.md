@@ -2,6 +2,8 @@
 
 日期：2026-11-12。状态：有限子集已实施及验证；尚不代表完整 DECIMAL 兼容。
 
+2026-11-13 未提交接续：显式 DECIMAL/NUMERIC/DEC CAST 与受检整数/浮点结果接入既有精确转换；FLOAT/DOUBLE 到 DECIMAL 仍拒绝；接续补入 DECIMAL64/128 加减乘，DECIMAL256、除法/取余、完整混合运算仍受限，参数仍沿用文本替换契约。设计、当前验证及限制以 [ADR 0119](0119-string-expansion.md#字符串数值转换及位运算共同依赖接续中) 为准，下文保留原列子集的历史决定与验收。
+
 ## 依据与选择
 
 固定 MO 全量隔离混合报告中，193 份文件的 618 条错误直接报告 DECIMAL 建表或加列未实现；这不是可通过文件数。固定源码 `pkg/sql/plan/build_util.go::getTypeFromAst`、`pkg/sql/parsers/dialect/mysql/mysql_sql.y` 和 `pkg/container/types/decimal.go` 分别提供声明、语法和 decimal64/128/256 的参考。隔离 MO 4.2.8/Connector-J 实测默认 `DECIMAL(38,0)`、上限 65 位，以及 `DECIMAL(10,2)` 对正负 1.235 舍入至正负 1.24；该镜像与固定源码是否同版 Unverified。

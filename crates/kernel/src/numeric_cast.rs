@@ -40,6 +40,7 @@ pub(crate) fn validate(input: &Kind, target: Kind) -> Result<Kind> {
                 | Kind::Text
                 | Kind::Char(_)
                 | Kind::Varchar(_)
+                | Kind::Decimal(..)
         )
     {
         Ok(target)
@@ -116,6 +117,10 @@ pub(crate) fn cast(value: Cell, kind: &Kind) -> Result<Cell> {
     if kind.is_integer() {
         let (min, max, _) = limits(kind);
         let (number, display) = match value {
+            Cell::Decimal(value) => {
+                let integer = crate::decimal::integer(&value, min == 0)?;
+                return cast(integer, kind);
+            }
             Cell::Int(v) => (i128::from(v), v.to_string()),
             Cell::UInt(v) => (i128::from(v), v.to_string()),
             Cell::Float(v) if v.is_finite() => {
@@ -175,6 +180,7 @@ pub(crate) fn cast(value: Cell, kind: &Kind) -> Result<Cell> {
                     .unwrap_or(0.0)
             }
         }
+        Cell::Decimal(v) => v.parse::<f64>().map_err(|_| bad("invalid DECIMAL value"))?,
         _ => {
             return Err(Error::unsupported(
                 "numeric CAST from this value is not implemented",
@@ -215,7 +221,7 @@ pub(crate) fn in_query(query: &Query) -> bool {
     impl Visitor for Find {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-            if matches!(expr, Expr::Cast {kind: CastKind::Cast, data_type, ..} if target(data_type).is_some())
+            if matches!(expr, Expr::Cast {kind: CastKind::Cast, data_type, ..} if target(data_type).is_some() || matches!(data_type, DataType::Decimal(_) | DataType::Numeric(_) | DataType::Dec(_)))
             {
                 ControlFlow::Break(())
             } else {

@@ -98,6 +98,7 @@ fn entry(
                     .to_owned()
             }
             (Cell::Decimal(v) | Cell::Date(v) | Cell::Text(v), _) => v.clone(),
+            (Cell::Binary(v), _) => String::from_utf8_lossy(v).into_owned(),
             (Cell::Null, _) => String::new(),
             _ => return Err(storage("invalid indexed value")),
         })

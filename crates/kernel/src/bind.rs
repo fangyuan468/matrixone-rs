@@ -4,6 +4,14 @@ use crate::schema::{field_index, vector_kind};
 use crate::types::*;
 use sqlparser::ast::*;
 
+// Unnamed projection headings use the outer expression; inner parentheses stay.
+pub(crate) fn unparenthesized(mut expr: &Expr) -> &Expr {
+    while let Expr::Nested(inner) = expr {
+        expr = inner;
+    }
+    expr
+}
+
 pub(crate) fn args(function: &Function) -> Result<Vec<&Expr>> {
     let FunctionArguments::List(list) = &function.args else {
         return Err(Error::unsupported("function arguments are not implemented"));
@@ -75,6 +83,9 @@ fn metric_args(
                         Kind::Vector(_) => "VECF32",
                         Kind::Vector64(_) => "VECF64",
                         Kind::Text | Kind::Char(_) | Kind::Varchar(_) => "VARCHAR",
+                        Kind::Binary | Kind::FixedBinary(_) => "BINARY",
+                        Kind::Varbinary(_) => "VARBINARY",
+                        Kind::Blob => "BLOB",
                     }
                 }
             })
@@ -118,10 +129,14 @@ pub(crate) fn validate_predicate_in(
 fn comparable(left: &Kind, right: &Kind) -> bool {
     let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
     (left.is_number() && right.is_number())
+        || (left.is_binary() && (right.is_binary() || right.is_text()))
+        || (right.is_binary() && left.is_text())
         || (matches!(left, Kind::Bool)
             && (matches!(right, Kind::Bool) || right.is_integer() || text(right)))
         || (matches!(right, Kind::Bool) && (left.is_integer() || text(left)))
         || (text(left) && text(right))
+        || (left.is_integer() && text(right))
+        || (right.is_integer() && text(left))
         || (matches!(left, Kind::Decimal(..)) && text(right))
         || (matches!(right, Kind::Decimal(..)) && text(left))
         || (matches!(left, Kind::Uint64) && text(right))
@@ -140,7 +155,29 @@ fn comparable(left: &Kind, right: &Kind) -> bool {
         || (matches!(right, Kind::Time(_)) && (text(left) || left.is_number()))
 }
 
-fn decimal_comparison(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()> {
+fn comparison_operand(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()> {
+    if column.is_integer()
+        && let Some(value) = crate::string_functions::binary_number(peer)
+    {
+        crate::numeric_cast::cast(
+            value?,
+            if *column == Kind::Uint64 {
+                &Kind::Uint64
+            } else {
+                &Kind::Int
+            },
+        )?;
+    }
+    if column.is_integer() && *column != Kind::Uint64 {
+        match peer {
+            Expr::Nested(inner) => return comparison_operand(column, inner, peer_kind),
+            Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
+                // Constant coercions must also fail for an empty table.
+                crate::numeric_cast::cast(Cell::Text(value.clone()), &Kind::Int)?;
+            }
+            _ => {}
+        }
+    }
     if !matches!(column, Kind::Decimal(..)) || null_literal(peer) {
         return Ok(());
     }
@@ -171,6 +208,71 @@ pub(crate) fn validate_expr_in(
     validate_expr_with(expr, schema, context.subqueries)
 }
 
+// Direct decimal literals are converted exactly by string expansion. A decimal
+// literal mixed with an actual float is promoted to DOUBLE by MO, but a pure
+// decimal intermediate must not silently use our general floating evaluator.
+fn validate_expansion_argument(
+    expr: &Expr,
+    schema: Option<&Schema>,
+    subqueries: Option<&dyn Subqueries>,
+) -> Result<()> {
+    if matches!(
+        expr,
+        Expr::BinaryOp {
+            op: BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply,
+            ..
+        }
+    ) && matches!(
+        validate_expr_with(expr, schema, subqueries)?,
+        Kind::Decimal(..)
+    ) {
+        return Ok(());
+    }
+    if crate::decimal::literal(expr).is_some() || !crate::arithmetic::implicit_decimal(expr) {
+        return Ok(());
+    }
+    match expr {
+        Expr::Nested(inner)
+        | Expr::UnaryOp { expr: inner, .. }
+        | Expr::Cast { expr: inner, .. } => {
+            return validate_expansion_argument(inner, schema, subqueries);
+        }
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply,
+            right,
+        } => {
+            let l = validate_expr_with(left, schema, subqueries)?;
+            let r = validate_expr_with(right, schema, subqueries)?;
+            validate_expansion_argument(left, schema, subqueries)?;
+            validate_expansion_argument(right, schema, subqueries)?;
+            let actual_float = |expr: &Expr, kind: &Kind| {
+                matches!(kind, Kind::Float | Kind::Float32)
+                    && crate::decimal::literal(expr).is_none_or(|value| value.contains(['e', 'E']))
+            };
+            if actual_float(left, &l) || actual_float(right, &r) {
+                return Ok(());
+            }
+        }
+        _ => {}
+    }
+    Err(Error::unsupported(
+        "string expansion of compound decimal expressions is not implemented",
+    ))
+}
+
+pub(crate) fn validate_string_conversion(
+    expr: &Expr,
+    schema: Option<&Schema>,
+    context: EvalContext<'_>,
+) -> Result<Kind> {
+    let kind = validate_expr_in(expr, schema, context)?;
+    if matches!(kind, Kind::Float | Kind::Float32 | Kind::Decimal(..)) {
+        validate_expansion_argument(expr, schema, context.subqueries)?;
+    }
+    Ok(kind)
+}
+
 fn validate_expr_with(
     expr: &Expr,
     schema: Option<&Schema>,
@@ -196,9 +298,18 @@ fn validate_expr_with(
         });
     }
     match expr {
-        Expr::Identifier(name) => schema
-            .map(|s| field_index(s, &name.value).map(|i| s.fields[i].kind.clone()))
-            .unwrap_or_else(|| Err(bad("column requires a table"))),
+        Expr::Identifier(name) => {
+            let missing = || {
+                Error::new(
+                    20301,
+                    "HY000",
+                    format!("invalid input: column {} does not exist", name.value),
+                )
+            };
+            let schema = schema.ok_or_else(missing)?;
+            let index = field_index(schema, &name.value).map_err(|_| missing())?;
+            Ok(schema.fields[index].kind.clone())
+        }
         Expr::Value(Value::Number(value, _)) => {
             if value.contains(['.', 'e', 'E']) {
                 Ok(Kind::Float)
@@ -212,7 +323,24 @@ fn validate_expr_with(
             Ok(Kind::Text)
         }
         Expr::Value(Value::Boolean(_)) => Ok(Kind::Int),
+        Expr::Value(Value::HexStringLiteral(value)) => {
+            crate::string_functions::binary_literal(value)?;
+            Ok(Kind::Binary)
+        }
+        Expr::Value(Value::SingleQuotedByteStringLiteral(value)) => {
+            crate::string_functions::bit_literal(value)?;
+            Ok(Kind::Binary)
+        }
+        Expr::TypedString { data_type, .. } => {
+            let name = crate::temporal_conversion::typed_name(data_type).ok_or_else(|| {
+                Error::unsupported("typed literal is not implemented for this type")
+            })?;
+            crate::temporal_conversion::validate_unary(name, &Kind::Text)
+        }
         Expr::Nested(inner) => validate_expr(inner, schema),
+        Expr::Extract { field, expr, .. } => {
+            crate::temporal_extract::validate(field, &validate_expr(expr, schema)?)
+        }
         Expr::Case {
             operand,
             conditions,
@@ -233,7 +361,24 @@ fn validate_expr_with(
         } => {
             let input = validate_expr(expr, schema)?;
             reject_json(&input)?;
-            if let Some(target) = crate::numeric_cast::target(data_type) {
+            if let Some(target) = crate::string_cast::target(data_type, true)? {
+                if matches!(input, Kind::Float | Kind::Float32 | Kind::Decimal(..)) {
+                    validate_expansion_argument(expr, schema, subqueries)?;
+                }
+                crate::string_cast::validate(&input, target)
+            } else if let Some(target) = crate::decimal::target(data_type)? {
+                // Preserve direct numeric spelling; arbitrary decimal
+                // intermediates still go through the existing rejection.
+                crate::decimal::validate_cast(
+                    &input,
+                    crate::decimal::literal(expr).is_some_and(|s| !s.contains(['e', 'E'])),
+                    target,
+                )
+            } else if let Some(target) = crate::numeric_cast::target(data_type) {
+                if let Some(value) = crate::string_functions::binary_number(expr) {
+                    crate::numeric_cast::cast(value?, &target)?;
+                    return Ok(target);
+                }
                 crate::numeric_cast::validate(&input, target)
             } else if *data_type == DataType::Date {
                 if input.is_integer() && !null_literal(expr) {
@@ -298,6 +443,25 @@ fn validate_expr_with(
             validate_expr(e, schema)?;
             Ok(Kind::Int)
         }
+        Expr::IsTrue(e) | Expr::IsFalse(e) | Expr::IsNotTrue(e) | Expr::IsNotFalse(e) => {
+            let kind = validate_expr(e, schema)?;
+            if !kind.is_integer()
+                && !matches!(
+                    kind,
+                    Kind::Bool
+                        | Kind::Text
+                        | Kind::Char(_)
+                        | Kind::Varchar(_)
+                        | Kind::Float
+                        | Kind::Float32
+                )
+            {
+                return Err(Error::unsupported(
+                    "IS boolean conversion for this type is not implemented",
+                ));
+            }
+            Ok(Kind::Bool)
+        }
         Expr::Like {
             expr,
             pattern,
@@ -317,8 +481,8 @@ fn validate_expr_with(
             }
             for value in [expr, pattern] {
                 let kind = validate_expr(value, schema)?;
-                if !matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_)) {
-                    return Err(Error::unsupported("LIKE requires text operands"));
+                if !kind.is_text() && !kind.is_binary() {
+                    return Err(Error::unsupported("LIKE requires string operands"));
                 }
             }
             Ok(Kind::Bool)
@@ -331,8 +495,8 @@ fn validate_expr_with(
             for bound in [low, high] {
                 let bound_kind = validate_expr(bound, schema)?;
                 reject_json(&bound_kind)?;
-                decimal_comparison(&kind, bound, &bound_kind)?;
-                decimal_comparison(&bound_kind, expr, &kind)?;
+                comparison_operand(&kind, bound, &bound_kind)?;
+                comparison_operand(&bound_kind, expr, &kind)?;
                 if !null_literal(expr) && !null_literal(bound) && !comparable(&kind, &bound_kind) {
                     return Err(Error::unsupported(
                         "BETWEEN comparison between these types is not implemented",
@@ -340,6 +504,19 @@ fn validate_expr_with(
                 }
             }
             Ok(Kind::Bool)
+        }
+        Expr::Subquery(query) => {
+            let schema = subqueries
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
+                .schema(query)?;
+            let [field] = schema.fields.as_slice() else {
+                return Err(Error::new(
+                    1241,
+                    "21000",
+                    "Operand should contain 1 column(s)",
+                ));
+            };
+            Ok(field.kind.clone())
         }
         Expr::Exists { subquery, .. } => {
             subqueries
@@ -420,9 +597,16 @@ fn validate_expr_with(
                 for ((left, kind), right) in left.iter().zip(&kinds).zip(right) {
                     let right_kind = validate_expr(right, schema)?;
                     reject_json(&right_kind)?;
-                    decimal_comparison(kind, right, &right_kind)?;
-                    decimal_comparison(&right_kind, left, kind)?;
-                    if !null_literal(left) && !null_literal(right) && !comparable(kind, &right_kind)
+                    comparison_operand(kind, right, &right_kind)?;
+                    comparison_operand(&right_kind, left, kind)?;
+                    let numeric_bytes = (kind.is_integer()
+                        && crate::string_functions::binary_number(right).is_some())
+                        || (right_kind.is_integer()
+                            && crate::string_functions::binary_number(left).is_some());
+                    if !null_literal(left)
+                        && !null_literal(right)
+                        && !comparable(kind, &right_kind)
+                        && !numeric_bytes
                     {
                         return Err(Error::unsupported(
                             "IN comparison between these types is not implemented",
@@ -438,6 +622,7 @@ fn validate_expr_with(
         } => {
             let kind = validate_expr(expr, schema)?;
             reject_json(&kind)?;
+            let kind = crate::string_functions::numeric_kind(expr, &kind)?;
             if *op == UnaryOperator::Minus
                 && matches!(expr.as_ref(), Expr::Value(Value::Number(value, _)) if !value.contains(['.', 'e', 'E']))
             {
@@ -479,10 +664,26 @@ fn validate_expr_with(
                 | BinaryOperator::Minus
                 | BinaryOperator::Multiply
                 | BinaryOperator::Divide => {
+                    if *op == BinaryOperator::Plus
+                        && (l.is_text() || crate::string_functions::binary_number(left).is_some())
+                        && (r.is_text() || crate::string_functions::binary_number(right).is_some())
+                    {
+                        return Ok(Kind::Varchar(65535));
+                    }
+                    let l = crate::string_functions::numeric_kind(left, &l)?;
+                    let r = crate::string_functions::numeric_kind(right, &r)?;
+                    if let Some(kind) = crate::decimal::arithmetic_kind(op, left, &l, right, &r)? {
+                        return Ok(kind);
+                    }
+                    if *op == BinaryOperator::Divide
+                        && (l.is_text() || r.is_text())
+                        && !crate::vector_ops::is_vector(&l)
+                        && !crate::vector_ops::is_vector(&r)
+                    {
+                        return crate::arithmetic::validate(op, left, &l, right, &r);
+                    }
                     if l == Kind::Uint64 || r == Kind::Uint64 {
-                        return Err(Error::unsupported(
-                            "unsigned integer arithmetic is not implemented",
-                        ));
+                        return crate::arithmetic::uint64_kind(op, left, &l, right, &r);
                     }
                     if matches!(l, Kind::Date) || matches!(r, Kind::Date) {
                         return Err(Error::unsupported("DATE arithmetic is not implemented"));
@@ -519,6 +720,8 @@ fn validate_expr_with(
                     })
                 }
                 BinaryOperator::MyIntegerDivide | BinaryOperator::Modulo => {
+                    let l = crate::string_functions::numeric_kind(left, &l)?;
+                    let r = crate::string_functions::numeric_kind(right, &r)?;
                     crate::arithmetic::validate(op, left, &l, right, &r)
                 }
                 BinaryOperator::Eq
@@ -536,13 +739,53 @@ fn validate_expr_with(
                             "BOOL comparison type is not implemented",
                         ));
                     }
-                    decimal_comparison(&l, right, &r)?;
-                    decimal_comparison(&r, left, &l)?;
+                    comparison_operand(&l, right, &r)?;
+                    comparison_operand(&r, left, &l)?;
                     Ok(Kind::Int)
                 }
                 BinaryOperator::And | BinaryOperator::Or => Ok(Kind::Int),
+                BinaryOperator::BitwiseAnd
+                | BinaryOperator::BitwiseOr
+                | BinaryOperator::BitwiseXor => {
+                    if let Some(kind) = crate::arithmetic::binary_bitwise_kind(left, &l, right, &r)
+                    {
+                        return Ok(kind);
+                    }
+                    for (value, kind) in [(left.as_ref(), &l), (right.as_ref(), &r)] {
+                        if let Some(number) = crate::string_functions::binary_number(value) {
+                            crate::numeric_cast::cast(number?, &Kind::Int)?;
+                            continue;
+                        }
+                        validate_expansion_argument(value, schema, subqueries)?;
+                        crate::numeric_cast::validate(kind, Kind::Int)?;
+                    }
+                    Ok(Kind::Int)
+                }
                 _ => Err(Error::unsupported("expression operator is not implemented")),
             }
+        }
+        Expr::Trim {
+            expr,
+            trim_what,
+            trim_characters,
+            ..
+        } => {
+            let values = crate::string_functions::trim_args(
+                expr,
+                trim_what.as_deref(),
+                trim_characters.as_deref(),
+            )?;
+            let kinds = values
+                .iter()
+                .map(|value| {
+                    let kind = validate_expr(value, schema)?;
+                    if matches!(kind, Kind::Float | Kind::Float32 | Kind::Decimal(..)) {
+                        validate_expansion_argument(value, schema, subqueries)?;
+                    }
+                    Ok(kind)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            crate::string_functions::validate("trim", &values, &kinds)
         }
         Expr::Substring {
             expr,
@@ -559,6 +802,9 @@ fn validate_expr_with(
                 .iter()
                 .map(|value| {
                     let kind = validate_expr(value, schema)?;
+                    if matches!(kind, Kind::Float | Kind::Float32 | Kind::Decimal(..)) {
+                        validate_expansion_argument(value, schema, subqueries)?;
+                    }
                     reject_json(&kind)?;
                     Ok(kind)
                 })
@@ -567,6 +813,10 @@ fn validate_expr_with(
         }
         Expr::Function(f) => {
             let values = args(f)?;
+            if f.name.to_string().eq_ignore_ascii_case("isnull") && values.len() == 1 {
+                validate_expr(values[0], schema)?;
+                return Ok(Kind::Bool);
+            }
             let kinds = values
                 .iter()
                 .map(|value| {
@@ -576,6 +826,16 @@ fn validate_expr_with(
                 })
                 .collect::<Result<Vec<_>>>()?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                name if crate::temporal_conversion::supports(name) => {
+                    if name == "from_unixtime" {
+                        for (value, kind) in values.iter().zip(&kinds) {
+                            if matches!(kind, Kind::Float | Kind::Float32) {
+                                validate_expansion_argument(value, schema, subqueries)?;
+                            }
+                        }
+                    }
+                    crate::temporal_conversion::validate(name, &values, &kinds)
+                }
                 name if crate::temporal_components::is_component(name) => {
                     crate::temporal_components::validate(name, &values, &kinds)
                 }
@@ -590,6 +850,11 @@ fn validate_expr_with(
                     crate::conditional::validate_function(name, &values, &kinds)
                 }
                 name if crate::string_functions::is_string_function(name) => {
+                    for (value, kind) in values.iter().zip(&kinds) {
+                        if matches!(kind, Kind::Float | Kind::Float32) {
+                            validate_expansion_argument(value, schema, subqueries)?;
+                        }
+                    }
                     crate::string_functions::validate(name, &values, &kinds)
                 }
                 "subvector" if (2..=3).contains(&values.len()) => {
@@ -611,6 +876,10 @@ fn validate_expr_with(
                     let kind = validate_expr(values[0], schema)?;
                     match (name, kind) {
                         ("abs", kind @ (Kind::Vector(_) | Kind::Vector64(_))) => Ok(kind),
+                        ("abs", kind) => crate::arithmetic::abs_kind(
+                            values[0],
+                            &crate::string_functions::numeric_kind(values[0], &kind)?,
+                        ),
                         ("sqrt", Kind::Vector(_) | Kind::Vector64(_)) => Ok(Kind::Vector64(65535)),
                         _ => Err(Error::unsupported(
                             "scalar abs and sqrt are not implemented",

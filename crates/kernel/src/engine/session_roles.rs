@@ -62,7 +62,7 @@ pub(super) fn execute(
         .as_ref()
         .ok_or_else(|| Error::unsupported("SET ROLE for administrators is not implemented"))?;
     let tx = session.engine.db.begin_read().map_err(storage)?;
-    let view = View::Read(&tx, session.tenant);
+    let view = View::Read(&tx, session.tenant, None);
     view.check_tenant()?;
     let (selected, secondary_roles) = if primary {
         let name = match tokens.as_slice() {

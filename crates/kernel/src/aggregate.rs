@@ -11,7 +11,30 @@ use std::{
 };
 
 fn aggregate(expr: &Expr) -> bool {
-    matches!(expr, Expr::Function(f) if matches!(f.name.to_string().to_ascii_lowercase().as_str(), "count" | "min" | "max" | "sum" | "avg"))
+    matches!(expr, Expr::Function(f) if matches!(f.name.to_string().to_ascii_lowercase().as_str(), "count" | "min" | "max" | "sum" | "avg" | "group_concat" | "any_value"))
+}
+
+fn contains_aggregate(expr: &Expr) -> bool {
+    struct Find(usize);
+    impl Visitor for Find {
+        type Break = ();
+        fn pre_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+            self.0 += 1;
+            ControlFlow::Continue(())
+        }
+        fn post_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+            self.0 -= 1;
+            ControlFlow::Continue(())
+        }
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if self.0 == 0 && aggregate(expr) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    expr.visit(&mut Find(0)).is_break()
 }
 
 pub(crate) fn normalized(expr: &Expr) -> Expr {
@@ -23,7 +46,7 @@ pub(crate) fn normalized(expr: &Expr) -> Expr {
                 *expr = *inner.clone();
             }
             if let Expr::Identifier(name) = expr {
-                *name = Ident::new(name.value.to_ascii_lowercase());
+                *name = Ident::new(crate::schema::fold_name(&name.value));
             }
             ControlFlow::Continue(())
         }
@@ -75,6 +98,8 @@ enum Operation {
     Max,
     Sum,
     Avg,
+    Concat,
+    Any,
 }
 struct Aggregate {
     expression: Expr,
@@ -83,6 +108,8 @@ struct Aggregate {
     constant: Option<Cell>,
     operation: Operation,
     distinct: bool,
+    concat: Vec<(Expr, Kind, Option<Cell>)>,
+    separator: String,
 }
 
 fn null_literal(expr: &Expr) -> bool {
@@ -215,6 +242,7 @@ struct Binder<'a, 'c> {
     source: Option<&'a Schema>,
     fields: Vec<Field>,
     context: EvalContext<'c>,
+    column_labels: &'a [String],
     depth: usize,
 }
 impl Binder<'_, '_> {
@@ -227,6 +255,7 @@ impl Binder<'_, '_> {
             auto_increment: false,
             sequence_slot: None,
             default: None,
+            comment: String::new(),
         });
         Expr::Identifier(Ident::new(name))
     }
@@ -262,10 +291,21 @@ impl VisitorMut for Binder<'_, '_> {
         }
         if !aggregate(expr) {
             if matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+                let label = if let Expr::Identifier(name) = expr {
+                    self.source
+                        .and_then(|s| crate::schema::field_index(s, &name.value).ok())
+                        .and_then(|index| self.column_labels.get(index))
+                        .cloned()
+                        .unwrap_or_else(|| expr.to_string())
+                } else {
+                    expr.to_string()
+                };
                 return ControlFlow::Break(Error::new(
-                    1055,
-                    "42000",
-                    "column must appear in GROUP BY or an aggregate",
+                    20302,
+                    "HY000",
+                    format!(
+                        "SQL syntax error: column {label:?} must appear in the GROUP BY clause or be used in an aggregate function"
+                    ),
                 ));
             }
             return ControlFlow::Continue(());
@@ -288,7 +328,7 @@ impl VisitorMut for Binder<'_, '_> {
             let FunctionArguments::List(args) = &f.args else {
                 return Err(bad("aggregate requires one argument"));
             };
-            if !args.clauses.is_empty() || f.to_string() != format!("{}{}", f.name, f.args) {
+            if f.to_string() != format!("{}{}", f.name, f.args) {
                 return Err(Error::unsupported("aggregate modifier is not implemented"));
             }
             let operation = match f.name.to_string().to_ascii_lowercase().as_str() {
@@ -297,9 +337,57 @@ impl VisitorMut for Binder<'_, '_> {
                 "max" => Operation::Max,
                 "sum" => Operation::Sum,
                 "avg" => Operation::Avg,
+                "group_concat" => Operation::Concat,
+                "any_value" => Operation::Any,
                 _ => unreachable!(),
             };
-            let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
+            let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct)
+                && !matches!(operation, Operation::Any);
+            let mut separator = ",".to_owned();
+            if matches!(operation, Operation::Concat) {
+                match args.clauses.as_slice() {
+                    [] => {}
+                    [FunctionArgumentClause::Separator(Value::SingleQuotedString(value))] => {
+                        separator = value.clone()
+                    }
+                    _ => {
+                        return Err(Error::unsupported(
+                            "GROUP_CONCAT modifier is not implemented",
+                        ));
+                    }
+                }
+                if args.args.is_empty() {
+                    return Err(bad("GROUP_CONCAT requires at least one argument"));
+                }
+                let mut concat = Vec::new();
+                for arg in &args.args {
+                    let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
+                        return Err(bad("GROUP_CONCAT requires expressions"));
+                    };
+                    let mut kind = validate_expr_in(expr, self.source, self.context)?;
+                    scalar_key(&kind)?;
+                    let constant = if let Some((decimal_kind, value)) = decimal_literal(expr)? {
+                        kind = decimal_kind;
+                        Some(value)
+                    } else {
+                        None
+                    };
+                    concat.push((expr.clone(), kind, constant));
+                }
+                return Ok((
+                    None,
+                    operation,
+                    distinct,
+                    None,
+                    None,
+                    Kind::Text,
+                    concat,
+                    separator,
+                ));
+            }
+            if !args.clauses.is_empty() {
+                return Err(Error::unsupported("aggregate modifier is not implemented"));
+            }
             let argument = match args.args.as_slice() {
                 [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]
                     if matches!(operation, Operation::Count)
@@ -345,7 +433,30 @@ impl VisitorMut for Binder<'_, '_> {
                     ));
                 }
             }
-            if distinct || !matches!(operation, Operation::Count) {
+            if matches!(operation, Operation::Any) {
+                if matches!(
+                    kind.as_ref().unwrap(),
+                    Kind::Vector(_) | Kind::Vector64(_) | Kind::Decimal(39.., _)
+                ) {
+                    return Err(Error::unsupported(
+                        "ANY_VALUE input type is not implemented",
+                    ));
+                }
+                let argument = argument.as_ref().unwrap();
+                if boolean_expression(argument) {
+                    kind = Some(Kind::Bool);
+                } else if let Some(decimal_kind @ Kind::Decimal(p, s)) =
+                    crate::decimal::arithmetic_literal(argument)?
+                {
+                    kind = Some(decimal_kind);
+                    constant = Some(crate::decimal::coerce(
+                        Cell::Decimal(crate::decimal::literal(argument).unwrap()),
+                        p,
+                        s,
+                    )?);
+                }
+            }
+            if distinct || !matches!(operation, Operation::Count | Operation::Any) {
                 scalar_key(
                     kind.as_ref()
                         .ok_or_else(|| bad("invalid aggregate argument"))?,
@@ -364,17 +475,31 @@ impl VisitorMut for Binder<'_, '_> {
                 } else {
                     kind.unwrap()
                 },
+                Vec::new(),
+                separator,
             ))
         })();
         match result {
-            Ok((argument, operation, distinct, argument_kind, constant, kind)) => {
+            Ok((
+                argument,
+                operation,
+                distinct,
+                argument_kind,
+                constant,
+                kind,
+                concat,
+                separator,
+            )) => {
                 self.plan.aggregates.push(Aggregate {
                     expression: expr.clone(),
+                    concat,
+                    separator,
                     argument,
                     argument_kind,
                     constant,
                     operation,
-                    distinct: distinct && !matches!(operation, Operation::Min | Operation::Max),
+                    distinct: distinct
+                        && !matches!(operation, Operation::Min | Operation::Max | Operation::Any),
                 });
                 *expr = self.field(kind);
                 ControlFlow::Continue(())
@@ -388,6 +513,7 @@ pub(crate) fn plan(
     query: &Query,
     source: Option<&Schema>,
     context: EvalContext<'_>,
+    column_labels: &[String],
 ) -> Result<(Query, Schema, Plan)> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         unreachable!()
@@ -409,6 +535,7 @@ pub(crate) fn plan(
         source,
         fields: Vec::new(),
         context,
+        column_labels,
         depth: 0,
     };
     for key in keys {
@@ -431,7 +558,7 @@ pub(crate) fn plan(
                 if !source.is_some_and(|s| {
                     s.fields
                         .iter()
-                        .any(|f| f.name.eq_ignore_ascii_case(&name.value))
+                        .any(|f| crate::schema::name_eq(&f.name, &name.value))
                 }) =>
             {
                 select
@@ -439,7 +566,7 @@ pub(crate) fn plan(
                     .iter()
                     .find_map(|p| match p {
                         SelectItem::ExprWithAlias { expr, alias }
-                            if alias.value.eq_ignore_ascii_case(&name.value) =>
+                            if crate::schema::name_eq(&alias.value, &name.value) =>
                         {
                             Some(expr.clone())
                         }
@@ -449,6 +576,13 @@ pub(crate) fn plan(
             }
             _ => key.clone(),
         };
+        if contains_aggregate(&resolved) {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                "invalid input: GROUP BY clause cannot contain aggregate functions",
+            ));
+        }
         let kind = validate_expr_in(&resolved, source, context)?;
         scalar_key(&kind)?;
         binder.field(kind);
@@ -461,9 +595,12 @@ pub(crate) fn plan(
     for projection in &mut select.projection {
         let (expr, alias) = match projection {
             SelectItem::UnnamedExpr(expr) => {
-                let label = match expr {
+                let heading = crate::bind::unparenthesized(expr);
+                let label = match heading {
                     Expr::Identifier(name) => name.value.clone(),
-                    _ => aggregate_label(expr).unwrap_or_else(|| expr.to_string()),
+                    _ => crate::string_functions::label(heading)
+                        .or_else(|| aggregate_label(heading))
+                        .unwrap_or_else(|| heading.to_string()),
                 };
                 (expr.clone(), Ident::with_quote('`', label))
             }
@@ -500,7 +637,7 @@ pub(crate) fn plan(
                 continue;
             }
             if let Expr::Identifier(name) = &item.expr
-                && select.projection.iter().any(|p| matches!(p, SelectItem::ExprWithAlias { alias, .. } if alias.value.eq_ignore_ascii_case(&name.value))) {
+                && select.projection.iter().any(|p| matches!(p, SelectItem::ExprWithAlias { alias, .. } if crate::schema::name_eq(&alias.value, &name.value))) {
                 continue;
             }
             binder.bind(&mut item.expr)?;
@@ -537,6 +674,7 @@ pub(crate) enum Key {
     Timestamp(String),
     Time(i64),
     Text(String),
+    Binary(Vec<u8>),
 }
 pub(crate) fn key(value: &Cell) -> Result<Key> {
     Ok(match value {
@@ -550,13 +688,16 @@ pub(crate) fn key(value: &Cell) -> Result<Key> {
         Cell::Timestamp(v) => Key::Timestamp(v.clone()),
         Cell::Time(v) => Key::Time(*v),
         Cell::Text(v) => Key::Text(v.clone()),
+        Cell::Binary(v) => Key::Binary(v.clone()),
         _ => return Err(Error::unsupported("aggregate key must be a finite scalar")),
     })
 }
 pub(crate) fn payload(value: &Cell) -> usize {
     match value {
+        Cell::Binary(value) => value.len(),
         Cell::Text(v)
         | Cell::Decimal(v)
+        | Cell::Json(v)
         | Cell::Date(v)
         | Cell::DateTime(v)
         | Cell::Timestamp(v) => v.len(),
@@ -657,7 +798,7 @@ struct Group {
     keys: Row,
     values: Row,
     counts: Vec<i64>,
-    seen: Vec<BTreeSet<Key>>,
+    seen: Vec<BTreeSet<Vec<Key>>>,
 }
 impl Plan {
     fn group(&self, keys: Row, bytes: &mut usize) -> Result<Group> {
@@ -716,6 +857,68 @@ impl Plan {
                 Entry::Occupied(entry) => entry.into_mut(),
             };
             for (index, aggregate) in self.aggregates.iter().enumerate() {
+                if matches!(aggregate.operation, Operation::Concat) {
+                    let values = aggregate
+                        .concat
+                        .iter()
+                        .map(|(expr, _, constant)| {
+                            constant
+                                .clone()
+                                .map_or_else(|| eval(expr, source, &row, context), Ok)
+                        })
+                        .collect::<Result<Row>>()?;
+                    if values.contains(&Cell::Null) {
+                        continue;
+                    }
+                    if aggregate.distinct {
+                        let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
+                        if group.seen[index].contains(&keys) {
+                            continue;
+                        }
+                        charge(
+                            &mut bytes,
+                            128 + values.iter().map(|v| 64 + payload(v)).sum::<usize>(),
+                        )?;
+                        group.seen[index].insert(keys);
+                    }
+                    let mut unit = Vec::new();
+                    for (value, (_, kind, _)) in values.into_iter().zip(&aggregate.concat) {
+                        let text = crate::string_functions::expansion_bytes(
+                            value,
+                            kind,
+                            context.time_zone,
+                        )?
+                        .unwrap();
+                        crate::string_functions::append_bytes(&mut unit, &text)?;
+                    }
+                    if unit.len() > u16::MAX as usize {
+                        return Err(bad("GROUP_CONCAT row exceeds 65535 bytes"));
+                    }
+                    let slot = &mut group.values[index];
+                    let additional = unit.len()
+                        + if *slot == Cell::Null {
+                            0
+                        } else {
+                            aggregate.separator.len()
+                        };
+                    charge(&mut bytes, additional)?;
+                    let mut result = match std::mem::replace(slot, Cell::Null) {
+                        Cell::Null => Vec::new(),
+                        Cell::Text(value) => value.into_bytes(),
+                        Cell::Binary(value) => value,
+                        _ => unreachable!(),
+                    };
+                    if group.counts[index] != 0 {
+                        crate::string_functions::append_bytes(
+                            &mut result,
+                            aggregate.separator.as_bytes(),
+                        )?;
+                    }
+                    crate::string_functions::append_bytes(&mut result, &unit)?;
+                    *slot = crate::string_functions::byte_cell(result);
+                    group.counts[index] = 1;
+                    continue;
+                }
                 let value = if let Some(value) = &aggregate.constant {
                     value.clone()
                 } else {
@@ -730,7 +933,7 @@ impl Plan {
                     continue;
                 }
                 if aggregate.distinct {
-                    let key = key(&value)?;
+                    let key = vec![key(&value)?];
                     if group.seen[index].contains(&key) {
                         continue;
                     }
@@ -739,6 +942,13 @@ impl Plan {
                 }
                 let slot = &mut group.values[index];
                 match aggregate.operation {
+                    Operation::Concat => unreachable!(),
+                    Operation::Any => {
+                        if *slot == Cell::Null {
+                            charge(&mut bytes, payload(&value))?;
+                            *slot = value;
+                        }
+                    }
                     Operation::Count => {
                         let Cell::Int(count) = slot else {
                             unreachable!()

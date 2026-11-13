@@ -37,11 +37,14 @@ fn varchar_unicode_parameters_atomic_writes_and_restart() {
         .execute("SELECT name FROM strings WHERE id=?", &[], true)
         .unwrap();
     assert_eq!(prepared.columns[0].kind, "varchar");
-    for statement in [
-        "INSERT INTO strings VALUES(5,'ok','x'),(6,'中文🙂x','x')",
-        "UPDATE strings SET required='a',name='four'",
+    for (statement, code) in [
+        (
+            "INSERT INTO strings VALUES(5,'ok','x'),(6,'中文🙂x','x')",
+            20101,
+        ),
+        ("UPDATE strings SET required='a',name='four'", 1406),
     ] {
-        assert_eq!(s.execute(statement, &[], false).unwrap_err().code, 1406);
+        assert_eq!(s.execute(statement, &[], false).unwrap_err().code, code);
         assert_eq!(
             sql(&mut s, "SELECT name,required FROM strings ORDER BY id").rows,
             rows
@@ -53,12 +56,12 @@ fn varchar_unicode_parameters_atomic_writes_and_restart() {
             .code,
         1048
     );
+    sql(&mut s, "INSERT INTO strings VALUES(5,123,'x')");
     assert_eq!(
-        s.execute("INSERT INTO strings VALUES(5,123,'x')", &[], false)
-            .unwrap_err()
-            .code,
-        1264
+        sql(&mut s, "SELECT name FROM strings WHERE id=5").rows,
+        vec![vec![Cell::Text("123".into())]]
     );
+    sql(&mut s, "DELETE FROM strings WHERE id=5");
     sql(&mut s, "BEGIN");
     sql(&mut s, "INSERT INTO strings VALUES(5,NULL,'x')");
     assert_eq!(
@@ -69,7 +72,7 @@ fn varchar_unicode_parameters_atomic_writes_and_restart() {
         )
         .unwrap_err()
         .code,
-        1406
+        20101
     );
     assert_eq!(
         sql(&mut s, "SELECT id FROM strings WHERE id>5").rows.len(),

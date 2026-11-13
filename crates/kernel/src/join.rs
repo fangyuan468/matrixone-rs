@@ -27,7 +27,7 @@ impl Binder<'_> {
             && self
                 .aliases
                 .iter()
-                .any(|a| a.eq_ignore_ascii_case(&column.value))
+                .any(|a| crate::schema::name_eq(a, &column.value))
         {
             return Ok(None);
         }
@@ -35,10 +35,10 @@ impl Binder<'_> {
         let mut offset = 0;
         let mut seen_source = false;
         for source in self.sources {
-            if qualifier.is_none_or(|q| source.alias.eq_ignore_ascii_case(&q.value)) {
+            if qualifier.is_none_or(|q| crate::schema::name_eq(&source.alias, &q.value)) {
                 seen_source = true;
                 for (i, field) in source.fields.iter().enumerate() {
-                    if field.name.eq_ignore_ascii_case(&column.value) {
+                    if crate::schema::name_eq(&field.name, &column.value) {
                         matches.push(offset + i);
                     }
                 }
@@ -74,14 +74,18 @@ impl Binder<'_> {
             && self
                 .aliases
                 .iter()
-                .any(|a| a.eq_ignore_ascii_case(&column.value))
+                .any(|a| crate::schema::name_eq(a, &column.value))
         {
             return Ok(None);
         }
         Err(Error::new(
             20301,
             "HY000",
-            format!("invalid input: column '{}' does not exist", column.value),
+            if qualifier.is_some() {
+                format!("invalid input: column '{}' does not exist", column.value)
+            } else {
+                format!("invalid input: column {} does not exist", column.value)
+            },
         ))
     }
     fn bind(&self, expr: &mut Expr) -> Result<()> {
@@ -258,7 +262,7 @@ pub(crate) fn select(
         };
         if sources
             .iter()
-            .any(|s: &Source| s.alias.eq_ignore_ascii_case(&alias))
+            .any(|s: &Source| crate::schema::name_eq(&s.alias, &alias))
         {
             return Err(Error::new(
                 20301,
@@ -311,7 +315,7 @@ pub(crate) fn select(
                 let mut offset = 0;
                 let mut found = false;
                 for source in &sources {
-                    if qualifier.is_none_or(|q| source.alias.eq_ignore_ascii_case(&q.value)) {
+                    if qualifier.is_none_or(|q| crate::schema::name_eq(&source.alias, &q.value)) {
                         found = true;
                         for (i, field) in source.fields.iter().enumerate() {
                             projection.push(SelectItem::ExprWithAlias {
@@ -337,10 +341,12 @@ pub(crate) fn select(
                 }
             }
             SelectItem::UnnamedExpr(expr) => {
+                let heading = crate::bind::unparenthesized(expr);
                 let label = match expr {
                     Expr::Identifier(id) => id.value.clone(),
                     Expr::CompoundIdentifier(parts) => parts.last().unwrap().value.clone(),
-                    _ => expr.to_string(),
+                    _ => crate::string_functions::label(heading)
+                        .unwrap_or_else(|| heading.to_string()),
                 };
                 let mut expr = expr.clone();
                 binder.bind(&mut expr)?;
@@ -506,7 +512,17 @@ pub(crate) fn select(
         Ok(left.into_iter().map(|row| (String::new(), row)).collect())
     };
     if crate::aggregate::needed(&rewritten) {
-        let (grouped, output, plan) = crate::aggregate::plan(&rewritten, Some(&combined), context)?;
+        let labels = sources
+            .iter()
+            .flat_map(|source| {
+                source
+                    .fields
+                    .iter()
+                    .map(|field| format!("{}.{}", source.alias, field.name))
+            })
+            .collect::<Vec<_>>();
+        let (grouped, output, plan) =
+            crate::aggregate::plan(&rewritten, Some(&combined), context, &labels)?;
         let SetExpr::Select(select) = rewritten.body.as_ref() else {
             unreachable!()
         };

@@ -10,16 +10,50 @@ fn join<T: std::fmt::Display>(v: &[T]) -> String {
 
 pub(crate) fn ident(name: &str) -> Result<String> {
     if name.is_empty()
-        || name.len() > 64
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        || name.chars().count() > 64
+        || !name.chars().all(|c| {
+            use unicode_general_category::{GeneralCategory::*, get_general_category};
+            c == '_'
+                || c == '-'
+                || matches!(
+                    get_general_category(c),
+                    UppercaseLetter
+                        | LowercaseLetter
+                        | TitlecaseLetter
+                        | ModifierLetter
+                        | OtherLetter
+                        | NonspacingMark
+                        | SpacingMark
+                        | EnclosingMark
+                        | DecimalNumber
+                        | LetterNumber
+                        | OtherNumber
+                )
+        })
     {
         return Err(Error::unsupported(
-            "identifiers must contain 1..64 ASCII letters, digits, underscores or hyphens",
+            "identifiers must contain 1..64 Unicode letters, numbers, marks, underscores or hyphens",
         ));
     }
-    Ok(name.to_ascii_lowercase())
+    Ok(fold_name(name))
+}
+
+// Go strings.ToLower uses simple, context-free mappings. Keep directory keys
+// stable with the same pinned Unicode 15 data already used for user names.
+fn lower_name_char(c: char) -> char {
+    char::from_u32(unicode_case_mapping::to_lowercase(c)[0])
+        .filter(|mapped| *mapped != '\0')
+        .unwrap_or(c)
+}
+
+pub(crate) fn fold_name(name: &str) -> String {
+    name.chars().map(lower_name_char).collect()
+}
+
+pub(crate) fn name_eq(left: &str, right: &str) -> bool {
+    left.chars()
+        .map(lower_name_char)
+        .eq(right.chars().map(lower_name_char))
 }
 pub(crate) fn table_name(name: &ObjectName, database: &str) -> Result<String> {
     let parts = name
@@ -95,18 +129,8 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             DataType::UnsignedSmallInt(width) if valid_integer_width(*width) => Kind::Uint16,
             DataType::Double | DataType::DoublePrecision => Kind::Float,
             DataType::Float(None) => Kind::Float32,
-            DataType::Decimal(info) | DataType::Numeric(info) | DataType::Dec(info) => {
-                let (precision, scale) = match info {
-                    ExactNumberInfo::None => (38, 0),
-                    ExactNumberInfo::Precision(p) => (*p, 0),
-                    ExactNumberInfo::PrecisionAndScale(p, s) => (*p, *s),
-                };
-                if !(1..=65).contains(&precision) || scale > precision {
-                    return Err(bad(
-                        "DECIMAL precision must be 1..65 and scale must not exceed precision",
-                    ));
-                }
-                Kind::Decimal(precision as usize, scale as usize)
+            DataType::Decimal(_) | DataType::Numeric(_) | DataType::Dec(_) => {
+                crate::decimal::target(&column.data_type)?.unwrap()
             }
             DataType::Date => Kind::Date,
             DataType::JSON => Kind::Json,
@@ -117,7 +141,10 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             DataType::Timestamp(scale, TimezoneInfo::None) => {
                 Kind::Timestamp(crate::datetime::precision(*scale)?)
             }
-            DataType::Text => Kind::Text,
+            // MO normalizes every TEXT spelling to the same internal type.
+            DataType::Text | DataType::TinyText | DataType::MediumText | DataType::LongText => {
+                Kind::Text
+            }
             DataType::Char(length) => {
                 let length = match length {
                     None => 1,
@@ -152,11 +179,15 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
                 }
                 Kind::Varchar(length as usize)
             }
-            _ => vector_kind(&column.data_type)?,
+            _ => match crate::string_cast::target(&column.data_type, false)? {
+                Some(kind) => kind,
+                None => vector_kind(&column.data_type)?,
+            },
         };
         let mut nullable = true;
         let mut auto_increment = false;
         let mut default_expr = None;
+        let mut comment = String::new();
         for option in &column.options {
             if option.name.is_some() {
                 return Err(Error::unsupported(
@@ -174,6 +205,19 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
                     auto_increment = true;
                 }
                 ColumnOption::Null => {}
+                ColumnOption::Comment(value) => {
+                    if value.chars().count() > 1024 {
+                        return Err(Error::new(
+                            20301,
+                            "HY000",
+                            format!(
+                                "invalid input: comment for column '{}' is too long",
+                                column.name.value
+                            ),
+                        ));
+                    }
+                    comment.clone_from(value);
+                }
                 ColumnOption::Default(expr) => {
                     if !literal_default_shape(expr) {
                         return Err(Error::unsupported(
@@ -208,6 +252,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             auto_increment,
             sequence_slot: None,
             default: None,
+            comment,
         };
         if let Some(expr) = default_expr {
             field.default = literal_default(expr, &field, validate_default_values)?;
@@ -230,7 +275,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             }
             let index = fields
                 .iter()
-                .position(|f| f.name == columns[0].value.to_ascii_lowercase())
+                .position(|f| name_eq(&f.name, &columns[0].value))
                 .ok_or_else(|| bad("unknown primary key column"))?;
             if primary.replace(index).is_some() {
                 return Err(bad("multiple primary keys"));
@@ -374,6 +419,7 @@ pub(crate) fn index_definitions(
             let label = match fields[index].kind {
                 Kind::Json => Some("JSON"),
                 Kind::Text => Some("TEXT"),
+                Kind::Blob => Some("BLOB"),
                 Kind::Vector(_) | Kind::Vector64(_) => Some("VECTOR"),
                 _ => None,
             };
@@ -424,6 +470,8 @@ fn literal_default_shape(expr: &Expr) -> bool {
             Value::Null
             | Value::Boolean(_)
             | Value::Number(..)
+            | Value::HexStringLiteral(_)
+            | Value::SingleQuotedByteStringLiteral(_)
             | Value::SingleQuotedString(_)
             | Value::DoubleQuotedString(_),
         ) => true,
@@ -480,6 +528,10 @@ fn literal_default(
         };
         let value = if matches!(field.kind, Kind::Decimal(..) | Kind::Time(_)) {
             Cell::Decimal(number)
+        } else if (field.kind.is_text() || field.kind.is_binary()) && !number.contains(['e', 'E']) {
+            crate::string_functions::expansion_value(expr, &|_| {
+                Err(Error::unsupported("nonliteral string default"))
+            })?
         } else if number.contains(['.', 'e', 'E']) {
             let value: f64 = number.parse().map_err(|_| bad("invalid default number"))?;
             if !value.is_finite() {
@@ -502,8 +554,29 @@ fn literal_default(
             )
         };
         (value, sql.clone(), sql)
+    } else if (field.kind.is_integer() || matches!(field.kind, Kind::Float | Kind::Float32))
+        && let Some(value) = crate::string_functions::binary_number(inner)
+    {
+        let value = crate::numeric_cast::cast(value?, &field.kind)?;
+        let sql = match &value {
+            Cell::Int(value) => value.to_string(),
+            Cell::UInt(value) => value.to_string(),
+            Cell::Float(value) => value.to_string(),
+            _ => unreachable!(),
+        };
+        (value, sql.clone(), sql)
     } else {
         match inner {
+            Expr::Value(Value::SingleQuotedByteStringLiteral(value)) => (
+                Cell::Binary(crate::string_functions::bit_literal(value)?),
+                format!("b'{value}'"),
+                format!("0b{value}"),
+            ),
+            Expr::Value(Value::HexStringLiteral(value)) => (
+                Cell::Binary(crate::string_functions::binary_literal(value)?),
+                format!("X'{value}'"),
+                value.clone(),
+            ),
             Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
                 let sql = format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"));
                 (Cell::Text(value.clone()), sql, value.clone())
@@ -540,14 +613,26 @@ fn literal_default(
         }
         (_, value) => value,
     };
+    // DDL is classified before the session is available. Keep the validated
+    // local calendar value until the write binds its timezone.
+    let value = if let Kind::Timestamp(scale) = field.kind {
+        crate::datetime::assignment(value, scale)?
+    } else {
+        coerce(value, field)?
+    };
+    let (sql, display) = if field.kind.is_text() {
+        let Cell::Text(text) = &value else {
+            unreachable!()
+        };
+        (
+            format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''")),
+            text.clone(),
+        )
+    } else {
+        (sql, display)
+    };
     Ok(Some(ColumnDefault {
-        // DDL is classified before the session is available. Keep the
-        // validated local calendar value until the write binds its timezone.
-        value: if let Kind::Timestamp(scale) = field.kind {
-            crate::datetime::assignment(value, scale)?
-        } else {
-            coerce(value, field)?
-        },
+        value,
         sql,
         display,
     }))
@@ -561,7 +646,7 @@ pub(crate) fn field_index(schema: &Schema, name: &str) -> Result<usize> {
     schema
         .fields
         .iter()
-        .position(|f| f.name.eq_ignore_ascii_case(name))
+        .position(|f| name_eq(&f.name, name))
         .ok_or_else(|| Error::new(1054, "42S22", format!("unknown column {name}")))
 }
 fn valid_integer_width(width: Option<u64>) -> bool {
@@ -575,10 +660,17 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
             "23000",
             format!("column {} cannot be NULL", field.name),
         )),
-        (Kind::Int, v @ Cell::Int(_))
-        | (Kind::Float, v @ Cell::Float(_))
-        | (Kind::Text, v @ Cell::Text(_)) => Ok(v),
+        (kind, value) if kind.is_binary() || kind.is_text() => {
+            crate::string_cast::assignment(value, kind)
+        }
+        (Kind::Int, v @ Cell::Int(_)) | (Kind::Float, v @ Cell::Float(_)) => Ok(v),
         (Kind::Uint64, v @ Cell::UInt(_)) => Ok(v),
+        (kind, value @ Cell::UInt(_)) if kind.is_integer() => {
+            crate::numeric_cast::cast(value, kind)
+        }
+        (kind, value @ Cell::Text(_)) if kind.is_bounded_integer() && *kind != Kind::Uint64 => {
+            crate::numeric_cast::cast(value, kind)
+        }
         (Kind::Uint64, Cell::Int(v)) => u64::try_from(v).map(Cell::UInt).map_err(|_| {
             Error::new(
                 1690,
@@ -617,33 +709,6 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
                     "22001",
                     format!("data out of range: data type {name}, value '{v}'"),
                 ))
-            }
-        }
-        (Kind::Char(length), Cell::Text(mut value)) => {
-            if let Some((index, _)) = value.char_indices().nth(*length) {
-                if !value[index..].chars().all(|ch| ch == ' ') {
-                    return Err(Error::new(
-                        1406,
-                        "22001",
-                        format!(
-                            "Can't cast '{value}' to CHAR type. Src length {} is larger than Dest length {length}",
-                            value.chars().count()
-                        ),
-                    ));
-                }
-                value.truncate(index);
-            }
-            Ok(Cell::Text(value))
-        }
-        (Kind::Varchar(length), Cell::Text(v)) => {
-            if v.chars().count() > *length {
-                Err(Error::new(
-                    1406,
-                    "22001",
-                    format!("data too long for column {}", field.name),
-                ))
-            } else {
-                Ok(Cell::Text(v))
             }
         }
         (Kind::Float, Cell::Int(v)) if v.unsigned_abs() <= (1 << 53) => Ok(Cell::Float(v as f64)),

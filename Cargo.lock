@@ -355,6 +355,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "fhex",
+ "memchr",
  "redb",
  "regex",
  "rusqlite",

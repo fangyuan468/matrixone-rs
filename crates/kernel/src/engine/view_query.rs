@@ -120,6 +120,9 @@ fn execute(
         .transpose()?;
     let rows: Option<Vec<(String, Row)>> = if let Some(name) = &source {
         if let Some(definition) = crate::views::definition(view, name)? {
+            // Stored definitions bind durable relations, never session aliases.
+            let durable = view.without_temporary();
+            let view = &durable;
             if stack.len() >= 32 || !stack.insert(name.clone()) {
                 return Err(Error::unsupported("cyclic or excessively nested view"));
             }

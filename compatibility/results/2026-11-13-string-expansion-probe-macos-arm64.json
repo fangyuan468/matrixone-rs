@@ -1,0 +1,7162 @@
+{
+  "description": "Connector/J comparison with the previously captured independent, disposable MO image. Image/source equivalence is unverified.",
+  "reference_image": "matrixorigin/matrixone:4.2.8",
+  "reference_image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+  "reference_source_version_equal": "Unverified",
+  "baseline_probe_sha256": "9f56fb3737ea3817a7ab9fb4f2a590a71337c7f04f44c6114c8ce05f73b86dff",
+  "probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class StringExpansionProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&useLocalSessionState=true\"\n      + \"&alwaysSendSetIsolation=false&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      VectorMetricProbe.query(c, \"setup-db\", \"CREATE DATABASE expansion_fixture\");\n      VectorMetricProbe.query(c, \"setup-use\", \"USE expansion_fixture\");\n      VectorMetricProbe.query(c, \"setup-table\", \"CREATE TABLE t(id INT PRIMARY KEY, value VARCHAR(64), n INT, pad VARCHAR(64))\");\n      VectorMetricProbe.query(c, \"setup-data\", \"INSERT INTO t VALUES(1,'你好',5,'再见'),(2,NULL,2,'x'),(3,'abcd',NULL,'x'),(4,'a',4,''),(5,'a',4,NULL)\");\n      String[] expressions = {\n        \"LPAD('hi',4,'??')\", \"LPAD('hi',1,'??')\", \"RPAD('hi',5,'?')\", \"RPAD('hi',1,'?')\",\n        \"LPAD('你好',5,'再见')\", \"RPAD('你好',5,'再见')\", \"LPAD('你好',1,'x')\",\n        \"LPAD('a',0,'')\", \"RPAD('a',2,'')\", \"LPAD('',3,'')\", \"RPAD('a',1,'')\",\n        \"LPAD('abc',-1,'x')\", \"RPAD('abc',-1,'x')\", \"LPAD(NULL,3,'x')\", \"LPAD('x',NULL,'a')\", \"LPAD('x',3,NULL)\",\n        \"LPAD(123,5,7)\", \"RPAD(123,5,7)\", \"LPAD('a',2.5,'x')\", \"RPAD('a','3','x')\",\n        \"LENGTH(LPAD('a',65535,'x'))\", \"LENGTH(LPAD('a',65536,'x'))\", \"LENGTH(RPAD('a',65535,'x'))\", \"LENGTH(RPAD('a',65536,'x'))\",\n        \"REPEAT('ab',-1)\", \"REPEAT('ab',0)\", \"REPEAT('ab',3)\", \"REPEAT('',4)\", \"REPEAT(NULL,2)\", \"REPEAT('a',NULL)\",\n        \"REPEAT('中',3)\", \"REPEAT(123,2)\", \"REPEAT('ab',2.5)\", \"REPEAT('ab','3')\", \"REPEAT('a','bad')\",\n        \"LENGTH(REPEAT('ab',32767))\", \"LENGTH(REPEAT('ab',32768))\", \"LENGTH(REPEAT('',1000000))\",\n        \"SPACE(-1)\", \"SPACE(0)\", \"SPACE(3)\", \"SPACE(NULL)\", \"SPACE(2.5)\", \"SPACE('3')\", \"SPACE('bad')\", \"LENGTH(SPACE(8000))\", \"LENGTH(SPACE(8001))\",\n        \"LPAD()\", \"RPAD('a',1)\", \"REPEAT('a')\", \"SPACE(1,2)\"\n      };\n      for (int i = 0; i < expressions.length; ++i) {\n        VectorMetricProbe.query(c, \"expression-\" + i, \"SELECT \" + expressions[i] + \" AS result\");\n      }\n      for (int id = 1; id <= 5; ++id) {\n        VectorMetricProbe.query(c, \"columns-\" + id, \"SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=\" + id);\n      }\n      VectorMetricProbe.query(c, \"prepared-columns\", \"SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=1\", true);\n      VectorMetricProbe.query(c, \"nested\", \"SELECT LENGTH(REPEAT(RPAD('a',4,'xy'),3)) AS n\");\n      VectorMetricProbe.query(c, \"filter\", \"SELECT id FROM t WHERE RPAD(value,5,pad)='你好再见再' ORDER BY id\");\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+  "probe_sha256": "97a2268f55fb2fc6ef30213ae3daab1c06b7bb26996a44f135b959aa10fd063b",
+  "helper_sha256": {
+    "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+    "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+    "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+    "target/mo-tester/lib/mysql-connector-java-8.0.15.jar": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+    "target/mo-tester/lib/gson-2.8.5.jar": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81"
+  },
+  "baseline_sha256": "ba70c2b64c0a5c920eed0dc477c560d24cc52fc157b4795b77e1314497bef04d",
+  "candidate_sha256": "83e835bc9462f6485f81d70c97874da91243792c77a6dd2d6ee5f968260318f8",
+  "reference": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE expansion_fixture",
+      "prepared": false,
+      "affected": 1
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE expansion_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT PRIMARY KEY, value VARCHAR(64), n INT, pad VARCHAR(64))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'你好',5,'再见'),(2,NULL,2,'x'),(3,'abcd',NULL,'x'),(4,'a',4,''),(5,'a',4,NULL)",
+      "prepared": false,
+      "affected": 5
+    },
+    {
+      "label": "expression-0",
+      "sql": "SELECT LPAD('hi',4,'??') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "??hi"
+        ]
+      ]
+    },
+    {
+      "label": "expression-1",
+      "sql": "SELECT LPAD('hi',1,'??') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "h"
+        ]
+      ]
+    },
+    {
+      "label": "expression-2",
+      "sql": "SELECT RPAD('hi',5,'?') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "hi???"
+        ]
+      ]
+    },
+    {
+      "label": "expression-3",
+      "sql": "SELECT RPAD('hi',1,'?') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "h"
+        ]
+      ]
+    },
+    {
+      "label": "expression-4",
+      "sql": "SELECT LPAD('你好',5,'再见') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "再见再你好"
+        ]
+      ]
+    },
+    {
+      "label": "expression-5",
+      "sql": "SELECT RPAD('你好',5,'再见') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "你好再见再"
+        ]
+      ]
+    },
+    {
+      "label": "expression-6",
+      "sql": "SELECT LPAD('你好',1,'x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "你"
+        ]
+      ]
+    },
+    {
+      "label": "expression-7",
+      "sql": "SELECT LPAD('a',0,'') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-8",
+      "sql": "SELECT RPAD('a',2,'') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-9",
+      "sql": "SELECT LPAD('',3,'') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-10",
+      "sql": "SELECT RPAD('a',1,'') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "a"
+        ]
+      ]
+    },
+    {
+      "label": "expression-11",
+      "sql": "SELECT LPAD('abc',-1,'x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-12",
+      "sql": "SELECT RPAD('abc',-1,'x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-13",
+      "sql": "SELECT LPAD(NULL,3,'x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-14",
+      "sql": "SELECT LPAD('x',NULL,'a') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-15",
+      "sql": "SELECT LPAD('x',3,NULL) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-16",
+      "sql": "SELECT LPAD(123,5,7) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "77123"
+        ]
+      ]
+    },
+    {
+      "label": "expression-17",
+      "sql": "SELECT RPAD(123,5,7) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "12377"
+        ]
+      ]
+    },
+    {
+      "label": "expression-18",
+      "sql": "SELECT LPAD('a',2.5,'x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "xxa"
+        ]
+      ]
+    },
+    {
+      "label": "expression-19",
+      "sql": "SELECT RPAD('a','3','x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "axx"
+        ]
+      ]
+    },
+    {
+      "label": "expression-20",
+      "sql": "SELECT LENGTH(LPAD('a',65535,'x')) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "65535"
+        ]
+      ]
+    },
+    {
+      "label": "expression-21",
+      "sql": "SELECT LENGTH(LPAD('a',65536,'x')) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-22",
+      "sql": "SELECT LENGTH(RPAD('a',65535,'x')) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "65535"
+        ]
+      ]
+    },
+    {
+      "label": "expression-23",
+      "sql": "SELECT LENGTH(RPAD('a',65536,'x')) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-24",
+      "sql": "SELECT REPEAT('ab',-1) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-25",
+      "sql": "SELECT REPEAT('ab',0) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-26",
+      "sql": "SELECT REPEAT('ab',3) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "ababab"
+        ]
+      ]
+    },
+    {
+      "label": "expression-27",
+      "sql": "SELECT REPEAT('',4) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-28",
+      "sql": "SELECT REPEAT(NULL,2) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-29",
+      "sql": "SELECT REPEAT('a',NULL) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-30",
+      "sql": "SELECT REPEAT('中',3) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "中中中"
+        ]
+      ]
+    },
+    {
+      "label": "expression-31",
+      "sql": "SELECT REPEAT(123,2) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "123123"
+        ]
+      ]
+    },
+    {
+      "label": "expression-32",
+      "sql": "SELECT REPEAT('ab',2.5) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "ababab"
+        ]
+      ]
+    },
+    {
+      "label": "expression-33",
+      "sql": "SELECT REPEAT('ab','3') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "ababab"
+        ]
+      ]
+    },
+    {
+      "label": "expression-34",
+      "sql": "SELECT REPEAT('a','bad') AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "expression-35",
+      "sql": "SELECT LENGTH(REPEAT('ab',32767)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "65534"
+        ]
+      ]
+    },
+    {
+      "label": "expression-36",
+      "sql": "SELECT LENGTH(REPEAT('ab',32768)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-37",
+      "sql": "SELECT LENGTH(REPEAT('',1000000)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "0"
+        ]
+      ]
+    },
+    {
+      "label": "expression-38",
+      "sql": "SELECT SPACE(-1) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-39",
+      "sql": "SELECT SPACE(0) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-40",
+      "sql": "SELECT SPACE(3) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "   "
+        ]
+      ]
+    },
+    {
+      "label": "expression-41",
+      "sql": "SELECT SPACE(NULL) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-42",
+      "sql": "SELECT SPACE(2.5) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "  "
+        ]
+      ]
+    },
+    {
+      "label": "expression-43",
+      "sql": "SELECT SPACE('3') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "   "
+        ]
+      ]
+    },
+    {
+      "label": "expression-44",
+      "sql": "SELECT SPACE('bad') AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "expression-45",
+      "sql": "SELECT LENGTH(SPACE(8000)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "8000"
+        ]
+      ]
+    },
+    {
+      "label": "expression-46",
+      "sql": "SELECT LENGTH(SPACE(8001)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20301,
+        "state": "HY000",
+        "message": "invalid input: the space count is greater than max allowed value 8000"
+      }
+    },
+    {
+      "label": "expression-47",
+      "sql": "SELECT LPAD() AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function lpad, bad value []"
+      }
+    },
+    {
+      "label": "expression-48",
+      "sql": "SELECT RPAD('a',1) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function rpad, bad value [VARCHAR BIGINT]"
+      }
+    },
+    {
+      "label": "expression-49",
+      "sql": "SELECT REPEAT('a') AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function repeat, bad value [VARCHAR]"
+      }
+    },
+    {
+      "label": "expression-50",
+      "sql": "SELECT SPACE(1,2) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function space, bad value [BIGINT BIGINT]"
+      }
+    },
+    {
+      "label": "columns-1",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "再见再你好",
+          "你好再见再",
+          "你好你好你好你好你好",
+          "     "
+        ]
+      ]
+    },
+    {
+      "label": "columns-2",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          "  "
+        ]
+      ]
+    },
+    {
+      "label": "columns-3",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=3",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "columns-4",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "aaaa",
+          "    "
+        ]
+      ]
+    },
+    {
+      "label": "columns-5",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=5",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          "aaaa",
+          "    "
+        ]
+      ]
+    },
+    {
+      "label": "prepared-columns",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "再见再你好",
+          "你好再见再",
+          "你好你好你好你好你好",
+          "     "
+        ]
+      ]
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT LENGTH(REPEAT(RPAD('a',4,'xy'),3)) AS n",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "n",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "12"
+        ]
+      ]
+    },
+    {
+      "label": "filter",
+      "sql": "SELECT id FROM t WHERE RPAD(value,5,pad)='你好再见再' ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    }
+  ],
+  "baseline": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE expansion_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE expansion_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT PRIMARY KEY, value VARCHAR(64), n INT, pad VARCHAR(64))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'你好',5,'再见'),(2,NULL,2,'x'),(3,'abcd',NULL,'x'),(4,'a',4,''),(5,'a',4,NULL)",
+      "prepared": false,
+      "affected": 5
+    },
+    {
+      "label": "expression-0",
+      "sql": "SELECT LPAD('hi',4,'??') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-1",
+      "sql": "SELECT LPAD('hi',1,'??') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-2",
+      "sql": "SELECT RPAD('hi',5,'?') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-3",
+      "sql": "SELECT RPAD('hi',1,'?') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-4",
+      "sql": "SELECT LPAD('你好',5,'再见') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-5",
+      "sql": "SELECT RPAD('你好',5,'再见') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-6",
+      "sql": "SELECT LPAD('你好',1,'x') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-7",
+      "sql": "SELECT LPAD('a',0,'') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-8",
+      "sql": "SELECT RPAD('a',2,'') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-9",
+      "sql": "SELECT LPAD('',3,'') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-10",
+      "sql": "SELECT RPAD('a',1,'') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-11",
+      "sql": "SELECT LPAD('abc',-1,'x') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-12",
+      "sql": "SELECT RPAD('abc',-1,'x') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-13",
+      "sql": "SELECT LPAD(NULL,3,'x') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-14",
+      "sql": "SELECT LPAD('x',NULL,'a') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-15",
+      "sql": "SELECT LPAD('x',3,NULL) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-16",
+      "sql": "SELECT LPAD(123,5,7) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-17",
+      "sql": "SELECT RPAD(123,5,7) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-18",
+      "sql": "SELECT LPAD('a',2.5,'x') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-19",
+      "sql": "SELECT RPAD('a','3','x') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-20",
+      "sql": "SELECT LENGTH(LPAD('a',65535,'x')) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-21",
+      "sql": "SELECT LENGTH(LPAD('a',65536,'x')) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-22",
+      "sql": "SELECT LENGTH(RPAD('a',65535,'x')) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-23",
+      "sql": "SELECT LENGTH(RPAD('a',65536,'x')) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-24",
+      "sql": "SELECT REPEAT('ab',-1) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-25",
+      "sql": "SELECT REPEAT('ab',0) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-26",
+      "sql": "SELECT REPEAT('ab',3) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-27",
+      "sql": "SELECT REPEAT('',4) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-28",
+      "sql": "SELECT REPEAT(NULL,2) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-29",
+      "sql": "SELECT REPEAT('a',NULL) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-30",
+      "sql": "SELECT REPEAT('中',3) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-31",
+      "sql": "SELECT REPEAT(123,2) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-32",
+      "sql": "SELECT REPEAT('ab',2.5) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-33",
+      "sql": "SELECT REPEAT('ab','3') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-34",
+      "sql": "SELECT REPEAT('a','bad') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-35",
+      "sql": "SELECT LENGTH(REPEAT('ab',32767)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-36",
+      "sql": "SELECT LENGTH(REPEAT('ab',32768)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-37",
+      "sql": "SELECT LENGTH(REPEAT('',1000000)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-38",
+      "sql": "SELECT SPACE(-1) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-39",
+      "sql": "SELECT SPACE(0) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-40",
+      "sql": "SELECT SPACE(3) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-41",
+      "sql": "SELECT SPACE(NULL) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-42",
+      "sql": "SELECT SPACE(2.5) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-43",
+      "sql": "SELECT SPACE('3') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-44",
+      "sql": "SELECT SPACE('bad') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-45",
+      "sql": "SELECT LENGTH(SPACE(8000)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-46",
+      "sql": "SELECT LENGTH(SPACE(8001)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-47",
+      "sql": "SELECT LPAD() AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-48",
+      "sql": "SELECT RPAD('a',1) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-49",
+      "sql": "SELECT REPEAT('a') AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "expression-50",
+      "sql": "SELECT SPACE(1,2) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "columns-1",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=1",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "columns-2",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=2",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "columns-3",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=3",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "columns-4",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=4",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "columns-5",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=5",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "prepared-columns",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=1",
+      "prepared": true,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT LENGTH(REPEAT(RPAD('a',4,'xy'),3)) AS n",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    },
+    {
+      "label": "filter",
+      "sql": "SELECT id FROM t WHERE RPAD(value,5,pad)='你好再见再' ORDER BY id",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "function is not implemented"
+      }
+    }
+  ],
+  "candidate": [
+    {
+      "label": "setup-db",
+      "sql": "CREATE DATABASE expansion_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-use",
+      "sql": "USE expansion_fixture",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-table",
+      "sql": "CREATE TABLE t(id INT PRIMARY KEY, value VARCHAR(64), n INT, pad VARCHAR(64))",
+      "prepared": false,
+      "affected": 0
+    },
+    {
+      "label": "setup-data",
+      "sql": "INSERT INTO t VALUES(1,'你好',5,'再见'),(2,NULL,2,'x'),(3,'abcd',NULL,'x'),(4,'a',4,''),(5,'a',4,NULL)",
+      "prepared": false,
+      "affected": 5
+    },
+    {
+      "label": "expression-0",
+      "sql": "SELECT LPAD('hi',4,'??') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "??hi"
+        ]
+      ]
+    },
+    {
+      "label": "expression-1",
+      "sql": "SELECT LPAD('hi',1,'??') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "h"
+        ]
+      ]
+    },
+    {
+      "label": "expression-2",
+      "sql": "SELECT RPAD('hi',5,'?') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "hi???"
+        ]
+      ]
+    },
+    {
+      "label": "expression-3",
+      "sql": "SELECT RPAD('hi',1,'?') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "h"
+        ]
+      ]
+    },
+    {
+      "label": "expression-4",
+      "sql": "SELECT LPAD('你好',5,'再见') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "再见再你好"
+        ]
+      ]
+    },
+    {
+      "label": "expression-5",
+      "sql": "SELECT RPAD('你好',5,'再见') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "你好再见再"
+        ]
+      ]
+    },
+    {
+      "label": "expression-6",
+      "sql": "SELECT LPAD('你好',1,'x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "你"
+        ]
+      ]
+    },
+    {
+      "label": "expression-7",
+      "sql": "SELECT LPAD('a',0,'') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-8",
+      "sql": "SELECT RPAD('a',2,'') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-9",
+      "sql": "SELECT LPAD('',3,'') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-10",
+      "sql": "SELECT RPAD('a',1,'') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "a"
+        ]
+      ]
+    },
+    {
+      "label": "expression-11",
+      "sql": "SELECT LPAD('abc',-1,'x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-12",
+      "sql": "SELECT RPAD('abc',-1,'x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-13",
+      "sql": "SELECT LPAD(NULL,3,'x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-14",
+      "sql": "SELECT LPAD('x',NULL,'a') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-15",
+      "sql": "SELECT LPAD('x',3,NULL) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-16",
+      "sql": "SELECT LPAD(123,5,7) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "77123"
+        ]
+      ]
+    },
+    {
+      "label": "expression-17",
+      "sql": "SELECT RPAD(123,5,7) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "12377"
+        ]
+      ]
+    },
+    {
+      "label": "expression-18",
+      "sql": "SELECT LPAD('a',2.5,'x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "xxa"
+        ]
+      ]
+    },
+    {
+      "label": "expression-19",
+      "sql": "SELECT RPAD('a','3','x') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "axx"
+        ]
+      ]
+    },
+    {
+      "label": "expression-20",
+      "sql": "SELECT LENGTH(LPAD('a',65535,'x')) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "65535"
+        ]
+      ]
+    },
+    {
+      "label": "expression-21",
+      "sql": "SELECT LENGTH(LPAD('a',65536,'x')) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-22",
+      "sql": "SELECT LENGTH(RPAD('a',65535,'x')) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "65535"
+        ]
+      ]
+    },
+    {
+      "label": "expression-23",
+      "sql": "SELECT LENGTH(RPAD('a',65536,'x')) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-24",
+      "sql": "SELECT REPEAT('ab',-1) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-25",
+      "sql": "SELECT REPEAT('ab',0) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-26",
+      "sql": "SELECT REPEAT('ab',3) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "ababab"
+        ]
+      ]
+    },
+    {
+      "label": "expression-27",
+      "sql": "SELECT REPEAT('',4) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-28",
+      "sql": "SELECT REPEAT(NULL,2) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-29",
+      "sql": "SELECT REPEAT('a',NULL) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-30",
+      "sql": "SELECT REPEAT('中',3) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "中中中"
+        ]
+      ]
+    },
+    {
+      "label": "expression-31",
+      "sql": "SELECT REPEAT(123,2) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "123123"
+        ]
+      ]
+    },
+    {
+      "label": "expression-32",
+      "sql": "SELECT REPEAT('ab',2.5) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "ababab"
+        ]
+      ]
+    },
+    {
+      "label": "expression-33",
+      "sql": "SELECT REPEAT('ab','3') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "ababab"
+        ]
+      ]
+    },
+    {
+      "label": "expression-34",
+      "sql": "SELECT REPEAT('a','bad') AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "expression-35",
+      "sql": "SELECT LENGTH(REPEAT('ab',32767)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "65534"
+        ]
+      ]
+    },
+    {
+      "label": "expression-36",
+      "sql": "SELECT LENGTH(REPEAT('ab',32768)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-37",
+      "sql": "SELECT LENGTH(REPEAT('',1000000)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "0"
+        ]
+      ]
+    },
+    {
+      "label": "expression-38",
+      "sql": "SELECT SPACE(-1) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-39",
+      "sql": "SELECT SPACE(0) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          ""
+        ]
+      ]
+    },
+    {
+      "label": "expression-40",
+      "sql": "SELECT SPACE(3) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "   "
+        ]
+      ]
+    },
+    {
+      "label": "expression-41",
+      "sql": "SELECT SPACE(NULL) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    },
+    {
+      "label": "expression-42",
+      "sql": "SELECT SPACE(2.5) AS result",
+      "prepared": false,
+      "error": {
+        "code": 1235,
+        "state": "0A000",
+        "message": "string expansion conversion for this type is not implemented"
+      }
+    },
+    {
+      "label": "expression-43",
+      "sql": "SELECT SPACE('3') AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "   "
+        ]
+      ]
+    },
+    {
+      "label": "expression-44",
+      "sql": "SELECT SPACE('bad') AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument cast to int, bad value bad"
+      }
+    },
+    {
+      "label": "expression-45",
+      "sql": "SELECT LENGTH(SPACE(8000)) AS result",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "result",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "8000"
+        ]
+      ]
+    },
+    {
+      "label": "expression-46",
+      "sql": "SELECT LENGTH(SPACE(8001)) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20301,
+        "state": "HY000",
+        "message": "invalid input: the space count is greater than max allowed value 8000"
+      }
+    },
+    {
+      "label": "expression-47",
+      "sql": "SELECT LPAD() AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function lpad, bad value []"
+      }
+    },
+    {
+      "label": "expression-48",
+      "sql": "SELECT RPAD('a',1) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function rpad, bad value [VARCHAR BIGINT]"
+      }
+    },
+    {
+      "label": "expression-49",
+      "sql": "SELECT REPEAT('a') AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function repeat, bad value [VARCHAR]"
+      }
+    },
+    {
+      "label": "expression-50",
+      "sql": "SELECT SPACE(1,2) AS result",
+      "prepared": false,
+      "error": {
+        "code": 20203,
+        "state": "HY000",
+        "message": "invalid argument function space, bad value [BIGINT BIGINT]"
+      }
+    },
+    {
+      "label": "columns-1",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=1",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "再见再你好",
+          "你好再见再",
+          "你好你好你好你好你好",
+          "     "
+        ]
+      ]
+    },
+    {
+      "label": "columns-2",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=2",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          "  "
+        ]
+      ]
+    },
+    {
+      "label": "columns-3",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=3",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          null,
+          null
+        ]
+      ]
+    },
+    {
+      "label": "columns-4",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=4",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "",
+          "",
+          "aaaa",
+          "    "
+        ]
+      ]
+    },
+    {
+      "label": "columns-5",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=5",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          null,
+          null,
+          "aaaa",
+          "    "
+        ]
+      ]
+    },
+    {
+      "label": "prepared-columns",
+      "sql": "SELECT LPAD(value,n,pad) AS l,RPAD(value,n,pad) AS r,REPEAT(value,n) AS p,SPACE(n) AS s FROM t WHERE id=1",
+      "prepared": true,
+      "columns": [
+        {
+          "name": "l",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "r",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "p",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        },
+        {
+          "name": "s",
+          "jdbc": 12,
+          "scale": 0,
+          "precision": 715827882,
+          "wire": 253,
+          "charset": 33,
+          "length": 4294967295,
+          "flags": 0
+        }
+      ],
+      "rows": [
+        [
+          "再见再你好",
+          "你好再见再",
+          "你好你好你好你好你好",
+          "     "
+        ]
+      ]
+    },
+    {
+      "label": "nested",
+      "sql": "SELECT LENGTH(REPEAT(RPAD('a',4,'xy'),3)) AS n",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "n",
+          "jdbc": -5,
+          "scale": 0,
+          "precision": 64,
+          "wire": 8,
+          "charset": 63,
+          "length": 64,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "12"
+        ]
+      ]
+    },
+    {
+      "label": "filter",
+      "sql": "SELECT id FROM t WHERE RPAD(value,5,pad)='你好再见再' ORDER BY id",
+      "prepared": false,
+      "columns": [
+        {
+          "name": "id",
+          "jdbc": 4,
+          "scale": 0,
+          "precision": 32,
+          "wire": 3,
+          "charset": 63,
+          "length": 32,
+          "flags": -32640
+        }
+      ],
+      "rows": [
+        [
+          "1"
+        ]
+      ]
+    }
+  ],
+  "baseline_differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "expression-0",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "??hi"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-1",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "h"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-2",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "hi???"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-3",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "h"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-4",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "再见再你好"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-5",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "你好再见再"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-6",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "你"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-7",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-8",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-9",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-10",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "a"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-11",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-12",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-13",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-14",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-15",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-16",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "77123"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-17",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "12377"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-18",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "xxa"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-19",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "axx"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-20",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "65535"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-21",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-22",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "65535"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-23",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-24",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-25",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-26",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "ababab"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-27",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-28",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-29",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-30",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "中中中"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-31",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "123123"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-32",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "ababab"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-33",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "ababab"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-34",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value bad"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-35",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "65534"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-36",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-37",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-38",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-39",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            ""
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-40",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "   "
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-41",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-42",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "  "
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-43",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "   "
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-44",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value bad"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-45",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "8000"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-46",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20301,
+          "state": "HY000",
+          "message": "invalid input: the space count is greater than max allowed value 8000"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-47",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function lpad, bad value []"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-48",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function rpad, bad value [VARCHAR BIGINT]"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-49",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function repeat, bad value [VARCHAR]"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-50",
+      "reference": {
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument function space, bad value [BIGINT BIGINT]"
+        }
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "columns-1",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "r",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "再见再你好",
+            "你好再见再",
+            "你好你好你好你好你好",
+            "     "
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "columns-2",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "r",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null,
+            null,
+            "  "
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "columns-3",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "r",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null,
+            null,
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "columns-4",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "r",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "",
+            "",
+            "aaaa",
+            "    "
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "columns-5",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "l",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "r",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null,
+            null,
+            "aaaa",
+            "    "
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "prepared-columns",
+      "reference": {
+        "prepared": true,
+        "columns": [
+          {
+            "name": "l",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "r",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "p",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          },
+          {
+            "name": "s",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "再见再你好",
+            "你好再见再",
+            "你好你好你好你好你好",
+            "     "
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": true,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "nested",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "n",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "12"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    },
+    {
+      "label": "filter",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "function is not implemented"
+        }
+      }
+    }
+  ],
+  "candidate_differences": [
+    {
+      "label": "setup-db",
+      "reference": {
+        "prepared": false,
+        "affected": 1
+      },
+      "mors": {
+        "prepared": false,
+        "affected": 0
+      }
+    },
+    {
+      "label": "expression-20",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "65535"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "65535"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "expression-21",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "expression-22",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "65535"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "65535"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "expression-23",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "expression-35",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "65534"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "65534"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "expression-36",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "label": "expression-37",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "expression-42",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "  "
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "error": {
+          "code": 1235,
+          "state": "0A000",
+          "message": "string expansion conversion for this type is not implemented"
+        }
+      }
+    },
+    {
+      "label": "expression-45",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "8000"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "8000"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "nested",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "n",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "12"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "n",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "12"
+          ]
+        ]
+      }
+    },
+    {
+      "label": "filter",
+      "reference": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      "mors": {
+        "prepared": false,
+        "columns": [
+          {
+            "name": "id",
+            "jdbc": 4,
+            "scale": 0,
+            "precision": 32,
+            "wire": 3,
+            "charset": 63,
+            "length": 32,
+            "flags": -32640
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      }
+    }
+  ],
+  "runner_source": "import hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport sys\nimport tempfile\n\nroot = Path.cwd()\nsys.path.insert(0, str(root / 'scripts'))\nimport autocommit_probe as runner\n\nstudy = root / 'target/cj-string-expansion-study'\nbaseline_path = study / 'baseline-probe.json'\nbaseline = json.loads(baseline_path.read_text())\nbinary = study / 'candidate-mors'\njars = [root / 'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        root / 'target/mo-tester/lib/gson-2.8.5.jar']\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\nfor path in [root / 'scripts/autocommit_probe.py', root / 'scripts/VectorMetricProbe.java',\n             root / 'scripts/CheckConnect.java', *jars]:\n    assert digest(path) == baseline['helper_sha256'][str(path.relative_to(root))]\nassert digest(study / 'StringExpansionProbe.java') == baseline['probe_sha256']\n\ndef client(cp, port, user, password):\n    result = runner.java(cp, 'StringExpansionProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError(result.stderr[-3000:])\n    return json.loads(result.stdout)\n\nwith tempfile.TemporaryDirectory(prefix='mors-string-expansion-probe-') as classes:\n    cp = os.pathsep.join([classes, *map(str, jars)])\n    subprocess.run(['javac', '-d', classes, '-cp', cp,\n                    str(root / 'scripts/VectorMetricProbe.java'),\n                    str(root / 'scripts/CheckConnect.java'),\n                    str(study / 'StringExpansionProbe.java')], check=True)\n    actual = runner.run_mors(binary, cp, client=client)\n\nresult = {\n    'description': 'Connector/J comparison with the previously captured independent, disposable MO image. Image/source equivalence is unverified.',\n    'reference_image': baseline['image'],\n    'reference_image_id': baseline['image_id'],\n    'reference_source_version_equal': 'Unverified',\n    'baseline_probe_sha256': digest(baseline_path),\n    'probe_source': (study / 'StringExpansionProbe.java').read_text(),\n    'probe_sha256': baseline['probe_sha256'],\n    'helper_sha256': baseline['helper_sha256'],\n    'baseline_sha256': baseline['baseline_sha256'],\n    'candidate_sha256': digest(binary),\n    'reference': baseline['reference'],\n    'baseline': baseline['baseline'],\n    'candidate': actual,\n    'baseline_differences': baseline['differences'],\n    'candidate_differences': runner.differences(baseline['reference'], actual),\n    'runner_source': Path(__file__).read_text(),\n    'runner_sha256': digest(Path(__file__)),\n}\ndestination = study / 'candidate-probe.json'\nif destination.exists():\n    raise ValueError('refusing to overwrite evidence')\ndestination.write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\\n')\nprint(json.dumps({'steps': len(actual), 'baseline_differences': len(result['baseline_differences']),\n                  'candidate_differences': len(result['candidate_differences'])}))\n",
+  "runner_sha256": "f9d3d8cf79e8bc8b117c987ae7e7226882fecaee0bc6cc24eb637b38eb1dcba9",
+  "cast_reference": {
+    "description": "Additional casting boundaries against a disposable MO container; image/source equivalence is unverified.",
+    "image": "matrixorigin/matrixone:4.2.8",
+    "image_source_version_equal": "Unverified",
+    "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class ExpansionCastProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&useLocalSessionState=true\"\n      + \"&alwaysSendSetIsolation=false&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      String[] values = {\"0.5\", \"1.5\", \"2.5\", \"3.5\", \"1.6\", \"-1.5\", \"-1.6\", \"CAST(2.5 AS DOUBLE)\", \"CAST(1.6 AS FLOAT)\", \"'2.5'\", \"'0x10'\", \"18446744073709551615\"};\n      for (int i = 0; i < values.length; ++i) {\n        String value = values[i];\n        VectorMetricProbe.query(c, \"space-\" + i, \"SELECT LENGTH(SPACE(\" + value + \")) AS result\");\n        VectorMetricProbe.query(c, \"repeat-\" + i, \"SELECT LENGTH(REPEAT('a',\" + value + \")) AS result\");\n        VectorMetricProbe.query(c, \"lpad-\" + i, \"SELECT LENGTH(LPAD('a',\" + value + \",'x')) AS result\");\n      }\n      VectorMetricProbe.query(c, \"null-pad\", \"SELECT LPAD(NULL,'bad','x') AS result\");\n      VectorMetricProbe.query(c, \"null-repeat\", \"SELECT REPEAT(NULL,'bad') AS result\");\n      VectorMetricProbe.query(c, \"null-space\", \"SELECT SPACE(NULL) AS result\");\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+    "probe_sha256": "143b0b014f494e46cccf3156724d0e521980647d41aadce6682027a1d3d63179",
+    "runner_source": "import hashlib\nimport json\nimport os\nimport subprocess\nimport sys\nimport tempfile\nfrom pathlib import Path\n\nROOT = Path.cwd()\nsys.path.insert(0, str(ROOT / 'scripts'))\nimport autocommit_probe as runner\nstudy = ROOT / 'target/cj-string-expansion-study'\njars = [ROOT / 'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        ROOT / 'target/mo-tester/lib/gson-2.8.5.jar']\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\ndef client(cp, port, user, password):\n    result = runner.java(cp, 'ExpansionCastProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError(result.stderr[-3000:])\n    return json.loads(result.stdout)\n\nwith tempfile.TemporaryDirectory(prefix='mors-expansion-casts-') as classes:\n    cp = os.pathsep.join([classes, *map(str, jars)])\n    subprocess.run(['javac', '-d', classes, '-cp', cp, str(ROOT / 'scripts/VectorMetricProbe.java'),\n                    str(ROOT / 'scripts/CheckConnect.java'), str(study / 'ExpansionCastProbe.java')], check=True)\n    reference = runner.run_reference('matrixorigin/matrixone:4.2.8',\n                                     Path('/Users/fangyuan/code/matrixone'), cp, client=client)\ndata = {\n    'description': 'Additional casting boundaries against a disposable MO container; image/source equivalence is unverified.',\n    'image': 'matrixorigin/matrixone:4.2.8', 'image_source_version_equal': 'Unverified',\n    'image_id': subprocess.check_output(['docker', 'image', 'inspect', '--format', '{{.Id}}',\n                                         'matrixorigin/matrixone:4.2.8'], text=True).strip(),\n    'probe_source': (study / 'ExpansionCastProbe.java').read_text(),\n    'probe_sha256': digest(study / 'ExpansionCastProbe.java'),\n    'runner_source': Path(__file__).read_text(), 'runner_sha256': digest(Path(__file__)),\n    'helper_sha256': {str(p.relative_to(ROOT)): digest(p) for p in\n                      [ROOT / 'scripts/autocommit_probe.py', ROOT / 'scripts/VectorMetricProbe.java',\n                       ROOT / 'scripts/CheckConnect.java', *jars]},\n    'reference': reference,\n}\nout = study / 'reference-casts.json'\nif out.exists():\n    raise FileExistsError(out)\nout.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\\n')\nprint(json.dumps({'steps': len(reference), 'image_id': data['image_id']}))\n",
+    "runner_sha256": "5c0fd0e3f222696e33406c2e65932f98ed426e87e991b5f2cb40b3eb8403c4b6",
+    "helper_sha256": {
+      "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+      "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+      "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+      "target/mo-tester/lib/mysql-connector-java-8.0.15.jar": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+      "target/mo-tester/lib/gson-2.8.5.jar": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81"
+    },
+    "reference": [
+      {
+        "label": "space-0",
+        "sql": "SELECT LENGTH(SPACE(0.5)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-0",
+        "sql": "SELECT LENGTH(REPEAT('a',0.5)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-0",
+        "sql": "SELECT LENGTH(LPAD('a',0.5,'x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "space-1",
+        "sql": "SELECT LENGTH(SPACE(1.5)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-1",
+        "sql": "SELECT LENGTH(REPEAT('a',1.5)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-1",
+        "sql": "SELECT LENGTH(LPAD('a',1.5,'x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "space-2",
+        "sql": "SELECT LENGTH(SPACE(2.5)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-2",
+        "sql": "SELECT LENGTH(REPEAT('a',2.5)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-2",
+        "sql": "SELECT LENGTH(LPAD('a',2.5,'x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "space-3",
+        "sql": "SELECT LENGTH(SPACE(3.5)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-3",
+        "sql": "SELECT LENGTH(REPEAT('a',3.5)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-3",
+        "sql": "SELECT LENGTH(LPAD('a',3.5,'x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "4"
+          ]
+        ]
+      },
+      {
+        "label": "space-4",
+        "sql": "SELECT LENGTH(SPACE(1.6)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "1"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-4",
+        "sql": "SELECT LENGTH(REPEAT('a',1.6)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-4",
+        "sql": "SELECT LENGTH(LPAD('a',1.6,'x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "space-5",
+        "sql": "SELECT LENGTH(SPACE(-1.5)) AS result",
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type uint64, value '-1'"
+        }
+      },
+      {
+        "label": "repeat-5",
+        "sql": "SELECT LENGTH(REPEAT('a',-1.5)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-5",
+        "sql": "SELECT LENGTH(LPAD('a',-1.5,'x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "space-6",
+        "sql": "SELECT LENGTH(SPACE(-1.6)) AS result",
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type uint64, value '-1'"
+        }
+      },
+      {
+        "label": "repeat-6",
+        "sql": "SELECT LENGTH(REPEAT('a',-1.6)) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-6",
+        "sql": "SELECT LENGTH(LPAD('a',-1.6,'x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "space-7",
+        "sql": "SELECT LENGTH(SPACE(CAST(2.5 AS DOUBLE))) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-7",
+        "sql": "SELECT LENGTH(REPEAT('a',CAST(2.5 AS DOUBLE))) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-7",
+        "sql": "SELECT LENGTH(LPAD('a',CAST(2.5 AS DOUBLE),'x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "3"
+          ]
+        ]
+      },
+      {
+        "label": "space-8",
+        "sql": "SELECT LENGTH(SPACE(CAST(1.6 AS FLOAT))) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-8",
+        "sql": "SELECT LENGTH(REPEAT('a',CAST(1.6 AS FLOAT))) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-8",
+        "sql": "SELECT LENGTH(LPAD('a',CAST(1.6 AS FLOAT),'x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "2"
+          ]
+        ]
+      },
+      {
+        "label": "space-9",
+        "sql": "SELECT LENGTH(SPACE('2.5')) AS result",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value 2.5"
+        }
+      },
+      {
+        "label": "repeat-9",
+        "sql": "SELECT LENGTH(REPEAT('a','2.5')) AS result",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value 2.5"
+        }
+      },
+      {
+        "label": "lpad-9",
+        "sql": "SELECT LENGTH(LPAD('a','2.5','x')) AS result",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value 2.5"
+        }
+      },
+      {
+        "label": "space-10",
+        "sql": "SELECT LENGTH(SPACE('0x10')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "16"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-10",
+        "sql": "SELECT LENGTH(REPEAT('a','0x10')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "16"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-10",
+        "sql": "SELECT LENGTH(LPAD('a','0x10','x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "16"
+          ]
+        ]
+      },
+      {
+        "label": "space-11",
+        "sql": "SELECT LENGTH(SPACE(18446744073709551615)) AS result",
+        "prepared": false,
+        "error": {
+          "code": 20301,
+          "state": "HY000",
+          "message": "invalid input: the space count is greater than max allowed value 8000"
+        }
+      },
+      {
+        "label": "repeat-11",
+        "sql": "SELECT LENGTH(REPEAT('a',18446744073709551615)) AS result",
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int64, value '18446744073709551615'"
+        }
+      },
+      {
+        "label": "lpad-11",
+        "sql": "SELECT LENGTH(LPAD('a',18446744073709551615,'x')) AS result",
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int64, value '18446744073709551615'"
+        }
+      },
+      {
+        "label": "null-pad",
+        "sql": "SELECT LPAD(NULL,'bad','x') AS result",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value bad"
+        }
+      },
+      {
+        "label": "null-repeat",
+        "sql": "SELECT REPEAT(NULL,'bad') AS result",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value bad"
+        }
+      },
+      {
+        "label": "null-space",
+        "sql": "SELECT SPACE(NULL) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    ]
+  },
+  "edge_reference": {
+    "description": "Additional casting boundaries against a disposable MO container; image/source equivalence is unverified.",
+    "image": "matrixorigin/matrixone:4.2.8",
+    "image_source_version_equal": "Unverified",
+    "image_id": "sha256:eec6cee1ab0d1ddaa5c81cbc9d79ef6a59ecf13f2b5835631ef3b03ee6822fc6",
+    "probe_source": "import java.sql.*;\nimport com.google.gson.Gson;\n\npublic class ExpansionEdgeProbe {\n  public static void main(String[] args) throws Exception {\n    String url = \"jdbc:mysql://127.0.0.1:\" + args[0]\n      + \"/?useSSL=false&serverTimezone=UTC&useServerPrepStmts=true&useLocalSessionState=true\"\n      + \"&alwaysSendSetIsolation=false&connectTimeout=3000&socketTimeout=8000\";\n    try (Connection c = DriverManager.getConnection(url, args[1], System.getenv(\"PROBE_PASSWORD\"))) {\n      String[] values = {\"'-1'\", \"'-2'\", \"' -1 '\", \"'-0x1'\", \"'18446744073709551615'\", \"'8001'\", \"'0x10'\"};\n      for (int i = 0; i < values.length; ++i) {\n        String value = values[i];\n        VectorMetricProbe.query(c, \"space-\" + i, \"SELECT LENGTH(SPACE(\" + value + \")) AS result\");\n        VectorMetricProbe.query(c, \"repeat-\" + i, \"SELECT LENGTH(REPEAT('a',\" + value + \")) AS result\");\n        VectorMetricProbe.query(c, \"lpad-\" + i, \"SELECT LENGTH(LPAD('a',\" + value + \",'x')) AS result\");\n      }\n      VectorMetricProbe.query(c, \"null-pad\", \"SELECT LPAD(NULL,'bad','x') AS result\");\n      VectorMetricProbe.query(c, \"null-repeat\", \"SELECT REPEAT(NULL,'bad') AS result\");\n      VectorMetricProbe.query(c, \"null-space\", \"SELECT SPACE(NULL) AS result\");\n    }\n    System.out.println(new Gson().toJson(VectorMetricProbe.output));\n  }\n}\n",
+    "probe_sha256": "704a76378c6f860d095b3e825fd58031c062fee524355b4783605e729d030644",
+    "runner_source": "import hashlib\nimport json\nimport os\nimport subprocess\nimport sys\nimport tempfile\nfrom pathlib import Path\n\nROOT = Path.cwd()\nsys.path.insert(0, str(ROOT / 'scripts'))\nimport autocommit_probe as runner\nstudy = ROOT / 'target/cj-string-expansion-study'\njars = [ROOT / 'target/mo-tester/lib/mysql-connector-java-8.0.15.jar',\n        ROOT / 'target/mo-tester/lib/gson-2.8.5.jar']\n\ndef digest(path):\n    return hashlib.sha256(path.read_bytes()).hexdigest()\n\ndef client(cp, port, user, password):\n    result = runner.java(cp, 'ExpansionEdgeProbe', [str(port), user], password)\n    if result.returncode:\n        raise RuntimeError(result.stderr[-3000:])\n    return json.loads(result.stdout)\n\nwith tempfile.TemporaryDirectory(prefix='mors-expansion-casts-') as classes:\n    cp = os.pathsep.join([classes, *map(str, jars)])\n    subprocess.run(['javac', '-d', classes, '-cp', cp, str(ROOT / 'scripts/VectorMetricProbe.java'),\n                    str(ROOT / 'scripts/CheckConnect.java'), str(study / 'ExpansionEdgeProbe.java')], check=True)\n    reference = runner.run_reference('matrixorigin/matrixone:4.2.8',\n                                     Path('/Users/fangyuan/code/matrixone'), cp, client=client)\ndata = {\n    'description': 'Additional casting boundaries against a disposable MO container; image/source equivalence is unverified.',\n    'image': 'matrixorigin/matrixone:4.2.8', 'image_source_version_equal': 'Unverified',\n    'image_id': subprocess.check_output(['docker', 'image', 'inspect', '--format', '{{.Id}}',\n                                         'matrixorigin/matrixone:4.2.8'], text=True).strip(),\n    'probe_source': (study / 'ExpansionEdgeProbe.java').read_text(),\n    'probe_sha256': digest(study / 'ExpansionEdgeProbe.java'),\n    'runner_source': Path(__file__).read_text(), 'runner_sha256': digest(Path(__file__)),\n    'helper_sha256': {str(p.relative_to(ROOT)): digest(p) for p in\n                      [ROOT / 'scripts/autocommit_probe.py', ROOT / 'scripts/VectorMetricProbe.java',\n                       ROOT / 'scripts/CheckConnect.java', *jars]},\n    'reference': reference,\n}\nout = study / 'reference-edges.json'\nif out.exists():\n    raise FileExistsError(out)\nout.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\\n')\nprint(json.dumps({'steps': len(reference), 'image_id': data['image_id']}))\n",
+    "runner_sha256": "f30a0eef439183800f9d3590424e92524c15f39d1a883d0df60f595d0b7396fc",
+    "helper_sha256": {
+      "scripts/autocommit_probe.py": "e1124310cb355653765e434c486bcc1a73e872fec98a88cda51cf02eddef4190",
+      "scripts/VectorMetricProbe.java": "490ec31d9402a3e778dcb0198e9f072fdcfe0115302d440d7c0926520c5fd9db",
+      "scripts/CheckConnect.java": "8f742247d711f2951b1110a03649d87c37d3c55b0b239760696c34e1e028d393",
+      "target/mo-tester/lib/mysql-connector-java-8.0.15.jar": "8ae9fca44d84506399d7f806a7896e4e056daa31571ec67c645bdcacfa434f58",
+      "target/mo-tester/lib/gson-2.8.5.jar": "233a0149fc365c9f6edbd683cfe266b19bdc773be98eabdaf6b3c924b48e7d81"
+    },
+    "reference": [
+      {
+        "label": "space-0",
+        "sql": "SELECT LENGTH(SPACE('-1')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-0",
+        "sql": "SELECT LENGTH(REPEAT('a','-1')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-0",
+        "sql": "SELECT LENGTH(LPAD('a','-1','x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "space-1",
+        "sql": "SELECT LENGTH(SPACE('-2')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-1",
+        "sql": "SELECT LENGTH(REPEAT('a','-2')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-1",
+        "sql": "SELECT LENGTH(LPAD('a','-2','x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "space-2",
+        "sql": "SELECT LENGTH(SPACE(' -1 ')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-2",
+        "sql": "SELECT LENGTH(REPEAT('a',' -1 ')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-2",
+        "sql": "SELECT LENGTH(LPAD('a',' -1 ','x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "space-3",
+        "sql": "SELECT LENGTH(SPACE('-0x1')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-3",
+        "sql": "SELECT LENGTH(REPEAT('a','-0x1')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "0"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-3",
+        "sql": "SELECT LENGTH(LPAD('a','-0x1','x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "label": "space-4",
+        "sql": "SELECT LENGTH(SPACE('18446744073709551615')) AS result",
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int64, value '18446744073709551615'"
+        }
+      },
+      {
+        "label": "repeat-4",
+        "sql": "SELECT LENGTH(REPEAT('a','18446744073709551615')) AS result",
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int64, value '18446744073709551615'"
+        }
+      },
+      {
+        "label": "lpad-4",
+        "sql": "SELECT LENGTH(LPAD('a','18446744073709551615','x')) AS result",
+        "prepared": false,
+        "error": {
+          "code": 1690,
+          "state": "22001",
+          "message": "Data truncation: data out of range: data type int64, value '18446744073709551615'"
+        }
+      },
+      {
+        "label": "space-5",
+        "sql": "SELECT LENGTH(SPACE('8001')) AS result",
+        "prepared": false,
+        "error": {
+          "code": 20301,
+          "state": "HY000",
+          "message": "invalid input: the space count is greater than max allowed value 8000"
+        }
+      },
+      {
+        "label": "repeat-5",
+        "sql": "SELECT LENGTH(REPEAT('a','8001')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "8001"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-5",
+        "sql": "SELECT LENGTH(LPAD('a','8001','x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "8001"
+          ]
+        ]
+      },
+      {
+        "label": "space-6",
+        "sql": "SELECT LENGTH(SPACE('0x10')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "16"
+          ]
+        ]
+      },
+      {
+        "label": "repeat-6",
+        "sql": "SELECT LENGTH(REPEAT('a','0x10')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "16"
+          ]
+        ]
+      },
+      {
+        "label": "lpad-6",
+        "sql": "SELECT LENGTH(LPAD('a','0x10','x')) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": -5,
+            "scale": 0,
+            "precision": 64,
+            "wire": 8,
+            "charset": 63,
+            "length": 64,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            "16"
+          ]
+        ]
+      },
+      {
+        "label": "null-pad",
+        "sql": "SELECT LPAD(NULL,'bad','x') AS result",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value bad"
+        }
+      },
+      {
+        "label": "null-repeat",
+        "sql": "SELECT REPEAT(NULL,'bad') AS result",
+        "prepared": false,
+        "error": {
+          "code": 20203,
+          "state": "HY000",
+          "message": "invalid argument cast to int, bad value bad"
+        }
+      },
+      {
+        "label": "null-space",
+        "sql": "SELECT SPACE(NULL) AS result",
+        "prepared": false,
+        "columns": [
+          {
+            "name": "result",
+            "jdbc": 12,
+            "scale": 0,
+            "precision": 715827882,
+            "wire": 253,
+            "charset": 33,
+            "length": 4294967295,
+            "flags": 0
+          }
+        ],
+        "rows": [
+          [
+            null
+          ]
+        ]
+      }
+    ]
+  }
+}

@@ -54,6 +54,7 @@ pub enum Cell {
     Time(i64),
     Json(String),
     Text(String),
+    Binary(Vec<u8>),
     Vector(Vec<f32>),
     Vector64(Vec<f64>),
 }
@@ -80,12 +81,27 @@ pub(crate) enum Kind {
     Time(usize),
     Json,
     Text,
+    Binary,
+    FixedBinary(usize),
+    Varbinary(usize),
+    Blob,
     Char(usize),
     Varchar(usize),
     Vector(usize),
     Vector64(usize),
 }
 impl Kind {
+    pub(crate) fn is_text(&self) -> bool {
+        matches!(self, Self::Text | Self::Char(_) | Self::Varchar(_))
+    }
+
+    pub(crate) fn is_binary(&self) -> bool {
+        matches!(
+            self,
+            Self::Binary | Self::FixedBinary(_) | Self::Varbinary(_) | Self::Blob
+        )
+    }
+
     pub(crate) fn is_integer(&self) -> bool {
         matches!(
             self,
@@ -129,6 +145,8 @@ pub(crate) struct Field {
     pub sequence_slot: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<ColumnDefault>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Schema {
@@ -184,6 +202,8 @@ impl Column {
                 Kind::Timestamp(_) => "timestamp",
                 Kind::Time(_) => "time",
                 Kind::Json => "json",
+                Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) => "binary",
+                Kind::Blob => "blob",
                 Kind::Char(_) => "char",
                 Kind::Varchar(_) => "varchar",
                 Kind::Vector(_) | Kind::Vector64(_) => "vector",
@@ -195,7 +215,11 @@ impl Column {
                 _ => None,
             },
             length: match kind {
-                Kind::Char(length) | Kind::Decimal(length, _) => Some(*length),
+                Kind::Char(length)
+                | Kind::Decimal(length, _)
+                | Kind::FixedBinary(length)
+                | Kind::Varbinary(length) => Some(*length),
+                Kind::Blob => Some(67_108_864),
                 _ => None,
             },
             scale: match kind {

@@ -93,8 +93,8 @@ fn unary_vectors_handle_precision_null_zero_and_composition() {
     assert_eq!(parameter.rows[0][0], Cell::Vector(vec![1., 2., 3.]));
     let label = sql(&mut s, "SELECT abs(CAST('[-1,-2,3]' AS VECF32(3)))");
     assert_eq!(label.columns[0].name, "abs(cast([-1,-2,3] as vecf32(3)))");
+    assert_eq!(sql(&mut s, "SELECT abs(1)").rows, vec![vec![Cell::Int(1)]]);
     for query in [
-        "SELECT abs(1)",
         "SELECT sqrt(-1)",
         "SELECT sqrt(NULL)",
         "SELECT abs('[1,2,3]')",

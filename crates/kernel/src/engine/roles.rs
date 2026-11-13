@@ -101,7 +101,7 @@ fn has_management(
     actor: Actor<'_>,
     privilege: crate::account_privileges::Privilege,
 ) -> Result<bool> {
-    let view = View::Write(tx, tenant);
+    let view = View::Write(tx, tenant, None);
     view.check_tenant()?;
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(true);
@@ -127,7 +127,7 @@ fn has_account_all(tx: &WriteTransaction, tenant: u64, actor: Actor<'_>) -> Resu
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(true);
     };
-    let view = View::Write(tx, tenant);
+    let view = View::Write(tx, tenant, None);
     view.check_tenant()?;
     if identity.tenant != tenant {
         return Err(denied());
@@ -150,7 +150,7 @@ fn check_manage_grants_option(tx: &WriteTransaction, tenant: u64, actor: Actor<'
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(());
     };
-    let view = View::Write(tx, tenant);
+    let view = View::Write(tx, tenant, None);
     view.check_tenant()?;
     if identity.tenant != tenant {
         return Err(denied());
@@ -194,7 +194,7 @@ fn check_account_management_grant(
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(());
     };
-    let view = View::Write(tx, tenant);
+    let view = View::Write(tx, tenant, None);
     view.check_tenant()?;
     if identity.tenant != tenant {
         return Err(denied());
@@ -239,7 +239,7 @@ fn check_scoped_privilege_grant(
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(());
     };
-    let view = View::Write(tx, tenant);
+    let view = View::Write(tx, tenant, None);
     view.check_tenant()?;
     if identity.tenant != tenant {
         return Err(denied());
@@ -276,7 +276,7 @@ fn check_table_grant(
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(());
     };
-    let view = View::Write(tx, tenant);
+    let view = View::Write(tx, tenant, None);
     view.check_tenant()?;
     if identity.tenant != tenant {
         return Err(denied());
@@ -329,7 +329,7 @@ fn check_role_grants(
     let Some((identity, secondary, cancel)) = actor else {
         return Ok(());
     };
-    let view = View::Write(tx, tenant);
+    let view = View::Write(tx, tenant, None);
     view.check_tenant()?;
     if identity.tenant != tenant {
         return Err(denied());
@@ -411,7 +411,7 @@ fn initialize(tx: &WriteTransaction, tenant: u64) -> Result<()> {
         crate::ownership::initialize(tx)?;
         tx.open_table(RETIRED_ROLES).map_err(storage)?;
     } else {
-        View::Write(tx, tenant).check_tenant()?;
+        View::Write(tx, tenant, None).check_tenant()?;
         let version = tx
             .open_table(FORMAT)
             .map_err(storage)?
@@ -739,7 +739,7 @@ impl Engine {
             actor,
             crate::account_privileges::Privilege::AlterUser,
         )?;
-        let policy = super::password_policy::read(&View::Write(&tx, tenant))?;
+        let policy = super::password_policy::read(&View::Write(&tx, tenant, None))?;
         let actor_name = super::password_policy::actor_name(&tx, tenant, actor)?;
         let version = tx
             .open_table(FORMAT)
@@ -948,7 +948,7 @@ impl Engine {
         if role_name != "public" && !has_account_all(&tx, tenant, actor)? {
             return Err(denied());
         }
-        let policy = super::password_policy::read(&View::Write(&tx, tenant))?;
+        let policy = super::password_policy::read(&View::Write(&tx, tenant, None))?;
         let actor_name = super::password_policy::actor_name(&tx, tenant, actor)?;
         if matches!(role_name, "moadmin" | "accountadmin") {
             let belongs_to_tenant = (tenant == 0 && role_name == "moadmin")
@@ -1335,7 +1335,7 @@ impl Engine {
         }
         initialize(&tx, tenant)?;
         if !privilege.is_account() && scope != "*" && scope != "*.*" {
-            match View::Write(&tx, tenant).database_exists(scope) {
+            match View::Write(&tx, tenant, None).database_exists(scope) {
                 Ok(()) => (),
                 Err(error) if error.code == 1049 => return Err(denied()),
                 Err(error) => return Err(error),
@@ -1569,7 +1569,7 @@ impl Engine {
             return Err(Error::unsupported("role name is not supported"));
         }
         let (tx, _permit) = self.write()?;
-        let view = View::Write(&tx, tenant);
+        let view = View::Write(&tx, tenant, None);
         view.check_tenant()?;
         let table_view_alias = object == OwnershipObject::Table
             && scope != "*"
@@ -1812,7 +1812,7 @@ impl Engine {
         let mut system_scope = false;
         if scope != "*" {
             let (database, table) = scope.split_once('.').ok_or_else(denied)?;
-            let view = View::Write(&tx, tenant);
+            let view = View::Write(&tx, tenant, None);
             system_scope = view.virtual_system_database(database)?;
             if system_scope
                 && tenant != 0
@@ -2380,7 +2380,7 @@ impl Engine {
             return Err(denied());
         }
         let tx = self.db.begin_read().map_err(storage)?;
-        View::Read(&tx, identity.tenant).check_tenant()?;
+        View::Read(&tx, identity.tenant, None).check_tenant()?;
         // The trusted authentication path has already checked an explicitly
         // requested role. A revoked default may still establish a connection,
         // but every statement checks membership again.
@@ -2538,7 +2538,7 @@ pub(super) fn direct_roles(
         Ok(result)
     }
     match view {
-        View::Read(tx, _) => {
+        View::Read(tx, _, _) => {
             let version = tx
                 .open_table(FORMAT)
                 .map_err(storage)?
@@ -2560,7 +2560,7 @@ pub(super) fn direct_roles(
                 cancel,
             )
         }
-        View::Write(tx, _) => {
+        View::Write(tx, _, _) => {
             let version = tx
                 .open_table(FORMAT)
                 .map_err(storage)?
@@ -2593,8 +2593,8 @@ pub(super) fn check(
     cancel: &AtomicBool,
 ) -> Result<()> {
     match view {
-        View::Read(tx, _) => check_read(tx, identity, false, false, Some(cancel)),
-        View::Write(tx, _) => {
+        View::Read(tx, _, _) => check_read(tx, identity, false, false, Some(cancel)),
+        View::Write(tx, _, _) => {
             let format = tx.open_table(FORMAT).map_err(storage)?;
             if identity.role == "public"
                 && format
@@ -2669,12 +2669,12 @@ pub(super) fn select(
             Ok(decode::<Role>(value.value())?.id)
         }
         match view {
-            View::Read(tx, _) => find(
+            View::Read(tx, _, _) => find(
                 &tx.open_table(ROLES).map_err(storage)?,
                 identity.tenant,
                 role_name,
             )?,
-            View::Write(tx, _) => find(
+            View::Write(tx, _, _) => find(
                 &tx.open_table(ROLES).map_err(storage)?,
                 identity.tenant,
                 role_name,
@@ -2696,6 +2696,17 @@ pub(super) fn authorize(
     secondary_roles: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    let target = match command {
+        crate::sql::Command::Drop(name, _) => Some(crate::schema::table_name(name, database)?),
+        _ => crate::table_privileges::target(command, database)?.map(|(name, _)| name),
+    };
+    if let Some(name) = target
+        && view.temporary(&name)?.is_some()
+    {
+        // Session-private catalog membership is the capability. The caller
+        // still checks the real principal/tenant and every durable source.
+        return Ok(());
+    }
     match inheritance::authorize(view, identity, command, database, cancel) {
         Ok(()) => return Ok(()),
         Err(error) if error.code == 20101 && !error.fatal && secondary_roles => (),
@@ -2734,13 +2745,13 @@ pub(super) fn authorize_view_definer(
 ) -> Result<()> {
     if role != PUBLIC_ROLE_ID {
         let retired = match view {
-            View::Read(tx, _) => tx
+            View::Read(tx, _, _) => tx
                 .open_table(RETIRED_ROLES)
                 .map_err(storage)?
                 .get(role)
                 .map_err(storage)?
                 .is_some(),
-            View::Write(tx, _) => tx
+            View::Write(tx, _, _) => tx
                 .open_table(RETIRED_ROLES)
                 .map_err(storage)?
                 .get(role)

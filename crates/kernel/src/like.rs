@@ -1,5 +1,5 @@
 //! SQL LIKE matching with a per-statement resource budget and cache.
-use crate::types::{Error, Result, check_cancel};
+use crate::types::{Cell, Error, Result, check_cancel};
 use regex::{Regex, RegexBuilder};
 use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
@@ -10,6 +10,15 @@ const MAX_CACHED: usize = 4;
 
 #[derive(Default)]
 pub(crate) struct Patterns(RefCell<Vec<(String, Regex)>>);
+
+pub(crate) fn operand(value: Cell) -> Result<String> {
+    match value {
+        Cell::Text(value) => Ok(value),
+        Cell::Binary(value) => String::from_utf8(value)
+            .map_err(|_| Error::unsupported("LIKE with non-UTF-8 bytes is not implemented")),
+        _ => Err(Error::unsupported("LIKE requires string operands")),
+    }
+}
 
 fn compile(pattern: &str) -> Result<Regex> {
     let mut regex = String::from(r"\A(?:");

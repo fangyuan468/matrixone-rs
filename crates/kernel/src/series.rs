@@ -82,6 +82,7 @@ pub(crate) fn schema() -> Schema {
             auto_increment: false,
             sequence_slot: None,
             default: None,
+            comment: String::new(),
         }],
         primary: None,
         indexes: vec![],

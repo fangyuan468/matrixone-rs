@@ -17,7 +17,7 @@ fn vector_arithmetic_preserves_precision_nulls_and_metadata() {
     );
     let row = sql(
         &mut s,
-        "SELECT a+a,a-a,a*a,a/a,a+2,2*a,(a+a)*2 FROM v WHERE id=1",
+        "SELECT a+a,a-a,a*a,a/a,a+2,2*a,(a+a)*2,a/'[1,2,3]' FROM v WHERE id=1",
     );
     assert_eq!(
         row.rows[0],
@@ -29,6 +29,7 @@ fn vector_arithmetic_preserves_precision_nulls_and_metadata() {
             Cell::Vector(vec![3., 4., 5.]),
             Cell::Vector(vec![2., 4., 6.]),
             Cell::Vector(vec![4., 8., 12.]),
+            Cell::Vector(vec![1., 1., 1.]),
         ]
     );
     assert!(
@@ -37,6 +38,19 @@ fn vector_arithmetic_preserves_precision_nulls_and_metadata() {
             .all(|c| c.kind == "vector" && c.dimension == Some(3))
     );
     assert_eq!(row.columns[0].name, "a + a");
+    assert_eq!(
+        sql(&mut s, "SELECT a+0.5,0.5*b FROM v WHERE id=1").rows,
+        vec![vec![
+            Cell::Vector(vec![1.5, 2.5, 3.5]),
+            Cell::Vector64(vec![0.5, 1., 1.5])
+        ]]
+    );
+    assert_eq!(
+        s.execute("SELECT 0.5-a FROM v", &[], true)
+            .unwrap_err()
+            .code,
+        20203
+    );
     let mixed = sql(&mut s, "SELECT a+b,a-b,b-a FROM v WHERE id=3");
     assert_eq!(
         mixed.rows[0],
@@ -67,6 +81,27 @@ fn vector_arithmetic_preserves_precision_nulls_and_metadata() {
         )
         .unwrap();
     assert_eq!(parameter.rows[0][0], Cell::Vector(vec![4., 4., 4.]));
+    let query = "SELECT a/?,b/?,?/2 FROM v WHERE id=1";
+    assert_eq!(s.execute(query, &[], true).unwrap().parameters, 3);
+    let divided = s
+        .execute(
+            query,
+            &[
+                Cell::Text("[1,2,3]".into()),
+                Cell::Text("[1,2,3]".into()),
+                Cell::Text("8".into()),
+            ],
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        divided.rows,
+        vec![vec![
+            Cell::Vector(vec![1., 1., 1.]),
+            Cell::Vector64(vec![1., 1., 1.]),
+            Cell::Float(4.)
+        ]]
+    );
 }
 
 #[test]

@@ -2,6 +2,8 @@
 
 日期：2026-11-13。状态：整数和浮点子集已实施，完整转换待继续。
 
+2026-11-13 未提交接续：DECIMAL 来源可显式转已有整数/浮点类型；DECIMAL 目标接入文本、整数、BOOL、DECIMAL 和直接十进制字面量。设计、当前验证及限制见 [ADR 0119](0119-string-expansion.md#字符串数值转换及位运算共同依赖接续中)，下文保留原阶段决定与历史结果；完整转换仍未完成。
+
 ## 决定
 
 在现有表达式绑定及求值路径实现显式数值 `CAST`：目标为无显示宽度的有符号或无符号 TINYINT、SMALLINT、MEDIUMINT、INT、BIGINT、SIGNED、UNSIGNED，以及 FLOAT、DOUBLE、REAL；SIGNED/UNSIGNED 后可带 INT 或 INTEGER。输入支持 NULL、整数、布尔、浮点和字符串；仍拒绝 DECIMAL、日期时间、JSON、向量等尚未核实的来源。别名仅在 CAST 的类型位置归一化，字符串、其他 SQL 位置以及旧持久定义解析不改变。

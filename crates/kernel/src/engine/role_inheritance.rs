@@ -220,7 +220,7 @@ fn inherited(
         }
     }
     match view {
-        View::Read(tx, _) => get(&tx.open_table(FORMAT).map_err(storage)?, || {
+        View::Read(tx, _, _) => get(&tx.open_table(FORMAT).map_err(storage)?, || {
             walk(
                 &tx.open_table(EDGES).map_err(storage)?,
                 identity.tenant,
@@ -228,7 +228,7 @@ fn inherited(
                 cancel,
             )
         }),
-        View::Write(tx, _) => get(&tx.open_table(FORMAT).map_err(storage)?, || {
+        View::Write(tx, _, _) => get(&tx.open_table(FORMAT).map_err(storage)?, || {
             walk(
                 &tx.open_table(EDGES).map_err(storage)?,
                 identity.tenant,
@@ -290,7 +290,7 @@ pub(super) fn can_grant_scoped_privilege(
     privilege: crate::database_privileges::Privilege,
     cancel: &AtomicBool,
 ) -> Result<bool> {
-    let view = View::Write(tx, identity.tenant);
+    let view = View::Write(tx, identity.tenant, None);
     let permitted =
         |role| -> Result<bool> {
             Ok(crate::database_privileges::can_grant(
@@ -477,13 +477,13 @@ pub(super) fn may_create(
         Ok(false)
     }
     let yes = match view {
-        View::Read(tx, _) => permitted(
+        View::Read(tx, _, _) => permitted(
             &tx.open_table(ROLES).map_err(storage)?,
             identity.tenant,
             &candidates,
             cancel,
         )?,
-        View::Write(tx, _) => permitted(
+        View::Write(tx, _, _) => permitted(
             &tx.open_table(ROLES).map_err(storage)?,
             identity.tenant,
             &candidates,

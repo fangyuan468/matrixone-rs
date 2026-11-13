@@ -29,6 +29,7 @@ internal/gateway/
   catalog_test.go               真实驱动目录查询与预处理结果验收
   autocommit_test.go            真实驱动自动提交、状态与会话隔离验收
   varchar_test.go               VARCHAR 文本/二进制元数据、Unicode 约束及恢复验收
+  unicode_identifiers_test.go   Unicode 对象名普通/预处理查询、UTF-8 标签及类型名验收
   json_test.go                  JSON 元数据、预处理写入、原子性和重启验收
   scalar_float_test.go          FLOAT 字段、二进制/文本结果及真实驱动验收
   vector_metrics_test.go        指标与归一化的文本/二进制字段和真实驱动验收
@@ -55,18 +56,29 @@ crates/kernel/src/
   engine/accounts.rs            账号目录、创建/删除事务、校验与故障注入
   engine/account_sql.rs         有限账号 SQL 识别、管理员校验与摘要生成
   engine/derived_query.rs       有界派生来源执行、真实来源鉴权与事务快照
+  engine/subquery.rs            同一事务内的独立谓词/标量子查询、逐来源鉴权、缓存和预算
+  engine/insert_select.rs       同一授权事务内的来源物化、类型化赋值与直接字面量转换
+  engine/temporary.rs           会话私有 redb、临时表路由、事务保存点、数据库代际及预算
   catalog_query.rs              从事务目录视图生成 DESC/SHOW 元数据和建表文本
   sql.rs                        单一 parser、参数绑定、支持范围校验
   bind.rs                       名称/表达式类型与函数形状校验
   context.rs                    语句求值使用的会话状态
-  schema.rs                     表定义、名称规则、约束、写入类型校验
+  schema.rs                     表定义、Unicode 名称简单小写与比较、约束、写入类型校验
   json.rs                       JSON 赋值校验及 MO 可见文本格式
   expr.rs                       标量求值、NULL/比较、保守主键定位选择
   time_zone.rs                  会话时区解析、UTC 与本地日历转换
   timestamp.rs                  TIMESTAMP 赋值、比较、展示与主键编码
+  temporal_extract.rs           EXTRACT 分来源类型绑定与时间/时长格式
+  temporal_conversion.rs        有界日期转换、解析及 DATE_FORMAT 日历/时钟 token
+  string_cast.rs                文本/字节类型声明、显式 CAST 与赋值边界
+  string_functions.rs           字符串函数绑定、类型化求值、字节/码点操作及结果标签
+  decimal.rs                    精确 DECIMAL CAST/赋值、比较及有界加减乘
+  comment_storage_tests.rs      列注释目录、最低读取格式的故障注入和强杀恢复
+  unicode_name_storage_tests.rs Unicode 目录名称及 v63 读取门禁的故障注入和强杀恢复
+  binary_storage_tests.rs       二进制目录、行与索引的故障注入和强杀恢复
   query.rs                      过滤、投影、排序、LIMIT 与内部输出类型
-  aggregate.rs                  组键/聚合绑定、COUNT/MIN/MAX/SUM/AVG、分组与 DISTINCT 状态预算
-  write.rs                      DDL/DML 校验、写集合与原子应用
+  aggregate.rs                  组键/聚合绑定、COUNT/MIN/MAX/SUM/AVG/GROUP_CONCAT/ANY_VALUE、分组与 DISTINCT 状态预算
+  write.rs                      DDL/DML 校验、准备/执行共享目标与赋值绑定、写集合与原子应用
   storage.rs                    redb 租户键与视图、目录读取、行定位/扫描
   sequences.rs                  独立序号存储生命周期、格式身份、对象及批量分配
   vector.rs                     f32/f64 文本解析、向量解码/转换、切片、维度/有限值、abs/sqrt 与 L2/L2²
@@ -76,6 +88,16 @@ crates/kernel/src/
   types.rs                      值、schema、错误、预算与取消的共享类型
   bin/*_lab.rs                  可选存储、向量和账号启动实验
 crates/kernel/tests/local_sql.rs Rust SQL/事务/向量/边界验收
+crates/kernel/tests/predicate_subqueries.rs 独立谓词/标量子查询的作用域、NULL、基数、权限、事务及预算
+crates/kernel/tests/string_search.rs 字符串搜索、替换、切分、计数转换及 ISNULL 边界
+crates/kernel/tests/string_assignments.rs 类型化文本赋值、直接字面量错误、列数、参数与默认值恢复
+crates/kernel/tests/string_composition.rs 精确中间计算、ANY_VALUE、分组及 UTC 语句时间共同依赖
+internal/gateway/string_composition_test.go 字符串组合普通/预处理值、字段与 UTC 时间验证
+crates/kernel/tests/string_dml_binding.rs DML 准备期绑定、执行重绑定、权限、临时表及事务隔离
+internal/gateway/string_dml_binding_test.go 真实客户端 DML 准备/执行错误、参数、原子性及 schema 生命周期
+crates/kernel/tests/temporary_tables.rs 会话临时表遮蔽、事务、权限、目录、生命周期和预算
+crates/kernel/tests/unicode_identifiers.rs Unicode 名称绑定、碰撞、租户/授权、格式及旧读取器拒读
+internal/gateway/temporary_test.go 临时表普通/预处理协议、回滚、断连及错误诊断
 crates/kernel/tests/catalog_queries.rs 目录查询、失败边界、重新建表和重启验收
 crates/kernel/tests/autocommit.rs 自动提交、事务 DDL、断连及删库预算验收
 crates/kernel/tests/varchar.rs   VARCHAR 写入/事务、读取版本和身份损坏验收

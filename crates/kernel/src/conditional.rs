@@ -22,6 +22,7 @@ fn comparable(left: &Kind, right: &Kind) -> bool {
     (left.is_integer() && right.is_integer())
         || (*left == Kind::Bool && *right == Kind::Bool)
         || (text(left) && text(right))
+        || (left.is_binary() && right.is_binary())
 }
 
 fn integer_type(kind: &Kind) -> Option<(bool, u8)> {
@@ -80,6 +81,9 @@ fn common(values: &[(&Expr, Kind)], all_null: Kind) -> Result<Kind> {
         .collect();
     if kinds.is_empty() {
         return Ok(all_null);
+    }
+    if kinds[0].is_binary() && kinds.iter().all(|kind| *kind == kinds[0]) {
+        return Ok(kinds[0].clone());
     }
     if kinds.iter().any(text) {
         if kinds.iter().all(|kind| text(kind) || kind.is_integer()) {
@@ -273,6 +277,7 @@ pub(crate) fn validate_function(name: &str, values: &[&Expr], kinds: &[Kind]) ->
 pub(crate) fn coerce(value: Cell, kind: &Kind) -> Result<Cell> {
     match value {
         Cell::Null => Ok(Cell::Null),
+        Cell::Binary(value) if kind.is_binary() || text(kind) => Ok(Cell::Binary(value)),
         Cell::Text(value) if text(kind) => Ok(Cell::Text(value)),
         Cell::Int(value) if text(kind) => Ok(Cell::Text(value.to_string())),
         Cell::UInt(value) if text(kind) => Ok(Cell::Text(value.to_string())),

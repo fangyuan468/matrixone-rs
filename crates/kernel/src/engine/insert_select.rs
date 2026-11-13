@@ -2,7 +2,7 @@
 use super::*;
 use crate::sql::Command;
 use crate::types::Row;
-use sqlparser::ast::SetExpr;
+use sqlparser::ast::{SelectItem, SetExpr};
 
 pub(super) fn source(command: &Command) -> Option<&sqlparser::ast::Query> {
     let Command::Insert(insert, _) = command else {
@@ -43,7 +43,85 @@ pub(super) fn materialize(
     // hide an invalid column count or a revoked source privilege.
     let (_, schema) = derived_query::select(session, query, view, context, true)?;
     if columns.len() != schema.fields.len() {
-        return Err(Error::new(1136, "21S01", "column count mismatch"));
+        return Err(crate::write::value_count(1));
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        unreachable!();
+    };
+    // Only direct literals carry MO's binary-number flag. Materializing a
+    // binary column or a derived expression must not turn its bytes into an
+    // integer. Wildcard projections do not carry literal provenance here.
+    let explicit_projection = select.projection.iter().all(|item| {
+        matches!(
+            item,
+            SelectItem::UnnamedExpr(_) | SelectItem::ExprWithAlias { .. }
+        )
+    });
+    let mut literal_numbers = vec![None; columns.len()];
+    let mut literal_text = vec![None; columns.len()];
+    // Wildcard expansion does not carry per-expression provenance here. Keep
+    // its existing diagnostics rather than mislabel a mixed scalar projection.
+    let mut column_errors = vec![false; columns.len()];
+    for (index, (&column, source)) in columns.iter().zip(&schema.fields).enumerate() {
+        let target = &target_schema.fields[column].kind;
+        if explicit_projection {
+            let expr = match &select.projection[index] {
+                SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => expr,
+                _ => unreachable!(),
+            };
+            // Aggregates/subqueries need their normal source context and do
+            // not bind as row-independent scalar constants here.
+            column_errors[index] = crate::bind::validate_expr(expr, None).is_err();
+        }
+        if target.is_binary() || target.is_text() {
+            crate::string_cast::validate(&source.kind, target.clone())?;
+            if target.is_text() && explicit_projection {
+                let expr = match &select.projection[index] {
+                    SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => expr,
+                    _ => unreachable!(),
+                };
+                if !prepare && crate::decimal::literal(expr).is_some() {
+                    // Preserve exact direct-literal precision, just as the
+                    // string function owner does; no arbitrary source SQL is
+                    // re-executed and column/derived values retain their kind.
+                    let value = crate::string_functions::expansion_value(expr, &|expr| {
+                        crate::expr::eval(expr, None, &[], context)
+                    })?;
+                    literal_text[index] = Some(crate::string_cast::convert(
+                        value,
+                        &source.kind,
+                        target,
+                        context.time_zone,
+                        false,
+                    )?);
+                }
+            }
+        } else if source.kind.is_binary()
+            && (target.is_integer() || matches!(target, Kind::Float | Kind::Float32))
+        {
+            let expr = if explicit_projection {
+                match &select.projection[index] {
+                    SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                        Some(expr)
+                    }
+                    _ => unreachable!(),
+                }
+            } else {
+                None
+            };
+            let expr = expr.filter(|expr| matches!(
+                crate::bind::unparenthesized(expr),
+                sqlparser::ast::Expr::Value(sqlparser::ast::Value::HexStringLiteral(_) | sqlparser::ast::Value::SingleQuotedByteStringLiteral(_))
+            )).ok_or_else(|| {
+                Error::unsupported("INSERT SELECT binary-to-number conversion requires a direct literal in an explicit projection")
+            })?;
+            if !prepare {
+                literal_numbers[index] = Some(crate::numeric_cast::cast(
+                    crate::string_functions::binary_number(expr).expect("checked literal")?,
+                    target,
+                )?);
+            }
+        }
     }
     if prepare {
         return Ok(Some(Vec::new()));
@@ -60,5 +138,26 @@ pub(super) fn materialize(
             "INSERT SELECT source schema changed during execution",
         ));
     }
-    Ok(Some(reply.rows))
+    let mut rows = reply.rows;
+    for row in &mut rows {
+        for (index, ((&column, source), value)) in
+            columns.iter().zip(&schema.fields).zip(row).enumerate()
+        {
+            let target = &target_schema.fields[column].kind;
+            if let Some(number) = &literal_numbers[index] {
+                *value = number.clone();
+            } else if let Some(text) = &literal_text[index] {
+                *value = text.clone();
+            } else if target.is_binary() || target.is_text() {
+                *value = crate::string_cast::convert_assignment(
+                    value.clone(),
+                    &source.kind,
+                    target,
+                    context.time_zone,
+                    column_errors[index],
+                )?;
+            }
+        }
+    }
+    Ok(Some(rows))
 }

@@ -1,0 +1,174 @@
+//! Name metadata and its reader gate must have the same commit boundary.
+use crate::engine::{Engine, Session};
+use redb::ReadableDatabase;
+use std::{
+    fs,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+// setup, mutation, probe. A successful probe observes the new metadata.
+const CASES: &[(&str, &str, &str)] = &[
+    ("", "CREATE DATABASE `库`", "USE `库`"),
+    ("", "CREATE TABLE `表`(i INT)", "SELECT i FROM `表`"),
+    ("", "CREATE TABLE t(`列` INT)", "SELECT `列` FROM t"),
+    (
+        "CREATE TABLE t(i INT)",
+        "ALTER TABLE t ADD COLUMN `列` INT",
+        "SELECT `列` FROM t",
+    ),
+    (
+        "CREATE TABLE t(i INT)",
+        "ALTER TABLE t RENAME COLUMN i TO `列`",
+        "SELECT `列` FROM t",
+    ),
+    (
+        "CREATE TABLE t(i INT)",
+        "CREATE INDEX `索引` ON t(i)",
+        "DROP INDEX `索引` ON t",
+    ),
+    (
+        "",
+        "CREATE TABLE t(i INT, INDEX `索引`(i))",
+        "SELECT i FROM t",
+    ),
+    (
+        "CREATE TABLE t(i INT)",
+        "CREATE VIEW `视图` AS SELECT i FROM t",
+        "SELECT i FROM `视图`",
+    ),
+    (
+        "CREATE TABLE t(i INT)",
+        "CREATE VIEW v AS SELECT i AS `列` FROM t",
+        "SELECT `列` FROM v",
+    ),
+];
+fn sql(s: &mut Session, text: &str) {
+    s.execute(text, &[], false).unwrap();
+}
+
+#[test]
+fn unicode_name_fault_child() {
+    let Ok(path) = std::env::var("MORS_TEST_UNICODE_PATH") else {
+        return;
+    };
+    let case = std::env::var("MORS_TEST_UNICODE_CASE")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let engine = Engine::open(std::path::Path::new(&path)).unwrap();
+    let mut s = engine.session();
+    sql(&mut s, "BEGIN");
+    let stage = std::env::var("MORS_TEST_OWNERSHIP_FAIL")
+        .or_else(|_| std::env::var("MORS_TEST_OWNERSHIP_CRASH"))
+        .unwrap();
+    let error = if stage == "unicode_name_format_written" {
+        s.execute(CASES[case].1, &[], false).unwrap_err()
+    } else {
+        sql(&mut s, CASES[case].1);
+        s.execute("COMMIT", &[], false).unwrap_err()
+    };
+    assert!(
+        error.message.contains("injected ownership failure"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn unicode_names_and_reader_gate_recover_together_after_fault_or_kill() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/unicode-name-faults-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    for (case, &(setup, _, probe)) in CASES.iter().enumerate() {
+        for stage in [
+            "unicode_name_format_written",
+            "transaction_before_commit",
+            "transaction_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = root.join(format!("{case}-{stage}-{mode}"));
+                let engine = Engine::open(&path).unwrap();
+                let mut s = engine.session();
+                if !setup.is_empty() {
+                    sql(&mut s, setup);
+                    sql(&mut s, "INSERT INTO t VALUES(42)");
+                }
+                drop((s, engine));
+                let log = path.join("child.log");
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "unicode_name_storage_tests::unicode_name_fault_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_TEST_UNICODE_PATH", &path)
+                    .env("MORS_TEST_UNICODE_CASE", case.to_string())
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_OWNERSHIP_FAIL"
+                        } else {
+                            "MORS_TEST_OWNERSHIP_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(fs::File::create(&log).unwrap()))
+                    .spawn()
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    if mode == "crash"
+                        && fs::read_to_string(&log)
+                            .unwrap()
+                            .contains(&format!("ownership-checkpoint:{stage}"))
+                    {
+                        child.kill().unwrap();
+                        child.wait().unwrap();
+                        break;
+                    }
+                    if let Some(status) = child.try_wait().unwrap() {
+                        assert!(
+                            mode == "fail" && status.success(),
+                            "{case} {stage}: {}",
+                            fs::read_to_string(&log).unwrap()
+                        );
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("Unicode checkpoint timeout: {case} {stage}");
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let committed = stage == "transaction_after_commit";
+                {
+                    let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                    let tx = db.begin_read().unwrap();
+                    assert_eq!(
+                        tx.open_table(crate::storage::FORMAT)
+                            .unwrap()
+                            .get("version")
+                            .unwrap()
+                            .unwrap()
+                            .value(),
+                        if committed { 63 } else { 1 }
+                    );
+                }
+                let engine = Engine::open(&path).unwrap();
+                let mut s = engine.session();
+                assert_eq!(
+                    s.execute(probe, &[], false).is_ok(),
+                    committed,
+                    "{case} {stage} {mode}"
+                );
+                if !setup.is_empty() {
+                    let rows = s.execute("SELECT * FROM t", &[], false).unwrap().rows;
+                    assert_eq!(rows[0].first(), Some(&crate::types::Cell::Int(42)));
+                }
+            }
+        }
+    }
+}

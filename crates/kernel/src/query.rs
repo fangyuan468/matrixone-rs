@@ -4,6 +4,7 @@ use crate::expr::{compare, eval, truth};
 use crate::schema::table_name;
 use crate::sql::relation;
 use crate::storage::View;
+use crate::string_functions::label as string_function_label;
 use crate::types::*;
 use sqlparser::ast::*;
 use std::{cmp::Ordering, collections::BTreeSet, sync::atomic::AtomicBool};
@@ -67,7 +68,8 @@ where
         }
     };
     if crate::aggregate::needed(query) {
-        let (rewritten, output, plan) = crate::aggregate::plan(query, schema.as_ref(), context)?;
+        let (rewritten, output, plan) =
+            crate::aggregate::plan(query, schema.as_ref(), context, &[])?;
         return select_rows(&rewritten, Some(output), context, cancel, prepare, || {
             plan.execute(
                 input()?,
@@ -116,6 +118,7 @@ where
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        comment: String::new(),
                     });
                 }
             }
@@ -124,29 +127,32 @@ where
                 let vector_predicate = vector_predicate(e, schema.as_ref(), context)?;
                 let variable = crate::variables::boolean_label(e);
                 let policy_variable = crate::variables::password_policy_label(e);
+                // MO's appendSelectList strips only the outer parentheses
+                // when generating an unnamed projection's heading.
+                let heading = crate::bind::unparenthesized(e);
                 let name = match projection {
                     SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
                     _ => variable
                         .clone()
                         .or_else(|| policy_variable.clone())
-                        .or_else(|| match e {
+                        .or_else(|| match heading {
                             Expr::Identifier(name) => Some(name.value.clone()),
                             _ => None,
                         })
-                        .or_else(|| between_label(e))
-                        .or_else(|| like_label(e))
-                        .or_else(|| crate::numeric_cast::label(e))
-                        .or_else(|| crate::conditional::label(e))
-                        .or_else(|| string_function_label(e))
-                        .or_else(|| metric_label(e))
-                        .or_else(|| unary_vector_label(e))
-                        .or_else(|| slice_label(e))
+                        .or_else(|| between_label(heading))
+                        .or_else(|| like_label(heading))
+                        .or_else(|| crate::numeric_cast::label(heading))
+                        .or_else(|| crate::conditional::label(heading))
+                        .or_else(|| string_function_label(heading))
+                        .or_else(|| metric_label(heading))
+                        .or_else(|| unary_vector_label(heading))
+                        .or_else(|| slice_label(heading))
                         .or_else(|| {
                             (crate::vector_ops::is_vector(&kind) || vector_predicate)
-                                .then(|| vector_label(e))
+                                .then(|| vector_label(heading))
                                 .flatten()
                         })
-                        .unwrap_or_else(|| e.to_string()),
+                        .unwrap_or_else(|| heading.to_string()),
                 };
                 let mut column = Column::new(name, &kind);
                 if variable.is_some() {
@@ -175,6 +181,7 @@ where
                     auto_increment: false,
                     sequence_slot: None,
                     default: None,
+                    comment: String::new(),
                 });
                 columns.push(column);
                 expressions.push(e.clone());
@@ -209,7 +216,7 @@ where
                 && let Expr::Identifier(name) = &item.expr
                 && columns
                     .iter()
-                    .filter(|column| column.name.eq_ignore_ascii_case(&name.value))
+                    .filter(|column| crate::schema::name_eq(&column.name, &name.value))
                     .take(2)
                     .count()
                     > 1
@@ -244,7 +251,7 @@ where
             } else if let Expr::Identifier(name) = &item.expr {
                 columns
                     .iter()
-                    .position(|c| c.name.eq_ignore_ascii_case(&name.value))
+                    .position(|c| crate::schema::name_eq(&c.name, &name.value))
                     .map(|i| expressions[i].clone())
                     .unwrap_or_else(|| item.expr.clone())
             } else {
@@ -509,64 +516,6 @@ fn vector_label(expr: &Expr) -> Option<String> {
         _ => expr.to_string(),
     };
     Some(format!("{} {op} {}", operand(left), operand(right)))
-}
-
-fn string_function_label(expr: &Expr) -> Option<String> {
-    if let Expr::Substring {
-        expr,
-        substring_from,
-        substring_for,
-        ..
-    } = expr
-    {
-        let args = crate::string_functions::substring_args(
-            expr,
-            substring_from.as_deref(),
-            substring_for.as_deref(),
-        )
-        .ok()?;
-        return Some(format!(
-            "substring({})",
-            args.iter()
-                .map(|arg| string_function_argument(arg))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
-    let Expr::Function(function) = expr else {
-        return None;
-    };
-    let name = function.name.to_string();
-    if !crate::string_functions::is_string_function(&name) {
-        return None;
-    }
-    let args = crate::bind::args(function).ok()?;
-    let args = args
-        .iter()
-        .map(|arg| string_function_argument(arg))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(format!("{name}({args})"))
-}
-
-fn string_function_argument(expr: &Expr) -> String {
-    match expr {
-        Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
-            value.clone()
-        }
-        Expr::Value(Value::Null) => "null".into(),
-        Expr::Cast {
-            kind: CastKind::Cast,
-            expr,
-            data_type,
-            format: None,
-        } => format!(
-            "cast({} as {})",
-            string_function_argument(expr),
-            data_type.to_string().to_ascii_lowercase()
-        ),
-        _ => string_function_label(expr).unwrap_or_else(|| expr.to_string()),
-    }
 }
 
 fn unary_vector_label(expr: &Expr) -> Option<String> {

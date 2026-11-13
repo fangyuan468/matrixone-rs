@@ -96,7 +96,6 @@ fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
         "SELECT id FROM a WHERE EXISTS(SELECT id FROM b WHERE b.id=a.id)",
         "SELECT (1,2) IN (SELECT id,id FROM b)",
         "SELECT 1 IN (SELECT id,v FROM b)",
-        "SELECT (SELECT id FROM b)",
         "SELECT id FROM a WHERE id IN (SELECT v FROM b)",
         "SELECT id FROM a WHERE 1=0 AND EXISTS(SELECT id FROM missing)",
         "SELECT EXISTS(SELECT missing FROM b)",
@@ -263,4 +262,214 @@ fn independent_subquery_comparisons_are_bounded() {
         )
         .unwrap_err();
     assert_eq!(error.code, 1037);
+}
+
+#[test]
+fn independent_scalar_subqueries_preserve_types_cardinality_and_query_scopes() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE scalar_values(id INT,s VARCHAR(20),b VARBINARY(4),d DECIMAL(9,3))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO scalar_values VALUES(1,'你A.b',X'00ff',1.230),(2,NULL,NULL,NULL)",
+    );
+    let result = sql(
+        &mut s,
+        "SELECT (SELECT s FROM scalar_values WHERE id=1),(SELECT id FROM scalar_values WHERE id=3),(SELECT b FROM scalar_values WHERE id=1),(SELECT d FROM scalar_values WHERE id=1)",
+    );
+    assert_eq!(
+        result.rows,
+        vec![vec![
+            Cell::Text("你A.b".into()),
+            Cell::Null,
+            Cell::Binary(vec![0, 255]),
+            Cell::Decimal("1.230".into())
+        ]]
+    );
+    assert_eq!(
+        result
+            .columns
+            .iter()
+            .map(|c| c.kind.as_str())
+            .collect::<Vec<_>>(),
+        vec!["varchar", "int32", "binary", "decimal"]
+    );
+    assert_eq!(
+        result.columns[0].name,
+        "(select s from scalar_values where id = 1)"
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM scalar_values WHERE id=(SELECT MAX(id) FROM scalar_values)"
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT (SELECT COUNT(*) FROM scalar_values),COUNT(*) FROM scalar_values"
+        )
+        .rows,
+        vec![vec![Cell::Int(2), Cell::Int(2)]]
+    );
+    assert_eq!(sql(&mut s,"SELECT MAX(id),REPLACE((SELECT s FROM scalar_values WHERE id=1),'A','a') FROM scalar_values").rows,vec![vec![Cell::Int(2),Cell::Text("你a.b".into())]]);
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM scalar_values GROUP BY id HAVING id=(SELECT MIN(id) FROM scalar_values)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT (SELECT (SELECT REPLACE('MiX','X','Y'))) AS v"
+        )
+        .rows,
+        vec![vec![Cell::Text("MiY".into())]]
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT (SELECT REPLACE('MiX','X','Y'))").columns[0].name,
+        "(select replace(MiX, X, Y))"
+    );
+    let query = "SELECT SUBSTRING_INDEX((SELECT s FROM scalar_values WHERE id=?),'.',1),ISNULL((SELECT s FROM scalar_values WHERE id=2)) FROM scalar_values WHERE id=(SELECT id FROM scalar_values WHERE id=?)";
+    assert_eq!(s.execute(query, &[], true).unwrap().parameters, 2);
+    assert_eq!(
+        s.execute(query, &[Cell::Int(1), Cell::Int(2)], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Text("你A".into()), Cell::Int(1)]]
+    );
+    let escaped = r"MiX\n'Q";
+    let escaped_result = s
+        .execute("SELECT (SELECT ?)", &[Cell::Text(escaped.into())], false)
+        .unwrap();
+    assert_eq!(escaped_result.rows, vec![vec![Cell::Text(escaped.into())]]);
+    assert_eq!(
+        escaped_result.columns[0].name,
+        format!("(select {escaped})")
+    );
+    let width = s
+        .execute(
+            "SELECT (SELECT id,s FROM scalar_values WHERE id=99)",
+            &[],
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(width.code, 1241);
+    assert_eq!(sql(&mut s,"SELECT 1=(SELECT NULL),ISNULL((SELECT id FROM scalar_values WHERE id=99)),EXISTS(SELECT id FROM scalar_values WHERE id=1),(SELECT id FROM scalar_values WHERE id=1)").rows,vec![vec![Cell::Null,Cell::Int(1),Cell::Int(1),Cell::Int(1)]]);
+    let multi = "SELECT (SELECT id FROM scalar_values)";
+    assert!(s.execute(multi, &[], true).is_ok());
+    let error = s.execute(multi, &[], false).unwrap_err();
+    assert_eq!(error.code, 20101);
+    assert_eq!(
+        error.message,
+        "internal error: scalar subquery returns more than 1 row"
+    );
+    for query in [
+        "SELECT (SELECT id,s FROM scalar_values WHERE id=99)",
+        "SELECT id FROM scalar_values x WHERE id=(SELECT id FROM scalar_values y WHERE y.id=x.id)",
+        "SELECT 1 WHERE 1=0 AND (SELECT missing FROM scalar_values)=1",
+        "SELECT (SELECT id FROM missing)",
+        "SELECT 1 LIMIT (SELECT 1)",
+        "CREATE VIEW scalar_view AS SELECT (SELECT id FROM scalar_values WHERE id=1)",
+        "UPDATE scalar_values SET id=(SELECT 3)",
+        "INSERT INTO scalar_values(id) VALUES((SELECT 3))",
+    ] {
+        for prepare in [false, true] {
+            assert!(
+                s.execute(query, &[], prepare).is_err(),
+                "{query}, prepare={prepare}"
+            );
+        }
+    }
+    sql(&mut s, "CREATE TABLE scalar_target(s VARCHAR(20))");
+    sql(
+        &mut s,
+        "INSERT INTO scalar_target SELECT (SELECT s FROM scalar_values WHERE id=1) FROM scalar_values",
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM scalar_target").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert!(
+        s.execute(
+            "INSERT INTO scalar_target SELECT (SELECT s FROM scalar_values) FROM scalar_values",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM scalar_target").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+}
+
+#[test]
+fn scalar_subqueries_share_transaction_authorization_tenant_and_budget() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for query in [
+        "CREATE TABLE scalar_private(id INT)",
+        "INSERT INTO scalar_private VALUES(1)",
+        "CREATE ROLE scalar_reader",
+        "CREATE USER scalar_user IDENTIFIED BY 'synthetic' DEFAULT ROLE scalar_reader",
+    ] {
+        sql(&mut admin, query);
+    }
+    let query = "SELECT (SELECT id FROM scalar_private)";
+    let identity = engine
+        .internal_account_user("sys", "scalar_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    for prepare in [false, true] {
+        assert!(user.execute(query, &[], prepare).is_err());
+    }
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE scalar_private TO scalar_reader",
+    );
+    assert!(user.execute(query, &[], true).is_ok());
+    assert_eq!(sql(&mut user, query).rows, vec![vec![Cell::Int(1)]]);
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE scalar_private FROM scalar_reader",
+    );
+    for prepare in [false, true] {
+        assert!(user.execute(query, &[], prepare).is_err());
+    }
+    sql(&mut admin, "BEGIN");
+    sql(&mut admin, "DELETE FROM scalar_private");
+    assert_eq!(sql(&mut admin, query).rows, vec![vec![Cell::Null]]);
+    sql(&mut admin, "INSERT INTO scalar_private VALUES(7)");
+    assert_eq!(sql(&mut admin, query).rows, vec![vec![Cell::Int(7)]]);
+    sql(&mut admin, "ROLLBACK");
+    assert_eq!(sql(&mut admin, query).rows, vec![vec![Cell::Int(1)]]);
+    engine.create_tenant_namespace(1).unwrap();
+    let mut tenant = engine.session_for_tenant(1).unwrap();
+    sql(&mut tenant, "CREATE TABLE scalar_private(id INT)");
+    sql(&mut tenant, "INSERT INTO scalar_private VALUES(9)");
+    assert_eq!(sql(&mut tenant, query).rows, vec![vec![Cell::Int(9)]]);
+    assert_eq!(sql(&mut admin, query).rows, vec![vec![Cell::Int(1)]]);
+    let terms = (0..33)
+        .map(|n| format!("(SELECT {n})"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        admin
+            .execute(&format!("SELECT {terms}"), &[], true)
+            .unwrap_err()
+            .code,
+        1037
+    );
 }

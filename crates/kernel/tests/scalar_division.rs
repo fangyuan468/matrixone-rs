@@ -60,6 +60,10 @@ fn division_and_remainder_preserve_precedence_nulls_and_bounds() {
             .code,
         1690
     );
+    let text = sql(&mut session, "SELECT '1' DIV 2, '1'/2");
+    assert_eq!(text.rows, vec![vec![Cell::Int(0), Cell::Float(0.5)]]);
+    assert_eq!(text.columns[0].kind, "int");
+    assert_eq!(text.columns[1].kind, "float");
     for invalid in [
         "SELECT 1 DIV",
         "SELECT 1 MOD",
@@ -69,11 +73,14 @@ fn division_and_remainder_preserve_precedence_nulls_and_bounds() {
         "SELECT 1.5 % 1",
         "SELECT (0.1+0.2) % (0.1+0.1)",
         "SELECT (0.1+0.2) / (0.1+0.1)",
-        "SELECT CAST(0.1+0.2 AS DOUBLE) DIV 1",
-        "SELECT '1' DIV 2",
+        "SELECT '1' MOD 2",
     ] {
         assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
     }
+    assert_eq!(
+        sql(&mut session, "SELECT CAST(0.1+0.2 AS DOUBLE) DIV 1").rows,
+        vec![vec![Cell::Int(0)]]
+    );
     assert_eq!(
         sql(&mut session, "SELECT 8 DIV 2").rows,
         vec![vec![Cell::Int(4)]]

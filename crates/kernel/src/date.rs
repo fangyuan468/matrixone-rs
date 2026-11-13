@@ -63,7 +63,7 @@ pub(crate) fn parse(value: &str) -> Option<String> {
 pub(crate) fn assignment(value: Cell) -> Result<Cell> {
     match value {
         Cell::Text(value) | Cell::Date(value) => parse(&value).map(Cell::Date).ok_or_else(|| {
-            if value == "0000-00-00" {
+            if value.trim() == "0000-00-00" {
                 Error::new(
                     1366,
                     "HY000",
@@ -73,7 +73,7 @@ pub(crate) fn assignment(value: Cell) -> Result<Cell> {
                 Error::new(
                     20203,
                     "HY000",
-                    format!("invalid argument parsedate, bad value {value}"),
+                    format!("invalid argument parsedate, bad value {}", value.trim()),
                 )
             }
         }),

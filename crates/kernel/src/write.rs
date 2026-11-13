@@ -1,4 +1,3 @@
-use crate::bind::validate_expr;
 use crate::context::EvalContext;
 use crate::expr::{eval, truth};
 use crate::schema::{coerce, field_index, has_variable_vector, schema, table_name};
@@ -72,6 +71,37 @@ fn assignment(
     if crate::schema::is_default(expr) {
         return default_assignment(field);
     }
+    if field.kind.is_binary() || field.kind.is_text() {
+        let input = crate::bind::validate_string_conversion(expr, schema, context)?;
+        crate::string_cast::validate(&input, field.kind.clone())?;
+        let value = crate::string_functions::expansion_value(expr, &|expr| {
+            eval(expr, schema, row, context)
+        })?;
+        if field.kind.is_text() && schema.is_none() {
+            return crate::string_cast::insert_text(
+                expr,
+                value,
+                &input,
+                &field.kind,
+                context.time_zone,
+            );
+        }
+        // Already bound against the actual schema. Binding without a row
+        // schema identifies scalar constants without evaluating them again.
+        let column = crate::bind::validate_expr(expr, None).is_err();
+        return crate::string_cast::convert_assignment(
+            value,
+            &input,
+            &field.kind,
+            context.time_zone,
+            column,
+        );
+    }
+    if (field.kind.is_integer() || matches!(field.kind, Kind::Float | Kind::Float32))
+        && let Some(value) = crate::string_functions::binary_number(expr)
+    {
+        return crate::numeric_cast::cast(value?, &field.kind);
+    }
     if field.kind == Kind::Uint64
         && let Some(value) = crate::decimal::literal(expr)
         && !value.contains(['.', 'e', 'E'])
@@ -105,7 +135,180 @@ pub(crate) fn insert_columns(insert: &Insert, schema: &Schema) -> Result<Vec<usi
     if indices.iter().copied().collect::<HashSet<_>>().len() != indices.len() {
         return Err(bad("duplicate INSERT column"));
     }
+    if let Some(query) = &insert.source
+        && let SetExpr::Values(values) = query.body.as_ref()
+    {
+        let all_default = values.rows.first().is_some_and(Vec::is_empty);
+        for (row, values) in values.rows.iter().enumerate() {
+            if (all_default && !values.is_empty())
+                || (!all_default && values.len() != indices.len())
+            {
+                return Err(value_count(row + 1));
+            }
+        }
+        if all_default && !insert.columns.is_empty() {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                "invalid input: insert values does not match the number of columns",
+            ));
+        }
+    }
     Ok(indices)
+}
+
+fn update_assignments<'a>(
+    assignments: &'a [Assignment],
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Result<Vec<(usize, &'a Expr)>> {
+    let mut targets = HashSet::new();
+    let mut bound = Vec::with_capacity(assignments.len());
+    for assignment in assignments {
+        check_cancel(context.cancel)?;
+        let AssignmentTarget::ColumnName(name) = &assignment.target else {
+            return Err(Error::unsupported("tuple assignment is not implemented"));
+        };
+        if name.0.len() != 1 {
+            return Err(Error::unsupported(
+                "qualified assignment is not implemented",
+            ));
+        }
+        let index = field_index(schema, &name.0[0].value)?;
+        let field = &schema.fields[index];
+        if field.auto_increment || !targets.insert(index) {
+            return Err(Error::unsupported(
+                "primary-key/auto-increment updates or duplicate assignments are not implemented",
+            ));
+        }
+        if crate::schema::is_default(&assignment.value) {
+            default_assignment(field)?;
+        } else {
+            let kind = if field.kind.is_text() || field.kind.is_binary() {
+                let input = crate::bind::validate_string_conversion(
+                    &assignment.value,
+                    Some(schema),
+                    context,
+                )?;
+                crate::string_cast::validate(&input, field.kind.clone())?
+            } else {
+                crate::bind::validate_expr_in(&assignment.value, Some(schema), context)?
+            };
+            if matches!(field.kind, Kind::Decimal(..))
+                && matches!(kind, Kind::Float | Kind::Float32)
+                && crate::decimal::literal(&assignment.value).is_none()
+            {
+                return Err(Error::unsupported(
+                    "DECIMAL assignment from floating expression is not implemented",
+                ));
+            }
+        }
+        bound.push((index, &assignment.value));
+    }
+    Ok(bound)
+}
+
+fn dml_schema<'a>(
+    command: &'a Command,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Result<(String, Schema, Option<&'a Expr>)> {
+    let (name, selection) = match command {
+        Command::Insert(insert, _) => (table_name(&insert.table_name, context.database)?, None),
+        Command::Update(
+            Statement::Update {
+                table, selection, ..
+            },
+            _,
+        ) => (
+            table_name(relation(table)?, context.database)?,
+            selection.as_ref(),
+        ),
+        Command::Delete(delete, _) => {
+            let FromTable::WithFromKeyword(from) = &delete.from else {
+                unreachable!()
+            };
+            (
+                table_name(relation(&from[0])?, context.database)?,
+                delete.selection.as_ref(),
+            )
+        }
+        _ => return Err(Error::unsupported("write statement is not implemented")),
+    };
+    protect_system_table(view, &name)?;
+    let schema = view.schema(&name)?;
+    if schema.view {
+        return Err(Error::unsupported(
+            "writes through views are not implemented",
+        ));
+    }
+    if let Some(selection) = selection {
+        crate::bind::validate_predicate_in(selection, Some(&schema), context)?;
+    }
+    Ok((name, schema, selection))
+}
+
+fn insert_assignments(
+    insert: &Insert,
+    schema: &Schema,
+    context: EvalContext<'_>,
+) -> Result<Vec<usize>> {
+    let columns = insert_columns(insert, schema)?;
+    if let Some(source) = &insert.source
+        && let SetExpr::Values(values) = source.body.as_ref()
+    {
+        for row in &values.rows {
+            check_cancel(context.cancel)?;
+            for (expr, index) in row.iter().zip(&columns) {
+                let field = &schema.fields[*index];
+                if crate::schema::is_default(expr) {
+                    default_assignment(field)?;
+                } else if field.kind.is_text() || field.kind.is_binary() {
+                    let input = crate::bind::validate_string_conversion(expr, None, context)?;
+                    crate::string_cast::validate(&input, field.kind.clone())?;
+                } else {
+                    crate::bind::validate_expr_in(expr, None, context)?;
+                }
+            }
+        }
+    }
+    Ok(columns)
+}
+
+/// Bind prepared DML without evaluating values, scanning rows or opening a write transaction.
+/// Qualified names must already have passed relation_bind::write.
+pub(crate) fn validate_prepare(
+    command: &Command,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+) -> Result<()> {
+    if !matches!(
+        command,
+        Command::Insert(..) | Command::Update(..) | Command::Delete(..)
+    ) {
+        return Ok(());
+    }
+    check_cancel(context.cancel)?;
+    let (_, schema, _) = dml_schema(command, view, context)?;
+    match command {
+        Command::Insert(insert, _) => {
+            insert_assignments(insert, &schema, context)?;
+        }
+        Command::Update(Statement::Update { assignments, .. }, _) => {
+            update_assignments(assignments, &schema, context)?;
+        }
+        Command::Delete(..) => (),
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+pub(crate) fn value_count(row: usize) -> Error {
+    Error::new(
+        1136,
+        "21S01",
+        format!("Column count doesn't match value count at row {row}"),
+    )
 }
 
 fn primary_id(value: &Cell, field: &Field) -> Result<i64> {
@@ -167,6 +370,23 @@ fn require_hyphen_format(
     Ok(())
 }
 
+fn require_unicode_name_format(
+    tx: &WriteTransaction,
+    initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
+) -> Result<()> {
+    initialize_format(tx, FormatFeature::PersistedType)?;
+    crate::indexes::initialize(tx)?;
+    let mut format = tx.open_table(FORMAT).map_err(storage)?;
+    let version = format
+        .get("version")
+        .map_err(storage)?
+        .map_or(1, |value| value.value());
+    format.insert("version", version.max(63)).map_err(storage)?;
+    #[cfg(test)]
+    crate::ownership::checkpoint("unicode_name_format_written")?;
+    Ok(())
+}
+
 pub(crate) fn execute(
     (command, selected_rows): (Command, Option<Vec<Row>>),
     tx: &WriteTransaction,
@@ -177,7 +397,7 @@ pub(crate) fn execute(
     initialize_format: fn(&WriteTransaction, FormatFeature) -> Result<()>,
 ) -> Result<Reply> {
     let database = context.database;
-    let view = View::Write(tx, context.tenant);
+    let view = View::Write(tx, context.tenant, None);
     match command {
         Command::DropDatabase(name, if_exists) => {
             if name == "default" {
@@ -259,6 +479,9 @@ pub(crate) fn execute(
             if name.contains('-') {
                 require_hyphen_format(tx, initialize_format)?;
             }
+            if !name.is_ascii() {
+                require_unicode_name_format(tx, initialize_format)?;
+            }
             tx.open_table(DATABASES)
                 .map_err(storage)?
                 .insert(key.as_str(), 1)
@@ -294,6 +517,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|f| match f.kind {
+                    Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob => 61,
                     Kind::Time(_) => 60,
                     Kind::Json => 57,
                     Kind::Uint64 => 56,
@@ -313,6 +537,11 @@ pub(crate) fn execute(
                 .max()
                 .unwrap_or(1)
                 .max(if schema.sequence.is_some() { 3 } else { 1 })
+                .max(if schema.fields.iter().any(|f| !f.comment.is_empty()) {
+                    62
+                } else {
+                    1
+                })
                 .max(if schema.indexes.is_empty() { 1 } else { 58 })
                 .max(
                     if schema.fields.iter().any(|field| field.default.is_some()) {
@@ -345,6 +574,12 @@ pub(crate) fn execute(
             if name.contains('-') || schema.fields.iter().any(|field| field.name.contains('-')) {
                 require_hyphen_format(tx, initialize_format)?;
             }
+            if !name.is_ascii()
+                || schema.fields.iter().any(|field| !field.name.is_ascii())
+                || schema.indexes.iter().any(|index| !index.name.is_ascii())
+            {
+                require_unicode_name_format(tx, initialize_format)?;
+            }
             catalog
                 .insert(key.as_str(), data.as_slice())
                 .map_err(storage)?;
@@ -352,6 +587,10 @@ pub(crate) fn execute(
             #[cfg(test)]
             if !schema.indexes.is_empty() {
                 crate::ownership::checkpoint("index_catalog_written")?;
+            }
+            #[cfg(test)]
+            if schema.fields.iter().any(|field| !field.comment.is_empty()) {
+                crate::ownership::checkpoint("column_comment_catalog_written")?;
             }
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
@@ -403,6 +642,9 @@ pub(crate) fn execute(
             // From here, storage errors are fatal and the complete write transaction is discarded.
             initialize_format(tx, FormatFeature::PersistedType)?;
             crate::indexes::initialize(tx)?;
+            if schema.indexes.iter().any(|index| !index.name.is_ascii()) {
+                require_unicode_name_format(tx, initialize_format)?;
+            }
             crate::indexes::apply(tx, changes)?;
             #[cfg(test)]
             crate::ownership::checkpoint("index_backfill_entries_written")?;
@@ -448,6 +690,7 @@ pub(crate) fn execute(
         Command::AlterAddColumn(object, mut field, position) => {
             let name = table_name(&object, database)?;
             let hyphen = field.name.contains('-');
+            let unicode = !field.name.is_ascii();
             protect_system_table(&view, &name)?;
             let mut schema = view.schema(&name)?;
             if schema.view {
@@ -480,6 +723,7 @@ pub(crate) fn execute(
                 }
             }
             let required = match field.kind {
+                Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob => 61,
                 Kind::Time(_) => 60,
                 Kind::Json => 57,
                 Kind::Uint64 => 56,
@@ -497,6 +741,7 @@ pub(crate) fn execute(
                 _ => 1,
             }
             .max(if field.default.is_some() { 53 } else { 1 })
+            .max(if field.comment.is_empty() { 1 } else { 62 })
             .max(if shifted_sequences { 59 } else { 1 });
             let affected_views = crate::views::altered_column_schemas(
                 &view,
@@ -563,6 +808,9 @@ pub(crate) fn execute(
             }
             if hyphen {
                 require_hyphen_format(tx, initialize_format)?;
+            }
+            if unicode {
+                require_unicode_name_format(tx, initialize_format)?;
             }
             let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
             catalog
@@ -770,6 +1018,9 @@ pub(crate) fn execute(
             if new.contains('-') {
                 require_hyphen_format(tx, initialize_format)?;
             }
+            if !new.is_ascii() {
+                require_unicode_name_format(tx, initialize_format)?;
+            }
             let mut catalog = tx.open_table(CATALOG).map_err(storage)?;
             catalog
                 .insert(view.key(&name).as_str(), data.as_slice())
@@ -817,6 +1068,9 @@ pub(crate) fn execute(
             if definition.invoker {
                 crate::views::require_invoker_format(tx)?;
             }
+            if !name.is_ascii() || schema.fields.iter().any(|field| !field.name.is_ascii()) {
+                require_unicode_name_format(tx, initialize_format)?;
+            }
             if name.contains('-') || schema.fields.iter().any(|field| field.name.contains('-')) {
                 require_hyphen_format(tx, initialize_format)?;
             }
@@ -824,6 +1078,7 @@ pub(crate) fn execute(
                 .fields
                 .iter()
                 .map(|field| match field.kind {
+                    Kind::Binary | Kind::FixedBinary(_) | Kind::Varbinary(_) | Kind::Blob => 61,
                     Kind::Time(_) => 60,
                     Kind::Json => 57,
                     Kind::Uint64 => 56,
@@ -955,35 +1210,7 @@ pub(crate) fn execute(
         }
         command => {
             let command = crate::relation_bind::write(command)?;
-            let (name, selection) = match &command {
-                Command::Insert(insert, _) => (table_name(&insert.table_name, database)?, None),
-                Command::Update(
-                    Statement::Update {
-                        table, selection, ..
-                    },
-                    _,
-                ) => (table_name(relation(table)?, database)?, selection.as_ref()),
-                Command::Delete(delete, _) => {
-                    let FromTable::WithFromKeyword(from) = &delete.from else {
-                        unreachable!()
-                    };
-                    (
-                        table_name(relation(&from[0])?, database)?,
-                        delete.selection.as_ref(),
-                    )
-                }
-                _ => return Err(Error::unsupported("write statement is not implemented")),
-            };
-            protect_system_table(&view, &name)?;
-            let schema = view.schema(&name)?;
-            if schema.view {
-                return Err(Error::unsupported(
-                    "writes through views are not implemented",
-                ));
-            }
-            if let Some(e) = selection {
-                crate::bind::validate_predicate(e, Some(&schema))?;
-            }
+            let (name, schema, selection) = dml_schema(&command, &view, context)?;
             let mut changes: Vec<(String, Option<Vec<u8>>)> = Vec::new();
             let mut changed_bytes = 0;
             let mut insert_id = 0;
@@ -991,7 +1218,7 @@ pub(crate) fn execute(
             let mut requires_variable_vectors = false;
             match &command {
                 Command::Insert(insert, _) => {
-                    let indices = insert_columns(insert, &schema)?;
+                    let indices = insert_assignments(insert, &schema, context)?;
                     let selected = indices.iter().copied().collect::<HashSet<_>>();
                     let mut hidden = if schema.primary.is_none() {
                         Some(next_row_id(tx, &view.key(&name))?)
@@ -1022,14 +1249,14 @@ pub(crate) fn execute(
                             ),
                             _ => return Err(storage("invalid INSERT source")),
                         };
-                    for values in input_rows {
+                    for (row_index, values) in input_rows.enumerate() {
                         check_cancel(cancel)?;
                         let count = match &values {
                             InputRow::Values(values) => values.len(),
                             InputRow::Selected(values) => values.len(),
                         };
                         if count != indices.len() && !(count == 0 && insert.columns.is_empty()) {
-                            return Err(Error::new(1136, "21S01", "column count mismatch"));
+                            return Err(value_count(row_index + 1));
                         }
                         let mut row = vec![Cell::Null; schema.fields.len()];
                         for (index, field) in schema.fields.iter().enumerate() {
@@ -1040,9 +1267,6 @@ pub(crate) fn execute(
                         match values {
                             InputRow::Values(values) => {
                                 for (expr, index) in values.iter().zip(&indices) {
-                                    if !crate::schema::is_default(expr) {
-                                        validate_expr(expr, None)?;
-                                    }
                                     row[*index] = assignment(
                                         expr,
                                         &schema.fields[*index],
@@ -1120,40 +1344,7 @@ pub(crate) fn execute(
                     }
                 }
                 Command::Update(Statement::Update { assignments, .. }, _) => {
-                    let mut targets = HashSet::new();
-                    let assignments = assignments
-                        .iter()
-                        .map(|a| {
-                            let AssignmentTarget::ColumnName(name) = &a.target else {
-                                return Err(Error::unsupported(
-                                    "tuple assignment is not implemented",
-                                ));
-                            };
-                            if name.0.len() != 1 {
-                                return Err(Error::unsupported(
-                                    "qualified assignment is not implemented",
-                                ));
-                            }
-                            let index = field_index(&schema, &name.0[0].value)?;
-                            if schema.fields[index].auto_increment || !targets.insert(index) {
-                                return Err(Error::unsupported(
-                                    "primary-key/auto-increment updates or duplicate assignments are not implemented",
-                                ));
-                            }
-                            if crate::schema::is_default(&a.value) {
-                                default_assignment(&schema.fields[index])?;
-                            } else {
-                                let value_kind = validate_expr(&a.value, Some(&schema))?;
-                                if matches!(schema.fields[index].kind, Kind::Decimal(..))
-                                    && matches!(value_kind, Kind::Float | Kind::Float32)
-                                    && crate::decimal::literal(&a.value).is_none()
-                                {
-                                    return Err(Error::unsupported("DECIMAL assignment from floating expression is not implemented"));
-                                }
-                            }
-                            Ok((index, &a.value))
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                    let assignments = update_assignments(assignments, &schema, context)?;
                     let mut matched = 0u64;
                     let mut staged = Vec::new();
                     let mut old_keys = HashSet::new();

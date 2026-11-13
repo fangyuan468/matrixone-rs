@@ -38,6 +38,7 @@ pub(crate) fn comparison(value: Cell) -> Result<Cell> {
         Cell::Null => Ok(Cell::Null),
         Cell::Int(value) => Ok(Cell::Int(i64::from(value != 0))),
         Cell::UInt(value) => Ok(Cell::Int(i64::from(value != 0))),
+        Cell::Float(value) if value.is_finite() => Ok(Cell::Int(i64::from(value != 0.0))),
         Cell::Text(value) => Ok(Cell::Int(i64::from(text(&value)?))),
         _ => Err(Error::unsupported(
             "BOOL comparison type is not implemented",

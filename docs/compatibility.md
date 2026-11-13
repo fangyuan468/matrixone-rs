@@ -1,5 +1,40 @@
 # MO 替代能力矩阵
 
+Confirmed（十文件子范围）：本轮在同一 `bbd67008…` 二进制上严格串行重跑 SPLIT_PART、CONCAT_WS、LPAD/RPAD、OCTET_LENGTH、REPLACE、REVERSE、SUBSTR、INSTR、MID、SUBSTRING_INDEX 十份未改官方原文件，**10 份严格完整通过**，无忽略、异常或基础设施错误；均属于原 34 目标，另 24 份本轮未执行。这是统一候选上的验收，不是历史冻结结果相加，也不代表字符串整块或 MO 替代完成。368 份构建输入与此前通过 `make check` 的源码一致，本轮仅运行指定原文件，不重跑全仓门禁、历史守护或 1009。按当前明确授权提交推送这部分实现及证据，保留其余限制；完整 wire 元数据仍未核验，ABI 14/v63 不是部署授权。[逐文件与子范围边界](mo-regression.md#2026-11-14-字符串十文件子范围统一验收)。下文未提交冻结描述均为历史时点记录。
+
+Confirmed：最新未提交冻结 `bbd67008…` 只串行回放两份官方原文件：SPLIT_PART 102/0/0/0、预处理事务 101/0/0/0，均严格完整通过，无忽略、异常或基础设施错误。实际 d5f 基线亦均通过，因此原 34 目标本轮新增严格完整通过 **0**；原范围只执行 SPLIT_PART、另 33 份未执行，预处理事务在范围外。其余全部 1007 份及历史守护未跑，不加总旧结果。两文件子阶段通过，字符串整块仍未验收，未提交推送、未跑全量。一次集中 `make check` 返回 0（Rust 433 通过、0 失败、46 条件忽略；Go race/vet、真实客户端及恢复通过），368 份构建输入与回放一致；旧读取器条件项单独执行 0 项，完整 wire 元数据未核验。[逐文件、基线与冻结证据](mo-regression.md#2026-11-14-字符串-dml-准备期绑定共同依赖定向验收)。
+
+本轮补齐支持范围内 DML 的准备期共同绑定：SQL/协议 PREPARE 与普通执行共用目标/schema、WHERE、UPDATE 赋值/默认值和字符串转换类型检查，INSERT VALUES 同样预先绑定目标字符串转换。准备期不扫描、写入或求值执行专用字面量转换，不消耗序号；EXECUTE 重新绑定实际参数、当前 schema 与权限。临时表遮蔽、撤权、DDL 后执行和回滚由内核与真实客户端窄测覆盖；上述两份官方文件仅作功能/事务回归，不能证明完整非法 PREPARE、转换或参数推导兼容。参数仍以 NULL 替换检查形状，完整非字符串赋值转换、TEXT 类型区别、字符集和完整 wire 元数据等缺口保留。无新依赖、ABI 或格式（沿用候选 ABI 14/v63），未部署，未改官方 case/result 或 tester。以下 d5f 与更早段落均为历史候选记录，不覆盖当前二进制。
+
+Confirmed（历史）：未提交冻结 `d5f0c1a7…` 仅串行回放 CONCAT_WS 原文件，53/0/0/0 严格完整通过，无忽略、异常或基础设施错误。实际执行的 e202 基线为 46/7/0/0，原 34 目标新增严格完整通过 1 份，另 33 份、全部其余 1008 份及历史守护未执行，不加总历史结果。单文件子阶段通过，字符串整块仍未验收，未提交推送、未跑全量。`make check` 返回 0（Rust 428 通过、0 失败、46 条件忽略；Go race/vet、真实客户端及恢复检查通过），366 份构建输入与回放一致。旧读取器条件项单独执行 0 项，完整 wire 元数据未核验。[逐文件、失败日志及冻结证据](mo-regression.md#2026-11-13-字符串组合共同依赖定向验收)。
+
+本次接续 ANY_VALUE 的来源类型及首个非 NULL、分组校验与通用列名诊断、DECIMAL64/128 精确加减乘及语句内稳定的 UTC_TIMESTAMP(0–6)，复用已有聚合、数值和时间 owner，无新依赖、ABI 或持久格式（仍 ABI 14/v63）。DECIMAL256、除法/取余、完整浮点/文本/BOOL 混合转换和普通直接字面量类型推导仍受限；动态 UTC 精度与新增表达式持久视图拒绝。TEXT 类型、完整转换/预绑定、字符集、完整协议元数据及其余共同依赖仍有缺口。旧 tester 的标签/零行比较盲区保留，RTRIM/LTRIM、REPEAT 的历史表头拆列失败本轮未重跑、未改忽略状态。设计见 [ADR 0119](adr/0119-string-expansion.md#字符串组合的聚合及精确中间计算接续中)，以下 e202 与更早记录均为历史候选证据。
+
+Confirmed（历史）：未提交冻结候选 `e202c722…` 的两份直接原文件均严格完整通过：SUBSTR 89/0/0/0、MID 91/0/0/0，无忽略、异常或基础设施错误。相对实际执行过的 `eda52db9…`（SUBSTR 85/4、MID 91/0），新增严格完整通过 SUBSTR 1 份，MID 保持；两份均在原 34 目标内，另 32 份、全部其余 1007 份及历史守护未执行，不加总旧候选或重叠范围。两文件子阶段通过，字符串整块仍未验收、未提交推送、未启动 1009 全量。集中 `make check` 通过（Rust 424 通过、0 失败、46 条件忽略；Go race/vet、普通/预处理真实客户端及恢复检查通过），364 份构建输入与官方回放一致。本轮未单独补跑旧读取器条件项，完整协议元数据仍未核验。[逐文件与冻结证据](mo-regression.md#2026-11-13-字符串切片及绑定共同依赖定向验收)。
+
+本组补入切片 CHAR/BLOB 重载、精确位置转换，以及表达式缺列诊断和单表/聚合/JOIN/派生表未命名投影的通用外层括号规则，复用现有 bind、numeric_cast 和字符串 owner，无新依赖、ABI 或持久格式（仍 ABI 14/v63）。TEXT 三参数结果类型仍与未类型化字面量混用，UPDATE PREPARE 仍延后绑定表达式；完整转换/隐式重载、字符集、完整协议元数据、DECIMAL 中间计算/类型化参数、外键及级联、CTE、位聚合、持久 JOIN 视图、LOAD_FILE 和完整主键等缺口保留。新增持久切片视图仍拒绝。RTRIM/LTRIM、REPEAT 的 tester 表头拆列历史失败未在新候选重跑，保留原失败记录，未改原 case/result、比较器或 upstream-ignore 状态。
+
+Confirmed（历史）：未提交冻结候选 `8ae8fcf6…` 已补入精确 DECIMAL CAST、整数/等长二进制 AND/OR/XOR 及 DATE 诊断去空白，无新依赖、ABI 或持久格式（沿用 ABI 14/v63）。`make check` 通过（Rust 420 通过、46 条件忽略；Go race/vet、普通/预处理真实客户端及恢复通过），本轮未单独执行旧读取器条件项。只串行回放两份未改官方原文件：REVERSE 79/0/0/0 保持严格完整通过，RTRIM/LTRIM 152/2/0/0 仍失败；无忽略、异常或基础设施错误。原 34 本轮新增严格完整通过 **0**，另 32 份、全部其余 1007 份及历史守护未执行，不加总旧结果。剩余第 173、174 行为固定 tester 表头拆列，仍记失败；旧特殊字符标签跳过及旧错误文本被解析为零行表的比较盲区也已独立复现，匹配数不能证明完整元数据或旧拒绝行为一致。两文件阶段和字符串整块仍未通过验收，未提交推送、未启动全量。FLOAT/DOUBLE 到 DECIMAL、完整转换/隐式重载、字符集、完整协议元数据、位聚合、通用 DECIMAL 中间计算/类型化参数，以及外键及级联、CTE、持久 JOIN 视图、LOAD_FILE、完整主键等缺口保留。[当前逐文件、比较盲区与冻结证据](mo-regression.md#2026-11-13-字符串数值转换及位运算共同依赖定向验收)。以下 `0ea7413d…` 等均为各自历史冻结结果，不覆盖当前候选；历史 45 份 passed 守护中严格 42、含忽略 3 本轮均未重跑。
+
+Confirmed（历史）：未提交冻结 `0ea7413d…` 接续 Unicode 库/表/列/索引/视图名及 v63 门禁，集中工程检查通过（Rust 417 通过、46 条件忽略；Go race/vet、真实客户端及恢复通过），真实 v62 拒读四场景单独通过。只跑两份未改官方原文件：REVERSE 79/0/0/0，新增严格完整通过 1 份；RTRIM/LTRIM 147/7/0/0，仍失败；无上游忽略、异常或基础设施错误。两份均在原 34 内，另 32 份、全部其余 1007 份及历史守护未执行；不与旧候选加总。两文件阶段及字符串整块仍未验收通过，未提交推送、未跑全量。失败涉及 DECIMAL CAST、位运算/旧诊断、日期错误空白及独立复现的固定 tester 表头拆列，全部保留失败。完整协议元数据未核验。[当前逐文件证据与边界](mo-regression.md#2026-11-13-unicode-名称共同依赖定向验收)。下列 e62c97ac 等均为历史冻结记录，不覆盖当前候选。
+
+Confirmed：未提交冻结候选 `e62c97ac…` 的四份直接官方原文件均严格完整通过：REPLACE 119/0/0/0、INSTR 91/0/0/0、SUBSTRING_INDEX 97/0/0/0、LOCATE 95/0/0/0，无忽略、异常或基础设施错误。原 34 目标实际执行三份、新增严格完整通过 REPLACE 1 份，另 31 份未执行；LOCATE 在范围外。其余全部 1005 份及历史守护未重跑，不与旧候选或重叠范围加总。四文件子阶段通过，字符串整块仍未验收、未提交推送、未启动 1009 全量。工程门禁通过（Rust 409 通过、45 条件忽略；Go race/vet、真实客户端及恢复通过），真实 v61 读取器拒读 v62 已单独通过；其余旧读取器条件项未逐一补跑，完整协议元数据仍未核验。[逐文件与冻结证据](mo-regression.md#2026-11-13-replace-目录与时间提取共同依赖定向验收)。 本组实现持久列注释及 v62 读取门禁、分来源 EXTRACT、文本除法/DIV，以及列依赖 UPDATE/显式投影 INSERT SELECT 的文本超长诊断。现有检查、常量与直接 VALUES 路径及失败原子性保持，无新增依赖或 ABI。完整转换、字符集、完整协议元数据、外键及级联、CTE、位聚合、持久 JOIN 视图、LOAD_FILE、完整主键、DECIMAL 中间计算与类型化参数等关键缺口继续保留。
+
+前一冻结 `8379a7e3…` 工程门禁通过（Rust 408 通过、45 条件忽略），同组四文件中 REPLACE 118/1/0/0，其余三份严格通过；该阶段失败证据保留，不与本候选加总。唯一 REPLACE 差异是 UPDATE 超长 CHAR 的列来源转换诊断，原非法写入已被拒绝；对照固定 MO `strToStr/formatCastError` 与原 result 后修正。常量表达式、显式 CAST、数字来源、二进制目标及 wildcard 投影的完整转换诊断仍有缺口，未扩大成功写入范围。
+
+上一冻结候选 `61d323a6…` 的会话临时表与解析共同依赖已通过工程门禁（Rust 401 通过、44 条件忽略；Go race/vet、真实客户端及恢复通过）及三份直接官方原文件：INSTR 91/0/0/0、SUBSTRING_INDEX 97/0/0/0、LOCATE 95/0/0/0，均严格完整通过，无忽略、异常或基础设施错误。新增 LOCATE 在原 34 目标之外，原范围只执行两份、新增严格完整通过 0、另 32 份未执行；其余 1006 份及历史守护未重跑，不加总。三文件子阶段通过，字符串整块仍未验收，未提交推送、未启动全量。有限临时表复用 redb 和原执行/权限路径，覆盖遮蔽、事务保存点、数据库删建代际、持久视图隔离及关闭会话；临时 ALTER/TRUNCATE/后建索引/DROP TEMPORARY TABLE、CTAS、外键等仍拒绝。语法适配保留本地预算错误，不宣称全部 MO parser 文案对齐。本接续无新 ABI/格式，旧读取器未补跑，完整转换、字符集及完整协议元数据仍未闭环。[当前候选证据](mo-regression.md#2026-11-13-会话临时表及解析共同依赖定向验收)；下列冻结结果不覆盖新源码。
+
+上一冻结候选 `9963233b…` 已补入类型化文本赋值、默认值归一及直接字面量/列数检查，复用已有转换，无新 ABI 或持久格式。工程门禁通过（Rust 393 通过、44 条件忽略；Go race/vet、真实客户端及恢复通过），旧读取器未单独补跑。仅运行三份官方原文件：INSTR 91/0/0/0、SUBSTRING_INDEX 97/0/0/0、LOCATE 82/13/0/0，严格完整通过 2、失败 1；无忽略、异常或基础设施错误。原 34 只执行两份，新增严格完整通过 SUBSTRING_INDEX 1 份，另 32 份未执行；LOCATE 在原范围外。其余 1006 份及历史守护未重跑，不加总旧候选或重叠范围；三文件阶段及整块仍未通过，未提交推送、未启动全量。LOCATE 剩余解析文案、临时表建表拒绝及 11 处级联；完整转换、字符集和协议元数据仍未对齐。`make inventory` 为 343 个代码文件、77057 行。[本候选逐文件证据](mo-regression.md#2026-11-13-类型化字符串赋值共同依赖定向验收)。下文均为各自冻结历史，不能作为本候选验收。
+
+此前冻结候选 `0d5922df…` 三份直接官方原文件为 INSTR 91/0/0/0、SUBSTRING_INDEX 95/2/0/0、LOCATE 80/15/0/0（匹配/失败/忽略/异常）；严格完整通过 1 份、失败 2 份，无忽略、异常或基础设施错误。原 34 只执行两份，新增严格完整通过 INSTR 1 份，另 32 份未执行；LOCATE 在原范围之外。其余 1006 份及历史守护未重跑，不与前一搜索候选或重叠范围加总。三文件阶段及整块未通过，未提交推送、未启动全量。独立单列标量子查询和 ISNULL 复用原事务/鉴权/预算路径，空查询返回 NULL，多行显式报错，类型和原始字节保留；相关、行值、LIMIT、新持久视图及 UPDATE/DELETE/VALUES 子查询仍拒绝。最终 `make check` 返回 0，Rust 389 通过、44 条件忽略，Go race/vet、真实客户端和恢复检查通过；旧读取器条件测试未单独重跑。`make inventory` 为 342 个代码文件、76657 行，逐文件行数、边界与无环检查通过。[逐文件与工程证据](mo-regression.md#2026-11-13-字符串标量表达式共同依赖定向验收)。
+
+
+搜索冻结候选：同一字符串扩展块已接入 REPLACE、INSTR/LOCATE、SUBSTRING_INDEX 及共用 FIND_IN_SET/FINDINSET、EMPTY、STARTSWITH/ENDSWITH、BIN；原始字节、Unicode 字符位置及各重载计数转换按固定 MO 源码区分。同组 DATE_FORMAT 常用 token、标量 ABS 子集及 UINT64 MOD 已接入；与 BIGINT 组合的 MOD 以 i128 精确计算并返回 DECIMAL(38,0)，通用 DECIMAL 运算、周格式等仍拒绝。`memchr 2.8.3` 提升为直接依赖，无 ABI/持久格式变动，新函数持久视图和未实现数值转换仍拒绝。该搜索候选的工程门禁与六文件结果见上段；后续标量接续须独立验收，下文 SHA `35d38860…` 的更早冻结结果也不能覆盖新源码。未启动全量，整块未交付。见 [ADR 0119](adr/0119-string-expansion.md#搜索替换及切分共同能力接续实施中)。
+
+字面量冻结候选 `35d38860…` 补齐字符串扩展的位字面量及 DATE/TIME/TIMESTAMP 单参数转换入口；B'...' 与 0b... 保留原始字节宽度，数值上下文有限接入受检转换，新表达式持久视图仍拒绝。下文 SHA `473b4333…` 的工程及官方 6 文件结果是冻结历史，不能覆盖此后源码；新入口的定向验收见下段，整块未通过验收，未启动全量。设计与范围见 [ADR 0119](adr/0119-string-expansion.md#字面量共同入口接续实施中)。
+
+此前冻结候选 SHA `35d38860…` 仅串行运行 4 份直接相关官方原文件：严格完整通过 2 份、失败 2 份。其余 1005 份未执行，原 34 目标中另 32 份未执行；历史守护未重跑，不与旧候选或重叠范围加总。整块尚未验收通过，未提交推送、未启动 1009 全量。最终 `make check` 返回 0：Rust 381 通过、44 条件忽略，Python 18 项、格式、Clippy、发布构建、Go race/vet、真实客户端及 native/SQL 强杀恢复检查通过。真实 v60 读取器拒读 v61 的建表/ALTER/视图条件测试已单独通过；其余旧读取器条件项未逐一补跑。`make inventory` 为 341 个代码文件、75486 行，逐文件物理行数、跨语言边界及模块无环检查通过。 固定 tester 旧格式不比较全部 wire 属性，完整协议元数据仍未对齐。[逐文件和限制](mo-regression.md#2026-11-13-字符串扩展字面量共同入口定向验收)。
+
 最终目标是 MO 的对外能力对齐；以下分期顺序不构成永久删减。
 当前有真实 MySQL 客户端可连接的本地 SQL/事务/精确向量子集，**不能替代 MO**。
 领域缺口、原始 case、依赖与竞品取舍见[全功能缺口账本](full-capability-gaps.md)。
@@ -36,6 +71,12 @@ MO 与 MySQL 并非所有行为一致，见
 状态必须细化到具体行为/用例，不能用一条 SELECT 通过把整行能力改为 Verified。
 源码证据状态与新实现状态分开维护；尚未实现不等同于发现具体实现 bug。
 
+此前未提交字符串扩展候选（SHA `6a29e56a…`）仅定向运行三份直接官方原文件：LPAD/RPAD 新增严格完整通过 1 份，SPACE passed 含 2 条上游忽略，REPEAT 仍有 1 处固定 tester 的旧格式表头解析失败。三文件阶段未全部通过，不提交宣称交付；其他 1006 份（含原目标另 31 份）未运行，历史 42 份严格通过及 3 份含忽略守护未在该候选重跑，不与本轮加总。未启动 1009 全量；[证据与限制](mo-regression.md#2026-11-13-字符串扩展共同依赖定向验收)。
+
+该旧候选最终 `make check` 通过，Rust 366 通过、43 条件忽略；旧读取器条件测试未单独运行。源码、二进制、Rust 归档及官方输入摘要与该次定向验收证据一致。
+
+最终候选（SHA `473b4333…`）集中执行 6 份直接原文件：严格完整通过 2、失败 4，无忽略、异常或基础设施错误；其余 1003 份（含原 34 目标另 31 份）未执行，历史守护未重跑。整块未通过验收，未提交推送、未启动全量。 BINARY/VARBINARY/BLOB 持久列、类型化转换和原始字节组合、HEX、有效 UTF-8 LIKE 及 UINT64 结果赋值已有有限实现，首次持久化二进制 schema 同事务升至 v61，旧读取器拒读；删除后不降级。最终 `make check` 返回 0，Rust 377 通过、44 条件忽略，Go race/vet、真实客户端及恢复检查通过；真实 v60 读取器拒读 v61 单独通过，其余条件项未逐一补跑。 非 UTF-8 文本列赋值与 LIKE、完整转换、字符集和协议元数据仍受限；见 [ADR 0119](adr/0119-string-expansion.md) 和[最终定向记录](mo-regression.md#2026-11-13-字符串扩展二进制列与表达式定向验收)。
+
 密码历史次数与时间间隔已有[租户级子集](adr/0069-password-history.md)，敏感历史摘要不向 SQL 投影；MO 对应目录查询、现代抗离线猜测哈希和完整密码管理仍是缺口。首次设置历史变量或保存非默认 host 升级至 v39，旧版拒读，升级前需要一致备份。
 
 数值 `CAST` 支持整数、浮点和字符串到数值类型的有限转换及 SIGNED/UNSIGNED 别名；浮点文本中的十六进制前缀或下划线暂明确拒绝，精度、二进制、DECIMAL、日期时间、部分特殊值、持久视图和完整错误/元数据仍有缺口。转换与列赋值规则独立，官方用例和隔离参考中的差异见 [ADR 0116](adr/0116-numeric-cast.md)。
@@ -57,13 +98,13 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 
 | 对外能力 | 已核对的基线位置 / 测试目录 | 本项目状态 | 验收重点 / 阶段 |
 |---|---|---|---|
-| Go/Rust 原生版本协商 | 本仓库 `native_test.go`、bridge 单测、[ABI 12/13 双向交叉链接](adr/0112-time-columns.md)、[历史版本实验](adr/0038-system-bootstrap-credentials.md) | 当前 ABI 13.0；12.x Go/13.x Rust 及 13.x Go/12.x Rust 均启动拒绝；历史次版本混用范围见相应 ADR | Go 检查主版本；能力位只覆盖本地 SQL/精确 f32/f64 向量/signed 自增/VARCHAR 子集；P0/P1 |
+| Go/Rust 原生版本协商 | 本仓库 `native_test.go`、bridge 单测、[ABI 13/14 双向交叉链接](adr/0119-string-expansion.md)、[历史版本实验](adr/0038-system-bootstrap-credentials.md) | 当前未提交候选 ABI 14.0；13.x Go/14.x Rust 及 14.x Go/13.x Rust 均启动拒绝，同版本控制组通过；历史版本混用范围见相应 ADR | Go 检查主版本；能力位只覆盖本地 SQL/精确 f32/f64 向量/signed 自增/VARCHAR 子集；P0/P1 |
 | MySQL 协议、驱动与 ORM | `pkg/frontend/`；`prepare`、`system_variable` | Connector/J 8.0.15 默认会话状态选项下的基础事务子集 Verified；服务端预处理复用类型时逐次解码参数，[ADR 0082](adr/0082-decimal-columns.md)；完整能力 Planned | 握手/认证、包边界、字符编码、预处理、metadata、错误；固定 128 KiB 输入、每语句 64 KiB 长参数及超限断连与 MO 动态 `max_allowed_packet` 不一致；连接数默认 32、启动可设 1–64，超限断连且无 SQL 动态设置；P1/P2，[ADR 0017](adr/0017-mysql-packet-budget.md)、[ADR 0029](adr/0029-public-and-role-membership.md) |
 | SQL 方言、类型、NULL、转换 | `pkg/sql/parsers/`、`pkg/sql/plan/`；`dtype`、`expression`、`charset_collation`、`pg_cast` | 子集 Verified；完整类型 Gap | 不止语法，含精度、排序、时区和错误；P1/P2 |
 | DDL、目录、系统表 | `ddl`、`database`、`table`、`metadata`、`view`、`temporary` | 建库/删库/建表与目录查询子集 Verified；系统表/DDL 提交 Gap | 已核对样例的目录结果及执行字段，大小写、其余 metadata 和建库 affected rows 仍有差异；内建 default 不可删；依赖、原子变更、隐式提交、information_schema；P1/P2 |
 | DML、主键、约束和索引 | `dml`、`replace_statement`、`foreign_key`、`auto_increment`、`sequence`、`fake_pk` | BOOL、整数、DATE、DATETIME、TIMESTAMP 或 TIME 单列主键、无主键重复行 CRUD、有限整数自增及二级索引子集；非自增单列主键更新支持有限子集；完整自增/其他约束/索引 Gap | 二级索引条目事务性维护并检查唯一性，可展示、创建和删除已支持索引；优化器不使用索引，ALTER INDEX、独立 INDEX 权限和外键缺失。删除与回滚、范围清理和参考差异见 [ADR 0094](adr/0094-drop-index.md)、[ADR 0114](adr/0114-range-cleanup.md)，其余见 [ADR 0091](adr/0091-secondary-indexes.md)、[ADR 0092](adr/0092-show-index.md)、[ADR 0093](adr/0093-create-index.md)；P1/P2 |
 | 事务与隔离、锁、取消 | `pkg/vm/engine/tae/`；`optimistic`、`pessimistic_transaction`、`disttae` | 本地单写者自动提交、隐式及显式事务与部分事务 DDL 子集 Verified；MO 隔离/锁 Gap | 已支持库、表、视图及索引 DDL 复用显式事务，可随行修改提交或回滚，限制见 [ADR 0095](adr/0095-explicit-transaction-ddl.md)。自动提交关闭时 SELECT 也占用唯一写者；事务内删库/删表/截表/删索引的范围清理见 [ADR 0114](adr/0114-range-cleanup.md)，修改开始后不响应取消。并发历史、死锁和未知提交结果仍待验证；P1/P2/P6 |
-| 连接、聚合、子查询、CTE、窗口 | `join`、`subquery`、`cte`、`recursive_cte`、`window`、`union`、`time_window` | 普通表有界连接、COUNT/MIN/MAX/SUM/AVG、有界分组、单来源派生表及独立谓词子查询有子集；完整连接、聚合和其他查询形态仍未完成 | [ADR 0099](adr/0099-bounded-table-joins.md)：普通表逗号、CROSS 及 ON 内外连接逐表鉴权，限定来源数和工作量；视图/系统表连接、USING/NATURAL、混合来源与 spill 尚未实现。[ADR 0103](adr/0103-derived-table-sources.md)：单个非 LATERAL 派生来源复用同一事务视图和逐表鉴权，支持嵌套、部分列别名及既有分组；派生来源参与外层 JOIN、完整相关子查询和持久视图未实现，内层结果累计超 4 MiB 拒绝。[ADR 0106](adr/0106-independent-predicate-subqueries.md)记录独立谓词子查询的作用域、权限、逻辑预算及相关/行值缺口。[ADR 0078](adr/0078-bounded-grouped-aggregation.md)、[ADR 0098](adr/0098-numeric-aggregates.md)：过滤、NULL、单表达式 DISTINCT、组键/别名/位置、HAVING、排序、prepare/参数和授权撤销已有有限路径；分组状态超 4 MiB 拒绝，未 spill。数值聚合以固定源码的整数返回类型为基线，与所测 4.2.8 镜像不同；完整类型/转换、聚合持久视图、collation、标签及错误未对齐。官方结果见[回归记录](mo-regression.md)；P3 |
+| 连接、聚合、子查询、CTE、窗口 | `join`、`subquery`、`cte`、`recursive_cte`、`window`、`union`、`time_window` | 普通表有界连接、COUNT/MIN/MAX/SUM/AVG/GROUP_CONCAT/ANY_VALUE、有界分组、单来源派生表及独立谓词子查询有子集；完整连接、聚合和其他查询形态仍未完成 | [ADR 0099](adr/0099-bounded-table-joins.md)：普通表逗号、CROSS 及 ON 内外连接逐表鉴权，限定来源数和工作量；视图/系统表连接、USING/NATURAL、混合来源与 spill 尚未实现。[ADR 0103](adr/0103-derived-table-sources.md)：单个非 LATERAL 派生来源复用同一事务视图和逐表鉴权，支持嵌套、部分列别名及既有分组；派生来源参与外层 JOIN、完整相关子查询和持久视图未实现，内层结果累计超 4 MiB 拒绝。[ADR 0106](adr/0106-independent-predicate-subqueries.md)记录独立谓词子查询的作用域、权限、逻辑预算及相关/行值缺口。[ADR 0078](adr/0078-bounded-grouped-aggregation.md)、[ADR 0098](adr/0098-numeric-aggregates.md)：过滤、NULL、单表达式 DISTINCT、组键/别名/位置、HAVING、排序、prepare/参数和授权撤销已有有限路径；分组状态超 4 MiB 拒绝，未 spill。数值聚合以固定源码的整数返回类型为基线，与所测 4.2.8 镜像不同；完整类型/转换、聚合持久视图、collation、标签及错误未对齐。官方结果见[回归记录](mo-regression.md)；P3 |
 | 优化器、统计、EXPLAIN、计划缓存 | `optimizer`、`analyze`、`hint`、`plan_cache` | Planned | 语义等价、失效、真实计划、关键业务性能；P3 |
 | 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | 账号、初始管理员、系统及非系统普通用户默认角色、库/表所有权和有限删除有子集；部分[原始文件通过](mo-regression.md#单机提交可见性屏障阶段复测)，完整账号与连接能力 Gap | public 与批量用户直接角色成员仅有子集（[ADR 0032](adr/0032-batch-role-membership.md)），多级继承仅支持部分建库和对象权限（[ADR 0033](adr/0033-role-inheritance.md)），普通用户会话支持有限主副角色切换（[ADR 0034](adr/0034-set-role.md)、[ADR 0036](adr/0036-secondary-roles.md)），库级建表授权/撤销有子集（[ADR 0035](adr/0035-database-create-table-grants.md)）；管理员及事务角色切换、完整副角色、其他通用对象授权、账号状态、主动断连、所有对象与旁路隔离、完整撤权及重绑定待实现；P2，[ADR 0029](adr/0029-public-and-role-membership.md) |
 | 数组、向量类型/函数及检索 | `pkg/vectorindex/`；`array`、`vector` | VECF32/VECF64、CAST、算术/比较、向量 abs/sqrt、切片、距离、范数、余弦、负内积与归一化子集已实现；完整向量/ANN Gap | array 795/1272、vector 352/974 语句匹配，整体失败；标量重载、余弦批处理及部分输入/错误仍有差异；P4 完整 SQL/融合验收 |
@@ -106,15 +147,21 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 
 `BETWEEN` / `NOT BETWEEN` 已接入现有标量比较、过滤、连接条件、写入谓词与参数子集；元组、完整混合类型转换和持久视图定义仍未支持，范围与参考见 [ADR 0100](adr/0100-bounded-between.md)。
 
-`LIKE` / `NOT LIKE` 支持有限文本模式、NULL、过滤、连接和写入谓词、预处理参数；普通 SQL 字符串保留 `\_`、`\%`。单次模式及匹配资源有上限，旧视图按旧语义读取；显式 ESCAPE、非 ASCII ILIKE、完整类型转换和排序规则仍未对齐，范围与参考见 [ADR 0101](adr/0101-like-and-string-escapes.md)。
+`LIKE` / `NOT LIKE` 支持有限文本模式、有效 UTF-8 的二进制输入（含零字节）、NULL、过滤、连接和写入谓词、预处理参数；普通 SQL 字符串保留 `\_`、`\%`。单次模式及匹配资源有上限，旧视图按旧语义读取；非 UTF-8 输入明确拒绝；显式 ESCAPE、非 ASCII ILIKE、MO 常量模式的部分字节优化、完整类型转换和排序规则仍未对齐，范围与参考见 [ADR 0101](adr/0101-like-and-string-escapes.md)。
 
 `CASE`、`IF`、`IFNULL`、`COALESCE` 和 `NULLIF` 支持有限整数、文本、布尔及 NULL 表达式；先绑定所有分支，再求值选中分支。混合有符号/无符号结果、布尔与整数的简单 CASE/NULLIF 比较、完整类型转换和持久视图定义等尚未支持；`CASE WHEN ?` 预处理形状也有缺口。具体边界与参考见 [ADR 0102](adr/0102-conditional-expressions.md)，官方结果见[回归记录](mo-regression.md)。
 
-`LENGTH`/`OCTET_LENGTH`、`CHAR_LENGTH`/`LENGTHUTF8` 和 `CONCAT`/`CONCAT_WS` 已实现有界字符串、整数、BOOL、DATE 与 NULL 子集；浮点和其他转换、持久视图、完整字段标签与字符集仍有缺口。为防止解析线程栈溢出，所有 SQL 的解析递归上限从 64 降至 24，过深 SQL 会返回解析错误；参考及 NULL 差异见 [ADR 0097](adr/0097-string-functions.md)。
+`LENGTH`/`OCTET_LENGTH`、`CHAR_LENGTH`/`LENGTHUTF8` 和 `CONCAT`/`CONCAT_WS` 的字符串位置支持有界文本、二进制、既有数值与时间类型及 NULL；浮点和时间展示复用类型化转换，直接 DECIMAL 字面量及列保持精确，DECIMAL64/128 精确加减乘已接入；DECIMAL256、除法/取余及完整混合转换仍受限。LENGTH 按字节计数，CHAR_LENGTH 对每个无效 UTF-8 字节计一个字符。持久视图、完整字段标签、类型转换与字符集仍有缺口。为防止解析线程栈溢出，所有 SQL 的解析递归上限从 64 降至 24；字符串扩展接续中另在 infix 克隆和绑定前限制实际表达式 AST 深度为 24，防止左结合长链绕过 parser 上限导致栈溢出，过深 SQL（含旧持久定义）会返回解析错误；参考及 NULL 差异见 [ADR 0097](adr/0097-string-functions.md)。
 
-`LTRIM`、`RTRIM`、`REVERSE`、`UPPER`/`LOWER` 及大小写别名支持同一类型子集与表达式预算；空格裁剪、Unicode 码点反转和简单大小写映射已验证。DECIMAL 等隐式转换、持久视图、完整字符集及部分字段元数据仍有差异；范围、参考与测试见 [ADR 0109](adr/0109-string-transformations.md)。
+`LTRIM`、`RTRIM`、`REVERSE`、`UPPER`/`LOWER` 及大小写别名支持同一类型子集与表达式预算；空格裁剪、Unicode 码点反转和简单大小写映射已验证。字符串扩展接续中补入类型化数值、时间及二进制来源；按码点操作时每个无效字节转为 U+FFFD。完整 DECIMAL 运算及混合转换、持久视图、完整字符集及部分字段元数据仍有差异；范围、参考与测试见 [ADR 0109](adr/0109-string-transformations.md)。
 
-`SUBSTRING`/`SUBSTR`/`MID`、`LEFT` 和 `RIGHT` 支持 Unicode 码点、正负位置、NULL 及部分类型转换；DECIMAL、二进制字符串、持久视图和部分字段标签仍有缺口。参数错误、参考与回归见 [ADR 0110](adr/0110-string-slices.md)。
+`SUBSTRING`/`SUBSTR`/`MID`、`LEFT` 和 `RIGHT` 支持 Unicode 码点、正负位置、NULL 及部分类型转换；字符串来源共用类型化数值、时间和二进制转换，位置与长度仍按原受检整数转换。完整 DECIMAL 运算及混合转换、持久视图和部分字段标签仍有缺口。参数错误、参考与回归见 [ADR 0110](adr/0110-string-slices.md)。
+
+`HEX` 支持原始文本/二进制字节和有限数值来源的大写十六进制展示；整数以 64 位补码展示，浮点按 MO math.Round，直接 DECIMAL 及已支持的精确中间值走 DOUBLE 转换。分配前验证两倍字节长度及 4 MiB 上限；未实现的 DECIMAL 运算、向量及持久函数视图仍拒绝。UINT64 字符长度结果写入整数列复用现有范围检查，越界不会截断或留下部分写入；完整无符号算术仍未实现。
+
+`LPAD`、`RPAD`、`REPEAT` 和 `SPACE` 支持既有数值、字符及 NULL 参数，填充/重复的字符串位置还支持日期时间展示。直接 DECIMAL 字面量及列保持精确：有符号计数四舍五入，`SPACE` 的 DECIMAL 计数向零截断后检查无符号范围；浮点计数四舍五入。字符串两侧的 `+` 按 CONCAT 执行并受 4 MiB 预算约束。DECIMAL64/128 中间加减乘按物理系数宽度与结果 scale 精确计算；FLOAT/DOUBLE 与直接小数字面量按浮点提升，已绑定 DECIMAL 中间值与实际浮点混合仍拒绝，显式 CAST 可以选择转换边界。其他含隐式 DECIMAL 的复合函数转换仍受限；BINARY/VARBINARY/BLOB 候选持久列可进入字符串位置，REPEAT 保留原始字节，LPAD/RPAD 按码点处理并将每个无效 UTF-8 字节转为 U+FFFD。非 UTF-8 文本列赋值、持久函数视图和完整隐式转换仍未实现。现有预处理入口把 DECIMAL 参数绑定为字符串；显式 DECIMAL CAST 已接入文本、整数、BOOL、DECIMAL 和直接十进制字面量，但不能据此声明保留了参数的 DECIMAL 类型；预处理查询中的 DECIMAL 列已有验证。各函数的长度上限和参考差异见 [ADR 0119](adr/0119-string-expansion.md)。
+
+字符串扩展共同依赖接续补入精确 DECIMAL/NUMERIC/DEC CAST：默认 (38,0)，precision 1–65，scale 不超过 precision；文本跳过 ASCII 空格，直接十进制字面量和 DECIMAL 来源保留精度。DECIMAL 到整数采用有符号 HalfUp/无符号截断后受检范围，转浮点走既有有限值校验。FLOAT/DOUBLE 到 DECIMAL、完整文本语法与诊断、DECIMAL256、除法/取余、完整混合运算和类型化参数仍不支持。`&`/`|`/`^` 支持 INT64 及等长 BINARY/VARBINARY 子集，二进制结果保留原字节；对应默认字段宽度为 255/65535。非等长操作仍报错，位聚合及完整隐式重载未实现。新增持久 CAST/位运算视图拒绝，无新 ABI/存储格式；DATE 非法输入诊断先去前后空白。验证与当前官方口径见 [ADR 0119](adr/0119-string-expansion.md#字符串数值转换及位运算共同依赖接续中) 和[回归记录](mo-regression.md)，不能据此声明完整字符串或协议兼容。
 
 | 范围 | 证据 | 已知 Gap / 后续阶段 |
 |---|---|---|
@@ -159,7 +206,8 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 | 单来源关系别名与列限定子集 | `relation_binding.rs`；[官方原始回归](mo-regression.md#2026-11-12-单来源关系绑定阶段回归)、[ADR 0096](adr/0096-single-relation-binding.md)、[ADR 0103](adr/0103-derived-table-sources.md) | 单表 SELECT、过滤、分组、排序、UPDATE/DELETE 与有限视图支持来源别名和列限定，授权仍检查真实对象；单个派生来源的嵌套绑定、权限和事务已有子集路径。多来源仅支持 [ADR 0099](adr/0099-bounded-table-joins.md) 的普通表子集；表达式/相关子查询和完整元数据/错误仍未对齐；P2/P3 |
 | 非自增单列主键更新及单表赋值 | `primary_key_update.rs`、`primary_key_update_test.go`、`write_tests.rs`；[ADR 0111](adr/0111-primary-key-update.md)、[官方原始回归](mo-regression.md#2026-11-12-非自增单列主键更新阶段回归) | BOOL、整数、DATE、DATETIME、TIMESTAMP 主键的有限更新、批量交换、主键和二级唯一索引冲突、事务回滚、预处理和重启已有所测路径；赋值从原始行求值，影响行数包含匹配但不变的行。自增列更新、复合主键、外键、UPDATE JOIN、完整转换和错误仍缺失；P2 |
 | 建库/删库/切库/SHOW、整数主键或无主键表、CRUD、过滤投影排序 LIMIT | crates/kernel/tests/local_sql.rs | DECIMAL 只有子集，日期/完整排序规则、系统目录与复杂查询仍有缺口；P2/P3 |
-| 带连字符的库、表、列及视图标识符 | `hyphen_identifiers.rs`、[ADR 0083](adr/0083-hyphen-identifiers.md)、[原始回归](mo-regression.md#2026-11-12-连字符标识符阶段回归) | 反引号名称、普通及预处理查询、权限和重启已有子集；首次持久化升级至 v50。带点、空格、Unicode 等完整标识符仍缺失，重复建库错误文本与参考不同；P2 |
+| Unicode 库、表、列、索引与视图名子集 | `unicode_identifiers.rs`、`unicode_name_storage_tests.rs`、`unicode_identifiers_test.go`；[ADR 0119](adr/0119-string-expansion.md#unicode-名称共同依赖)、[原始回归](mo-regression.md#2026-11-13-unicode-名称共同依赖定向验收) | 字母/数字/组合标记、64 码点，固定 Unicode 15 简单小写，不做 NFC/NFKC；读写、JOIN/分组/子查询、普通/预处理、租户授权及恢复通过，首次有效持久化使用 v63，旧 v62 拒读。符号/点/空白、完整名称设置、字符集和元数据仍缺失；仅 REVERSE 原文件严格通过，RTRIM/LTRIM 仍失败；P2 |
+| 带连字符的库、表、列及视图标识符 | `hyphen_identifiers.rs`、[ADR 0083](adr/0083-hyphen-identifiers.md)、[原始回归](mo-regression.md#2026-11-12-连字符标识符阶段回归) | 反引号名称、普通及预处理查询、权限和重启已有子集；首次持久化升级至 v50。带点、空格及完整标识符仍缺失，Unicode 子集接续见上行，重复建库错误文本与参考不同；P2 |
 | TINYINT/SMALLINT 有符号与无符号子集 | `narrow_integers.rs`、`narrow_integers_test.go`；[官方原始回归](mo-regression.md#2026-11-12-窄整数阶段回归)、[ADR 0079](adr/0079-narrow-integer-types.md) | 四种整数范围、主键/自增、过滤、聚合、普通和预处理的所测路径已实现；两份 dtype 原文件分别 136/105/3/0、117/93/12/0，均失败。完整隐式转换、CAST、默认值表达式、约束及 metadata 仍缺失；格式升级至 v46，升级前需一致备份；P2 |
 | INT/INTEGER UNSIGNED、MEDIUMINT 及整数声明宽度子集 | `integer_32.rs`、`integer_32_test.go`；[官方原始回归](mo-regression.md#2026-11-12-32-位整数阶段回归)、[ADR 0080](adr/0080-integer-32-types.md) | 有符号及无符号 32 位范围、主键/自增、过滤、聚合、文本/预处理及重启所测路径已实现；MEDIUMINT 按 MO 映射到 32 位值、目录保留 24。`dtype/int.test` 为 113/106/3/0，仍失败；完整转换和默认值表达式仍缺失。新类型升级至 v47，旧读取器拒读；P2 |
 | 已支持表的 DESC/DESCRIBE、SHOW [FULL] COLUMNS、SHOW CREATE 和 SHOW INDEX | crates/kernel/tests/catalog_queries.rs、show_index.rs；internal/gateway/catalog_test.go、show_index_test.go；[隔离参考差分](mo-regression.md#目录字段与重复键差分) | 指定样例的普通/二进制执行字段及 show.test:236 已匹配；DESC 等服务端 prepare 错误码/状态匹配但文本不同。已支持索引可通过有限 SHOW INDEX 文本或预处理展示，官方 `dml/show/show6.sql` 5/5，权限、过滤与系统表限制见 [ADR 0092](adr/0092-show-index.md)。当前目录丢失原始标识符大小写；其他过滤/EXTENDED、指定列 DESC、SHOW CREATE 视图等未实现。SHOW CREATE 不含表级自增水位，不能代替备份/迁移；P2 |
@@ -167,7 +215,7 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 | BIGINT UNSIGNED 列子集 | `unsigned_bigint.rs`、`unsigned_bigint_test.go`；[ADR 0089](adr/0089-unsigned-bigint.md)、[隔离差分](../compatibility/results/2026-11-12-unsigned-bigint-probe-macos-arm64.json) | 全 u64 范围的有限赋值、默认值、比较、单列主键、分组/最值、自增、文本与预处理结果；完整转换、CAST、无符号算术、自增列更新及超过 i64 最大值的 `LAST_INSERT_ID()` 仍缺失。首次有效表/加列/相关视图升级至 v56，v55 读取器拒读；P2 |
 | FLOAT 列、有限值舍入、比较、加减乘、文本/预处理与向量标量运算子集 | Rust/Go 测试、SQL 强杀恢复；[隔离 MO 差分](../compatibility/results/2026-11-10-scalar-float-macos-arm64.json) | 43 步中 37 步完全一致，余下为建库影响行数和 INT 字段 metadata；`FLOAT(n)`/`REAL`、非有限值、全部隐式转换、算术边界及完整错误契约仍缺失或未验证。有限标量除法另见 [ADR 0117](adr/0117-scalar-division.md)。参考镜像与固定源码是否同版 Unverified；P2 |
 | CHAR(0..255)、省略长度默认 1、Unicode 标量计数及长度外 ASCII 空格截断 | `char_columns.rs`、`char_test.go`；[原始回归](mo-regression.md#2026-11-12-char-列子集阶段回归)、[ADR 0081](adr/0081-char-columns.md) | `dtype/char.test` 为 34/70/8/0，仍失败；数值隐式转换、字符串主键、完整 CAST、完整 LIKE、函数、排序规则和约束仍缺失。首次有效建表/加列升级至 v48；P2 |
-| DECIMAL/NUMERIC 精确列值及有限比较、分组、聚合 | `decimal_columns.rs`、`decimal_test.go`；[ADR 0082](adr/0082-decimal-columns.md)、[ADR 0098](adr/0098-numeric-aggregates.md) | 声明默认 (38,0)，精度至 65，所测赋值采用 HalfUp；SUM/AVG 有有限精确路径，完整算术、CAST、主键、隐式转换和错误仍有缺口，超 38 位数值字面量或科学记数法数值字面量的列比较明确拒绝。首次有效建表/加列升级至 v49；P2 |
+| DECIMAL/NUMERIC 精确列值及有限比较、分组、聚合 | `decimal_columns.rs`、`decimal_test.go`；[ADR 0082](adr/0082-decimal-columns.md)、[ADR 0098](adr/0098-numeric-aggregates.md) | 声明默认 (38,0)，精度至 65，所测赋值采用 HalfUp；SUM/AVG 有有限精确路径，显式 DECIMAL 与文本/整数/DECIMAL 间 CAST 接入既有精确转换；DECIMAL 到浮点复用解析，FLOAT/DOUBLE 到 DECIMAL 仍拒绝，完整算术、主键、隐式转换和错误仍有缺口，超 38 位数值字面量或科学记数法数值字面量的列比较明确拒绝。首次有效建表/加列升级至 v49；P2 |
 | DATE 列、单列主键、有限比较及 MIN/MAX | `date_columns.rs`、`date_test.go`；[ADR 0084](adr/0084-date-columns.md)、[原始回归](mo-regression.md#2026-11-12-date-列子集阶段回归) | 有效日期赋值、NULL、过滤/分组、文本和服务端预处理结果已有子集；日期函数、运算、完整转换及完整 TIMESTAMP 仍缺失。整数日期比较/删除与固定官方 result 不同，但与隔离 MO 4.2.8 所测行为相同，影响数据；固定源码实际行为 Unverified。首次有效 DATE 表/列/视图持久化升级至 v51；P2 |
 | DATETIME 列、精度和有限比较 | `datetime_columns.rs`、`datetime_test.go`；[ADR 0085](adr/0085-datetime-columns.md)、[原始回归](mo-regression.md#2026-11-12-datetime-列子集阶段回归) | 支持 0–6 位精度、有限赋值、比较、单列主键、分组及文本/预处理结果；完整输入、整数比较、日期时间函数和运算及完整 TIMESTAMP 仍缺失。首次有效表/加列/视图升级至 v52，旧读取器拒绝；P2 |
 | TIME 列、有限比较及协议 | `time_columns.rs`、`time_test.go`、`write_tests.rs`、`ownership/tests.rs`；[ADR 0112](adr/0112-time-columns.md)、[原始回归](mo-regression.md#2026-11-12-time-列阶段回归) | 有符号持续时间、0–6 位精度、有限赋值/默认值、比较、单列主键、二级索引、分组、MIN/MAX 及文本/预处理子集；完整转换、时间函数和算术仍缺失。空字符串保存零与原 result 的 NULL 不同，固定源码对应服务行为 Unverified；首次有效持久化升级至 v60，v59 程序拒读；P2 |
@@ -196,7 +244,20 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 跟进 MO 新版本：固定新 SHA → 检查上游能力/行为变化 → 更新清单 → 在两侧运行相关回归 → 记录差异 → 更新 `upstream/matrixone.toml` 和 `CHANGELOG.md`。
 构建不自动下载或执行 upstream latest；版本推进与日常构建解耦，既可持续跟进又保持可复现。
 
+字符串组合共同依赖接续 ANY_VALUE、分组校验与 UTC_TIMESTAMP：ANY_VALUE 保留已支持标量来源类型和首个非 NULL 值，空输入/全 NULL 返回 NULL，状态受 4 MiB 预算限制；分组别名/序号不允许含当前层聚合。UTC_TIMESTAMP 默认精度 0，仅支持 0–6 整数精度字面量，同一语句共享 UTC 时刻，不受 session 时区影响。动态精度、新表达式持久视图和完整 wire 元数据仍有缺口；该接续的工程及官方证据以本页顶部最新冻结记录为准。
+
 ## 最终替代判定
 
 只有在目标能力逐项验收、实际业务轨迹通过、迁移与回退演练完成、崩溃/隔离验证通过且资源预算达标后，才能声明指定版本/场景可替代 MO。
 任何未验证领域都必须保留在能力报告中；阶段完成不等于所有场景通过。
+
+
+字符串扩展共同依赖：文本类型别名复用 TEXT，整数到 TEXT、有界整数的字符串赋值、TRIM/SPLIT_PART/OCT 与 GROUP_CONCAT 接入现有 owner；此前 SHA `6a29e56a…` 的三文件定向验收仅 LPAD/RPAD 严格完整通过，后续候选结果见本文件前部，整块未完成。GROUP_CONCAT 的内部排序及其他未实现修饰明确拒绝，仍受现有聚合预算限制。历史 45 份 passed 守护中严格完整通过为 42，含忽略为 3；当前候选未重跑这些守护。
+
+
+2026-11-13 共同依赖接续：新增 FROM_UNIXTIME 单数值参数、TO_DATE/STR_TO_DATE 字符串解析，复用 chrono 日历校验、bigdecimal 精确拆秒及会话时区；支持数字年月日、月份名、时分秒、小数秒、12 小时制、复合时间及跳过字符 token，未实现的格式化版 FROM_UNIXTIME 明确拒绝。动态格式按 MO binder 返回 DATE。解析失败返回 NULL；零年不在现有日期类型范围。新增 BINARY 标量及十六进制字节字面量，普通/预处理结果可携带零字节和非 UTF-8；该阶段填充转换只接受有效 UTF-8，二进制列与二进制 GROUP_CONCAT 未实现；后续候选的扩展及验证见本文件前部。IS TRUE/FALSE 族、二进制整数字面量、signed XOR 及整数/文本比较复用检查转换。新增定义继续拒绝持久视图，不变更现有存储格式。Go/Rust JSON ABI 因 binary 值变体升至 14，双向混链门禁已验证；工程门禁结果另行登记，三文件阶段仍未通过。
+
+
+### 字符串 DML 准备期绑定（未提交、有限子集）
+
+SQL PREPARE 与协议 PREPARE 共用 Session/write 的目标表、schema、谓词和 UPDATE 赋值绑定；INSERT VALUES 绑定目标字符串转换，INSERT SELECT 继续使用现有源查询/目标绑定。准备期不执行值转换、行扫描或写入；执行重新绑定当前表结构、权限与实际参数。空表仍拒绝缺列、非法函数参数、重复/未实现赋值及不能写入的视图/系统表。参数仍用 NULL 替换以检查支持的形状，不能据此宣称完整参数类型推导；非字符串完整转换、TEXT 类型区别和完整协议元数据仍有缺口。窄测、一次集中工程门禁及两份回归原文件通过，原 34 新增完整通过 0；证据以本页顶部记录为准。无新依赖、ABI 或持久格式。

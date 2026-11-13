@@ -253,13 +253,13 @@ pub(crate) fn can_grant(
 ) -> Result<bool> {
     if privilege.is_extended() {
         let current = match view {
-            View::Read(tx, _) => tx
+            View::Read(tx, _, _) => tx
                 .open_table(FORMAT)
                 .map_err(storage)?
                 .get("version")
                 .map_err(storage)?
                 .map_or(1, |v| v.value()),
-            View::Write(tx, _) => tx
+            View::Write(tx, _, _) => tx
                 .open_table(FORMAT)
                 .map_err(storage)?
                 .get("version")
@@ -315,7 +315,7 @@ pub(crate) fn can_grant(
         Ok(false)
     }
     match view {
-        View::Read(tx, _) => find(
+        View::Read(tx, _, _) => find(
             &tx.open_table(FORMAT).map_err(storage)?,
             &tx.open_table(if privilege.is_extended() {
                 VIEW_GRANTS
@@ -328,7 +328,7 @@ pub(crate) fn can_grant(
             role,
             privilege,
         ),
-        View::Write(tx, _) => find(
+        View::Write(tx, _, _) => find(
             &tx.open_table(FORMAT).map_err(storage)?,
             &tx.open_table(if privilege.is_extended() {
                 VIEW_GRANTS
@@ -413,7 +413,7 @@ pub(crate) fn allows(
         Ok(false)
     }
     match view {
-        View::Read(tx, _) => check(&tx.open_table(FORMAT).map_err(storage)?, privilege, || {
+        View::Read(tx, _, _) => check(&tx.open_table(FORMAT).map_err(storage)?, privilege, || {
             find(
                 &tx.open_table(if privilege.is_extended() {
                     VIEW_GRANTS
@@ -427,7 +427,7 @@ pub(crate) fn allows(
                 privilege,
             )
         }),
-        View::Write(tx, _) => check(&tx.open_table(FORMAT).map_err(storage)?, privilege, || {
+        View::Write(tx, _, _) => check(&tx.open_table(FORMAT).map_err(storage)?, privilege, || {
             find(
                 &tx.open_table(if privilege.is_extended() {
                     VIEW_GRANTS
@@ -544,7 +544,10 @@ pub(crate) fn validate(
             let (key, marker) = item.map_err(storage)?;
             let key = key.value();
             let (tenant, suffix) = if let Some(rest) = key.strip_prefix('\x01') {
-                if rest.len() < 18 || !rest.is_ascii() || rest.as_bytes()[16] != b'/' {
+                if rest.len() < 18
+                    || !rest.as_bytes()[..16].is_ascii()
+                    || rest.as_bytes()[16] != b'/'
+                {
                     return Err(storage("invalid database privilege tenant"));
                 }
                 let tenant = u64::from_str_radix(&rest[..16], 16).map_err(storage)?;
