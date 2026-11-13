@@ -14,6 +14,11 @@ license headers and NOTICE requirements, and identify their source revision.
 Additional design references are linked in docs/architecture.md. Referencing a
 design does not mean a referenced engine or library is included in this build.
 
+crates/kernel/src/string_functions.rs adapts QUOTE and INSERT semantics from
+pkg/sql/plan/function/func_unary.go::QuoteString and func_binary.go::Insert at
+the MatrixOne reference commit above. Copyright 2022 Matrix Origin,
+Apache-2.0; attribution is retained beside the adapted functions.
+
 crates/kernel/src/number_format.rs adapts locale mappings and FORMAT semantics
 from pkg/vectorize/format/format.go at the MatrixOne reference commit above.
 Copyright 2022 Matrix Origin, Apache-2.0; the source header is retained.

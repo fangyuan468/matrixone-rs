@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — QUOTE、STRCMP 与 INSERT 字符串子范围
+
+- Added：QUOTE 复用固定 MO 转义规则，STRCMP 按字节比较并返回 INT8，INSERT 按字符位置替换；BINARY 字面量接入既有转换。保留 NULL、精确展示、结果预算、失败写入原子性及新持久视图拒绝，无新依赖、ABI、格式或部署。
+- Validation：同一 `4e23b53f…` 串行六份官方原文件全部严格完整通过；新增 QUOTE `18/0/0/0`、STRCMP `50/0/0/0`、INSERT `22/0/0/0` **3 份（原 34 之外）**，FORMAT/LENGTH/REPLACE 保持，不计新增。原 34 新增完整通过 0、另 31 份未在最终候选执行。29 项相关窄测通过，等价字节切片修正后新增 4 项窄测再过；最终库 Clippy、普通/预处理客户端、build、fmt、inventory 通过。[逐文件与实验](docs/mo-regression.md#2026-11-14-字符串编辑函数子范围验收)。
+- Limitations：源码提取 Go 与 Rust 标准库实验 23 组一致；极端 INSERT 长度在固定 Go 源码溢出 panic，本地安全截到末尾。五/六文件历史阶段及字符串整块仍未通过；TEXT 两份仅在起点候选复现失败，未扩修或作最终验收。不跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器；完整 wire 未核，不改官方 case/result/tester/wire 凑过。实验夹具首次编译及首轮库 Clippy 失败已修，日志保留。
+
 ### 2026-11-14 — 数值 LIKE、OCT NULL 与 CHAR 写入边界
 
 - Added / Fixed：LIKE/ILIKE 数值参数复用精确、类型化字符串转换，保留 UINT64、FLOAT32 和 DECIMAL scale；OCT(NULL) 不再在绑定期误拒绝。CHAR 写入不再静默截断超长尾空格，合法尾空格保留；零宽 CHAR 按固定 MO 源码保留原文。已有截断数据不迁移，无新依赖、ABI、格式或部署。

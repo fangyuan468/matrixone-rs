@@ -228,6 +228,13 @@ pub(crate) fn eval(
             crate::string_functions::bit_literal(value).map(Cell::Binary)
         }
         Expr::TypedString { data_type, value } => {
+            if *data_type == sqlparser::ast::DataType::Binary(None) {
+                return crate::string_functions::evaluate_binary(
+                    Cell::Text(value.clone()),
+                    &Kind::Text,
+                    context.time_zone,
+                );
+            }
             let name = crate::temporal_conversion::typed_name(data_type).ok_or_else(|| {
                 Error::unsupported("typed literal is not implemented for this type")
             })?;

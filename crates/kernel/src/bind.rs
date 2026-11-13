@@ -332,6 +332,9 @@ fn validate_expr_with(
             Ok(Kind::Binary)
         }
         Expr::TypedString { data_type, .. } => {
+            if *data_type == sqlparser::ast::DataType::Binary(None) {
+                return Ok(Kind::Binary);
+            }
             let name = crate::temporal_conversion::typed_name(data_type).ok_or_else(|| {
                 Error::unsupported("typed literal is not implemented for this type")
             })?;

@@ -49,6 +49,9 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "startswith"
             | "endswith"
             | "format"
+            | "quote"
+            | "strcmp"
+            | "insert"
     )
 }
 
@@ -128,16 +131,16 @@ where
 fn valid_arity(name: &str, count: usize) -> bool {
     match name {
         "length" | "octet_length" | "char_length" | "lengthutf8" | "ltrim" | "rtrim"
-        | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" | "space" => {
-            count == 1
-        }
+        | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" | "space"
+        | "quote" => count == 1,
         "concat" | "concat_ws" => count >= 2,
         "substring" | "substr" | "mid" => (2..=3).contains(&count),
         "left" | "right" | "repeat" | "instr" | "find_in_set" | "findinset" | "startswith"
-        | "endswith" => count == 2,
+        | "endswith" | "strcmp" => count == 2,
         "lpad" | "rpad" | "split_part" | "replace" | "substring_index" => count == 3,
         "locate" | "format" => (2..=3).contains(&count),
         "trim" => (1..=2).contains(&count),
+        "insert" => count == 4,
         "oct" | "binary" | "hex" | "bin" | "empty" => count == 1,
         _ => false,
     }
@@ -225,6 +228,10 @@ pub(crate) fn in_query(query: &Query) -> bool {
                 expr,
                 Expr::Substring { .. }
                     | Expr::Trim { .. }
+                    | Expr::TypedString {
+                        data_type: sqlparser::ast::DataType::Binary(None),
+                        ..
+                    }
                     | Expr::Value(
                         Value::HexStringLiteral(_) | Value::SingleQuotedByteStringLiteral(_)
                     )
@@ -370,6 +377,17 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
         crate::numeric_cast::validate(&numeric_kind(values[2], &kinds[2])?, Kind::Uint32)?;
         return Ok(Kind::Varchar(65535));
     }
+    if name == "insert" {
+        validate(
+            "concat",
+            &[values[0], values[3]],
+            &[kinds[0].clone(), kinds[3].clone()],
+        )?;
+        for index in [1, 2] {
+            crate::numeric_cast::validate(&numeric_kind(values[index], &kinds[index])?, Kind::Int)?;
+        }
+        return Ok(Kind::Varchar(65535));
+    }
     if name == "substring_index" || (name == "locate" && values.len() == 3) {
         validate("concat", &values[..2], &kinds[..2])?;
         let kind = numeric_kind(values[2], &kinds[2])?;
@@ -415,6 +433,7 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
         "length" | "octet_length" => Kind::Int,
         "char_length" | "lengthutf8" => Kind::Uint64,
         "instr" | "locate" => Kind::Int,
+        "strcmp" => Kind::Int8,
         "find_in_set" | "findinset" => Kind::Uint64,
         "empty" | "startswith" | "endswith" => Kind::Bool,
         "substring" | "substr" | "mid" => match &kinds[0] {
@@ -512,6 +531,61 @@ fn slice_index(value: Cell) -> Result<Option<i64>> {
         Cell::Int(value) => Ok(Some(value)),
         _ => unreachable!("signed integer cast returned a non-integer"),
     }
+}
+
+// Adapted from MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
+// pkg/sql/plan/function/func_unary.go::QuoteString and func_binary.go::Insert.
+// Copyright 2022 Matrix Origin, Apache-2.0 (see LICENSE and NOTICE).
+fn quote(value: &[u8]) -> Result<Cell> {
+    let mut result = String::new();
+    append(&mut result, "'")?;
+    for ch in unicode_text(value)?.chars() {
+        let escaped = match ch {
+            '\'' => "''",
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            '\0' => "\\0",
+            '\u{1a}' => "\\Z",
+            _ => {
+                append(&mut result, ch.encode_utf8(&mut [0; 4]))?;
+                continue;
+            }
+        };
+        append(&mut result, escaped)?;
+    }
+    append(&mut result, "'")?;
+    Ok(Cell::Text(result))
+}
+
+fn insert(value: &[u8], position: i64, length: i64, replacement: &[u8]) -> Result<Cell> {
+    let source = unicode_text(value)?;
+    let count = source.chars().count();
+    let mut result = Vec::new();
+    if position <= 0 || position as u64 > count as u64 {
+        append_bytes(&mut result, value)?;
+    } else {
+        let start = source
+            .char_indices()
+            .nth((position - 1) as usize)
+            .unwrap()
+            .0;
+        // Iterate only the remaining characters, avoiding MO's pos+len overflow.
+        let take = if length > 0 {
+            usize::try_from(length).unwrap_or(usize::MAX)
+        } else {
+            0
+        };
+        let end = source[start..]
+            .char_indices()
+            .nth(take)
+            .map_or(source.len(), |(i, _)| start + i);
+        append_bytes(&mut result, &source.as_bytes()[..start])?;
+        append_bytes(&mut result, replacement)?;
+        append_bytes(&mut result, &source.as_bytes()[end..])?;
+    }
+    Ok(byte_cell(result))
 }
 
 fn slice(value: &str, start: i64, length: Option<i64>) -> &str {
@@ -967,6 +1041,11 @@ where
         "replace" => return replace_bytes(args[0], args[1], args[2]),
         "substring_index" => return substring_index(args[0], args[1], count),
         "instr" => Cell::Int(instr(args[0], args[1])?),
+        "strcmp" => Cell::Int(match args[0].cmp(args[1]) {
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => 1,
+        }),
         "locate" => Cell::Int(locate(args[1], args[0], counted.then_some(count))?),
         "find_in_set" | "findinset" => Cell::UInt(
             args[1]
@@ -1003,6 +1082,24 @@ where
     if name == "bin" {
         return bin(numeric_value(values[0], &eval)?);
     }
+    if name == "quote" {
+        return match expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)? {
+            Some(value) => quote(&value),
+            None => Ok(Cell::Null),
+        };
+    }
+    if name == "insert" {
+        let source = expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)?;
+        let position = slice_index(numeric_value(values[1], &eval)?)?;
+        let length = slice_index(numeric_value(values[2], &eval)?)?;
+        let replacement = expansion_bytes(expansion_value(values[3], &eval)?, &kinds[3], zone)?;
+        return match (source, position, length, replacement) {
+            (Some(source), Some(position), Some(length), Some(replacement)) => {
+                insert(&source, position, length, &replacement)
+            }
+            _ => Ok(Cell::Null),
+        };
+    }
     if name == "format" {
         let mut args = Vec::new();
         for (value, kind) in values.iter().zip(kinds) {
@@ -1017,6 +1114,7 @@ where
     if matches!(
         name,
         "replace"
+            | "strcmp"
             | "instr"
             | "locate"
             | "substring_index"
@@ -1351,10 +1449,15 @@ pub(crate) fn label(expr: &Expr) -> Option<String> {
     if let Expr::Value(Value::SingleQuotedByteStringLiteral(bits)) = expr {
         return Some(format!("0b{bits}"));
     }
-    if let Expr::TypedString { data_type, value } = expr
-        && let Some(name) = crate::temporal_conversion::typed_name(data_type)
-    {
-        return Some(format!("{name}({value})"));
+    if let Expr::TypedString { data_type, value } = expr {
+        let name = if *data_type == sqlparser::ast::DataType::Binary(None) {
+            Some("BINARY")
+        } else {
+            crate::temporal_conversion::typed_name(data_type)
+        };
+        if let Some(name) = name {
+            return Some(format!("{name}({value})"));
+        }
     }
     if let Expr::Cast {
         kind: CastKind::Cast,

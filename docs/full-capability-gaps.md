@@ -1,5 +1,11 @@
 # MO 全功能缺口账本
 
+Confirmed（字符串编辑子范围，`4e23b53f…`）：QUOTE、STRCMP、INSERT 三份官方原文件新增严格完整通过，**均在原 34 之外**；FORMAT/LENGTH/REPLACE 三份保持严格通过，不计新增。同一候选只串行执行上述六份，原 34 新增 0、另 31 份未执行，其余 1003 份未在最终候选执行；无忽略、异常或 infra。三函数子范围通过，不提升此前五/六文件或字符串整块状态。[逐文件及代码实验](mo-regression.md#2026-11-14-字符串编辑函数子范围验收)。
+
+本次先在 `7986f924…` 复现 `dtype/text.test` 96/7/0/0、`dtype/text_1.sql` 231/37/0/0，涉及分页/UPDATE LIMIT、文本算术、TEXT 元数据/主键、CHAR/TIMESTAMP 转换及 UNION；本次不扩为这些共同前置，未在最终候选重跑。QUOTE/STRCMP/INSERT 已不再是整体未实现；完整转换/字符集/协议、持久函数视图仍不宣称完成。保留既有 LIKE/INSERT with function 失败、REPEAT/RTRIM tester 表头拆列、SUBSTRING BLOB/旧 VARCHAR 预期冲突和 SPACE 忽略的历史状态，本次未重跑。未跑 make check、1009 或历史守护，无部署或格式变化。
+
+以下为各自历史候选。
+
 Confirmed（本次五文件，`7986f924…`）：FORMAT/LENGTH/REPLACE 严格完整通过 3 份，均为已通过范围的当前核实，新增完整通过 **0**；LIKE operator `156/4/0/0`、INSERT with function `40/9/0/0` 仍失败。数值 LIKE 两处、OCT NULL 及其少行级联、CHAR 错误截断导致的多行差异已消除，不计为完整文件通过。原 34 另 29 份未执行，不与 c97 六文件或 f9 十文件加总；五文件、原六文件及字符串整块均未通过。[本次逐文件、源码和实验](mo-regression.md#2026-11-14-数值-likeoct-null-及-char-写入边界定向核查)。
 
 本次剩余：LIKE 原行 195/203 派生表连接、231 TEXT 宽度、237 变量 WHERE（真实版本身份也不同）；INSERT 原行 34 常量转换诊断、55 UNIX_TIMESTAMP、56 DATE_ADD 语法、57 少行级联、87 FLOAT(M,D)/DOUBLE(M,D) 及 88/89/90/95 四处级联。级联不另算能力缺口。LIKE 辅助文件 `function/func_like.test` 只在 c97 实跑为 40/8/0/0，不在原 34，旧标签/类型预期和 JSON 函数缺口未实施修复，也未在当前候选重跑。常量错误含大量空格的旧 expected 也被 tester 分成多列，仍保留 failed；不改诊断、wire、tester 或忽略状态凑过。TEXT 大宽度转换特殊路径、完整协议及既有 REPEAT/RTRIM/SUBSTRING/SPACE 差异继续登记，本轮不扩成无限共同依赖。

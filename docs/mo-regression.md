@@ -4,6 +4,33 @@
 
 
 
+## 2026-11-14 字符串编辑函数子范围验收
+
+Confirmed：先在已交付 `663fdc7` / `7986f924…` 上串行复现原 34 中两份 TEXT 文件，均失败；未将其分页/UPDATE LIMIT/UNION/协议元数据缺口扩成共同前置。随后在同一起点串行复现三份纯字符串文件，补齐其明确的函数缺口。最终同一二进制 `4e23b53f084907cc909ea634beab602f1596593434211d7596368947c8fa4b6e` 只串行执行下列六份未改官方原文件，**6 份严格完整通过，新增 3 份均在原 34 之外**，不与旧候选或已交付文件加总。三函数子范围已验收；此前五文件/六文件阶段和字符串整块仍未通过。
+
+| 官方原文件 | 7986 本次实际基线：成功/失败/忽略/异常 | 最终候选 | 新增严格完整通过 |
+|---|---|---|---|
+| `function/func_string_quote.test` | 6/12/0/0 | 18/0/0/0 | 是，原 34 外 |
+| `function/func_string_strcmp.test` | 19/31/0/0 | 50/0/0/0 | 是，原 34 外 |
+| `function/func_string_insert.test` | 6/16/0/0 | 22/0/0/0 | 是，原 34 外 |
+| `function/func_string_format.test` | 已交付，本次未跑基线 | 219/0/0/0 | 否，保持 |
+| `function/func_string_length.test` | 已交付，本次未跑基线 | 55/0/0/0 | 否，保持 |
+| `function/func_string_replace.test` | 已交付，本次未跑基线 | 119/0/0/0 | 否，保持 |
+
+无忽略、异常或 infra。原 34 最终候选仅执行后三份，新增完整通过 **0**、另 31 份未执行；全部其余 1003 份未在最终候选执行。TEXT 的 `dtype/text.test` 96/7/0/0、`dtype/text_1.sql` 231/37/0/0 只是起点 `7986f924…` 的实际失败基线，本次未修、未在最终候选重跑。前者涉及 OFFSET、文本算术、UPDATE LIMIT 和级联、TEXT 主键诊断；后者涉及 TEXT 宽度、转换、超 scale 字面量、切片/UNION 等。级联不另算能力缺口。
+
+| 关键缺口与代码实验 | 固定 MO 源码或成熟方案 | 实际结果 |
+|---|---|---|
+| QUOTE 未实现 | `pkg/sql/plan/function/func_unary.go::QuoteString`、`list_builtIn.go::QUOTE`；复用 Rust 现有 UTF-8 chunks、类型化展示、结果 append 预算 | 单引号双写、反斜杠及 LF/CR/TAB/NUL/ASCII26 转义；控制字符实际输入十六进制 `615c620a0d09001a`。NULL 传播，Unicode 和逐无效字节归一与提取源码一致；官方文件 12 处失败消除 |
+| STRCMP 未实现、BINARY 字面量拒绝 | `func_binary.go::strcmp`、`list_builtIn.go::STRCMP` 返回 INT8、`pkg/sql/parsers/dialect/mysql/mysql_sql.y` 的 `BINARY literal`；std slice `cmp`、既有 BINARY 255 字节入口 | 大小写/尾空格/原字节字典序 -1/0/1，保持正确 INT8；绑定/求值/标签共用现有 owner，不改 wire。官方文件 31 处失败消除；普通与预处理真实客户端同时验证 TINYINT 和实际值 |
+| INSERT 字符替换未实现 | `func_binary.go::Insert`、`list_builtIn.go::INSERT` 的 INT64 参数及 VARCHAR 返回；std `char_indices`、已有受检整数 CAST | 1 起始 Unicode 位置，无效位置返回原字节，非正长度只插入，超长安全截到末尾，replacement 原字节保留。官方文件 16 处失败消除；固定 Go 的 INT64_MAX 长度会溢出 panic，本地受检边界不复制 panic、不改记 upstream-ignore |
+
+固定 MO `f964de9…` 的纯函数/循环核心提取到 target，Go 与独立 Rust 标准库实验 **23 组结果一致**；极端溢出另列，不能冒充完整 MO 进程执行。首轮 29 项相关 Rust 窄测通过；库 Clippy 指出两处等价字节切片写法，调整后 4 项新增窄测（含预算具体错误、预处理、聚合、非法转换、失败 UPDATE 原子性和持久视图拒绝）再次通过。最终库 Clippy、build、普通/预处理真实客户端窄测、fmt、inventory 通过；364 个代码文件、83878 行，逐文件见 [inventory](code-size-report.md)。无新依赖、ABI、存储格式或部署，不操作现有 MO 容器。新增函数和 BINARY typed literal 的持久视图继续拒绝，完整转换/参数推导/协议等不作完成声明。
+
+373 份构建输入在冻结和各次回放前后一致；官方 case/result/resources、固定 tester/class/jar 摘要未变。每文件独立临时引擎/JVM，严格串行，是定向隔离回归；不等于一次跨领域端到端。按当前明确节奏，未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器；完整 wire 未核，tester 标签/零行盲区保留。先前 REPEAT/RTRIM/LTRIM/SUBSTRING/SPACE、LIKE/INSERT with function 未重跑，不提升状态。
+
+失败命令保留：Rust 独立实验首次因空数组类型未标注编译失败（随后的二进制命令因未生成文件返回 127），修正夹具后 23 组对照通过；首次库 Clippy 两处 sliced_string_as_bytes 返回 101，修正后通过；一次 ADR 补丁因标题不匹配未应用，以及少量读取时路径猜测失败，无产品副作用。没有官方最终失败文件。证据：[最终逐文件](../compatibility/results/2026-11-14-string-editing-final-regression-macos-arm64.json)、[三函数基线](../compatibility/results/2026-11-14-string-string-editing-baseline-regression-macos-arm64.json)、[TEXT 基线](../compatibility/results/2026-11-14-string-text-baseline-regression-macos-arm64.json)、[源码实验及审计](../compatibility/results/2026-11-14-string-editing-audit-macos-arm64.json)。
+
 ## 2026-11-14 数值 LIKE、OCT NULL 及 CHAR 写入边界定向核查
 
 Confirmed：先在已交付 `6778115` 的 `c97b8827…` 实跑 LIKE operator、INSERT with function 和辅助 LIKE function 基线；补齐已复现的三项转换/赋值缺口后，在同一二进制 `7986f924b987e0a1d1bffdbc567618ac3349795461da8a16d6c863f6b12a0beb` 严格串行回放下列五份未改原文件。**严格完整通过 3 份、失败 2 份，新增完整通过 0 份**；无忽略、异常或 infra。三份通过文件属于已有通过范围的重新核实，不再计新增；五文件阶段、先前六文件阶段及字符串整块仍未通过。原 34 本候选执行 5 份、另 29 份未执行，全部其余 1004 份未执行；辅助 LIKE function 只在 c97 执行，不属于原 34，不将其旧结果当作新验收。
