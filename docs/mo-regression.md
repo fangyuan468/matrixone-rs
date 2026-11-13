@@ -4,6 +4,46 @@
 
 
 
+## 2026-11-14 ENCODE / DECODE 子范围验收
+
+Confirmed：从已交付 `bca5a0a8` / `b320b9a9…` 出发，先复现 `function/func_decode_encode.sql` 为 0/13/0/0，无忽略、异常或 infra。固定 MO 源码与 RustCrypto 代码实验通过后实施，最终同一二进制 `a0215a94c9679b1179c335ac9adcd1483f3cfaa0f086a48ebb8cff08651a59b1` 仅串行回放下列 18 份未改官方原文件，**全部严格完整通过**。本次新增严格完整通过 **1 份，在原 34 外**；其余 17 份是当前候选回归保持，不计新增。仅本次子范围通过，历史五/六/11/14 文件阶段与字符串整块仍未通过。
+
+| 官方原文件 | b320 本次实跑基线：成功/失败/忽略/异常 | 最终同一候选 | 新增严格完整通过 |
+|---|---|---|---|
+| `function/func_decode_encode.sql` | 0/13/0/0 | 13/0/0/0 | 是，原 34 外 |
+| `function/func_ascii.sql` | 已交付，本次未跑基线 | 41/0/0/0 | 否，保持 |
+| `function/func_md5.sql` | 已交付，本次未跑基线 | 19/0/0/0 | 否，保持 |
+| `function/func_sha1.sql` | 已交付，本次未跑基线 | 28/0/0/0 | 否，保持 |
+| `function/func_string_char.test` | 已交付，本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_elt.test` | 已交付，本次未跑基线 | 52/0/0/0 | 否，保持 |
+| `function/func_string_export_set.test` | 已交付，本次未跑基线 | 37/0/0/0 | 否，保持 |
+| `function/func_string_format.test` | 已交付，本次未跑基线 | 219/0/0/0 | 否，保持 |
+| `function/func_string_insert.test` | 已交付，本次未跑基线 | 22/0/0/0 | 否，保持 |
+| `function/func_string_length.test` | 已交付，本次未跑基线 | 55/0/0/0 | 否，保持 |
+| `function/func_string_make_set.test` | 已交付，本次未跑基线 | 33/0/0/0 | 否，保持 |
+| `function/func_string_ord.test` | 已交付，本次未跑基线 | 16/0/0/0 | 否，保持 |
+| `function/func_string_quote.test` | 已交付，本次未跑基线 | 18/0/0/0 | 否，保持 |
+| `function/func_string_replace.test` | 已交付，本次未跑基线 | 119/0/0/0 | 否，保持 |
+| `function/func_string_soundex.test` | 已交付，本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_strcmp.test` | 已交付，本次未跑基线 | 50/0/0/0 | 否，保持 |
+| `function/func_unhex.sql` | 已交付，本次未跑基线 | 7/0/0/0 | 否，保持 |
+| `function/function_sha2.sql` | 已交付，本次未跑基线 | 12/0/0/0 | 否，保持 |
+
+最终无失败、忽略、异常或 infra。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增完整通过 **0**、另 31 份未执行；全部其余 991 份未在最终候选执行，两者重叠不加总。每文件独立引擎/JVM 严格串行，非跨领域端到端。383 份构建输入、官方 case/result/resources 及 tester 源码/classes/jars 前后一致；未改官方输入、tester、比较器或 wire。`metadata_compared=true` 保留固定 tester 的标签/零行盲区，完整 wire 未核。
+
+| 关键缺口及代码实验 | 固定 MO 路径或成熟方案 | 实际结果及边界 |
+|---|---|---|
+| ENCODE/DECODE 未实现 | `pkg/sql/plan/function/func_unary.go::generateSHAKey/generateInitializationVector/encodeByAES/decodeByAES`；RustCrypto `aes 0.8.4` / `ctr 0.9.2` | 直接提取固定四个函数，仅替换向量结果 receiver 为字节/NULL adapter；93 组 Go/Rust 对照一致。原文件由 0/13 转为 13/0，默认返回 BLOB/VARCHAR |
+| 密钥、IV 与计数器 | 固定 helper 的 SHA256、`cipher.NewCTR`；已有 `sha2 0.10.9` 和 `ctr::Ctr128BE` | SHA256(key) 为 256 位密钥；IV 为 SHA256(key || 输入字节长度低八位) 的前 16 字节，大端 128 位计数器。覆盖空密钥、中文、原字节、15/16/17 及 255/256/257 长度、4 MiB 输入/密钥。`ENCODE('mytext','mykeystring')` 为 `562C778A6367`，中文固定密文亦一致 |
+| 输入/密钥转换与 NULL | `list_builtIn.go` 的 ENCODE(VARCHAR,VARCHAR)→BLOB / DECODE(BLOB,VARCHAR)→VARCHAR、`type_check.go::fixedTypeMatch/tryToMatch`、真实隐式规则、`func_cast.go`；现有 `expansion_value/expansion_bytes` | 21 来源 × 两函数 × 两位置，共 84 条匹配器记录；JSON/BIT 拒绝，本地 BIT 声明仍未支持，不改变位字面量路径。产品窄测验证 DECIMAL scale、UINT64、BOOL、日期、二进制参数、四种 NULL 组合和非法 UTF-8 原字节 |
+| 资源与 SQL 组合 | 既有语句/扫描取消、DML 原子性、事务及结果预算 owner | 输入/密钥各限 4 MiB，原位 XOR，派生 IV 不复制整段密钥。产品测试验证边界/超限、WHERE、prepare、失败 UPDATE 原子性和回滚；新增持久函数视图继续拒绝。首次测试直接投影 4 MiB 触发既有总结果预算，仅将测试改为短摘要校验完整内容后通过，产品预算不变 |
+
+新增锁定 aes/ctr 及 cipher/inout 传递依赖，均 MIT OR Apache-2.0，无构建脚本，不升级既有包。仅内存字节算法，不增加文件/网络/权限入口；复用现有转换和会话隔离，转换仍可能分配输入缓冲。固定函数具有确定性且无认证标签，错误密钥得到任意字节，不改写为认证错误；未改变认证/凭证处理，也不扩为其他 AES 模式。无 ABI、持久格式或部署变化，不操作现有 MO 容器。上述实验为固定源码/匹配器代码执行，不等于完整 MO 服务验收；官方原文件对当前 Rust 服务执行。
+
+验证：最终输入 **44 项 Rust 窄测、6 项普通/预处理真实 MySQL 客户端窄测**，内核库 Clippy、build/fmt/inventory 通过。首次 Rust 窄测 exit 101（边界断言触发结果预算），修正测试后的最终回放 44 通过、0 失败/忽略，失败日志保留；取证脚本首轮路径读取/缺失探针执行失败及一次补丁上下文拒绝也登记在审计，不计为产品缺口。inventory 为 374 个代码文件、85618 行；本次代码物理行数 string_functions.rs 2064、string_encode_decode.rs 170、string_encode_decode_test.go 63。按本轮明确要求未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器；此前 FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT with function/TEXT 未重跑，不提高状态。
+
+机器证据：[实跑基线](../compatibility/results/2026-11-14-string-encode-decode-baseline-regression-macos-arm64.json)、[同候选 18 文件](../compatibility/results/2026-11-14-string-encode-decode-final-regression-macos-arm64.json)、[固定源码、实验与检查审计](../compatibility/results/2026-11-14-string-encode-decode-audit-macos-arm64.json)。原日志位于 `target/mo-regression/writer-string-encode-decode-baseline-20261114-000`、`writer-string-encode-decode-final-20261114-000` 至 `017`；开发与实验位于 `target/string-encode-decode-20261114/`，探针源码、紧凑输入/输出哈希、普通及失败日志已嵌入审计 JSON。
+
 ## 2026-11-14 SOUNDEX 子范围验收
 
 Confirmed：从已交付 `b536b732` / `302c8fb1…` 出发，先复现 `function/func_string_soundex.test` 为 6/15/0/0。固定 MO 源码与现有 Rust Unicode 简单大写代码实验一致后实施，最终同一二进制 `b320b9a9a7e2d4d0b03cdbe2c848a77183f423e8b9474310900291d1cffa9b18` 仅串行回放下列 17 份未改官方原文件，**全部严格完整通过，无失败、忽略、异常或 infra**。新增严格完整通过 **1 份，在原 34 外**；其余 16 份是当前候选回归保持，不计新增。仅本次 SOUNDEX 及直接回归子范围通过，历史五/六/11/14 文件整组与字符串整块仍未通过。

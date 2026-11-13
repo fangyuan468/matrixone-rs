@@ -1,5 +1,11 @@
 # MO 全功能缺口账本
 
+Confirmed（ENCODE / DECODE 子范围，`a0215a94…`）：`function/func_decode_encode.sql` 从本次已交付基线的 `0/13/0/0` 转为 `13/0/0/0`，新增严格完整通过 **1 份，在原 34 外**。最终同一候选仅串行执行 18 份原文件，其余 17 份回归保持，无失败、忽略、异常或 infra；不跨候选加总。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 991 份未执行，重叠不加总。仅本次子范围通过，不提升历史五/六/11/14 文件阶段或字符串整块。[逐文件、源码与代码实验](mo-regression.md#2026-11-14-encode--decode-子范围验收)。
+
+ENCODE/DECODE 已非整体未实现：固定 AES-256-CTR 行逻辑与 RustCrypto 的 93 组对照、输入/密钥 84 条匹配器实验通过；保留 BLOB/VARCHAR、NULL、原始字节和固定无认证标签语义。输入/密钥各限 4 MiB，JSON、未接入转换和新增持久函数视图仍拒绝；不宣称完整转换/字符集/协议兼容。最终 44 项 Rust、6 项普通/预处理客户端窄测及库 Clippy/build/fmt/inventory 通过，首次新增边界断言失败修正后通过、日志保留。仅增加锁定 RustCrypto aes/ctr 和 cipher/inout，无认证、ABI、格式或部署变化。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核；FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT with function/TEXT 本次未重跑，状态保留。
+
+以下为各自历史候选，不覆盖本次验收。
+
 Confirmed（SOUNDEX 子范围，`b320b9a9…`）：新增 SOUNDEX 原文件严格完整通过 `21/0/0/0`，本次已交付候选实跑基线为 `6/15/0/0`；新增 **1 份，在原 34 外**。最终同一候选只串行回放 17 份原文件，其余 16 份直接回归保持，全部无失败、忽略、异常或 infra。仅本次子范围通过，不提升历史五/六/11/14 文件整组或字符串整块。原 34 只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 992 份未在最终候选执行，重叠不加总。[逐文件、源码与代码实验](mo-regression.md#2026-11-14-soundex-子范围验收)。
 
 SOUNDEX 已非整体未实现：固定 MO 源码对照 301 组非 NULL 结果及 21 来源匹配器实验完成，复用现有 Unicode 简单大写/类型化字符串，保持固定四字符和原始字节规则。JSON、未接入转换、新增持久函数视图仍拒绝，4 MiB 输入限制不代表完整字符集/转换兼容。40 项 Rust、5 项普通/预处理真实客户端窄测及库 Clippy/build/fmt/inventory 通过；未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核。无新依赖、ABI、格式或部署变化；FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT with function/TEXT 本次未重跑，状态保留。

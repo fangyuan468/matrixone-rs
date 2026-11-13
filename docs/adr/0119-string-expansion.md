@@ -2,6 +2,16 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+## ENCODE / DECODE（2026-11-14）
+
+先在已交付 `b320b9a9…` 实跑 `function/func_decode_encode.sql` 为 0/13/0/0。固定 `func_unary.go::generateSHAKey/generateInitializationVector/encodeByAES/decodeByAES` 提取实验和 RustCrypto 对照 93 组一致，包含 NULL、中文、原始字节、AES 块边界、长度 255/256/257 和 4 MiB 输入/密钥；固定匹配器 84 条记录确认输入及密钥转换，实验通过后实施。
+
+复用 string_functions owner 和类型化字符串/原字节转换，SHA256(key) 为 AES-256 密钥，SHA256(key || 输入字节长度低八位) 的前 16 字节为 IV；RustCrypto aes 0.8.4、ctr 0.9.2 实现大端 128 位 CTR，不另写密码算法。ENCODE 返回 BLOB，DECODE 返回默认 VARCHAR，非法 UTF-8 解码结果保留原字节；NULL 传播，空串/空密钥合法，错误密钥不触发认证错误，保留固定 MO 的确定性、无认证标签语义，不改变认证/凭证功能。
+
+新增两项 MIT OR Apache-2.0 依赖仅处理内存字节，不增加文件/网络/权限入口；输入与密钥各受 4 MiB 限制，输出与输入等长，原位异或避免再复制完整输出，IV 派生不拼接复制密钥。保留现有语句入口/扫描行取消检查和会话权限。JSON、未接入的转换及新增持久函数视图仍拒绝；无 ABI、持久格式或部署变化。按本轮要求只做编译、窄测和对应官方原文件回放，不跑 make check、1009 或历史守护；独立子范围与字符串整块分别验收。
+
+最终同一 `a0215a94…` 上 ENCODE/DECODE 原文件 13/0/0/0，另 17 份直接回归保持严格完整通过；仅新增 1 份，在原 34 外。383 份构建输入与官方输入/tester 不变，最终 44 项 Rust、6 项普通/预处理客户端窄测及库 Clippy/build/fmt/inventory 通过。首次新增边界断言触发既有总结果预算，仅修正断言返回短摘要后通过，保留日志；完整 wire 未核。本次 18 文件子范围通过，历史失败和字符串整块状态不提升。[逐文件与实验](../mo-regression.md#2026-11-14-encode--decode-子范围验收)，[机器审计](../../compatibility/results/2026-11-14-string-encode-decode-audit-macos-arm64.json)。
+
 ## SOUNDEX（2026-11-14）
 
 先在已交付 `302c8fb1…` 上复现唯一直接目标 `function/func_string_soundex.test` 为 6/15/0/0。固定 `func_unary.go::SoundexString/Soundex`、`list_builtIn.go` 和匹配器为依据，301 组非 NULL Go/Rust 实验一致、21 来源匹配器记录完成后实施。复用现有 Unicode 15 简单大写和类型化字符串/原字节转换，不使用 full uppercase 展开或通用 Soundex 包，以保留固定 MO 的首字母不初始化去重编码、元音/H/W/标点不重置编码等规则。NULL 传播，非字母忽略，无 ASCII 字母返回 0000，四字符结果仍为默认 VARCHAR。

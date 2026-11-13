@@ -8,9 +8,11 @@ license.workspace = true
 experiments = ["dep:rusqlite", "dep:usearch"]
 
 [dependencies]
+aes = "=0.8.4"
 bigdecimal = "=0.4.11"
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
+ctr = "=0.9.2"
 fhex = "=2.0.2"
 md-5 = "=0.10.6"
 memchr = "=2.8.3"

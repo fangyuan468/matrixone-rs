@@ -65,6 +65,8 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "sha1"
             | "sha2"
             | "soundex"
+            | "encode"
+            | "decode"
     )
 }
 
@@ -151,7 +153,7 @@ fn valid_arity(name: &str, count: usize) -> bool {
         "char" => count >= 1,
         "substring" | "substr" | "mid" => (2..=3).contains(&count),
         "left" | "right" | "repeat" | "instr" | "find_in_set" | "findinset" | "startswith"
-        | "endswith" | "strcmp" | "sha2" => count == 2,
+        | "endswith" | "strcmp" | "sha2" | "encode" | "decode" => count == 2,
         "lpad" | "rpad" | "split_part" | "replace" | "substring_index" => count == 3,
         "locate" | "format" => (2..=3).contains(&count),
         "trim" => (1..=2).contains(&count),
@@ -356,6 +358,16 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
     }
     if name == "soundex" {
         return validate("quote", values, kinds);
+    }
+    if matches!(name, "encode" | "decode") {
+        for i in 0..2 {
+            validate("quote", &values[i..=i], &kinds[i..=i])?;
+        }
+        return Ok(if name == "encode" {
+            Kind::Blob
+        } else {
+            Kind::Varchar(65535)
+        });
     }
     if matches!(name, "elt" | "make_set" | "export_set") {
         let index_kind = numeric_kind(values[0], &kinds[0])?;
@@ -1050,6 +1062,33 @@ fn soundex(value: &[u8]) -> Result<Cell> {
     ))
 }
 
+// MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
+// func_unary.go::encodeByAES/decodeByAES/generateInitializationVector.
+// Copyright 2021 - 2022 Matrix Origin, Apache-2.0 (see LICENSE and NOTICE).
+fn encode_decode(name: &str, mut value: Vec<u8>, key: &[u8]) -> Result<Cell> {
+    use aes::cipher::{KeyIvInit, StreamCipher};
+    use sha2::{Digest, Sha256};
+
+    if value.len() > MAX_RESULT || key.len() > MAX_RESULT {
+        return Err(Error::resource("ENCODE/DECODE input or key exceeds 4 MiB"));
+    }
+    let fixed_key = Sha256::digest(key);
+    let mut iv = Sha256::new();
+    iv.update(key);
+    // Fixed MO includes only the low byte of the input's byte length.
+    iv.update([value.len() as u8]);
+    let iv = iv.finalize();
+    let mut stream = ctr::Ctr128BE::<aes::Aes256>::new(&fixed_key, iv[..16].into());
+    stream
+        .try_apply_keystream(&mut value)
+        .map_err(|_| Error::resource("ENCODE/DECODE counter exhausted"))?;
+    Ok(if name == "encode" {
+        Cell::Binary(value)
+    } else {
+        byte_cell(value)
+    })
+}
+
 fn replace_bytes(value: &[u8], from: &[u8], to: &[u8]) -> Result<Cell> {
     if from.is_empty() {
         let mut result = Vec::new();
@@ -1445,6 +1484,14 @@ where
         return match expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)? {
             Some(value) => soundex(&value),
             None => Ok(Cell::Null),
+        };
+    }
+    if matches!(name, "encode" | "decode") {
+        let value = expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)?;
+        let key = expansion_bytes(expansion_value(values[1], &eval)?, &kinds[1], zone)?;
+        return match (value, key) {
+            (Some(value), Some(key)) => encode_decode(name, value, &key),
+            _ => Ok(Cell::Null),
         };
     }
     if matches!(name, "md5" | "sha" | "sha1" | "sha2") {

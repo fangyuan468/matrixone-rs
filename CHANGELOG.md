@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-14 — ENCODE / DECODE 字符串编码
+
+- Added：基于固定 MO 的 AES-256-CTR、SHA256 密钥/长度派生 IV 规则实现 ENCODE/DECODE；复用类型化字符串和原字节转换，保留 BLOB/VARCHAR、NULL 及无认证标签语义。新增锁定 RustCrypto aes/ctr 依赖，输入/密钥各限 4 MiB，无认证、ABI、格式或部署变化。
+- Validation / Limitations：已交付 `b320b9a9…` 实跑基线为 0/13/0/0；最终同一 `a0215a94…` 上该文件 13/0/0/0，另 17 份直接回归保持严格完整通过，无失败、忽略、异常或 infra。新增完整通过 1 份，在原 34 外；原 34 新增 0。93 组 Go/Rust 对照、84 条匹配器记录、最终 44 项 Rust 和 6 项普通/预处理真实客户端窄测、库 Clippy/build/fmt/inventory 通过。首次边界测试误将 4 MiB 完整值直接投影，触发既有总结果预算；仅改为短摘要校验完整内容后通过，保留失败日志。JSON、未接入转换和新增持久函数视图仍拒绝；未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核，字符串整块仍未验收。[逐文件与实验审计](docs/mo-regression.md#2026-11-14-encode--decode-子范围验收)。
+
 ### 2026-11-14 — SOUNDEX 字符串语音编码
 
 - Added：以固定 MO SoundexString 为依据，复用 Unicode 简单大写及现有字符串转换实现四字符语音编码、NULL 传播及原始字节输入。保留固定 MO 去重规则，不展开 ß/连字；单次输入受 4 MiB 限制，新增持久视图仍拒绝。无新依赖、ABI、格式或部署变化。
