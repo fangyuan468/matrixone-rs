@@ -47,11 +47,99 @@ fn wildcard_escapes_and_unicode_are_matched_as_sql_strings() {
             .execute("SELECT '中' ILIKE '中'", &[], false)
             .is_err()
     );
-    assert!(session.execute("SELECT 1 LIKE '1'", &[], false).is_err());
+    assert!(session.execute("SELECT TRUE LIKE '1'", &[], false).is_err());
     assert!(
         session
             .execute("SELECT 'a' LIKE 'a' ESCAPE '#'", &[], false)
             .is_err()
+    );
+}
+
+#[test]
+fn numeric_like_uses_exact_type_aware_strings_for_both_operands() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for (query, expected) in [
+        ("SELECT 121 LIKE '%2%'", Cell::Int(1)),
+        ("SELECT -121 NOT LIKE '-12_'", Cell::Int(0)),
+        ("SELECT 121 LIKE 121", Cell::Int(1)),
+        ("SELECT '121' LIKE 121", Cell::Int(1)),
+        ("SELECT 121 ILIKE '%2%'", Cell::Int(1)),
+        (
+            "SELECT 9007199254740993 LIKE '9007199254740993'",
+            Cell::Int(1),
+        ),
+        (
+            "SELECT 18446744073709551615 LIKE '18446744073709551615'",
+            Cell::Int(1),
+        ),
+        ("SELECT 1.2300 LIKE '1.2300'", Cell::Int(1)),
+        (
+            "SELECT 9007199254740993.00 LIKE '9007199254740993.00'",
+            Cell::Int(1),
+        ),
+        ("SELECT CAST(1.1 AS FLOAT) LIKE '1.1'", Cell::Int(1)),
+        ("SELECT CAST(1e15 AS DOUBLE) LIKE '1E+15'", Cell::Int(1)),
+        ("SELECT NULL LIKE 121", Cell::Null),
+        ("SELECT 121 NOT LIKE NULL", Cell::Null),
+    ] {
+        let reply = sql(&mut s, query);
+        assert_eq!(reply.rows, vec![vec![expected]], "{query}");
+        assert_eq!(reply.columns[0].kind, "boolean", "{query}");
+    }
+    sql(
+        &mut s,
+        "CREATE TABLE n(a TINYINT,b SMALLINT,c INT,d BIGINT,e TINYINT UNSIGNED,f SMALLINT UNSIGNED,g INT UNSIGNED,h BIGINT UNSIGNED,v DECIMAL(20,4),x FLOAT)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO n VALUES(121,121,121,121,121,121,121,18446744073709551615,1.2300,1.1),(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)",
+    );
+    assert_eq!(sql(&mut s,"SELECT COUNT(*) FROM n WHERE a LIKE '%2%' AND b LIKE '%2%' AND c LIKE '%2%' AND d LIKE '%2%' AND e LIKE '%2%' AND f LIKE '%2%' AND g LIKE '%2%' AND h LIKE '18446744073709551615' AND v LIKE '1.2300' AND x LIKE '1.1'").rows,vec![vec![Cell::Int(1)]]);
+    let query = "SELECT h LIKE ?,? LIKE v FROM n WHERE a IS NOT NULL";
+    assert_eq!(s.execute(query, &[], true).unwrap().parameters, 2);
+    assert_eq!(
+        s.execute(
+            query,
+            &[Cell::UInt(u64::MAX), Cell::Text("1.2300".into())],
+            false
+        )
+        .unwrap()
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(1)]]
+    );
+    for invalid in [
+        "SELECT CAST(1 AS BOOL) LIKE '1'",
+        "SELECT CAST('2024-01-01' AS DATE) LIKE '2024%'",
+        "SELECT CAST('[1]' AS JSON) LIKE '%'",
+        "SELECT (1.2/2) LIKE '%'",
+    ] {
+        assert!(s.execute(invalid, &[], false).is_err(), "{invalid}");
+    }
+    sql(&mut s, "CREATE TABLE output(id INT PRIMARY KEY,hit BOOL)");
+    sql(
+        &mut s,
+        "INSERT INTO output VALUES(1,121 LIKE '%2%'),(2,NULL LIKE 1)",
+    );
+    assert_eq!(
+        sql(&mut s, "UPDATE output SET hit=1 WHERE id LIKE '1'").affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut s, "DELETE FROM output WHERE id LIKE 2").affected,
+        1
+    );
+    let error = s
+        .execute(
+            "UPDATE output SET hit=0 WHERE id LIKE ?",
+            &[Cell::Text("_".repeat(4097))],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1037);
+    assert_eq!(
+        sql(&mut s, "SELECT hit FROM output").rows,
+        vec![vec![Cell::Int(1)]]
     );
 }
 

@@ -323,7 +323,9 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
         return Ok(Kind::Varchar(65535));
     }
     if name == "oct" {
-        if !numeric_kind(values[0], &kinds[0])?.is_number() {
+        if !crate::conditional::null_literal(values[0])
+            && !numeric_kind(values[0], &kinds[0])?.is_number()
+        {
             return Err(Error::unsupported(
                 "OCT for this input type is not implemented",
             ));

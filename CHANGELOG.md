@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — 数值 LIKE、OCT NULL 与 CHAR 写入边界
+
+- Added / Fixed：LIKE/ILIKE 数值参数复用精确、类型化字符串转换，保留 UINT64、FLOAT32 和 DECIMAL scale；OCT(NULL) 不再在绑定期误拒绝。CHAR 写入不再静默截断超长尾空格，合法尾空格保留；零宽 CHAR 按固定 MO 源码保留原文。已有截断数据不迁移，无新依赖、ABI、格式或部署。
+- Validation：固定 MO 匹配器/格式化/长度谓词实验完成；最终相关 Rust 窄测 34 通过、0 失败、1 旧读取器条件忽略，库 Clippy、build、fmt、inventory 通过。同一 `7986f924…` 串行五文件：FORMAT、LENGTH、REPLACE 严格通过 3 份，LIKE `156/4/0/0`、INSERT with function `40/9/0/0` 仍失败，新增严格完整通过 **0**。原 34 另 29 份未执行，不加总旧候选。
+- Limitations：五文件阶段、先前六文件阶段及字符串整块仍未通过；保留派生表连接、变量过滤、TEXT 元数据、日期/浮点声明与常量诊断缺口。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核；失败实验/编译日志保留。官方输入、tester 和比较器不改。[本次逐文件及源码实验](docs/mo-regression.md#2026-11-14-数值-likeoct-null-及-char-写入边界定向核查)。
+
 ### 2026-11-14 — 直接 IN 投影修正及六文件核查（整块未通过）
 
 - Fixed：Rust 直接 IN/NOT IN 投影返回逻辑 BOOL，并复用字符串表达式标签格式；普通、JOIN、聚合共用投影 owner。持久视图 schema 和嵌套表达式保留旧类型契约，无格式或 wire 特判。

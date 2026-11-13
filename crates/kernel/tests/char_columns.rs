@@ -13,7 +13,7 @@ fn char_values_metadata_transactions_and_restart() {
     );
     sql(
         &mut session,
-        "INSERT INTO chars VALUES(1,'a  ','x',''),(2,'a','y',' '),(3,'中🙂文','z',NULL),(4,'abc  ','q','')",
+        "INSERT INTO chars VALUES(1,'a  ','x',''),(2,'a','y',' '),(3,'中🙂文','z',NULL),(4,'abc','q','')",
     );
     let result = sql(&mut session, "SELECT a,b,c FROM chars ORDER BY id");
     assert_eq!(
@@ -27,7 +27,7 @@ fn char_values_metadata_transactions_and_restart() {
             vec![
                 Cell::Text("a".into()),
                 Cell::Text("y".into()),
-                Cell::Text("".into())
+                Cell::Text(" ".into())
             ],
             vec![
                 Cell::Text("中🙂文".into()),
@@ -84,6 +84,8 @@ fn char_values_metadata_transactions_and_restart() {
             "HY000",
         ),
         ("UPDATE chars SET a='ab c' WHERE id=1", 1406, "22001"),
+        ("UPDATE chars SET a='abc ' WHERE id=1", 1406, "22001"),
+        ("INSERT INTO chars VALUES(5,'abc  ','x','')", 20101, "HY000"),
     ] {
         let error = session.execute(statement, &[], false).unwrap_err();
         assert_eq!((error.code, error.state), (code, state));
@@ -93,14 +95,14 @@ fn char_values_metadata_transactions_and_restart() {
         );
     }
     sql(&mut session, "BEGIN");
-    sql(&mut session, "UPDATE chars SET a='xyz ' WHERE id=1");
+    sql(&mut session, "UPDATE chars SET a='xyz' WHERE id=1");
     sql(&mut session, "ROLLBACK");
     assert_eq!(
         sql(&mut session, "SELECT a FROM chars WHERE id=1").rows,
         vec![vec![Cell::Text("a  ".into())]]
     );
     sql(&mut session, "ALTER TABLE chars ADD COLUMN d CHAR(3)");
-    sql(&mut session, "UPDATE chars SET d='abc ' WHERE id=1");
+    sql(&mut session, "UPDATE chars SET d='abc' WHERE id=1");
     drop(session);
     fixture.engine.take();
     let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();

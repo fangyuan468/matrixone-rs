@@ -366,12 +366,23 @@ pub(crate) fn eval(
             pattern,
             negated,
             ..
-        } => match (recurse(value_expr)?, recurse(pattern)?) {
+        } => match (
+            crate::string_functions::expansion_value(value_expr, &recurse)?,
+            crate::string_functions::expansion_value(pattern, &recurse)?,
+        ) {
             (Cell::Null, _) | (_, Cell::Null) => Ok(Cell::Null),
-            (value, pattern) => Ok(Cell::Int(i64::from(
+            (value, pattern_value) => Ok(Cell::Int(i64::from(
                 crate::like::matches(
-                    &crate::like::operand(value)?,
-                    &crate::like::operand(pattern)?,
+                    &crate::like::operand(
+                        value,
+                        &crate::bind::validate_expr_in(value_expr, schema, context)?,
+                        context.time_zone,
+                    )?,
+                    &crate::like::operand(
+                        pattern_value,
+                        &crate::bind::validate_expr_in(pattern, schema, context)?,
+                        context.time_zone,
+                    )?,
                     matches!(expr, Expr::ILike { .. }),
                     context.cancel,
                     context.like_patterns,

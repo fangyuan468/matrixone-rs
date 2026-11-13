@@ -7,6 +7,76 @@ fn text(value: &str) -> Cell {
 }
 
 #[test]
+fn char_assignments_reject_overlong_spaces_without_partial_writes() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY,s CHAR(3))");
+    sql(&mut s, "INSERT INTO t VALUES(1,'a  '),(2,'中文 ')");
+    let before = sql(&mut s, "SELECT * FROM t ORDER BY id").rows;
+    sql(&mut s, "BEGIN");
+    for query in [
+        "INSERT INTO t VALUES(3,'ok'),(4,'    ')",
+        "INSERT INTO t VALUES(3,SPACE(4))",
+        "INSERT INTO t SELECT 3,CONCAT('a','   ')",
+        "UPDATE t SET s=CONCAT(s,' ')",
+        "ALTER TABLE t ADD COLUMN bad CHAR(3) DEFAULT '    '",
+    ] {
+        assert!(s.execute(query, &[], false).is_err(), "{query}");
+        assert_eq!(sql(&mut s, "SELECT * FROM t ORDER BY id").rows, before);
+    }
+    let query = "UPDATE t SET s=? WHERE id=1";
+    s.execute(query, &[], true).unwrap();
+    assert!(s.execute(query, &[text("a   ")], false).is_err());
+    assert_eq!(sql(&mut s, "SELECT * FROM t ORDER BY id").rows, before);
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(sql(&mut s, "SELECT * FROM t ORDER BY id").rows, before);
+    assert_eq!(
+        sql(&mut s, "SELECT CAST('a  ' AS CHAR(3))").rows,
+        vec![vec![text("a  ")]]
+    );
+    assert!(
+        s.execute("SELECT CAST('a   ' AS CHAR(3))", &[], false)
+            .is_err()
+    );
+    // strToStr only checks positive widths; CHAR(0) preserves the bytes.
+    assert_eq!(
+        sql(&mut s, "SELECT CAST('a   ' AS CHAR(0))").rows,
+        vec![vec![text("a   ")]]
+    );
+}
+
+#[test]
+fn oct_null_binds_through_string_writes_and_parameters() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    let result = sql(
+        &mut s,
+        "SELECT OCT(NULL),OCT((NULL)),CONCAT_WS(',',OCT(NULL),OCT(8))",
+    );
+    assert_eq!(result.rows, vec![vec![Cell::Null, Cell::Null, text("10")]]);
+    assert_eq!(
+        (
+            result.columns[0].kind.as_str(),
+            result.columns[0].length,
+            result.columns[0].scale
+        ),
+        ("decimal", Some(38), Some(0))
+    );
+    sql(&mut s, "CREATE TABLE t(id INT PRIMARY KEY,s VARCHAR(30))");
+    let query = "INSERT INTO t VALUES(?,OCT(?))";
+    assert_eq!(s.execute(query, &[], true).unwrap().parameters, 2);
+    s.execute(query, &[Cell::Int(1), Cell::Null], false)
+        .unwrap();
+    s.execute(query, &[Cell::Int(2), Cell::Int(8)], false)
+        .unwrap();
+    assert_eq!(
+        sql(&mut s, "SELECT s FROM t ORDER BY id").rows,
+        vec![vec![Cell::Null], vec![text("10")]]
+    );
+    assert!(s.execute("SELECT OCT('invalid')", &[], false).is_err());
+}
+
+#[test]
 fn typed_string_writes_share_precision_timezone_and_insert_select() {
     let mut fixture = Fixture::new();
     let mut s = fixture.session();

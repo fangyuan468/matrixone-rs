@@ -293,3 +293,20 @@ Confirmed（变更前）：普通 UPDATE/DELETE 已在行扫描前绑定 WHERE�
 只纠正 Rust query 投影构造中的直接 IN/NOT IN 逻辑结果类型及复用字符串表达式格式器生成的标签，不在 Go/wire 特判。普通、JOIN、聚合均进入同一投影 owner。绑定及求值继续沿用现有 0/1/NULL 及比较规则；持久视图 schema 由独立 views owner 保持旧 INT 声明，避免改变存量视图目录/重启匹配或新建视图的读取器契约。完整嵌套谓词类型和持久视图 BOOL 元数据不在此有界修正内，仍登记差异；不引入存储格式或迁移。新增窄测覆盖投影、别名、预处理、NULL/行 IN、JOIN/聚合与视图重启。验收仍须保留 tester 拆列、SPACE 忽略及 BLOB 旧预期冲突，不把它们计为完整通过。
 
 最终 `c97b8827…` 的六文件核查：FORMAT 219/0/0/0、LENGTH 55/0/0/0 严格通过；SUBSTRING 255/4/0/0，IN 两处不再失败，四处 BLOB 旧预期冲突保留。REPEAT 107/1、RTRIM/LTRIM 152/2 仍 failed，SPACE 55/0/2/0 含忽略。本修正新增完整通过 0；19 项字符串窄测和库 Clippy/构建/inventory 通过。六文件阶段和字符串整块仍未通过，详见 [当前证据](../mo-regression.md#2026-11-14-in-投影修正及指定六文件定向核查)。
+
+
+## LIKE 数值操作数、OCT NULL 及 CHAR 写入边界（2026-11-14）
+
+在已交付 `6778115` / `c97b8827…` 上先实跑 LIKE operator、LIKE function、INSERT with function 三份未改原文件，分别为 154/6、40/8、37/12；后二者的级联和旧预期差异不能当独立能力或通过。仅实施这次已复现的字符串参数/赋值缺口，不扩展派生表连接、JSON、日期语法或 FLOAT(M,D)。
+
+固定 MO `f964de9…` 的 `list_operator.go` 为 LIKE 注册 CHAR/VARCHAR/TEXT 重载，`type_check.go::fixedTypeMatch/initFixed3` 会将有符号/无符号整数、FLOAT/DOUBLE、DECIMAL64/128 转入字符串重载。Rust 沿用 regex 匹配器、缓存、取消及预算，只在现有表达式绑定/求值入口复用类型化字符串展示和精确十进制字面量转换；保留 FLOAT 自身精度、UINT64_MAX 和 DECIMAL scale。普通表达式、过滤、写入及预处理使用同一入口。未实现的复合十进制计算继续拒绝，不用 f64 静默近似。BOOL、日期和 JSON 不在本次数值入口中开放；二进制 UTF-8 规则、ESCAPE/非 ASCII ILIKE 的既有限制不变，新 LIKE 持久视图仍拒绝。
+
+`list_builtIn.go::OCT` 为 STRICT 数值函数；固定匹配器将常量 NULL (`T_any`) 绑定到数值重载。只修复 OCT 的 NULL 字面量/参数准备期误拒绝，执行沿用既有 NULL 传播及 DECIMAL128 返回类型，不开放新的 OCT 类型转换。
+
+固定 `func_cast.go::strToStr` 按 Unicode 码点对非零目标宽度检查，超长尾空格同样报错；其中 TEXT 来源、CHAR/VARCHAR 目标宽度≥255 有特殊放行路径，本次未对齐，本地仍保留长度检查。修正此前本 ADR 的“CHAR 超出部分仅 ASCII 空格可裁剪”契约：写入、默认值及 ALTER 回填现在统一拒绝超长尾空格，不静默截断；合法尾空格原样保存。宽度零按固定源码跳过长度检查，CHAR(0) 保存原文，显式 CAST 采用相同零宽边界；仍受既有结果预算及 UTF-8 检查。旧已截断数据不恢复、不迁移，不改变 schema/Cell 表示、ABI 或格式。已有事务/语句原子性由原 write owner 负责。
+
+源码实验：直接导入 MO function 包因本机缺少 usearch.h/xxhash.h 未能构建，未修改 MO checkout；改在 target 提取固定 type_check.go 及 checkResult 定义、同一 LIKE/OCT overload 参数运行匹配实验。首次提取未调用 initFixed1/2/3，结果无效且保留，补上与真实 `function/init.go` 相同初始化后 24 组数值 LIKE 均选择字符串转换，OCT NULL 选择数值转换。独立 Go/Rust 整数与 FLOAT 格式化一致；提取 strToStr 的 RuneCountInString 判定验证中文和空格边界。上述都是源码/转换实验，不冒充整库 MO 执行或官方文件验收。
+
+本次只运行相关窄测、构建、库 Clippy、inventory 和直接原文件，不运行 make check、1009 或历史守护。官方回放结果另记，不以本段实现描述宣称文件或字符串整块通过；原六文件中的 tester/BLOB 冲突和 SPACE 忽略仍保留。
+
+最终 `7986f924…` 串行五文件：FORMAT 219/0/0/0、LENGTH 55/0/0/0、REPLACE 119/0/0/0 严格完整通过；LIKE operator 156/4/0/0、INSERT with function 40/9/0/0 仍失败，新增完整文件 0。34 项相关窄测通过、1 旧读取器条件忽略，库 Clippy/build/fmt/inventory 通过。371 份构建输入一致，原 34 另 29 份未在本候选执行，不与历史加总。五文件及字符串整块未通过，逐处剩余差异与实验见 [定向证据](../mo-regression.md#2026-11-14-数值-likeoct-null-及-char-写入边界定向核查)。

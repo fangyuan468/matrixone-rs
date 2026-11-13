@@ -481,8 +481,13 @@ fn validate_expr_with(
             }
             for value in [expr, pattern] {
                 let kind = validate_expr(value, schema)?;
-                if !kind.is_text() && !kind.is_binary() {
+                if crate::arithmetic::boolean_literal(value)
+                    || (!kind.is_text() && !kind.is_binary() && !kind.is_number())
+                {
                     return Err(Error::unsupported("LIKE requires string operands"));
+                }
+                if kind.is_number() {
+                    validate_expansion_argument(value, schema, subqueries)?;
                 }
             }
             Ok(Kind::Bool)

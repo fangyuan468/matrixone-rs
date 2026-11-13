@@ -1,5 +1,11 @@
 # MO 全功能缺口账本
 
+Confirmed（本次五文件，`7986f924…`）：FORMAT/LENGTH/REPLACE 严格完整通过 3 份，均为已通过范围的当前核实，新增完整通过 **0**；LIKE operator `156/4/0/0`、INSERT with function `40/9/0/0` 仍失败。数值 LIKE 两处、OCT NULL 及其少行级联、CHAR 错误截断导致的多行差异已消除，不计为完整文件通过。原 34 另 29 份未执行，不与 c97 六文件或 f9 十文件加总；五文件、原六文件及字符串整块均未通过。[本次逐文件、源码和实验](mo-regression.md#2026-11-14-数值-likeoct-null-及-char-写入边界定向核查)。
+
+本次剩余：LIKE 原行 195/203 派生表连接、231 TEXT 宽度、237 变量 WHERE（真实版本身份也不同）；INSERT 原行 34 常量转换诊断、55 UNIX_TIMESTAMP、56 DATE_ADD 语法、57 少行级联、87 FLOAT(M,D)/DOUBLE(M,D) 及 88/89/90/95 四处级联。级联不另算能力缺口。LIKE 辅助文件 `function/func_like.test` 只在 c97 实跑为 40/8/0/0，不在原 34，旧标签/类型预期和 JSON 函数缺口未实施修复，也未在当前候选重跑。常量错误含大量空格的旧 expected 也被 tester 分成多列，仍保留 failed；不改诊断、wire、tester 或忽略状态凑过。TEXT 大宽度转换特殊路径、完整协议及既有 REPEAT/RTRIM/SUBSTRING/SPACE 差异继续登记，本轮不扩成无限共同依赖。
+
+以下六文件及更早条目均为各自历史候选。
+
 Confirmed（指定六文件当前候选）：同一 `c97b8827…` 上 FORMAT `219/0/0/0`、LENGTH `55/0/0/0` 严格完整通过；REPEAT `107/1/0/0`、RTRIM/LTRIM `152/2/0/0`、SUBSTRING `255/4/0/0` 仍失败，SPACE `55/0/2/0` 含忽略。IN 两处投影类型/标签已修，SUBSTRING 不算通过。严格完整通过 **2 份**，相对本轮起点 3fa 新增 FORMAT **1 份**；原 34 另 28 份未跑，不加总历史。三处 tester 拆列与四处 BLOB/旧 VARCHAR 预期冲突已用固定源码、反射实验和实际回放核准，保留 failed，不改为 ignored。六文件阶段与字符串整块未通过。19 项字符串窄测、库 Clippy、构建、fmt、inventory 通过，未跑 make check/1009；完整 wire 元数据未核。直接 IN 投影 BOOL，持久视图/嵌套表达式保留原有类型契约；无新依赖、ABI、格式或部署。[当前逐文件、实验和边界](mo-regression.md#2026-11-14-in-投影修正及指定六文件定向核查)。
 
 以下为历史候选记录，不覆盖本次验收。

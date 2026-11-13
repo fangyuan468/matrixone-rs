@@ -1,5 +1,5 @@
 //! SQL LIKE matching with a per-statement resource budget and cache.
-use crate::types::{Cell, Error, Result, check_cancel};
+use crate::types::{Cell, Error, Kind, Result, check_cancel};
 use regex::{Regex, RegexBuilder};
 use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
@@ -11,11 +11,21 @@ const MAX_CACHED: usize = 4;
 #[derive(Default)]
 pub(crate) struct Patterns(RefCell<Vec<(String, Regex)>>);
 
-pub(crate) fn operand(value: Cell) -> Result<String> {
+pub(crate) fn operand(
+    value: Cell,
+    kind: &Kind,
+    zone: &crate::time_zone::TimeZone,
+) -> Result<String> {
     match value {
         Cell::Text(value) => Ok(value),
         Cell::Binary(value) => String::from_utf8(value)
             .map_err(|_| Error::unsupported("LIKE with non-UTF-8 bytes is not implemented")),
+        value if kind.is_number() => {
+            // MO fixedTypeMatch selects a string overload for numeric LIKE.
+            // Keep FLOAT's own precision and DECIMAL's exact coefficient/scale.
+            crate::string_functions::expansion_text(value, kind, zone)?
+                .ok_or_else(|| Error::unsupported("unexpected NULL LIKE operand"))
+        }
         _ => Err(Error::unsupported("LIKE requires string operands")),
     }
 }

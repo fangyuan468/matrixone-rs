@@ -4,6 +4,32 @@
 
 
 
+## 2026-11-14 数值 LIKE、OCT NULL 及 CHAR 写入边界定向核查
+
+Confirmed：先在已交付 `6778115` 的 `c97b8827…` 实跑 LIKE operator、INSERT with function 和辅助 LIKE function 基线；补齐已复现的三项转换/赋值缺口后，在同一二进制 `7986f924b987e0a1d1bffdbc567618ac3349795461da8a16d6c863f6b12a0beb` 严格串行回放下列五份未改原文件。**严格完整通过 3 份、失败 2 份，新增完整通过 0 份**；无忽略、异常或 infra。三份通过文件属于已有通过范围的重新核实，不再计新增；五文件阶段、先前六文件阶段及字符串整块仍未通过。原 34 本候选执行 5 份、另 29 份未执行，全部其余 1004 份未执行；辅助 LIKE function 只在 c97 执行，不属于原 34，不将其旧结果当作新验收。
+
+| 官方原文件 | c97 本次实际基线：成功/失败/忽略/异常 | 当前候选 | 严格完整通过 |
+|---|---|---|---|
+| `operator/like_operator.sql` | 154/6/0/0 | 156/4/0/0 | 否 |
+| `dml/insert/insert_with_function.sql` | 37/12/0/0 | 40/9/0/0 | 否 |
+| `function/func_string_format.test` | 本次未跑基线；已有交付 | 219/0/0/0 | 是，不计新增 |
+| `function/func_string_length.test` | 本次未跑基线；已有交付 | 55/0/0/0 | 是，不计新增 |
+| `function/func_string_replace.test` | 本次未跑基线；已有交付 | 119/0/0/0 | 是，不计新增 |
+
+| 缺口、代码实验及实施 | 固定 MO 源码或复用方案 | 实际结果与限制 |
+|---|---|---|
+| 数值 LIKE/ILIKE 参数 | `pkg/sql/plan/function/list_operator.go::LIKE`、`type_check.go::fixedTypeMatch/initFixed3`，初始化见 `function/init.go`；复用 Rust 既有类型化字符串展示和 regex owner | 提取固定匹配器后运行 24 组有符号/无符号整数、浮点和 DECIMAL64/128，均选择字符串转换；Go/Rust 整数/UINT64_MAX/FLOAT32 展示一致。窄测覆盖列/常量/参数、精确大数/scale、NULL、写入与超预算原子性。原 LIKE 行 221/226 不再失败；BOOL/日期/JSON、未实现复合十进制及持久 LIKE 视图仍拒绝 |
+| OCT(NULL) 绑定 | `list_builtIn.go::OCT` 数值 STRICT 重载，固定 `fixedTypeMatch` 对 `T_any` 的选择 | 提取匹配器证实 NULL 选择数值重载；只允许 NULL 字面量/准备期参数，沿用执行 NULL 传播与 DECIMAL128 返回。原 INSERT 行 28 和少行级联行 30 不再失败 |
+| CHAR 超长尾空格静默截断 | `func_cast.go::strToStr` 的非零宽度 Unicode 长度检查，复用原 write/string_cast、事务和预算 | 提取长度谓词验证中文与尾空格；移除本地尾空格裁剪，补默认值/ALTER/批次/参数/事务/重启窄测，CHAR(0) 按固定源码保留原文。原 INSERT 行 34 已拒绝但诊断仍不同，行 41 的错误多行不再出现。旧已截断数据不恢复；固定源码 TEXT 来源、目标宽度≥255 的特殊路径未对齐，本地仍检查长度 |
+
+失败文件的剩余差异逐处保留：LIKE 行 195/203 为派生表连接，231 为 TEXT 元数据宽度 0/1048576，237 为 SHOW VARIABLES WHERE 尚未实现；真实 `version_comment` 为 `mo-rust local-alpha`，不伪装成旧 expected 的 MatrixOne。INSERT 行 34 为常量转换诊断（旧错误文本中的空格也被 tester 分列，不以修 wire/标签消掉），55 为 UNIX_TIMESTAMP，56 为 DATE_ADD 非法语法诊断，57 为 55 的少行级联；87 为 FLOAT(M,D)/DOUBLE(M,D) 声明不支持，88/89/90/95 是四处级联。不将级联当独立能力，不改为 upstream-ignore。辅助 `function/func_like.test` 的 c97 基线为 40/8/0/0：行 13 的值正确，旧 expected 为无对应 SQL 别名的 VARCHAR `result`，固定重载返回 BOOL；46–52 为 JSON 函数未实现。本轮未实施 JSON/标签特判，未在新候选重跑该文件。
+
+最终输入的相关 Rust 窄测 **34 通过、0 失败、1 条件忽略**（`v47_reader_refuses_char_format` 缺旧读取器），库 Clippy、`make build`、fmt、inventory 均通过。362 个代码文件、83547 行，逐文件见 [inventory](code-size-report.md)。371 份构建输入在冻结和每次回放前后一致；固定 MO `f964de9…`、tester `309a0ca…`、classes/jars、官方 case/result/resources、夹具及参数与基线一致。每文件独立临时引擎/JVM，严格串行，是定向隔离回归。无新依赖、ABI、存储格式或部署，不操作现有 MO 容器。按本轮明确约束，未运行 make check、1009、历史守护、全仓 Go race/vet 或旧读取器；不将过去门禁当作新源码验证。完整 wire 元数据未核验，固定 tester 的标签及零行盲区仍在。
+
+失败实验和命令保留：直接导入 MO function 包因缺少 `usearch.h`/`xxhash.h` 无法构建；改为提取固定匹配器，首次漏调用 initFixed1/2/3 的输出无效，补真实初始化后才作为依据；首次 Rust 编译因局部 `pattern` 变量遮蔽 AST 失败，修复后窄测通过。文档补丁首次因标题不匹配而未应用，随后按实际标题修正。日志、源码摘要及最终逐处归因见 [审计](../compatibility/results/2026-11-14-string-like-conversions-audit-macos-arm64.json)。本轮不提高 REPEAT/RTRIM/LTRIM/SUBSTRING/SPACE 或六文件阶段状态。
+
+证据：[LIKE 基线](../compatibility/results/2026-11-14-string-like-baseline-regression-macos-arm64.json)、[INSERT 基线](../compatibility/results/2026-11-14-string-string-insert-baseline-regression-macos-arm64.json)、[辅助 LIKE 基线](../compatibility/results/2026-11-14-string-like-scalars-baseline-regression-macos-arm64.json)、[当前五文件](../compatibility/results/2026-11-14-string-like-conversions-final-regression-macos-arm64.json)。原始最终日志为 `target/mo-regression/writer-string-like-conversions-final-20261114-000` 至 `004`。以下均为历史候选记录，不与本次加总。
+
 ## 2026-11-14 IN 投影修正及指定六文件定向核查
 
 Confirmed：FORMAT 数学组合子范围已先提交推送为 `a5a93f7`。随后在同一 `be039156…` 实跑四文件基线，再修复 SUBSTRING 的直接 IN 投影类型/标签，最终同一二进制 `c97b8827c03a0e5b234fd785bbbcba1ba0c07cf39ac26f2626fdb1d622536942` 严格串行回放六份未改原文件。**严格完整通过 2 份、含忽略的 passed 1 份、失败 3 份**，无异常或 infra。原 34 另 28 份及历史守护未跑，不与 f9 十文件、其它候选或重叠报告相加。六文件阶段及字符串整块仍未通过，`selected_scope_accepted=false` 保留。

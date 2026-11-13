@@ -1,5 +1,11 @@
 # MO 替代能力矩阵
 
+Confirmed（数值 LIKE/OCT NULL/CHAR 写入边界）：当前同一 `7986f924…` 上 FORMAT `219/0/0/0`、LENGTH `55/0/0/0`、REPLACE `119/0/0/0` 严格完整通过；LIKE operator `156/4/0/0`、INSERT with function `40/9/0/0` 仍失败。当前核实严格通过 **3** 份，均为已有通过范围，新增完整通过 **0**；原 34 另 29 份、全部其余 1004 份未在当前候选执行，不与旧候选相加。数值 LIKE、OCT(NULL) 和超长尾空格静默截断已修；五文件阶段/字符串整块仍未通过。34 项相关窄测通过、1 旧读取器条件忽略，库 Clippy/build/fmt/inventory 通过；未跑 make check、1009 或历史守护，完整 wire 未核。原六文件中 REPEAT/RTRIM/LTRIM/SUBSTRING 失败、SPACE 含忽略的历史状态保留，本次未重跑，不提升六文件阶段。[逐文件、实验及剩余缺口](mo-regression.md#2026-11-14-数值-likeoct-null-及-char-写入边界定向核查)。
+
+用户可见变化：CHAR 超长尾空格现在拒绝，合法尾空格及 CHAR(0) 原文保留，旧已截断数据不恢复。数值 LIKE 沿用原匹配器/预算及类型化展示，BOOL/日期/JSON 和未实现复合十进制仍拒绝；OCT 仅补 NULL 绑定。无新依赖、ABI、格式或部署。固定源码 TEXT 来源到大宽度 CHAR/VARCHAR 的特殊放行路径未对齐，本地保留长度检查；不能将此补丁视为完整转换兼容。
+
+以下六文件及更早结果均为各自历史候选，不覆盖本次验收。
+
 Confirmed（指定六文件当前候选）：同一 `c97b8827…` 上 FORMAT `219/0/0/0`、LENGTH `55/0/0/0` 严格完整通过；REPEAT `107/1/0/0`、RTRIM/LTRIM `152/2/0/0`、SUBSTRING `255/4/0/0` 仍失败，SPACE `55/0/2/0` 含忽略。IN 两处投影类型/标签已修，SUBSTRING 不算通过。严格完整通过 **2 份**，相对本轮起点 3fa 新增 FORMAT **1 份**；原 34 另 28 份未跑，不加总历史。三处 tester 拆列与四处 BLOB/旧 VARCHAR 预期冲突已用固定源码、反射实验和实际回放核准，保留 failed，不改为 ignored。六文件阶段与字符串整块未通过。19 项字符串窄测、库 Clippy、构建、fmt、inventory 通过，未跑 make check/1009；完整 wire 元数据未核。直接 IN 投影 BOOL，持久视图/嵌套表达式保留原有类型契约；无新依赖、ABI、格式或部署。[当前逐文件、实验和边界](mo-regression.md#2026-11-14-in-投影修正及指定六文件定向核查)。
 
 以下为历史候选记录，不覆盖本次验收。

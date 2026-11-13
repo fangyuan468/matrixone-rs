@@ -241,7 +241,7 @@ fn convert_in(
                 .utf8_chunks()
                 .map(|c| c.valid().chars().count() + c.invalid().len())
                 .sum::<usize>();
-            if count > *n {
+            if *n != 0 && count > *n {
                 return Err(Error::new(
                     1406,
                     "22001",
@@ -251,22 +251,19 @@ fn convert_in(
         }
         return Ok(crate::string_functions::byte_cell(bytes));
     }
-    let mut text = String::from_utf8(bytes).map_err(|_| {
+    let text = String::from_utf8(bytes).map_err(|_| {
         Error::unsupported("non-UTF-8 conversion to a text column is not implemented")
     })?;
     if let Kind::Char(n) | Kind::Varchar(n) = target
-        && let Some((offset, _)) = text.char_indices().nth(*n)
+        && *n != 0
+        && text.chars().count() > *n
     {
-        if matches!(target, Kind::Char(_)) && text[offset..].chars().all(|ch| ch == ' ') {
-            text.truncate(offset);
-        } else {
-            let error = Error::new(
-                1406,
-                "22001",
-                format!("string value exceeds {n} characters"),
-            );
-            return Err(assignment_overflow(error, &text, input, target, column));
-        }
+        let error = Error::new(
+            1406,
+            "22001",
+            format!("string value exceeds {n} characters"),
+        );
+        return Err(assignment_overflow(error, &text, input, target, column));
     }
     Ok(Cell::Text(text))
 }
