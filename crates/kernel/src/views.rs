@@ -435,6 +435,11 @@ pub(crate) fn schema(
     impl Visitor for NewArithmetic<'_> {
         type Break = ();
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if matches!(expr, Expr::Ceil { .. } | Expr::Floor { .. })
+                || matches!(expr, Expr::Function(f) if crate::scalar_math::supports(&f.name.to_string().to_ascii_lowercase()))
+            {
+                return ControlFlow::Break(());
+            }
             if matches!(expr, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("abs"))
                 && !matches!(crate::bind::validate_expr(expr, self.0), Ok(kind) if crate::vector_ops::is_vector(&kind))
             {

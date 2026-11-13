@@ -4,6 +4,17 @@
 
 
 
+## 2026-11-14 FORMAT 数学组合子范围验收
+
+Confirmed：已交付头 `b36c799…` 为本次起点。当前同一二进制 `be039156cdc5ca3b373deb62be4cf4a2219c7b94f6b67b1efcd3242cbe5af76d` 仅串行回放两份未改官方原文件：FORMAT **219/0/0/0**、LENGTH **55/0/0/0**，两份均严格完整通过，无忽略、异常或 infra。相对 `3fa16f8b…`，新增完整通过 FORMAT **1 份**，LENGTH 保持。原 34 另 32 份、其余全部 1007 份及历史守护未执行；不与 f9 十文件或其它候选加总。两文件子范围通过，字符串整块仍未通过。
+
+- 实现：新增 SIN/COS/TAN/COT/ATAN/SINH/EXP/POWER（含 POW）及默认 scale 的 CEIL/CEILING/FLOOR/ROUND。复用 Rust std f64 数学、已有 numeric_cast，整数舍入保留 UINT64_MAX；浮点 ROUND ties-to-even。CEIL 文本严格 ParseFloat，FLOOR/ROUND 文本按 MO 重载转 INT64。文本 MOD 按另一数值参数类型转换并保留宽度、NULL/除零和原子性。
+- 源码与实验：固定 MO `f964de9…` 的 `list_builtIn.go`、`func_builtin.go`、`vectorize/momath/math.go`、`func_binary.go`、`type_check.go`、`func_cast.go`。源码 Go 探针和 Rust std 七组数学结果在 1e-15 相对精度内一致；舍入 ties、整数文本、非法格式文本及溢出/域边界已实验。源码的 parser 直接调用复现行 152 的确切位置和 near 片段；`preinsert -> constraint_util::BatchDataNotNullCheck` 与 moerr 实验确认 NULL 写入 3819/HY000；`compile/ddl.go` 确认重复建表携带表名。不是按官方 SQL 或旧 expected 特判。
+- 验证：9 项相关 Rust 窄测通过，库 Clippy、fmt、构建、inventory 通过；371 份构建输入与官方回放一致。初次测试编译接口错误、NULL/BOOL 夹具断言及 FORMAT 内 DECIMAL 被误穿透的绑定失败已修复，失败日志保留。未运行 make check、1009、历史守护、全仓 Go race/vet 或旧读取器条件项，不以旧门禁覆盖新源码。
+- 边界：只开放有限数学重载，DECIMAL 舍入、scale/日期单位、BOOL/二进制数学、非有限结果及新增持久数学视图仍拒绝。无新依赖、ABI、存储格式或部署。完整协议元数据未核验。其余四份指定字符串文件待后续当前候选复现；保留其历史 tester 拆列表头失败及 SPACE 忽略，不改原 case/result/tester。
+
+机器证据：[官方逐文件报告](../compatibility/results/2026-11-14-string-format-math-final-regression-macos-arm64.json)、[源码实验、工程及失败审计](../compatibility/results/2026-11-14-string-format-math-audit-macos-arm64.json)。原日志位于 `target/mo-regression/writer-string-format-math-final-20261114-000`、`001`；开发实验和日志位于 `target/string-format-math-20261114/`。
+
 ## 2026-11-14 LENGTH 子范围及 FORMAT/SUBSTRING 定向接续
 
 **Confirmed：十文件子范围已实际提交推送为 `f9e8c7855ce54f119d9f3227002bf9137020c597`，本地与真实远端核对一致。随后只推进指定六文件中的产品缺口。最终二进制 `3fa16f8bf103f2a6294df89fe6f2dd91ac6ba220e1cf7c29a07a1a254d9878c8` 上只串行执行 LENGTH 和 FORMAT，LENGTH 新增严格完整通过 1 份；FORMAT 仍失败。原 34 另 32 份、全部其余 1007 份及历史守护未在最终候选执行，不与 bbd 十文件或不同候选结果相加。LENGTH 子范围通过，双文件阶段及字符串整块仍未通过。**

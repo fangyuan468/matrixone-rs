@@ -656,9 +656,12 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
     match (&field.kind, value) {
         (_, Cell::Null) if field.nullable => Ok(Cell::Null),
         (_, Cell::Null) => Err(Error::new(
-            1048,
-            "23000",
-            format!("column {} cannot be NULL", field.name),
+            3819,
+            "HY000",
+            format!(
+                "constraint violation: Column '{}' cannot be null",
+                field.name
+            ),
         )),
         (kind, value) if kind.is_binary() || kind.is_text() => {
             crate::string_cast::assignment(value, kind)

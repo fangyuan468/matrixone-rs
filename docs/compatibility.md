@@ -1,5 +1,7 @@
 # MO 替代能力矩阵
 
+Confirmed（FORMAT 有界子范围）：同一 `be039156…` 上 FORMAT `219/0/0/0`、LENGTH `55/0/0/0` 均严格完整通过，无忽略、异常或 infra；相对已提交上一候选 `3fa16f8b…`，新增 FORMAT **1 份**。原 34 另 32 份及历史守护未跑，不与 f9 十文件加总；字符串整块仍未验收。9 项窄测、库 Clippy、构建、fmt、inventory 通过，未跑 make check 或 1009。七组固定 MO/std 数学实验、文本转换和三处诊断均有源码及实际结果。默认 scale 之外的舍入、DECIMAL 舍入、BOOL/二进制数学、非有限结果和新增持久视图仍拒绝，无依赖/ABI/格式或部署变动；完整 wire 元数据未核。REPEAT、RTRIM/LTRIM、SPACE、SUBSTRING 待当前候选复现。[本次逐文件及实验](mo-regression.md#2026-11-14-format-数学组合子范围验收)。
+
 Confirmed（本次有界接续）：最终 `3fa16f8b…` 仅串行回放 LENGTH `55/0/0/0`（新增严格完整通过 **1**）及 FORMAT `207/12/0/0`（仍失败），原 34 另 32 份未执行，无忽略、异常或 infra。前一 `7b9d2722…` 上 SUBSTRING `253/6/0/0`，最终未重跑，不视为当前验收；不继承已推送 `f9e8c78` 的 bbd 十文件通过数。LENGTH 子范围通过，FORMAT 和字符串整块仍未通过。[逐文件及关键缺口](mo-regression.md#2026-11-14-length-子范围及-formatsubstring-定向接续)。
 
 补入无条件 INNER JOIN、单表 HAVING 来源诊断、省略 INTO 的 INSERT、MID/SUBSTR 的 FROM/FOR、嵌套 CAST 标签和文本到 BIGINT 的受检转换；FORMAT 复用固定 MO `pkg/vectorize/format/format.go` 的 locale、数字前缀和 scale/舍入规则，受 4 MiB 预算，非 ASCII 数字和持久函数视图仍拒绝。35 项窄测在前一候选通过，BIGINT 改动后 20 项受影响窄测、最终库 Clippy 和构建通过；8 组源码探针与真实 MySQL 预处理客户端一致，不等于整文件通过。FORMAT 余 8 处数学依赖、1 处文本 MOD 转换、3 处拒绝诊断差异；SUBSTRING 的 IN BOOL 元数据涉及存量视图类型，BLOB 四处旧 VARCHAR 预期与固定源码冲突。未重跑全仓门禁、旧读取器、历史守护或全量，无依赖/ABI/格式/部署变动，未改官方文件或 tester。

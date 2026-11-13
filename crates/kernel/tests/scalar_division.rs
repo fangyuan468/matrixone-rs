@@ -73,7 +73,6 @@ fn division_and_remainder_preserve_precedence_nulls_and_bounds() {
         "SELECT 1.5 % 1",
         "SELECT (0.1+0.2) % (0.1+0.1)",
         "SELECT (0.1+0.2) / (0.1+0.1)",
-        "SELECT '1' MOD 2",
     ] {
         assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
     }

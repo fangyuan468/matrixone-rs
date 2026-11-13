@@ -499,7 +499,11 @@ pub(crate) fn execute(
                 if create.if_not_exists {
                     return Ok(Reply::default());
                 }
-                return Err(Error::new(1050, "42S01", "table already exists"));
+                return Err(Error::new(
+                    1050,
+                    "42S01",
+                    format!("table {} already exists", name.rsplit('.').next().unwrap()),
+                ));
             }
             let mut schema = schema(&create, true)?;
             for field in &mut schema.fields {

@@ -680,14 +680,11 @@ pub(crate) fn eval(
                     return crate::vector_ops::arithmetic(a, b, op);
                 }
                 if *op == BinaryOperator::Divide {
-                    let single = crate::bind::validate_expr_in(left, schema, context)?
-                        == Kind::Float32
-                        && crate::bind::validate_expr_in(right, schema, context)? == Kind::Float32;
                     return crate::arithmetic::evaluate(
                         op,
                         a,
                         b,
-                        single,
+                        result_kind.as_ref().unwrap(),
                         context.division_by_zero_is_error,
                     );
                 }
@@ -766,13 +763,21 @@ pub(crate) fn eval(
                 };
             }
             if matches!(op, BinaryOperator::MyIntegerDivide | BinaryOperator::Modulo) {
-                let single = crate::bind::validate_expr_in(left, schema, context)? == Kind::Float32
-                    && crate::bind::validate_expr_in(right, schema, context)? == Kind::Float32;
+                // DIV returns INT64, but two FLOAT operands still divide at
+                // their original precision before truncating the quotient.
+                let calculation_kind = if *op == BinaryOperator::MyIntegerDivide
+                    && crate::bind::validate_expr_in(left, schema, context)? == Kind::Float32
+                    && crate::bind::validate_expr_in(right, schema, context)? == Kind::Float32
+                {
+                    Kind::Float32
+                } else {
+                    result_kind.unwrap()
+                };
                 return crate::arithmetic::evaluate(
                     op,
                     a,
                     b,
-                    single,
+                    &calculation_kind,
                     context.division_by_zero_is_error,
                 );
             }
@@ -786,6 +791,19 @@ pub(crate) fn eval(
                 BinaryOperator::GtEq => !cmp.is_lt(),
                 _ => return Err(Error::unsupported("operator is not implemented")),
             })))
+        }
+        round @ (Expr::Ceil { expr: value, field } | Expr::Floor { expr: value, field }) => {
+            crate::scalar_math::rounding_ast(field)?;
+            let kind = crate::bind::validate_expr_in(round, schema, context)?;
+            crate::scalar_math::evaluate(
+                if matches!(round, Expr::Ceil { .. }) {
+                    "ceil"
+                } else {
+                    "floor"
+                },
+                vec![crate::string_functions::numeric_value(value, &recurse)?],
+                &kind,
+            )
         }
         Expr::Extract { field, expr, .. } => {
             let kind = crate::bind::validate_expr_in(expr, schema, context)?;
@@ -887,6 +905,14 @@ pub(crate) fn eval(
                     };
                     crate::temporal_components::evaluate(name, recurse(value)?, context.time_zone)
                 }
+                name if crate::scalar_math::supports(name) => {
+                    let kind = crate::bind::validate_expr_in(expr, schema, context)?;
+                    let values = values
+                        .iter()
+                        .map(|value| crate::string_functions::numeric_value(value, &recurse))
+                        .collect::<Result<Vec<_>>>()?;
+                    crate::scalar_math::evaluate(name, values, &kind)
+                }
                 "mod" if values.len() == 2 => {
                     let kind = crate::bind::validate_expr_in(expr, schema, context)?;
                     let left = crate::string_functions::numeric_value(values[0], &recurse)?;
@@ -898,15 +924,11 @@ pub(crate) fn eval(
                             context.division_by_zero_is_error,
                         );
                     }
-                    let single = crate::bind::validate_expr_in(values[0], schema, context)?
-                        == Kind::Float32
-                        && crate::bind::validate_expr_in(values[1], schema, context)?
-                            == Kind::Float32;
                     crate::arithmetic::evaluate(
                         &BinaryOperator::Modulo,
                         left,
                         right,
-                        single,
+                        &kind,
                         context.division_by_zero_is_error,
                     )
                 }

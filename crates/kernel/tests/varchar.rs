@@ -54,7 +54,7 @@ fn varchar_unicode_parameters_atomic_writes_and_restart() {
         s.execute("INSERT INTO strings VALUES(5,'ok',NULL)", &[], false)
             .unwrap_err()
             .code,
-        1048
+        3819
     );
     sql(&mut s, "INSERT INTO strings VALUES(5,123,'x')");
     assert_eq!(

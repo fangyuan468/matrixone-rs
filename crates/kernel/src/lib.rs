@@ -24,6 +24,7 @@ mod ownership;
 mod password_policy;
 mod query;
 mod relation_bind;
+mod scalar_math;
 mod schema;
 mod sequences;
 mod series;

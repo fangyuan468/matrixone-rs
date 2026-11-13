@@ -215,6 +215,22 @@ fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
     let dialect: &dyn Dialect = if legacy { &MySqlDialect {} } else { &MoDialect };
     let mut tokens = tokenize(sql, legacy)?;
     if !legacy {
+        // MO Lexer.toFloat rejects overflowing scientific literals before
+        // binding. Keep exact DECIMAL literals and persisted legacy SQL on
+        // their existing paths; report this lexer failure at the numeric span.
+        for token in &tokens {
+            if let Token::Number(number, _) = &token.token
+                && number.contains(['e', 'E'])
+                && number.parse::<f64>().is_ok_and(|value| !value.is_finite())
+            {
+                return Err(syntax_error(
+                    sql,
+                    &tokens,
+                    &ParserError::ParserError("floating literal overflow".into()),
+                    token.clone(),
+                ));
+            }
+        }
         normalize_cast_integer_aliases(&mut tokens);
         for token in &mut tokens {
             if let Token::Word(word) = &token.token

@@ -1,0 +1,229 @@
+{
+  "parent_commit": "b36c79927d28bcddca7e244e6696315015e514d5",
+  "binary_sha256": "be039156cdc5ca3b373deb62be4cf4a2219c7b94f6b67b1efcd3242cbe5af76d",
+  "source_inputs": 371,
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "official_result": "compatibility/results/2026-11-14-string-format-math-final-regression-macos-arm64.json",
+  "official_case_result_unchanged": true,
+  "selected_scope_accepted": true,
+  "strict_complete_files": [
+    "function/func_string_format.test",
+    "function/func_string_length.test"
+  ],
+  "new_strict_complete_original34": [
+    "function/func_string_format.test"
+  ],
+  "relative_to_binary": "3fa16f8bf103f2a6294df89fe6f2dd91ac6ba220e1cf7c29a07a1a254d9878c8",
+  "original34_unexecuted": [
+    "charset_collation/charset_collation_advanced.sql",
+    "charset_collation/charset_collation_basic.sql",
+    "charset_collation/charset_collation_errors.sql",
+    "dml/insert/insert_duplicate.sql",
+    "dml/insert/insert_with_function.sql",
+    "dml/select/limit.sql",
+    "dtype/binary.test",
+    "dtype/text.test",
+    "dtype/text_1.sql",
+    "dtype/text_blob.sql",
+    "fulltext/fulltext2.sql",
+    "function/builtin.sql",
+    "function/func_aggr_sum.test",
+    "function/func_geometry.test",
+    "function/func_json_arrow.sql",
+    "function/func_percent_rank.sql",
+    "function/func_string_concat_ws.test",
+    "function/func_string_lpad_rpad.test",
+    "function/func_string_octet_length.test",
+    "function/func_string_repeat.sql",
+    "function/func_string_replace.test",
+    "function/func_string_reverse.test",
+    "function/func_string_rtrim_ltrim.test",
+    "function/func_string_space.test",
+    "function/func_string_substring.test",
+    "function/func_substr.sql",
+    "function/function_instr.sql",
+    "function/function_mid.sql",
+    "function/function_split_part.sql",
+    "function/function_substring_index.sql",
+    "function/table_func_generate_series.test",
+    "operator/like_operator.sql"
+  ],
+  "other_binaries_not_summed": true,
+  "string_expansion_stage_accepted": false,
+  "make_check_executed": false,
+  "full_1009_executed": false,
+  "prior_guard_set_executed": false,
+  "go_race_vet_executed": false,
+  "old_reader_tests_executed": 0,
+  "full_wire_metadata_verified": false,
+  "engineering": [
+    {
+      "command": [
+        "cargo",
+        "clippy",
+        "-p",
+        "mors-kernel",
+        "--lib",
+        "--locked",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 5.16,
+      "log": "target/string-format-math-20261114/clippy.log"
+    },
+    {
+      "command": [
+        "make",
+        "inventory"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.39,
+      "log": "target/string-format-math-20261114/inventory.log"
+    },
+    {
+      "command": [
+        "make",
+        "build"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 35.34,
+      "log": "target/string-format-math-20261114/build.log"
+    }
+  ],
+  "narrow_tests": {
+    "command": "cargo test -p mors-kernel --test format_math --test scalar_division --test varchar",
+    "passed": 9,
+    "failed": 0,
+    "ignored": 0,
+    "log": "   Compiling mors-kernel v0.0.1 (/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/crates/kernel)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.39s\n     Running tests/format_math.rs (target/debug/deps/format_math-5e6518303de0feda)\n\nrunning 4 tests\ntest source_verified_diagnostics_reject_invalid_writes_before_changes ... ok\ntest text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy ... ok\ntest format_composes_with_scalar_math_and_preserves_integer_rounding ... ok\ntest math_conversion_errors_and_failed_writes_remain_atomic ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s\n\n     Running tests/scalar_division.rs (target/debug/deps/scalar_division-f85416556357ae52)\n\nrunning 3 tests\ntest division_and_remainder_preserve_precedence_nulls_and_bounds ... ok\ntest division_supports_rows_parameters_and_atomic_writes ... ok\ntest division_by_zero_obeys_dml_context_and_statement_atomicity ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s\n\n     Running tests/varchar.rs (target/debug/deps/varchar-97bf71a2480e4269)\n\nrunning 2 tests\ntest varchar_unicode_parameters_atomic_writes_and_restart ... ok\ntest varchar_format_upgrade_is_atomic_monotonic_and_sequences_are_optional ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s\n\n"
+  },
+  "retained_failures": [
+    {
+      "file": "target/string-format-math-20261114/narrow-1.log",
+      "log": "   Compiling mors-kernel v0.0.1 (/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/crates/kernel)\nerror[E0599]: no method named `prepare` found for struct `Session` in the current scope\n  --> crates/kernel/tests/format_math.rs:89:10\n   |\n88 | /     session\n89 | |         .prepare(\"SELECT SIN(?), POWER(?,2), CEIL(?)\")\n   | |         -^^^^^^^ method not found in `Session`\n   | |_________|\n   |\n\nerror[E0658]: use of unstable library feature `str_as_str`\n   --> crates/kernel/tests/format_math.rs:247:34\n    |\n247 |         (error.code, error.state.as_str(), error.message.as_str()),\n    |                                  ^^^^^^\n    |\n    = note: see issue #130366 <https://github.com/rust-lang/rust/issues/130366> for more information\n\nSome errors have detailed explanations: E0599, E0658.\nFor more information about an error, try `rustc --explain E0599`.\nerror: could not compile `mors-kernel` (test \"format_math\") due to 2 previous errors\nwarning: build failed, waiting for other jobs to finish...\n"
+    },
+    {
+      "file": "target/string-format-math-20261114/narrow-2.log",
+      "log": "   Compiling mors-kernel v0.0.1 (/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/crates/kernel)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.17s\n     Running tests/format_math.rs (target/debug/deps/format_math-5e6518303de0feda)\n\nrunning 4 tests\ntest text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy ... FAILED\ntest math_conversion_errors_and_failed_writes_remain_atomic ... FAILED\ntest source_verified_diagnostics_reject_invalid_writes_before_changes ... ok\ntest format_composes_with_scalar_math_and_preserves_integer_rounding ... ok\n\nfailures:\n\n---- text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy stdout ----\n\nthread 'text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy' (321128662) panicked at crates/kernel/tests/common/mod.rs:43:29:\nSELECT '7'%2, MOD(-7,'2'), '7'%CAST(2 AS TINYINT), CAST(7 AS UNSIGNED)%'2', '7.5'%CAST(2 AS DOUBLE), '7.5'%CAST(2 AS FLOAT), '7'%0, NULL%'x': Error { code: 1235, state: \"0A000\", message: \"division and remainder for these types are not implemented\", fatal: false }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- math_conversion_errors_and_failed_writes_remain_atomic stdout ----\n\nthread 'math_conversion_errors_and_failed_writes_remain_atomic' (321128660) panicked at crates/kernel/tests/format_math.rs:141:9:\nSELECT SIN(TRUE)\n\n\nfailures:\n    math_conversion_errors_and_failed_writes_remain_atomic\n    text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy\n\ntest result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s\n\nerror: test failed, to rerun pass `-p mors-kernel --test format_math`\n"
+    },
+    {
+      "file": "target/string-format-math-20261114/narrow-3.log",
+      "log": "   Compiling mors-kernel v0.0.1 (/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/crates/kernel)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.17s\n     Running tests/format_math.rs (target/debug/deps/format_math-5e6518303de0feda)\n\nrunning 4 tests\ntest text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy ... FAILED\ntest source_verified_diagnostics_reject_invalid_writes_before_changes ... ok\ntest format_composes_with_scalar_math_and_preserves_integer_rounding ... ok\ntest math_conversion_errors_and_failed_writes_remain_atomic ... ok\n\nfailures:\n\n---- text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy stdout ----\n\nthread 'text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy' (321131472) panicked at crates/kernel/tests/format_math.rs:204:9:\nassertion `left == right` failed\n  left: \"DECIMAL division and remainder are not implemented\"\n right: \"invalid argument cast to int, bad value 47,832.43\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s\n\nerror: test failed, to rerun pass `-p mors-kernel --test format_math`\n"
+    }
+  ],
+  "fixed_source_paths_sha256": {
+    "pkg/vectorize/momath/math.go": "c09acd77cf2095bd0fe2f91016f1439f7d55f97bdbff79b69a2c11117ae84e3d",
+    "pkg/sql/plan/function/func_binary.go": "2fe6f7df6487f28c088ad295440085ded6f5a19a26a44dd79c5b4769f041a52e",
+    "pkg/sql/plan/function/type_check.go": "d664c0b27185884baf1cfeae36adf1ba19d3467927e29873a9265d112bdb1dc1",
+    "pkg/sql/parsers/dialect/mysql/mysql_lexer.go": "612a2044f0970eb3b6432793f36a7c6716f16c6a00b282c53b7b290a66ba418f",
+    "pkg/sql/plan/build_constraint_util.go": "84d91ecc8298b3c52292401029b38f9ff062492c580e10f61daf293de555f103",
+    "pkg/common/moerr/error.go": "0c330cb2e2db64840ccc38713191397c2e416f972f234a8a5cd4a2f45ed94d7e",
+    "pkg/sql/plan/function/list_builtIn.go": "e2a386523a39c91ebfa74472ea355e33ed423004fff68456dba3a985e8e81458",
+    "pkg/sql/plan/function/func_builtin.go": "4aa93edf66adc7fbb3887cea1df3831e0aaa40249d0cf13b8a251fcfcec3f2ab",
+    "pkg/sql/plan/function/func_cast.go": "8e343d4aff366b609280b8d31254101e795bd47de80005a43c0ac3af83de666a",
+    "pkg/sql/colexec/preinsert/preinsert.go": "c9904a5c142033a49e3758369015b0046c7f433329b8aabad2d8881be4f5982e",
+    "pkg/sql/colexec/constraint_util.go": "72ab8ccb49d31c6bdd531e73e9480b241aad1bceb2877a7d486148da29b52638",
+    "pkg/sql/compile/ddl.go": "43cd9eaff6fcdd0c3d65364edf866117c6c2d1db3987baddf107a746d817511c",
+    "pkg/sql/plan/function/list_operator.go": "b4afac8a773fd42f77b6596269369b4ef1ef05855f25fae4d9874c5d44ebdd01"
+  },
+  "source_license": "MatrixOne Apache-2.0; source probes call momath and parser directly; three float rounding bodies are extracted unchanged; strToSigned probe extracts its non-binary parsing body with byte/string and return-type adapters. No reference checkout was modified.",
+  "experiments": {
+    "mo_math_probe.go": "package main\nimport(\"context\";\"encoding/json\";\"fmt\";\"math\";\"os\";\"strconv\"; m \"github.com/matrixorigin/matrixone/pkg/vectorize/momath\"; \"github.com/matrixorigin/matrixone/pkg/sql/parsers\"; \"github.com/matrixorigin/matrixone/pkg/sql/parsers/dialect\")\nfunc emit(v any){json.NewEncoder(os.Stdout).Encode(v)}\nfunc main(){\nfor _,c:=range []struct{n string;x float64;f func(float64)(float64,error)}{{\"sin\",-3,m.Sin},{\"tan\",2,m.Tan},{\"cos\",1,m.Cos},{\"cot\",45,m.Cot},{\"cot\",0,m.Cot},{\"atan\",75,m.Atan},{\"sinh\",90,m.Sinh},{\"sinh\",1000,m.Sinh},{\"exp\",4,m.Exp},{\"exp\",1000,m.Exp}} {v,e:=c.f(c.x);emit(map[string]any{\"op\":c.n,\"input\":c.x,\"result\":fmt.Sprint(v),\"error\":fmt.Sprint(e)})}\nfor _,x:=range []float64{-1.25,2.5,3.5,47832.43,-38902093.7}{emit(map[string]any{\"input\":x,\"ceil\":ceilFloat64(x,0),\"floor\":floorFloat64(x,0),\"round\":roundFloat64(x,0)})}\nfor _,x:=range []string{\"46,787,698.0000\",\" 12.5 \",\"1e309\",\"2.5\"}{v,e:=strconv.ParseFloat(x,64);emit(map[string]any{\"op\":\"ceil_text_parse\",\"input\":x,\"result\":fmt.Sprint(v),\"error\":fmt.Sprint(e)});i,ie:=strconv.ParseInt(x,10,64);emit(map[string]any{\"op\":\"integer_text_parse\",\"input\":x,\"result\":i,\"error\":fmt.Sprint(ie)})}\nfor _,sql:=range []string{\"INSERT INTO format_02 VALUES(6, -1.8976931348623157E+308, 0);\",\"SELECT 1e309\",\"SELECT 1e308\"}{_,e:=parsers.ParseOne(context.Background(),dialect.MYSQL,sql,1);emit(map[string]any{\"op\":\"parser\",\"sql\":sql,\"error\":fmt.Sprint(e)})}\n}\n\nfunc ceilFloat64(x float64, digits int64) float64 {\n\tif digits == 0 {\n\t\treturn math.Ceil(x)\n\t}\n\tscale := math.Pow10(int(digits))\n\tvalue := x * scale\n\tx = math.Ceil(value) / scale\n\treturn x\n}\n\nfunc floorFloat64(x float64, digits int64) float64 {\n\tif digits == 0 {\n\t\treturn math.Floor(x)\n\t}\n\tscale := math.Pow10(int(digits))\n\tvalue := x * scale\n\treturn math.Floor(value) / scale\n}\n\nfunc roundFloat64(x float64, digits int64) float64 {\n\tif digits == 0 {\n\t\tx = math.RoundToEven(x)\n\t} else if digits >= 308 { // the range of float64\n\t} else if digits <= -308 {\n\t\tx = 0\n\t} else {\n\t\tvar abs_digits uint64\n\t\tif digits < 0 {\n\t\t\tabs_digits = uint64(-digits)\n\t\t} else {\n\t\t\tabs_digits = uint64(digits)\n\t\t}\n\t\tvar tmp = math.Pow(10.0, float64(abs_digits))\n\n\t\tif digits > 0 {\n\t\t\tvar value_mul_tmp = x * tmp\n\t\t\tx = math.RoundToEven(value_mul_tmp) / tmp\n\t\t} else {\n\t\t\tvar value_div_tmp = x / tmp\n\t\t\tx = math.RoundToEven(value_div_tmp) * tmp\n\t\t}\n\t}\n\treturn x\n}\n",
+    "mo-math-probe.jsonl": "{\"error\":\"\\u003cnil\\u003e\",\"input\":-3,\"op\":\"sin\",\"result\":\"-0.1411200080598672\"}\n{\"error\":\"\\u003cnil\\u003e\",\"input\":2,\"op\":\"tan\",\"result\":\"-2.185039863261519\"}\n{\"error\":\"\\u003cnil\\u003e\",\"input\":1,\"op\":\"cos\",\"result\":\"0.5403023058681398\"}\n{\"error\":\"\\u003cnil\\u003e\",\"input\":45,\"op\":\"cot\",\"result\":\"0.6173696237835573\"}\n{\"error\":\"invalid argument cot, bad value 0\",\"input\":0,\"op\":\"cot\",\"result\":\"0\"}\n{\"error\":\"\\u003cnil\\u003e\",\"input\":75,\"op\":\"atan\",\"result\":\"1.557463783500751\"}\n{\"error\":\"\\u003cnil\\u003e\",\"input\":90,\"op\":\"sinh\",\"result\":\"6.102016471589204e+38\"}\n{\"error\":\"data out of range: data type float64, DOUBLE value is out of range in 'sinh(1000)'\",\"input\":1000,\"op\":\"sinh\",\"result\":\"0\"}\n{\"error\":\"\\u003cnil\\u003e\",\"input\":4,\"op\":\"exp\",\"result\":\"54.598150033144236\"}\n{\"error\":\"data out of range: data type float64, DOUBLE value is out of range in 'exp(1000)'\",\"input\":1000,\"op\":\"exp\",\"result\":\"0\"}\n{\"ceil\":-1,\"floor\":-2,\"input\":-1.25,\"round\":-1}\n{\"ceil\":3,\"floor\":2,\"input\":2.5,\"round\":2}\n{\"ceil\":4,\"floor\":3,\"input\":3.5,\"round\":4}\n{\"ceil\":47833,\"floor\":47832,\"input\":47832.43,\"round\":47832}\n{\"ceil\":-38902093,\"floor\":-38902094,\"input\":-38902093.7,\"round\":-38902094}\n{\"error\":\"strconv.ParseFloat: parsing \\\"46,787,698.0000\\\": invalid syntax\",\"input\":\"46,787,698.0000\",\"op\":\"ceil_text_parse\",\"result\":\"0\"}\n{\"error\":\"strconv.ParseInt: parsing \\\"46,787,698.0000\\\": invalid syntax\",\"input\":\"46,787,698.0000\",\"op\":\"integer_text_parse\",\"result\":0}\n{\"error\":\"strconv.ParseFloat: parsing \\\" 12.5 \\\": invalid syntax\",\"input\":\" 12.5 \",\"op\":\"ceil_text_parse\",\"result\":\"0\"}\n{\"error\":\"strconv.ParseInt: parsing \\\" 12.5 \\\": invalid syntax\",\"input\":\" 12.5 \",\"op\":\"integer_text_parse\",\"result\":0}\n{\"error\":\"strconv.ParseFloat: parsing \\\"1e309\\\": value out of range\",\"input\":\"1e309\",\"op\":\"ceil_text_parse\",\"result\":\"+Inf\"}\n{\"error\":\"strconv.ParseInt: parsing \\\"1e309\\\": invalid syntax\",\"input\":\"1e309\",\"op\":\"integer_text_parse\",\"result\":0}\n{\"error\":\"\\u003cnil\\u003e\",\"input\":\"2.5\",\"op\":\"ceil_text_parse\",\"result\":\"2.5\"}\n{\"error\":\"strconv.ParseInt: parsing \\\"2.5\\\": invalid syntax\",\"input\":\"2.5\",\"op\":\"integer_text_parse\",\"result\":0}\n{\"error\":\"You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 56 near \\\"1.8976931348623157E+308, 0);\\\";\",\"op\":\"parser\",\"sql\":\"INSERT INTO format_02 VALUES(6, -1.8976931348623157E+308, 0);\"}\n{\"error\":\"You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 12 near \\\" 1e309\\\";\",\"op\":\"parser\",\"sql\":\"SELECT 1e309\"}\n{\"error\":\"\\u003cnil\\u003e\",\"op\":\"parser\",\"sql\":\"SELECT 1e308\"}\n",
+    "rust_math_probe.rs": "fn main(){\nfor (name,x,y) in [(\"sin\",-3f64,(-3f64).sin()),(\"tan\",2.,2f64.tan()),(\"cos\",1.,1f64.cos()),(\"cot\",45.,(std::f64::consts::FRAC_PI_2-45.).tan()),(\"atan\",75.,75f64.atan()),(\"sinh\",90.,90f64.sinh()),(\"exp\",4.,4f64.exp())] {println!(\"{name}({x}): {y:.17e}\");}\nfor x in [-1.25f64,2.5,3.5,47832.43,-38902093.7] {println!(\"{x}: ceil={} floor={} round={}\",x.ceil(),x.floor(),x.round_ties_even());}\nassert_eq!(2.5f64.round_ties_even(),2.);assert_eq!(3.5f64.round_ties_even(),4.);\nassert!(!1000f64.exp().is_finite());assert!(!1000f64.sinh().is_finite());\n}",
+    "rust-math-probe.log": "sin(-3): -1.41120008059867214e-1\ntan(2): -2.18503986326151889e0\ncos(1): 5.40302305868139765e-1\ncot(45): 6.17369623783557309e-1\natan(75): 1.55746378350075099e0\nsinh(90): 6.10201647158920417e38\nexp(4): 5.45981500331442362e1\n-1.25: ceil=-1 floor=-2 round=-1\n2.5: ceil=3 floor=2 round=2\n3.5: ceil=4 floor=3 round=4\n47832.43: ceil=47833 floor=47832 round=47832\n-38902093.7: ceil=-38902093 floor=-38902094 round=-38902094\n",
+    "mo_cast_probe.go": "package main\nimport(\"context\";\"encoding/json\";\"fmt\";\"os\";\"strconv\";\"strings\";\"github.com/matrixorigin/matrixone/pkg/common/moerr\")\nfunc cast(v []byte,bitSize int)(int64,error){ctx:=context.Background();\ns := strings.TrimSpace(string(v))\n\t\t\t\tvar r int64\n\t\t\t\tvar err error\n\t\t\t\tif strings.HasPrefix(s, \"0x\") || strings.HasPrefix(s, \"0X\") {\n\t\t\t\t\tr, err = strconv.ParseInt(s[2:], 16, bitSize)\n\t\t\t\t} else {\n\t\t\t\t\tr, err = strconv.ParseInt(s, 10, bitSize)\n\t\t\t\t}\n\t\t\t\tif err != nil {\n\t\t\t\t\t// XXX I'm not sure if we should return the int8 / int16 / int64 info. or\n\t\t\t\t\t// just return the int. the old code just return the int. too much bvt result needs to update.\n\t\t\t\t\tif strings.Contains(err.Error(), \"value out of range\") {\n\t\t\t\t\t\treturn 0, moerr.NewOutOfRangef(ctx, fmt.Sprintf(\"int%d\", bitSize), \"value '%s'\", s)\n\t\t\t\t\t}\n\t\t\t\t\treturn 0, moerr.NewInvalidArg(ctx, \"cast to int\", s)\n\t\t\t\t}\n\t\t\t\treturn r,nil}\nfunc main(){for _,c:=range []struct{s string;bits int}{{\" 7 \",64},{\"0x10\",64},{\"47,832.43\",64},{\"454,987,456,415\",64},{\"2.5\",64},{\"256\",8}} {v,e:=cast([]byte(c.s),c.bits);json.NewEncoder(os.Stdout).Encode(map[string]any{\"input\":c.s,\"bits\":c.bits,\"result\":v,\"error\":fmt.Sprint(e)})}; e:=moerr.NewConstraintViolationNoCtx(\"Column 'd2' cannot be null\");json.NewEncoder(os.Stdout).Encode(map[string]any{\"error\":fmt.Sprint(e),\"mysql_code\":e.MySQLCode(),\"sql_state\":e.SqlState()})}\n",
+    "mo-cast-probe.jsonl": "{\"bits\":64,\"error\":\"\\u003cnil\\u003e\",\"input\":\" 7 \",\"result\":7}\n{\"bits\":64,\"error\":\"\\u003cnil\\u003e\",\"input\":\"0x10\",\"result\":16}\n{\"bits\":64,\"error\":\"invalid argument cast to int, bad value 47,832.43\",\"input\":\"47,832.43\",\"result\":0}\n{\"bits\":64,\"error\":\"invalid argument cast to int, bad value 454,987,456,415\",\"input\":\"454,987,456,415\",\"result\":0}\n{\"bits\":64,\"error\":\"invalid argument cast to int, bad value 2.5\",\"input\":\"2.5\",\"result\":0}\n{\"bits\":8,\"error\":\"data out of range: data type int8, value '256'\",\"input\":\"256\",\"result\":0}\n{\"error\":\"constraint violation: Column 'd2' cannot be null\",\"mysql_code\":3819,\"sql_state\":\"HY000\"}\n"
+  },
+  "stdlib_comparisons": [
+    {
+      "operation": "sin",
+      "fixed_mo": -0.1411200080598672,
+      "rust_std": -0.1411200080598672,
+      "relative_tolerance": 1e-15,
+      "matched": true
+    },
+    {
+      "operation": "tan",
+      "fixed_mo": -2.185039863261519,
+      "rust_std": -2.185039863261519,
+      "relative_tolerance": 1e-15,
+      "matched": true
+    },
+    {
+      "operation": "cos",
+      "fixed_mo": 0.5403023058681398,
+      "rust_std": 0.5403023058681398,
+      "relative_tolerance": 1e-15,
+      "matched": true
+    },
+    {
+      "operation": "cot",
+      "fixed_mo": 0.6173696237835573,
+      "rust_std": 0.6173696237835573,
+      "relative_tolerance": 1e-15,
+      "matched": true
+    },
+    {
+      "operation": "atan",
+      "fixed_mo": 1.557463783500751,
+      "rust_std": 1.557463783500751,
+      "relative_tolerance": 1e-15,
+      "matched": true
+    },
+    {
+      "operation": "sinh",
+      "fixed_mo": 6.102016471589204e+38,
+      "rust_std": 6.102016471589204e+38,
+      "relative_tolerance": 1e-15,
+      "matched": true
+    },
+    {
+      "operation": "exp",
+      "fixed_mo": 54.598150033144236,
+      "rust_std": 54.598150033144236,
+      "relative_tolerance": 1e-15,
+      "matched": true
+    }
+  ],
+  "failure_resolution": [
+    {
+      "lines": [
+        122,
+        123,
+        124,
+        126,
+        133,
+        134,
+        167,
+        168
+      ],
+      "owner": "scalar_math; fixed list_builtIn/func_builtin/momath/func_binary",
+      "result": "No failures in the unchanged FORMAT replay; finite f64 math, default-scale rounding only."
+    },
+    {
+      "lines": [
+        176
+      ],
+      "owner": "type_check.go fixedTypeCastRule1 + func_cast.go strToSigned; arithmetic/numeric_cast",
+      "result": "Text MOD binds to numeric counterpart including integer width; malformed formatted number rejected with fixed-source diagnostic."
+    },
+    {
+      "lines": [
+        81,
+        152,
+        153
+      ],
+      "owner": "compile/ddl.go NewTableAlreadyExists; mysql_lexer.go toFloat; preinsert->constraint_util BatchDataNotNullCheck",
+      "result": "Source-verified generic diagnostics; no SQL-specific branching; invalid writes remain rejected."
+    }
+  ],
+  "limitations": [
+    "DECIMAL rounding, rounding scale/date units, BOOL/binary scalar math and non-finite results remain unsupported.",
+    "HEX/separator CEIL text remains explicitly unsupported.",
+    "New scalar math stored views remain rejected; ABI/storage/dependencies unchanged; no deployment.",
+    "Next four original files and old ten-file acceptance were not replayed on this candidate yet."
+  ]
+}

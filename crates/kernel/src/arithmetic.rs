@@ -53,7 +53,7 @@ pub(crate) fn binary_bitwise(left: Cell, right: Cell, op: &BinaryOperator) -> Re
     Ok(Cell::Binary(left))
 }
 
-fn boolean_literal(expr: &Expr) -> bool {
+pub(crate) fn boolean_literal(expr: &Expr) -> bool {
     match expr {
         Expr::Value(Value::Boolean(_)) => true,
         Expr::Nested(inner) => boolean_literal(inner),
@@ -247,8 +247,8 @@ pub(crate) fn validate(
             ),
         ));
     }
-    if implicit_decimal(left)
-        || implicit_decimal(right)
+    if (implicit_decimal(left) && !l.is_text())
+        || (implicit_decimal(right) && !r.is_text())
         || matches!(l, Kind::Decimal(..))
         || matches!(r, Kind::Decimal(..))
     {
@@ -268,6 +268,14 @@ pub(crate) fn validate(
             } else {
                 Kind::Float
             });
+        }
+    }
+    // fixedTypeCastRule1 converts text MOD to the other numeric operand's
+    // type, preserving its width (unlike text division's DOUBLE promotion).
+    if *op == BinaryOperator::Modulo && (l.is_text() || r.is_text()) {
+        let number = if l.is_text() { r } else { l };
+        if number.is_integer() || matches!(number, Kind::Float | Kind::Float32) {
+            return Ok(number.clone());
         }
     }
     if *op == BinaryOperator::Modulo && (*l == Kind::Uint64 || *r == Kind::Uint64) {
@@ -334,7 +342,7 @@ pub(crate) fn evaluate(
     op: &BinaryOperator,
     left: Cell,
     right: Cell,
-    single: bool,
+    kind: &Kind,
     division_by_zero_is_error: bool,
 ) -> Result<Cell> {
     let zero = || {
@@ -355,6 +363,16 @@ pub(crate) fn evaluate(
         (
             crate::numeric_cast::cast(left, &Kind::Float)?,
             crate::numeric_cast::cast(right, &Kind::Float)?,
+        )
+    } else {
+        (left, right)
+    };
+    let (left, right) = if *op == BinaryOperator::Modulo
+        && (matches!(left, Cell::Text(_)) || matches!(right, Cell::Text(_)))
+    {
+        (
+            crate::numeric_cast::cast(left, kind)?,
+            crate::numeric_cast::cast(right, kind)?,
         )
     } else {
         (left, right)
@@ -394,7 +412,7 @@ pub(crate) fn evaluate(
     if b == 0.0 {
         return zero();
     }
-    let value = if single {
+    let value = if *kind == Kind::Float32 {
         let (a, b) = (a as f32, b as f32);
         f64::from(if *op == BinaryOperator::Modulo {
             a % b

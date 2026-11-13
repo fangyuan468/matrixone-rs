@@ -811,6 +811,16 @@ fn validate_expr_with(
                 .collect::<Result<Vec<_>>>()?;
             crate::string_functions::validate("substring", &values, &kinds)
         }
+        round @ (Expr::Ceil { expr, field } | Expr::Floor { expr, field }) => {
+            crate::scalar_math::rounding_ast(field)?;
+            // FLOOR's text overload casts to INT64; CEIL has a direct string overload.
+            let name = if matches!(round, Expr::Ceil { .. }) {
+                "ceil"
+            } else {
+                "floor"
+            };
+            crate::scalar_math::validate(name, &[expr], &[validate_expr(expr, schema)?])
+        }
         Expr::Function(f) => {
             let values = args(f)?;
             if f.name.to_string().eq_ignore_ascii_case("isnull") && values.len() == 1 {
@@ -826,6 +836,9 @@ fn validate_expr_with(
                 })
                 .collect::<Result<Vec<_>>>()?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                name if crate::scalar_math::supports(name) => {
+                    crate::scalar_math::validate(name, &values, &kinds)
+                }
                 name if crate::temporal_conversion::supports(name) => {
                     if name == "from_unixtime" {
                         for (value, kind) in values.iter().zip(&kinds) {

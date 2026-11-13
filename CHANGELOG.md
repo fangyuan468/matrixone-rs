@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — FORMAT 数学组合子范围
+
+- Added / Fixed：有限 f64 数学与默认 scale 舍入接入表达式绑定/求值，文本 MOD 按另一操作数的数值类型转换；复用 std 和已有受检转换。按固定 MO 源码修复重复建表、科学字面量溢出与 NOT NULL 写入诊断，保留拒绝及原子性。
+- Validation：同一 `be039156…` 串行回放 FORMAT `219/0/0/0`、LENGTH `55/0/0/0` 均严格完整通过，新增 FORMAT 1 份；另 32 份原目标未跑，不与历史候选相加。9 项窄测、库 Clippy、构建、fmt、inventory 通过；371 份构建输入一致。源码实验及初期失败日志归档，不跑 make check、1009 或历史守护。
+- Limitations：有限子范围通过，字符串整块未通过；DECIMAL 舍入、scale/日期单位、BOOL/二进制数学、非有限结果及新持久函数视图仍拒绝。无新依赖、ABI、格式或部署，完整元数据未核验。官方原 case/result/tester 不改。[逐文件和实验](docs/mo-regression.md#2026-11-14-format-数学组合子范围验收)。
+
 ### 2026-11-14 — LENGTH、切片语法及 FORMAT 接续
 
 - Added / Fixed：复用现有 JOIN/SQL owner 支持无条件 INNER JOIN、省略 INTO 的 INSERT，以及 MID/SUBSTR 的 FROM/FOR 语法；单表 HAVING 未分组列诊断保留表/别名，嵌套 unsigned CAST 标签复用数值 owner。新增有界 FORMAT locale/前缀/科学计数/舍入实现，移植固定 MO 算法并保留来源许可；文本写入 BIGINT 接上已有受检整数转换，无新增依赖、ABI、格式或部署。

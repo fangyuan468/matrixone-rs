@@ -275,3 +275,13 @@ Confirmed（变更前）：普通 UPDATE/DELETE 已在行扫描前绑定 WHERE�
 实现沿用 [ADR 0018](0018-session-sql-prepare.md) 的成功后登记/失败保留旧语句、执行重绑定契约和 [ADR 0096](0096-single-relation-binding.md) 的限定来源归一。新增 5 项内核测试与真实客户端测试覆盖准备期错误、不求值不写入/不消耗序号、默认值、事务和临时表、撤权及 DDL 后执行。旧切片窄测曾因仍要求非法 UPDATE PREPARE 延迟报错而返回 101；修改该本地断言后 14 项相关窄测通过，失败日志保全，不改官方文件。
 
 最终未提交冻结 `bbd67008…` 的一次集中 `make check` 返回 0（Rust 433 通过、0 失败、46 条件忽略；Go race/vet、真实客户端及恢复通过）。仅串行实际执行 d5f 基线和新候选各两份未改原文件：SPLIT_PART 均为 102/0/0/0，预处理事务均为 101/0/0/0，均严格完整通过，无忽略、异常或 infra。两份是功能/事务回归，不能证明全部非法 PREPARE 或类型转换兼容；原 34 只执行 SPLIT_PART，新增严格完整通过 0、另 33 份未执行，预处理事务在原范围外。全部其余 1007 份及历史守护未跑，不加总历史。两文件子阶段通过，字符串整块未验收，未提交推送、未跑全量。359 个代码文件、82261 行，368 份构建输入及官方输入在门禁/回放一致；旧 d5f 来源、冻结与证据保全，旧读取器条件项单独执行 0 项，完整 wire 元数据未核验。完整参数类型推导、非字符串完整转换、TEXT/字符集/协议及其它整块缺口仍在；无新依赖、ABI、格式或部署。详细来源、失败日志与逐文件结果见[定向验收](../mo-regression.md#2026-11-14-字符串-dml-准备期绑定共同依赖定向验收)。
+
+## FORMAT 数学组合及文本 MOD（2026-11-14，有界接续）
+
+固定 MO `f964de9…` 的 `list_builtIn.go`、`func_builtin.go`、`vectorize/momath/math.go` 和 `func_binary.go` 是本次依据。独立 Go 源码实验与 Rust std 数学实验已完成：SIN/COS/TAN/COT/ATAN/SINH/EXP/POWER 使用 f64；COT 保留 tan(pi/2-x)，零输入拒绝；CEIL/FLOOR/ROUND 仅开放默认 scale，整数原精度保留，浮点 ROUND ties-to-even。CEIL 文本直接 ParseFloat 严格拒绝非法文本，FLOOR/ROUND 文本按 fixedTypeMatch 选择 INT64 并复用 numeric_cast。DECIMAL 舍入、scale 参数、日期单位和非有限结果明确拒绝，不新增包或自研数学算法。新增函数的持久视图拒绝，ABI 和持久格式不变。
+
+文本 MOD 按 `type_check.go::fixedTypeCastRule1` 转换到另一 numeric 参数的类型，保留宽度及 unsigned，不复用文本除法的 DOUBLE 提升。DECIMAL 和两文本 MOD 仍在未实现范围。现有除零、写入失败原子性继续由 arithmetic/write owner 处理。
+
+三个诊断均已核查固定源码：重复建表 `compile/ddl.go` 调用 NewTableAlreadyExists 并携带表名；NULL 写入 `colexec/preinsert/preinsert.go` 调用 `colexec/constraint_util.go::BatchDataNotNullCheck`，moerr 映射为 3819/HY000；溢出科学字面量 `mysql_lexer.go::toFloat` 返回 LEX_ERROR，独立调用固定 parser 已复现原 FORMAT SQL 的列位置和 near 片段。仅新 SQL 的科学字面量溢出在解析边界拒绝，旧持久 SQL 读取保留原规则。开发与验收仅必要窄测、构建及对应官方原文件，不运行 make check 或 1009；结果后续据实补记。
+
+本次冻结 `be039156…`：FORMAT 219/0/0/0、LENGTH 55/0/0/0，两文件严格通过，FORMAT 新增 1 份；另 32 份原目标及历史守护未执行。9 项窄测、库 Clippy、构建、fmt、inventory 通过，不跑 make check/1009。371 份构建输入一致。子范围通过，整块未通过；源码实验和初期失败日志见 [定向验收](../mo-regression.md#2026-11-14-format-数学组合子范围验收)。

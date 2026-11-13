@@ -1,5 +1,7 @@
 # MO 全功能缺口账本
 
+Confirmed（FORMAT 有界子范围）：同一 `be039156…` 上 FORMAT `219/0/0/0`、LENGTH `55/0/0/0` 均严格完整通过，无忽略、异常或 infra；相对已提交上一候选 `3fa16f8b…`，新增 FORMAT **1 份**。原 34 另 32 份及历史守护未跑，不与 f9 十文件加总；字符串整块仍未验收。9 项窄测、库 Clippy、构建、fmt、inventory 通过，未跑 make check 或 1009。七组固定 MO/std 数学实验、文本转换和三处诊断均有源码及实际结果。默认 scale 之外的舍入、DECIMAL 舍入、BOOL/二进制数学、非有限结果和新增持久视图仍拒绝，无依赖/ABI/格式或部署变动；完整 wire 元数据未核。REPEAT、RTRIM/LTRIM、SPACE、SUBSTRING 待当前候选复现。[本次逐文件及实验](mo-regression.md#2026-11-14-format-数学组合子范围验收)。
+
 Confirmed（有界接续）：最终 `3fa16f8b…` 仅实跑 LENGTH `55/0/0/0`（本次新增严格完整通过 **1**，原 34 内）及 FORMAT `207/12/0/0`（仍失败）；原 34 另 32 份未执行。LENGTH 子范围通过，字符串整块未通过；不与 `f9e8c78` 已推送的 bbd 十文件或历史守护相加。前一 `7b9d2722…` 的 SUBSTRING `253/6/0/0` 仍失败，最终未重跑。35 项前一候选窄测及 BIGINT 改动后 20 项窄测分别通过，不相加；最终 Clippy、构建和 inventory 通过，不跑 `make check` 或 1009。
 
 当前有界关键缺口：FORMAT 的 8 处数学依赖、1 处文本 MOD 转换、3 处拒绝诊断差异；SUBSTRING 的 2 处 IN BOOL/表头与 4 处 BLOB 返回类型的旧预期冲突（在 7b 上观察）。REPEAT 1、RTRIM/LTRIM 2 处 tester 拆列失败及 SPACE 2 条忽略在 bbd 六文件基线重现，最终候选未重跑，不改 ignored 状态、不计完整通过。上述每处保留具体 SQL/源码 owner/实际输出；不为消除它们改原 case/result、wire 类型或比较器，也不以总缺口清单扩展本轮范围。[定向结果及源码证据](mo-regression.md#2026-11-14-length-子范围及-formatsubstring-定向接续)。
