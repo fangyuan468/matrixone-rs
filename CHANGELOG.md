@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-14 — UUID 校验与字节转换
+
+- Added：基于固定 MO 实现 IS_UUID、UUID_TO_BIN、BIN_TO_UUID，严格格式及时间段交换，保留非零小数/DECIMAL 标志、NULL、原字节和默认返回类型。沿用字符串 owner、4 MiB 预算、DML 原子性及新增持久视图拒绝；无新依赖、ABI、格式、认证或部署变化。
+- Validation / Limitations：已交付 `a0215a94…` 上原文件基线 4/57/0/0；最终同一 `1183ddc4…` 上为 61/0/0/0，另 18 份直接回归保持严格完整通过。新增 1 份在原 34 外，原 34 新增 0，不跨候选加总。730 组解析/交换 Go/Rust 实验、18 组标志实验（15 匹配，3 明确拒绝）和 105 条匹配器记录、36 项 Rust、7 项真实客户端窄测及库 Clippy/build/fmt/inventory 通过。实验 JSON 读取器首次因 U+0085 分割失败、修正后通过，记录保留，产品测试无失败。十六进制/分隔符浮点标志文本及未接入转换仍拒绝；未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核，字符串整块仍未验收。[逐文件和代码实验](docs/mo-regression.md#2026-11-14-uuid-校验与字节转换子范围验收)。
+
 ### 2026-11-14 — ENCODE / DECODE 字符串编码
 
 - Added：基于固定 MO 的 AES-256-CTR、SHA256 密钥/长度派生 IV 规则实现 ENCODE/DECODE；复用类型化字符串和原字节转换，保留 BLOB/VARCHAR、NULL 及无认证标签语义。新增锁定 RustCrypto aes/ctr 依赖，输入/密钥各限 4 MiB，无认证、ABI、格式或部署变化。

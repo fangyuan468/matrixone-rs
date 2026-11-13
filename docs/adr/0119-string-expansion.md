@@ -2,6 +2,16 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+## UUID 校验与字节转换（2026-11-14）
+
+当前已交付 `a0215a94…` 上先复现 `function/func_string_uuid2.test` 为 4/57/0/0。固定 `func_builtin.go::parseUUIDString/isMySQLUUIDFormat/uuidToBin/unswapUUIDTimeParts/makeBoolParamGetter`、`list_builtIn.go`、`types/uuid.go` 及 moerr 为依据；730 组 Go/Rust 解析、规范文本与交换往返实验一致，105 条固定匹配器记录完成后实施。沿用 string_functions owner、受预算的类型化字节转换和 Rust 标准库 ASCII/十六进制转换，无需新增 UUID 随机生成器或依赖。
+
+IS_UUID 返回 BOOL，接受严格的 32 位十六进制、36 字节带横线及花括号包围的 36 字节格式，不接受 URN、前后空白或宽松解析。UUID_TO_BIN 返回默认 VARBINARY，BIN_TO_UUID 返回默认 VARCHAR；交换模式将时间段重排并支持逆变换。标志按数值是否非零判断，保留小数及精确 DECIMAL 非零，不先取整；字符串只在本函数按固定 Go TrimSpace/ParseFloat 规则解析并使用源码已核准的错误，不改变普通 CAST/BOOL owner。Go 十六进制浮点及数字分隔符文本尚未接入，明确拒绝；其他支持类型沿用现有转换，JSON 等未实现转换仍拒绝。NULL 输入优先于本函数标志解析，NULL 标志优先于 UUID/字节长度校验。
+
+输出固定为 16 或 36 字节，输入/标志沿用 4 MiB 预算及现有语句/扫描取消边界；无新权限、网络、ABI、格式或部署变化。新增持久函数视图继续拒绝。仅对本子范围编译、窄测和对应未改官方原文件验收，不跑 make check、1009 或历史守护；字符串整块保持未验收。
+
+最终同一 `1183ddc4…` 上 UUID 原文件 61/0/0/0，另外 18 份当前候选直接回归均严格完整通过；新增 1 份在原 34 外，原 34 新增 0。385 份构建输入与官方输入/tester 不变，36 项 Rust、7 项普通/预处理客户端窄测及库 Clippy/build/fmt/inventory 通过；完整 wire 未核。仅本次 19 文件子范围验收通过，历史失败与字符串整块状态不提升。[逐文件与实验](../mo-regression.md#2026-11-14-uuid-校验与字节转换子范围验收)，[机器审计](../../compatibility/results/2026-11-14-string-uuid-codecs-audit-macos-arm64.json)。
+
 ## ENCODE / DECODE（2026-11-14）
 
 先在已交付 `b320b9a9…` 实跑 `function/func_decode_encode.sql` 为 0/13/0/0。固定 `func_unary.go::generateSHAKey/generateInitializationVector/encodeByAES/decodeByAES` 提取实验和 RustCrypto 对照 93 组一致，包含 NULL、中文、原始字节、AES 块边界、长度 255/256/257 和 4 MiB 输入/密钥；固定匹配器 84 条记录确认输入及密钥转换，实验通过后实施。

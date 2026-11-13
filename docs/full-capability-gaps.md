@@ -1,5 +1,11 @@
 # MO 全功能缺口账本
 
+Confirmed（UUID 校验与字节转换子范围，`1183ddc4…`）：同一候选仅串行回放 **19** 份未改官方原文件，全部严格完整通过，无失败、忽略、异常或 infra。`function/func_string_uuid2.test` 从本次已交付基线 `a0215a94…` 的 `4/57/0/0` 转为 `61/0/0/0`，新增完整通过 **1 份，在原 34 外**；其余 18 份回归保持，不计新增。仅本次子范围通过，历史失败阶段和字符串整块仍未通过。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 990 份未执行，重叠不加总。[逐文件、固定源码和代码实验](mo-regression.md#2026-11-14-uuid-校验与字节转换子范围验收)。
+
+用户可见变化：新增 IS_UUID、UUID_TO_BIN、BIN_TO_UUID；严格格式校验、固定时间段交换/逆变换、非零小数/精确 DECIMAL 标志及 NULL 优先级按固定 MO。返回 BOOL/默认 VARBINARY/默认 VARCHAR，保留既有 wire 映射和原字节，源码诊断核准后实施。730 组解析/交换对照、18 组标志实验（15 匹配、3 明确未实现）及 105 条匹配器记录完成；最终 36 项 Rust、7 项普通/预处理客户端窄测及库 Clippy/build/fmt/inventory 通过，385 份构建输入及官方输入/tester 不变。十六进制/分隔符浮点标志文本、JSON/未接入转换和新增持久函数视图仍拒绝，4 MiB 解析输入上限；无新依赖、认证、ABI、格式或部署。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器；完整 wire 未核，既有失败范围本次不提升。
+
+以下为各自历史候选，不覆盖本次验收。
+
 Confirmed（ENCODE / DECODE 子范围，`a0215a94…`）：`function/func_decode_encode.sql` 从本次已交付基线的 `0/13/0/0` 转为 `13/0/0/0`，新增严格完整通过 **1 份，在原 34 外**。最终同一候选仅串行执行 18 份原文件，其余 17 份回归保持，无失败、忽略、异常或 infra；不跨候选加总。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 991 份未执行，重叠不加总。仅本次子范围通过，不提升历史五/六/11/14 文件阶段或字符串整块。[逐文件、源码与代码实验](mo-regression.md#2026-11-14-encode--decode-子范围验收)。
 
 ENCODE/DECODE 已非整体未实现：固定 AES-256-CTR 行逻辑与 RustCrypto 的 93 组对照、输入/密钥 84 条匹配器实验通过；保留 BLOB/VARCHAR、NULL、原始字节和固定无认证标签语义。输入/密钥各限 4 MiB，JSON、未接入转换和新增持久函数视图仍拒绝；不宣称完整转换/字符集/协议兼容。最终 44 项 Rust、6 项普通/预处理客户端窄测及库 Clippy/build/fmt/inventory 通过，首次新增边界断言失败修正后通过、日志保留。仅增加锁定 RustCrypto aes/ctr 和 cipher/inout，无认证、ABI、格式或部署变化。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核；FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT with function/TEXT 本次未重跑，状态保留。

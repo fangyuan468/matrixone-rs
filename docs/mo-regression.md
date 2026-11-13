@@ -4,6 +4,47 @@
 
 
 
+## 2026-11-14 UUID 校验与字节转换子范围验收
+
+Confirmed：从已交付 `7cc4ad9a` / `a0215a94…` 出发，先在当前基线复现 `function/func_string_uuid2.test` 为 **4/57/0/0**。固定 MO 源码和 Rust 标准库代码实验通过后实施，最终同一二进制 `1183ddc45de24017ec46d87bd2dc6da4d0c13738f605f9d7fc0bd4128ceb9d13` 仅串行回放以下 19 份未改官方原文件，**全部严格完整通过**，无失败、忽略、异常或 infra。本次新增严格完整通过 **1 份，在原 34 外**；其余 18 份为当前候选回归保持，不计新增。仅本次 UUID 转换及直接回归子范围通过，字符串整块与历史失败阶段不提升。
+
+| 官方原文件 | a021 本次实跑基线：成功/失败/忽略/异常 | 最终同一候选 | 新增严格完整通过 |
+|---|---|---|---|
+| `function/func_ascii.sql` | 已交付，本次未跑基线 | 41/0/0/0 | 否，保持 |
+| `function/func_decode_encode.sql` | 已交付，本次未跑基线 | 13/0/0/0 | 否，保持 |
+| `function/func_md5.sql` | 已交付，本次未跑基线 | 19/0/0/0 | 否，保持 |
+| `function/func_sha1.sql` | 已交付，本次未跑基线 | 28/0/0/0 | 否，保持 |
+| `function/func_string_char.test` | 已交付，本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_elt.test` | 已交付，本次未跑基线 | 52/0/0/0 | 否，保持 |
+| `function/func_string_export_set.test` | 已交付，本次未跑基线 | 37/0/0/0 | 否，保持 |
+| `function/func_string_format.test` | 已交付，本次未跑基线 | 219/0/0/0 | 否，保持 |
+| `function/func_string_insert.test` | 已交付，本次未跑基线 | 22/0/0/0 | 否，保持 |
+| `function/func_string_length.test` | 已交付，本次未跑基线 | 55/0/0/0 | 否，保持 |
+| `function/func_string_make_set.test` | 已交付，本次未跑基线 | 33/0/0/0 | 否，保持 |
+| `function/func_string_ord.test` | 已交付，本次未跑基线 | 16/0/0/0 | 否，保持 |
+| `function/func_string_quote.test` | 已交付，本次未跑基线 | 18/0/0/0 | 否，保持 |
+| `function/func_string_replace.test` | 已交付，本次未跑基线 | 119/0/0/0 | 否，保持 |
+| `function/func_string_soundex.test` | 已交付，本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_strcmp.test` | 已交付，本次未跑基线 | 50/0/0/0 | 否，保持 |
+| `function/func_string_uuid2.test` | 4/57/0/0 | 61/0/0/0 | 是，原 34 外 |
+| `function/func_unhex.sql` | 已交付，本次未跑基线 | 7/0/0/0 | 否，保持 |
+| `function/function_sha2.sql` | 已交付，本次未跑基线 | 12/0/0/0 | 否，保持 |
+
+原 34 仅执行 FORMAT/LENGTH/REPLACE、新增完整通过 **0**、另 31 份未执行；全部其余 **990** 份未在最终候选执行，两者重叠不加总。每文件独立引擎/JVM 严格串行，非跨领域端到端。385 份构建输入、官方 case/result/resources 及固定 tester 前后一致；未改官方输入、tester、比较器或 wire。固定 tester 仍有标签及零行比较盲区，`metadata_compared=true` 不等于完整 wire 已核验。
+
+| 关键缺口与代码实验 | 固定 MO 路径或成熟方案 | 实际结果及边界 |
+|---|---|---|
+| UUID 格式校验及二进制交换未实现 | `pkg/sql/plan/function/func_builtin.go::parseUUIDString/isMySQLUUIDFormat/uuidToBin/unswapUUIDTimeParts`，`pkg/container/types/uuid.go`；Rust std ASCII 校验、`u8::from_str_radix`、固定数组排列 | 提取固定 helper 原文并链接固定 types/moerr；730 组 Go/Rust 对照一致（365 合法、365 非法），产品提取逻辑再次复核一致。接受紧凑/横线/花括号格式，拒绝 URN/空白/错位符号；任意版本和 variant 的 16 字节可往返。官方原文件由 4/57 转为 61/0 |
+| 交换标志不可套用普通 CAST | `func_builtin.go::makeBoolParamGetter`，`list_builtIn.go::uuidSwapFlagTypeSupported` | 18 组文本实验：15 组匹配，3 组十六进制/带分隔符文本明确拒绝而非误转零；覆盖非零小数、Unicode TrimSpace、NaN/Inf、错误文本、溢出和下溢。产品窄测验证精确 DECIMAL 最小非零、BOOL/UINT64、二进制文本、NULL 优先级；未扩通用 BOOL/CAST 规则 |
+| 类型绑定与结果元数据 | `list_builtIn.go` 三个函数、`type_check.go` 固定匹配器/隐式表、`types.go::ToType`、`frontend/mysql_cmd_executor.go` 的 VARBINARY 映射；现有 string_functions owner | 21 来源 × 5 参数位置共 105 条记录。IS_UUID 为 BOOL，UUID_TO_BIN 为默认 VARBINARY，BIN_TO_UUID 为默认 VARCHAR；既有 wire 将 VARBINARY 映射为 VARCHAR，保留该映射与原字节。JSON、未实现转换仍拒绝；普通/预处理真实客户端核对返回类型、NULL 与参数值 |
+| SQL 组合、错误与预算 | 固定 `moerr/error.go::NewInvalidArg/NewInvalidInput`；现有预算、prepare、DML、事务 owner | 使用已核准源码诊断拒绝非法 UUID、非 16 字节输入和非法标志文本。实际解析的输入/标志上限 4 MiB，输出固定 16/36 字节；空表/prepare 缺列及类型仍校验，失败 UPDATE 不留部分写入，ROLLBACK 复原，新增持久函数视图拒绝 |
+
+无新依赖、认证、凭证、ABI、持久格式或部署变化，不操作现有 MO 容器。仅接入校验/转换，未接入随机 UUID 生成或 UUID 列类型；Go 十六进制浮点及数字分隔符标志文本等未实现边界明确拒绝，不宣称完整转换/字符集/协议兼容。固定源码/匹配器实验不等于完整 MO 服务运行；官方原文件在当前 Rust 服务上执行。
+
+最终输入 **36 项 Rust 窄测（8 个相关目标）、7 项普通/预处理真实客户端窄测**，内核库 Clippy、build/fmt/inventory 通过，产品验证命令无失败。首次实验 JSON 读取器误用 splitlines 将 U+0085 当分隔符，随后原型因输入文件未生成而失败；修正为只分割 LF 后成功，错误记录保留，不改变产品/官方输入。inventory 为 **376 个代码文件、86101 行**，逐文件物理行数和模块/跨语言边界检查通过；本次 string_functions.rs 2254、string_uuid_codecs.rs 224、string_uuid_codecs_test.go 69 行。按本轮要求未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核。FIELD、HEX/UNHEX、REPEAT、RTRIM/LTRIM、SUBSTRING、SPACE、LIKE、insert_with_function 和两份 TEXT 未重跑，状态保留。
+
+机器证据：[实跑基线](../compatibility/results/2026-11-14-string-uuid-codecs-baseline-regression-macos-arm64.json)、[最终同候选 19 文件](../compatibility/results/2026-11-14-string-uuid-codecs-final-regression-macos-arm64.json)、[固定源码、实验和检查审计](../compatibility/results/2026-11-14-string-uuid-codecs-audit-macos-arm64.json)。原日志为 `target/mo-regression/writer-string-uuid-codecs-baseline-20261114-000`、`writer-string-uuid-codecs-final-20261114-000` 至 `018`；实验/冻结/普通与初始错误记录保留在 `target/string-uuid-codecs-20261114/`，自包含审计嵌入源码、对照结果、日志与哈希。
+
 ## 2026-11-14 ENCODE / DECODE 子范围验收
 
 Confirmed：从已交付 `bca5a0a8` / `b320b9a9…` 出发，先复现 `function/func_decode_encode.sql` 为 0/13/0/0，无忽略、异常或 infra。固定 MO 源码与 RustCrypto 代码实验通过后实施，最终同一二进制 `a0215a94c9679b1179c335ac9adcd1483f3cfaa0f086a48ebb8cff08651a59b1` 仅串行回放下列 18 份未改官方原文件，**全部严格完整通过**。本次新增严格完整通过 **1 份，在原 34 外**；其余 17 份是当前候选回归保持，不计新增。仅本次子范围通过，历史五/六/11/14 文件阶段与字符串整块仍未通过。

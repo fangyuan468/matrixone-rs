@@ -67,6 +67,9 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "soundex"
             | "encode"
             | "decode"
+            | "is_uuid"
+            | "uuid_to_bin"
+            | "bin_to_uuid"
     )
 }
 
@@ -147,7 +150,10 @@ fn valid_arity(name: &str, count: usize) -> bool {
     match name {
         "length" | "octet_length" | "char_length" | "lengthutf8" | "ltrim" | "rtrim"
         | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" | "space"
-        | "quote" | "ascii" | "ord" | "unhex" | "md5" | "sha" | "sha1" | "soundex" => count == 1,
+        | "quote" | "ascii" | "ord" | "unhex" | "md5" | "sha" | "sha1" | "soundex" | "is_uuid" => {
+            count == 1
+        }
+        "uuid_to_bin" | "bin_to_uuid" => (1..=2).contains(&count),
         "concat" | "concat_ws" | "elt" | "field" | "make_set" => count >= 2,
         "export_set" => (3..=5).contains(&count),
         "char" => count >= 1,
@@ -358,6 +364,24 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
     }
     if name == "soundex" {
         return validate("quote", values, kinds);
+    }
+    if matches!(name, "is_uuid" | "uuid_to_bin" | "bin_to_uuid") {
+        validate("quote", &values[..1], &kinds[..1])?;
+        if kinds.len() == 2
+            && !kinds[1].is_number()
+            && !kinds[1].is_text()
+            && !kinds[1].is_binary()
+            && kinds[1] != Kind::Bool
+        {
+            return Err(Error::unsupported(
+                "UUID swap flag conversion for this type is not implemented",
+            ));
+        }
+        return Ok(match name {
+            "is_uuid" => Kind::Bool,
+            "uuid_to_bin" => Kind::Varbinary(65535),
+            _ => Kind::Varchar(65535),
+        });
     }
     if matches!(name, "encode" | "decode") {
         for i in 0..2 {
@@ -1089,6 +1113,169 @@ fn encode_decode(name: &str, mut value: Vec<u8>, key: &[u8]) -> Result<Cell> {
     })
 }
 
+// MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
+// func_builtin.go::parseUUIDString/uuidToBin/unswapUUIDTimeParts.
+// Copyright 2021 - 2022 Matrix Origin, Apache-2.0 (see LICENSE and NOTICE).
+fn parse_uuid(value: &[u8]) -> Option<[u8; 16]> {
+    let value = match value.len() {
+        38 if value[0] == b'{' && value[37] == b'}' => &value[1..37],
+        32 | 36 => value,
+        _ => return None,
+    };
+    let mut hex = [0; 32];
+    let mut count = 0;
+    for (i, &byte) in value.iter().enumerate() {
+        if value.len() == 36 && matches!(i, 8 | 13 | 18 | 23) {
+            if byte != b'-' {
+                return None;
+            }
+        } else {
+            if !byte.is_ascii_hexdigit() {
+                return None;
+            }
+            hex[count] = byte;
+            count += 1;
+        }
+    }
+    let mut result = [0; 16];
+    for (dst, pair) in result.iter_mut().zip(hex.chunks_exact(2)) {
+        *dst = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(result)
+}
+fn swap_uuid(value: [u8; 16], inverse: bool) -> [u8; 16] {
+    let order = if inverse {
+        [4, 5, 6, 7, 2, 3, 0, 1, 8, 9, 10, 11, 12, 13, 14, 15]
+    } else {
+        [6, 7, 4, 5, 0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15]
+    };
+    std::array::from_fn(|i| value[order[i]])
+}
+fn uuid_text(value: &[u8; 16]) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(36);
+    for (i, byte) in value.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            text.push('-');
+        }
+        write!(&mut text, "{byte:02x}").unwrap();
+    }
+    text
+}
+
+// This getter differs from ordinary CAST and BOOL assignment: text is trimmed,
+// malformed text is an error, and fractional/non-finite values can be true.
+fn uuid_flag_text(value: &str) -> Result<bool> {
+    if value.len() > MAX_RESULT {
+        return Err(Error::resource("UUID swap flag exceeds 4 MiB"));
+    }
+    let original = value;
+    let value = value.trim();
+    let lower = value.to_ascii_lowercase();
+    if lower.contains('_') || lower.trim_start_matches(['+', '-']).starts_with("0x") {
+        return Err(Error::unsupported(
+            "hexadecimal or separated UUID swap flag text is not implemented",
+        ));
+    }
+    if lower == "nan"
+        || matches!(
+            lower.as_str(),
+            "inf" | "+inf" | "-inf" | "infinity" | "+infinity" | "-infinity"
+        )
+    {
+        return Ok(true);
+    }
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v != 0.0)
+        .ok_or_else(|| {
+            Error::new(
+                20301,
+                "HY000",
+                format!("invalid input: '{original}' cannot be converted into boolean value"),
+            )
+        })
+}
+
+fn uuid_swap_flag(value: Cell) -> Result<Option<bool>> {
+    Ok(Some(match value {
+        Cell::Null => return Ok(None),
+        Cell::Int(value) => value != 0,
+        Cell::UInt(value) => value != 0,
+        Cell::Float(value) => value != 0.0,
+        // DECIMAL cells contain normalized fixed-point text. Testing digits
+        // preserves the exact nonzero predicate without float rounding.
+        Cell::Decimal(value) => value.bytes().any(|b| matches!(b, b'1'..=b'9')),
+        Cell::Text(value) => uuid_flag_text(&value)?,
+        Cell::Binary(value) => uuid_flag_text(&unicode_text(&value)?)?,
+        _ => {
+            return Err(Error::unsupported(
+                "UUID swap flag conversion is not implemented",
+            ));
+        }
+    }))
+}
+
+fn evaluate_uuid<'a, F>(
+    name: &str,
+    values: &[&'a Expr],
+    kinds: &[Kind],
+    zone: &crate::time_zone::TimeZone,
+    eval: F,
+) -> Result<Cell>
+where
+    F: Fn(&'a Expr) -> Result<Cell>,
+{
+    let source = expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)?;
+    let flag = values
+        .get(1)
+        .map(|v| expansion_value(v, &eval))
+        .transpose()?;
+    let Some(source) = source else {
+        return Ok(Cell::Null);
+    };
+    if source.len() > MAX_RESULT {
+        return Err(Error::resource("UUID input exceeds 4 MiB"));
+    }
+    let swap = match flag.map(uuid_swap_flag).transpose()? {
+        Some(None) => return Ok(Cell::Null),
+        Some(Some(value)) => value,
+        None => false,
+    };
+    if name == "is_uuid" {
+        return Ok(Cell::Int(i64::from(parse_uuid(&source).is_some())));
+    }
+    if name == "uuid_to_bin" {
+        let uuid = parse_uuid(&source).ok_or_else(|| {
+            Error::new(
+                20203,
+                "HY000",
+                format!(
+                    "invalid argument uuid_to_bin, bad value {}",
+                    String::from_utf8_lossy(&source)
+                ),
+            )
+        })?;
+        return Ok(Cell::Binary(
+            if swap { swap_uuid(uuid, false) } else { uuid }.to_vec(),
+        ));
+    }
+    let uuid: [u8; 16] = source.as_slice().try_into().map_err(|_| {
+        Error::new(
+            20203,
+            "HY000",
+            format!("invalid argument bin_to_uuid, bad value {}", source.len()),
+        )
+    })?;
+    Ok(Cell::Text(uuid_text(&if swap {
+        swap_uuid(uuid, true)
+    } else {
+        uuid
+    })))
+}
+
 fn replace_bytes(value: &[u8], from: &[u8], to: &[u8]) -> Result<Cell> {
     if from.is_empty() {
         let mut result = Vec::new();
@@ -1473,6 +1660,9 @@ where
 {
     if !valid_arity(name, values.len()) {
         return Err(bad("invalid string function arguments"));
+    }
+    if matches!(name, "is_uuid" | "uuid_to_bin" | "bin_to_uuid") {
+        return evaluate_uuid(name, values, kinds, zone, eval);
     }
     if matches!(name, "elt" | "make_set" | "export_set") {
         return evaluate_set(name, values, kinds, zone, eval);
