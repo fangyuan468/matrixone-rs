@@ -1,5 +1,11 @@
 # MO 全功能缺口账本
 
+Confirmed（SOUNDEX 子范围，`b320b9a9…`）：新增 SOUNDEX 原文件严格完整通过 `21/0/0/0`，本次已交付候选实跑基线为 `6/15/0/0`；新增 **1 份，在原 34 外**。最终同一候选只串行回放 17 份原文件，其余 16 份直接回归保持，全部无失败、忽略、异常或 infra。仅本次子范围通过，不提升历史五/六/11/14 文件整组或字符串整块。原 34 只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 992 份未在最终候选执行，重叠不加总。[逐文件、源码与代码实验](mo-regression.md#2026-11-14-soundex-子范围验收)。
+
+SOUNDEX 已非整体未实现：固定 MO 源码对照 301 组非 NULL 结果及 21 来源匹配器实验完成，复用现有 Unicode 简单大写/类型化字符串，保持固定四字符和原始字节规则。JSON、未接入转换、新增持久函数视图仍拒绝，4 MiB 输入限制不代表完整字符集/转换兼容。40 项 Rust、5 项普通/预处理真实客户端窄测及库 Clippy/build/fmt/inventory 通过；未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核。无新依赖、ABI、格式或部署变化；FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT with function/TEXT 本次未重跑，状态保留。
+
+以下为各自历史候选，不覆盖本次验收。
+
 Confirmed（字符串摘要子范围）：同一 `302c8fb1…` 严格串行回放 16 份未改官方原文件，全部严格完整通过，无失败、忽略、异常或 infra。新增 MD5 `19/0/0/0`、SHA/SHA1 `28/0/0/0`、SHA2 `12/0/0/0` 三份，**均在原 34 外**；十三份既有文件回归保持，不计新增。仅本次子范围通过，历史五/六/11/14 文件整组及字符串整块仍未通过。原 34 只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份及全部其余 993 份未在最终候选执行，重叠不加总。[逐文件与源码实验](mo-regression.md#2026-11-14-字符串摘要子范围验收)。
 
 用户可见变化：类型化值与原始二进制字节可计算 MD5、SHA/SHA1、SHA2，返回小写十六进制 VARCHAR；保留 DECIMAL scale、NULL、SHA2 家族/非法位数规则。新增锁定 RustCrypto md-5/sha2 依赖，复用现有 sha1/digest，MIT OR Apache-2.0，NOTICE 已更新；无认证、ABI、格式或部署变化。4 MiB 单次输入上限，未接入的位数类型转换及新增持久函数视图仍拒绝。81 组摘要实验、80 条匹配器记录完成；最终 32 项 Rust、4 项普通/预处理客户端窄测、库 Clippy/build/fmt/inventory 通过，379 份构建输入与官方输入/tester 不变。首次新增测试类型名断言修正后通过，日志保留；未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核，既有失败范围本次不提升。

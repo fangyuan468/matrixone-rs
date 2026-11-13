@@ -64,6 +64,7 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "sha"
             | "sha1"
             | "sha2"
+            | "soundex"
     )
 }
 
@@ -144,7 +145,7 @@ fn valid_arity(name: &str, count: usize) -> bool {
     match name {
         "length" | "octet_length" | "char_length" | "lengthutf8" | "ltrim" | "rtrim"
         | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" | "space"
-        | "quote" | "ascii" | "ord" | "unhex" | "md5" | "sha" | "sha1" => count == 1,
+        | "quote" | "ascii" | "ord" | "unhex" | "md5" | "sha" | "sha1" | "soundex" => count == 1,
         "concat" | "concat_ws" | "elt" | "field" | "make_set" => count >= 2,
         "export_set" => (3..=5).contains(&count),
         "char" => count >= 1,
@@ -352,6 +353,9 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
             crate::numeric_cast::validate(&numeric_kind(values[1], &kinds[1])?, Kind::Int)?;
         }
         return Ok(Kind::Varchar(65535));
+    }
+    if name == "soundex" {
+        return validate("quote", values, kinds);
     }
     if matches!(name, "elt" | "make_set" | "export_set") {
         let index_kind = numeric_kind(values[0], &kinds[0])?;
@@ -998,6 +1002,54 @@ fn simple_lower(c: char) -> char {
     char::from_u32(lower).filter(|c| *c != '\0').unwrap_or(c)
 }
 
+// Adapted from MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
+// func_unary.go::SoundexString. Copyright 2021 - 2022 Matrix Origin,
+// Apache-2.0 (see LICENSE and NOTICE).
+fn soundex(value: &[u8]) -> Result<Cell> {
+    if value.len() > MAX_RESULT {
+        return Err(Error::resource("SOUNDEX input exceeds 4 MiB"));
+    }
+    // Go's simple uppercase can turn non-ASCII ı/ſ into I/S. Invalid UTF-8
+    // becomes U+FFFD there and never contributes an ASCII letter.
+    let mut letters = value
+        .utf8_chunks()
+        .flat_map(|chunk| chunk.valid().chars())
+        .map(simple_upper)
+        .filter(|c| c.is_ascii_uppercase());
+    let mut result = [b'0'; 4];
+    let Some(first) = letters.next() else {
+        return Ok(Cell::Text("0000".into()));
+    };
+    result[0] = first as u8;
+    let mut length = 1;
+    // Fixed MO does not seed this from the first letter or reset it on vowels,
+    // H/W, punctuation or other skipped characters.
+    let mut last = 0;
+    for c in letters {
+        let code = match c {
+            'B' | 'F' | 'P' | 'V' => b'1',
+            'C' | 'G' | 'J' | 'K' | 'Q' | 'S' | 'X' | 'Z' => b'2',
+            'D' | 'T' => b'3',
+            'L' => b'4',
+            'M' | 'N' => b'5',
+            'R' => b'6',
+            _ => continue,
+        };
+        if code == last {
+            continue;
+        }
+        result[length] = code;
+        last = code;
+        length += 1;
+        if length == 4 {
+            break;
+        }
+    }
+    Ok(Cell::Text(
+        String::from_utf8(result.into()).expect("SOUNDEX output is ASCII"),
+    ))
+}
+
 fn replace_bytes(value: &[u8], from: &[u8], to: &[u8]) -> Result<Cell> {
     if from.is_empty() {
         let mut result = Vec::new();
@@ -1388,6 +1440,12 @@ where
     }
     if name == "field" {
         return evaluate_field(values, kinds, eval);
+    }
+    if name == "soundex" {
+        return match expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)? {
+            Some(value) => soundex(&value),
+            None => Ok(Cell::Null),
+        };
     }
     if matches!(name, "md5" | "sha" | "sha1" | "sha2") {
         let value = expansion_bytes(expansion_value(values[0], &eval)?, &kinds[0], zone)?;

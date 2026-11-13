@@ -76,7 +76,7 @@
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 1578 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 454 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 304 |
-| [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 1959 |
+| [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 2017 |
 | [crates/kernel/src/table_privileges.rs](../crates/kernel/src/table_privileges.rs) | 730 |
 | [crates/kernel/src/temporal_components.rs](../crates/kernel/src/temporal_components.rs) | 214 |
 | [crates/kernel/src/temporal_conversion.rs](../crates/kernel/src/temporal_conversion.rs) | 565 |
@@ -174,6 +174,7 @@
 | [crates/kernel/tests/string_search.rs](../crates/kernel/tests/string_search.rs) | 250 |
 | [crates/kernel/tests/string_sets.rs](../crates/kernel/tests/string_sets.rs) | 255 |
 | [crates/kernel/tests/string_slices.rs](../crates/kernel/tests/string_slices.rs) | 306 |
+| [crates/kernel/tests/string_soundex.rs](../crates/kernel/tests/string_soundex.rs) | 149 |
 | [crates/kernel/tests/system_roles.rs](../crates/kernel/tests/system_roles.rs) | 177 |
 | [crates/kernel/tests/table_all.rs](../crates/kernel/tests/table_all.rs) | 271 |
 | [crates/kernel/tests/table_grant_options.rs](../crates/kernel/tests/table_grant_options.rs) | 267 |
@@ -263,6 +264,7 @@
 | [internal/gateway/string_expansion_test.go](../internal/gateway/string_expansion_test.go) | 467 |
 | [internal/gateway/string_sets_test.go](../internal/gateway/string_sets_test.go) | 67 |
 | [internal/gateway/string_slices_test.go](../internal/gateway/string_slices_test.go) | 167 |
+| [internal/gateway/string_soundex_test.go](../internal/gateway/string_soundex_test.go) | 61 |
 | [internal/gateway/sync_commit_test.go](../internal/gateway/sync_commit_test.go) | 72 |
 | [internal/gateway/system_catalog_test.go](../internal/gateway/system_catalog_test.go) | 39 |
 | [internal/gateway/system_role_test.go](../internal/gateway/system_role_test.go) | 83 |
@@ -377,6 +379,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 370 个代码文件，85070 行。
+合计 372 个代码文件，85338 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

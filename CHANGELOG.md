@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-14 — SOUNDEX 字符串语音编码
+
+- Added：以固定 MO SoundexString 为依据，复用 Unicode 简单大写及现有字符串转换实现四字符语音编码、NULL 传播及原始字节输入。保留固定 MO 去重规则，不展开 ß/连字；单次输入受 4 MiB 限制，新增持久视图仍拒绝。无新依赖、ABI、格式或部署变化。
+- Validation / Limitations：已交付 `302c8fb1…` 实跑基线为 6/15/0/0；最终同一 `b320b9a9…` 上 SOUNDEX 为 21/0/0/0，另 16 份直接回归保持严格完整通过，无忽略、异常或 infra。新增完整通过 1 份，在原 34 外；原 34 仅执行 FORMAT/LENGTH/REPLACE，新增 0，不跨候选加总。301 组非 NULL Go/Rust 实验、21 条匹配器记录、40 项 Rust 和 5 项普通/预处理真实客户端窄测，以及库 Clippy/build/fmt/inventory 通过。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器；完整 wire 未核，历史失败及字符串整块状态不提升。[逐文件与实验审计](docs/mo-regression.md#2026-11-14-soundex-子范围验收)。
+
 ### 2026-11-14 — MD5、SHA/SHA1 与 SHA2 字符串摘要
 
 - Added：复用 RustCrypto 和已有类型化字符串转换实现摘要，小写十六进制 VARCHAR、SHA 别名、NULL 和 SHA2 位数规则；保留原始二进制字节与精确数值展示。新增 md-5 0.10.6 / sha2 0.10.9，共用现有 digest 依赖，无认证、ABI、格式或部署变化。

@@ -4,6 +4,45 @@
 
 
 
+## 2026-11-14 SOUNDEX 子范围验收
+
+Confirmed：从已交付 `b536b732` / `302c8fb1…` 出发，先复现 `function/func_string_soundex.test` 为 6/15/0/0。固定 MO 源码与现有 Rust Unicode 简单大写代码实验一致后实施，最终同一二进制 `b320b9a9a7e2d4d0b03cdbe2c848a77183f423e8b9474310900291d1cffa9b18` 仅串行回放下列 17 份未改官方原文件，**全部严格完整通过，无失败、忽略、异常或 infra**。新增严格完整通过 **1 份，在原 34 外**；其余 16 份是当前候选回归保持，不计新增。仅本次 SOUNDEX 及直接回归子范围通过，历史五/六/11/14 文件整组与字符串整块仍未通过。
+
+| 官方原文件 | 302c 本次实跑基线：成功/失败/忽略/异常 | 最终同一候选 | 新增严格完整通过 |
+|---|---|---|---|
+| `function/func_ascii.sql` | 已交付，本次未跑基线 | 41/0/0/0 | 否，保持 |
+| `function/func_md5.sql` | 已交付，本次未跑基线 | 19/0/0/0 | 否，保持 |
+| `function/func_sha1.sql` | 已交付，本次未跑基线 | 28/0/0/0 | 否，保持 |
+| `function/func_string_char.test` | 已交付，本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_string_elt.test` | 已交付，本次未跑基线 | 52/0/0/0 | 否，保持 |
+| `function/func_string_export_set.test` | 已交付，本次未跑基线 | 37/0/0/0 | 否，保持 |
+| `function/func_string_format.test` | 已交付，本次未跑基线 | 219/0/0/0 | 否，保持 |
+| `function/func_string_insert.test` | 已交付，本次未跑基线 | 22/0/0/0 | 否，保持 |
+| `function/func_string_length.test` | 已交付，本次未跑基线 | 55/0/0/0 | 否，保持 |
+| `function/func_string_make_set.test` | 已交付，本次未跑基线 | 33/0/0/0 | 否，保持 |
+| `function/func_string_ord.test` | 已交付，本次未跑基线 | 16/0/0/0 | 否，保持 |
+| `function/func_string_quote.test` | 已交付，本次未跑基线 | 18/0/0/0 | 否，保持 |
+| `function/func_string_replace.test` | 已交付，本次未跑基线 | 119/0/0/0 | 否，保持 |
+| `function/func_string_soundex.test` | 6/15/0/0 | 21/0/0/0 | 是，原 34 外 |
+| `function/func_string_strcmp.test` | 已交付，本次未跑基线 | 50/0/0/0 | 否，保持 |
+| `function/func_unhex.sql` | 已交付，本次未跑基线 | 7/0/0/0 | 否，保持 |
+| `function/function_sha2.sql` | 已交付，本次未跑基线 | 12/0/0/0 | 否，保持 |
+
+原 34 仅执行 FORMAT/LENGTH/REPLACE、新增完整通过 **0**、另 31 份未执行；全部其余 992 份未在最终候选执行，两者重叠不加总。每文件独立引擎/JVM 严格串行，非跨领域端到端。381 份构建输入、官方 case/result/resources 及 tester 源码/classes/jars 前后一致；未改 official、tester、比较器或 wire。`metadata_compared=true` 保留原 tester 标签及零行盲区，完整 wire 未核。
+
+| 关键缺口及代码实验 | 固定 MO 路径或成熟方案 | 实际结果及边界 |
+|---|---|---|
+| SOUNDEX 未实现与特殊去重规则 | `pkg/sql/plan/function/func_unary.go::SoundexString/Soundex`；Rust std 字节/字符迭代 | 直接提取固定 Go 纯函数，与 Rust 实验对照 301 组非 NULL 输入一致。首字母不初始化 last code，元音/H/W/标点不重置编码；`Pfister → P123`、`BFPV/BABA/B-H-B → B100`。原文件由 6/15 转为 21/0 |
+| 简单大写及非法 UTF-8 | 固定 `SoundexString` 的 `strings.ToUpper`；复用既有 `unicode-case-mapping 0.5.0` 简单映射和 `utf8_chunks` | 不使用 full uppercase 展开；`ß/ﬃ → 0000`、`ı → I000`、`ſ → S000`、`Kelvin → E415`。全部 256 种字节及简单大写变 ASCII 的非 ASCII 字符已实验；无效字节在固定 Go 中变 U+FFFD，不贡献 ASCII 字母，可跳过 |
+| 类型绑定、NULL 与原始字节 | `list_builtIn.go` 的 VARCHAR/CHAR/TEXT 默认 VARCHAR 重载、`type_check.go::fixedTypeMatch/tryToMatch`、真实隐式转换初始化、`baseTemplate.go::opUnaryBytesToBytes`、`func_cast.go`；现有 `expansion_value/expansion_bytes` | 21 来源匹配器实验，BOOL/数值/字符/二进制/日期时间转换沿用现有 owner；JSON 拒绝，T_bit 匹配器拒绝且本地 BIT 声明仍不支持，不据此改变位字面量。另 1 个 NULL fixture 不计入 301 纯函数对照，NULL 传播由产品 SQL/客户端及原文件验证 |
+| 有界扫描及 SQL 组合 | 固定四字符算法，Rust 固定数组；现有 prepare/分组/写入 owner | 4 MiB 全扫描及末尾字母实验一致；产品窄测验证上限/超限、普通与预处理参数、VARCHAR、分组、失败 UPDATE 原子性和事务回滚。超限明确拒绝，新增持久函数视图仍拒绝 |
+
+无新依赖、ABI、持久格式或部署变化，不操作现有 MO 容器。算法状态和输出常量大小，不分配完整大写副本；既有类型转换仍可分配输入缓冲。单次输入上限 4 MiB，保留现有语句入口及扫描取消边界，不宣称完整字符集、转换或所有协议属性兼容。实验为固定源码提取/匹配器代码执行，不等于完整 MO 服务验收；原文件使用固定官方 tester 对当前 Rust 服务执行。
+
+验证：最终输入 **40 项 Rust 窄测、5 项普通/预处理真实 MySQL 客户端窄测**、内核库 Clippy、build/fmt/inventory 通过，无产品测试或构建命令失败。inventory 为 372 个代码文件、85338 行；本次代码物理行数为 string_functions.rs 2017、string_soundex.rs 149、string_soundex_test.go 61。按本轮明确要求未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，旧门禁不能覆盖本轮源码。此前 FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/INSERT with function/TEXT 未重跑，不提高状态。
+
+机器证据：[实跑基线](../compatibility/results/2026-11-14-string-soundex-baseline-regression-macos-arm64.json)、[同候选 17 文件](../compatibility/results/2026-11-14-string-soundex-final-regression-macos-arm64.json)、[固定源码、代码实验及检查审计](../compatibility/results/2026-11-14-string-soundex-audit-macos-arm64.json)。原日志位于 `target/mo-regression/writer-string-soundex-baseline-20261114-000`、`writer-string-soundex-final-20261114-000` 至 `016`；开发与实验位于 `target/string-soundex-20261114/`。实验源码、紧凑编码输入/完整展开哈希、结果及普通日志已嵌入审计 JSON；超大 Go probe 原字节日志保留于 target，审计保存其路径、哈希与截断前缀，并逐字节核对紧凑输入。
+
 ## 2026-11-14 字符串摘要子范围验收
 
 Confirmed：从已交付 `d53192f5` / `6d71bb82…` 出发，先串行复现 MD5、SHA/SHA1、SHA2 三份未改官方原文件。以固定 MO 源码和 RustCrypto 完成代码实验后实施，最终同一二进制 `302c8fb1233a20fc655a0ccb443d3a971b59b15c96b431a42e00eb81802c66fc` 仅串行回放下列 16 份原文件，**全部严格完整通过，无失败、忽略、异常或 infra**。本轮新增严格完整通过 **3 份，均在原 34 外**；十三份既有文件为回归保持，不计新增。仅本次摘要及直接回归子范围验收通过，历史五/六/11/14 文件整组和字符串整块仍未通过。

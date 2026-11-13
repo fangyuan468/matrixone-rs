@@ -2,6 +2,14 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+## SOUNDEX（2026-11-14）
+
+先在已交付 `302c8fb1…` 上复现唯一直接目标 `function/func_string_soundex.test` 为 6/15/0/0。固定 `func_unary.go::SoundexString/Soundex`、`list_builtIn.go` 和匹配器为依据，301 组非 NULL Go/Rust 实验一致、21 来源匹配器记录完成后实施。复用现有 Unicode 15 简单大写和类型化字符串/原字节转换，不使用 full uppercase 展开或通用 Soundex 包，以保留固定 MO 的首字母不初始化去重编码、元音/H/W/标点不重置编码等规则。NULL 传播，非字母忽略，无 ASCII 字母返回 0000，四字符结果仍为默认 VARCHAR。
+
+按字节扫描有效 UTF-8 片段，无效字节在固定 Go 中变为 U+FFFD、不会产生 ASCII 字母，因此可直接跳过。算法不分配完整大写副本，常量大小输出；单次输入限制 4 MiB，保留既有语句/扫描取消边界。JSON、未支持的类型转换及新增持久函数视图仍拒绝。无新依赖、ABI、格式或部署变化；只做窄测、编译和对应原文件验收，不跑全仓门禁或全量。SOUNDEX 子范围与字符串整块分别验收。
+
+最终同一 `b320b9a9…` 上 SOUNDEX 原文件 21/0/0/0，另 16 份直接回归保持严格完整通过，无忽略、异常或 infra；新增 1 份在原 34 外，原 34 新增 0。381 份构建输入及官方输入/tester 不变；40 项 Rust、5 项普通/预处理客户端窄测、库 Clippy/build/fmt/inventory 通过。仅本次 17 文件子范围验收通过，字符串整块及历史失败范围不提升；完整 wire 未核。[逐文件、来源和实验](../mo-regression.md#2026-11-14-soundex-子范围验收)，[机器审计](../../compatibility/results/2026-11-14-string-soundex-audit-macos-arm64.json)。
+
 ## 字符串摘要（2026-11-14）
 
 在已交付 `6d71bb82…` 上先复现 MD5、SHA/SHA1、SHA2 三份原文件，再以固定 MO `func_unary.go::Md5/SHA1Func`、`func_binary.go::SHA2Func/isSha2Family` 和 `list_builtIn.go`、`function_id.go` 核准语义。独立 Go/Rust 实验 81 组一致，匹配器 80 条记录确认字符串来源/位数的不同转换边界。摘要沿用 string_functions owner 的类型化字符串/原字节和受检 INT64 转换；保留精确 DECIMAL scale、NULL 和 VARCHAR，小写十六进制。SHA 是 SHA1 别名；SHA2 的 0 等同 256，非法位数返回 NULL，BOOL 位数按固定匹配器拒绝，未接入二进制到数值转换仍拒绝。新增持久函数视图沿用拒绝策略。

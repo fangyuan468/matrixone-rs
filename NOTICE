@@ -34,6 +34,10 @@ and func_binary.go::SHA2Func/isSha2Family at the reference commit above,
 Copyright 2021 - 2022 Matrix Origin, Apache-2.0. Digest implementations come
 from RustCrypto; these SQL functions do not change authentication handling.
 
+SOUNDEX also adapts func_unary.go::SoundexString/Soundex at that reference
+commit, Copyright 2021 - 2022 Matrix Origin, Apache-2.0, using the existing
+Unicode simple-uppercase mapping without introducing another dependency.
+
 crates/kernel/src/number_format.rs adapts locale mappings and FORMAT semantics
 from pkg/vectorize/format/format.go at the MatrixOne reference commit above.
 Copyright 2022 Matrix Origin, Apache-2.0; the source header is retained.
