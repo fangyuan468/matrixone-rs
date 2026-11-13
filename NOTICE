@@ -24,6 +24,11 @@ func_unary.go::StringSingle/IntSingle/UintSingle/OrdString/unhexToBytes and
 func_builtin.go::builtInChar at that reference commit. Copyright 2021 - 2022
 Matrix Origin, Apache-2.0; Rust stdlib handles byte comparison and decoding.
 
+The string selection and set functions also adapt Elt/FieldString/FieldNumber,
+MakeSet/ExportSet and their type checks from func_binary.go at that reference
+commit, Copyright 2021 - 2022 Matrix Origin, Apache-2.0. FIELD uses the existing
+unicode-case-mapping dependency's Unicode 15 simple folding.
+
 crates/kernel/src/number_format.rs adapts locale mappings and FORMAT semantics
 from pkg/vectorize/format/format.go at the MatrixOne reference commit above.
 Copyright 2022 Matrix Origin, Apache-2.0; the source header is retained.

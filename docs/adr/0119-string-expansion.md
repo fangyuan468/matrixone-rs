@@ -2,6 +2,14 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+## 字符串选择与位集合（2026-11-14）
+
+固定 MO `func_binary.go::eltCheck/Elt/fieldCheck/FieldString/FieldNumber/makeSetCheck/MakeSet/exportSetCheck/ExportSet`、`list_builtIn.go` 与 `func_cast.go` 为依据，沿用 string_functions owner 和已有转换/预算，不新增依赖、ABI 或持久格式。先在同一已交付 `3b52375a…` 复现四份原文件，再运行固定行逻辑与 Rust std/已有 Unicode 15 简单折叠包实验后实施。
+
+ELT 索引转 INT64（UINT64/位字面量保留无符号，越界 NULL），只有选中的 NULL 候选传播；二进制候选使结果为 BLOB。FIELD 全字符串按 Go EqualFold 的简单折叠（不做扩展映射或规范化），同源整数保持精度，其余支持的数值混合转 DOUBLE；NULL 不匹配，返回第一个索引或 UINT64 的 0。MAKE_SET 跳过 NULL 候选、忽略 64 位外的位置，保留空项间的逗号；二进制候选返回 BLOB。EXPORT_SET 的 NULL on/off/bits 传播，NULL separator/count 分别使用逗号/64 位，位数截到 1–64，返回 VARCHAR。位掩码浮点按源码 getter 截断后取无符号位；DECIMAL fallback 的未类型化读取、非有限/越界浮点及未接入的二进制数值转换不模仿，明确拒绝。新增函数持久视图继续拒绝，不改既有五/六/11 文件阶段或字符串整块状态。
+
+固定 `mysql_sql.y::mo_cast_type` 及真实 `parsers.Parse` 实验核准 INT32 并非合法 CAST 类型；沿用 sql.rs 的 CAST 类型 token owner 和通用位置诊断，在绑定前拒绝，兼顾嵌套/引号类型，不影响同名投影别名、文本或旧格式读取。不是按 MAKE_SET 语句特判。最终同一 `6d71bb82…` 上 ELT、MAKE_SET、EXPORT_SET 三份原文件均新增严格完整通过（原 34 外），既有十份保持；FIELD `61/15/0/0` 保留主键/级联及 tester 读取 CR 为 LF 的失败。三函数子范围通过，14 文件整组与字符串整块仍未通过；不跑全仓门禁或全量，不以历史候选加总。[逐文件、源码实验和边界](../mo-regression.md#2026-11-14-字符串选择与位集合子范围验收)。
+
 ## ASCII / ORD / CHAR / UNHEX 字节转换（2026-11-14）
 
 复用 string_functions 的类型化字符串、受检整数转换和结果预算；无新依赖、ABI 或持久格式。固定 MO `func_unary.go::StringSingle/IntSingle/UintSingle/OrdString/unhexToBytes`、`func_builtin.go::builtInChar/Check` 和 `list_builtIn.go` 为依据。ASCII 返回 UINT8 首字节（空串 0），ORD 返回首字符 UTF-8 字节的小端 INT64（非法 UTF-8 只取首字节），CHAR 返回 VARCHAR 字节串，负数为零、非负数取低字节、UINT64 按固定 getter 转 INT64。UNHEX 奇数位左补零、非法十六进制返回 NULL，保持 BLOB 返回类型和原字节，不改 wire 迎合旧 expected。

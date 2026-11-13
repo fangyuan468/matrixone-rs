@@ -231,7 +231,7 @@ fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
                 ));
             }
         }
-        normalize_cast_integer_aliases(&mut tokens);
+        normalize_cast_integer_aliases(sql, &mut tokens)?;
         for token in &mut tokens {
             if let Token::Word(word) = &token.token
                 && word.quote_style.is_none()
@@ -353,9 +353,10 @@ fn syntax_error(
 }
 
 // sqlparser accepts CAST(... AS SIGNED), but not MO's optional INT/INTEGER.
-// Combine only the final type tokens inside a CAST; strings and other syntax
-// remain untouched, and the resulting AST still round-trips through this parser.
-fn normalize_cast_integer_aliases(tokens: &mut Vec<TokenWithSpan>) {
+// Combine only the final type tokens inside a CAST. Conversely, sqlparser's
+// INT32 cast type is absent from MO's grammar and must fail at parsing, before
+// binding. Strings, projection aliases and persisted legacy SQL stay untouched.
+fn normalize_cast_integer_aliases(sql: &str, tokens: &mut Vec<TokenWithSpan>) -> Result<()> {
     let positions = tokens
         .iter()
         .enumerate()
@@ -375,9 +376,20 @@ fn normalize_cast_integer_aliases(tokens: &mut Vec<TokenWithSpan>) {
             }
             _ if stack.last() == Some(&true)
                 && word(&tokens[index].token, "as")
-                && n + 3 < positions.len() =>
+                && n + 1 < positions.len() =>
             {
                 let alias = &tokens[positions[n + 1]].token;
+                if matches!(alias, Token::Word(w) if w.value.eq_ignore_ascii_case("int32")) {
+                    return Err(syntax_error(
+                        sql,
+                        tokens,
+                        &ParserError::ParserError("invalid CAST type".into()),
+                        tokens[positions[n + 1]].clone(),
+                    ));
+                }
+                if n + 3 >= positions.len() {
+                    continue;
+                }
                 let integer = &tokens[positions[n + 2]].token;
                 if (word(alias, "signed") || word(alias, "unsigned"))
                     && (word(integer, "int") || word(integer, "integer"))
@@ -402,6 +414,7 @@ fn normalize_cast_integer_aliases(tokens: &mut Vec<TokenWithSpan>) {
         });
         tokens.remove(integer);
     }
+    Ok(())
 }
 
 pub(crate) fn tokenize(sql: &str, legacy: bool) -> Result<Vec<TokenWithSpan>> {

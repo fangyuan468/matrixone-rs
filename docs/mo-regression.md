@@ -4,6 +4,44 @@
 
 
 
+## 2026-11-14 字符串选择与位集合子范围验收
+
+Confirmed：起点为已交付 `d11fc844` / `3b52375a…`，先在该二进制串行复现 ELT、MAKE_SET、EXPORT_SET 与 FIELD 四份未改原文件。固定 MO 行逻辑、匹配器及 Rust std/已有 Unicode 包实验后实施；首次 `98cbd538…` 上 ELT、EXPORT_SET 通过，MAKE_SET 只剩非法 INT32 CAST 诊断。直接调用固定 MO parser 确认后，复用本地 CAST token owner 和通用位置诊断修复。最终同一二进制 `6d71bb8294a8fa67eb98cf6b5b4b00e5d8f0721f8f4abd7c51d67c4f359c0389` 串行回放下列 14 份：**严格完整通过 13、失败 1，无忽略、异常或 infra；新增严格完整通过 3 份，均在原 34 外。** 仅 ELT/MAKE_SET/EXPORT_SET 子范围通过，FIELD、14 文件整组和字符串整块均仍未通过。
+
+| 官方原文件 | 3b52 本次实际基线：成功/失败/忽略/异常 | 最终候选 | 新增严格完整通过 |
+|---|---|---|---|
+| `function/func_string_elt.test` | 12/40/0/0 | 52/0/0/0 | 是，原 34 外 |
+| `function/func_string_make_set.test` | 6/27/0/0 | 33/0/0/0 | 是，原 34 外 |
+| `function/func_string_export_set.test` | 6/31/0/0 | 37/0/0/0 | 是，原 34 外 |
+| `function/func_field.sql` | 27/49/0/0 | 61/15/0/0 | 否，仍失败 |
+| `function/func_ascii.sql` | 已交付，本次未跑基线 | 41/0/0/0 | 否，保持 |
+| `function/func_string_ord.test` | 已交付，本次未跑基线 | 16/0/0/0 | 否，保持 |
+| `function/func_string_char.test` | 已交付，本次未跑基线 | 21/0/0/0 | 否，保持 |
+| `function/func_unhex.sql` | 已交付，本次未跑基线 | 7/0/0/0 | 否，保持 |
+| `function/func_string_quote.test` | 已交付，本次未跑基线 | 18/0/0/0 | 否，保持 |
+| `function/func_string_strcmp.test` | 已交付，本次未跑基线 | 50/0/0/0 | 否，保持 |
+| `function/func_string_insert.test` | 已交付，本次未跑基线 | 22/0/0/0 | 否，保持 |
+| `function/func_string_format.test` | 已交付，本次未跑基线 | 219/0/0/0 | 否，保持 |
+| `function/func_string_length.test` | 已交付，本次未跑基线 | 55/0/0/0 | 否，保持 |
+| `function/func_string_replace.test` | 已交付，本次未跑基线 | 119/0/0/0 | 否，保持 |
+
+原 34 仅执行 FORMAT/LENGTH/REPLACE、新增完整通过 **0**、另 31 份未执行；全部其余 995 份未在最终候选执行，两者重叠不加总。历史五/六/11 文件阶段及其他失败文件均未重跑或提高状态。每文件独立引擎/JVM 串行，不是跨领域端到端。377 份构建输入、官方 case/result/resources 及 tester 源码/classes/jars 回放前后一致；`metadata_compared=true` 不涵盖全部 wire 属性，也不消除 tester 标签/零行盲区。
+
+| 关键缺口及代码实验 | 固定 MO 路径或成熟方案 | 实际结果及边界 |
+|---|---|---|
+| ELT 索引及候选选择 | `pkg/sql/plan/function/func_binary.go::eltCheck/Elt`、`func_cast.go::floatToInteger`；现有受检 CAST | 浮点/DECIMAL 索引舍入，UINT64 越界/NULL 返回 NULL，选中二进制保留字节；52/0/0/0 |
+| MAKE_SET / EXPORT_SET | `func_binary.go::makeSetCheck/MakeSet/exportSetCheck/ExportSet` 的 getter 与行循环；Rust std 位运算/切片 | 负掩码取 u64 位模式、浮点截断、空项/NULL、count 1–64 及 NULL 默认；33/0/0/0、37/0/0/0。固定行逻辑及 Rust 对照共 56 组一致 |
+| FIELD 作为 ELT 直接依赖 | `func_binary.go::fieldCheck/FieldString/FieldNumber`、`list_builtIn.go`；已有 `unicode-case-mapping 0.5.0` Unicode 15 简单折叠 | 首个匹配 UINT64，同源整数保持精度、混合数值走 DOUBLE、NULL 不匹配；单文件仍失败。匹配器提取实验记录 14 来源 × 4 函数的 56 条结果，不等于整文件验收 |
+| MAKE_SET 原行 33 的 INT32 CAST | `pkg/sql/parsers/dialect/mysql/mysql_sql.y::mo_cast_type` 及直接 `parsers.Parse` | 固定 parser 对普通、嵌套及带引号 INT32 均拒绝；同名投影/文本合法。本地复用通用 parser 诊断，未特判官方 SQL；该失败在最终候选消失 |
+| FIELD 原行 11/12 表头控制字符 | 固定 tester `ResultParser.loadExpectedResultsFromFile/convertToRSSet`、`RSMetaData.equals` | 原始 result 和实际元数据均含 CR；BufferedReader 读取期望时转换成 LF。反射调用原解析器/比较器确认 width=1、原值 0/1 正确、原始正确表头被拒绝，保留 2 处 failed，不改 ignored |
+| FIELD 主键及级联 | 行 87/92 CHAR(50) 主键、130/135 DOUBLE 主键；本地 schema 现有限制 | 4 处建表拒绝，9 处少表级联（93/94/95/99/136/137/138/139/142），不扩主键前置、不把级联当独立缺陷或通过 |
+
+实现沿用结果预算、原子写入及新增持久函数视图拒绝。DECIMAL 位掩码在固定匹配器保留类型，但 fallback 请求 int64 getter，未建立逻辑数值转换；本地明确拒绝，不仿制原始存储解释，完整 MO 服务行为仍 Unverified。非有限/越界浮点位掩码及未接入二进制数值转换仍拒绝。无新依赖、ABI、持久格式或部署。
+
+验证：初版输入 31 项字符串相关 Rust 窄测通过；CAST 修复后最终输入 `string_sets`、`format_math`、`string_functions` 共 **28 通过、0 失败/忽略**，不与初版相加。最终库 Clippy、fmt、build、普通/预处理真实客户端窄测及 inventory 通过。368 个代码文件、84761 行；改动代码物理行数为 sql.rs 1578、string_functions.rs 1909、string_sets.rs 255、string_sets_test.go 67。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器；未修改 official/tester/wire。开发中只读路径定位有失败，无产品测试命令失败；完整 wire 未核。
+
+机器证据：[三目标基线](../compatibility/results/2026-11-14-string-set-functions-baseline-regression-macos-arm64.json)、[FIELD 基线](../compatibility/results/2026-11-14-string-set-field-baseline-regression-macos-arm64.json)、[首次候选](../compatibility/results/2026-11-14-string-set-functions-final-regression-macos-arm64.json)、[最终同候选逐文件](../compatibility/results/2026-11-14-string-set-functions-final-2-regression-macos-arm64.json)、[源码实验、检查及剩余失败审计](../compatibility/results/2026-11-14-string-set-functions-audit-macos-arm64.json)。
+
 ## 2026-11-14 字符串字节转换子范围验收
 
 Confirmed：起点为已交付 `a85c859` / `4e23b53f…`，先串行复现下列五份未改官方原文件；四函数确有未实现缺口。完成固定 MO 源码及标准库实验后实施，在同一最终二进制 `3b52375a8b5b2570fbdb8e0d7209ff3b064c3f74ab0e1cf2bfb180322fa259ff` 上串行回放五份目标及上一轮六份直接相关文件。**当前候选严格完整通过 10 份，新增 4 份均在原 34 之外；失败 1 份，无忽略、异常或 infra。** 四函数子范围已验收，11 文件整组的 `selected_scope_accepted=false` 保留，先前五/六文件阶段和字符串整块仍不通过。

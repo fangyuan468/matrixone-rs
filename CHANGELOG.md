@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-14 — ELT、FIELD 与字符串位集合
+
+- Added：ELT 的类型化索引/候选选择、FIELD 的字符串简单折叠及类型化数字比较、MAKE_SET/EXPORT_SET 位集合生成。沿用字符串 owner、精确转换、4 MiB 预算、失败写入原子性及新增持久视图拒绝；ELT/MAKE_SET 二进制候选保持 BLOB，无新依赖、ABI、格式或部署。
+- Fixed：固定 MO parser 实验核准后，CAST 内 INT32 在解析期复用通用位置诊断拒绝；投影别名、字符串、SIGNED/UNSIGNED INTEGER 与旧格式读取保持原路径。
+- Validation：同一 `6d71bb82…` 串行 14 份未改官方原文件，严格完整 13、失败 1；ELT `52/0/0/0`、MAKE_SET `33/0/0/0`、EXPORT_SET `37/0/0/0` 新增严格完整通过，均在原 34 外，既有十份保持。三函数子范围已验收，FIELD `61/15/0/0` 仍失败，14 文件整组与字符串整块不通过。56 组 Go/Rust 对照、56 条匹配器记录、固定 parser 和 tester 反射实验完成；最终输入 28 项 Rust、普通/预处理客户端窄测、库 Clippy/build/fmt/inventory 通过。[逐文件与代码实验](docs/mo-regression.md#2026-11-14-字符串选择与位集合子范围验收)。
+- Limitations：FIELD 剩余 CHAR/DOUBLE 主键建表 4 处、9 处级联及 2 处 tester 将表头 CR 转 LF 的失败，不改工具/expected/wire/忽略状态。DECIMAL 位掩码、非有限/越界浮点位掩码及未接入二进制数值转换明确拒绝；不扩全类型转换或主键能力。原 34 新增 0、另 31 份及其余 995 份未在最终候选执行，重叠不加总。不跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器；完整 wire 未核。
+
 ### 2026-11-14 — ASCII、ORD、CHAR 与 UNHEX 字节转换
 
 - Added：ASCII 返回 UINT8 首字节，ORD 按固定 MO 首字符 UTF-8 字节小端次序返回 INT64；CHAR 以数值参数生成原字节，UNHEX 解码奇数位十六进制、非法输入返回 NULL，并保持 BLOB 类型。沿用预算、类型化转换和写入原子性，新增持久函数视图仍拒绝；无新依赖、ABI、格式或部署。

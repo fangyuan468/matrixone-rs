@@ -73,10 +73,10 @@
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 800 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 367 |
 | [crates/kernel/src/series.rs](../crates/kernel/src/series.rs) | 210 |
-| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 1565 |
+| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 1578 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 454 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 304 |
-| [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 1691 |
+| [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 1909 |
 | [crates/kernel/src/table_privileges.rs](../crates/kernel/src/table_privileges.rs) | 730 |
 | [crates/kernel/src/temporal_components.rs](../crates/kernel/src/temporal_components.rs) | 214 |
 | [crates/kernel/src/temporal_conversion.rs](../crates/kernel/src/temporal_conversion.rs) | 565 |
@@ -171,6 +171,7 @@
 | [crates/kernel/tests/string_functions.rs](../crates/kernel/tests/string_functions.rs) | 1249 |
 | [crates/kernel/tests/string_numeric_dependencies.rs](../crates/kernel/tests/string_numeric_dependencies.rs) | 237 |
 | [crates/kernel/tests/string_search.rs](../crates/kernel/tests/string_search.rs) | 250 |
+| [crates/kernel/tests/string_sets.rs](../crates/kernel/tests/string_sets.rs) | 255 |
 | [crates/kernel/tests/string_slices.rs](../crates/kernel/tests/string_slices.rs) | 306 |
 | [crates/kernel/tests/system_roles.rs](../crates/kernel/tests/system_roles.rs) | 177 |
 | [crates/kernel/tests/table_all.rs](../crates/kernel/tests/table_all.rs) | 271 |
@@ -258,6 +259,7 @@
 | [internal/gateway/string_dml_binding_test.go](../internal/gateway/string_dml_binding_test.go) | 96 |
 | [internal/gateway/string_editing_test.go](../internal/gateway/string_editing_test.go) | 69 |
 | [internal/gateway/string_expansion_test.go](../internal/gateway/string_expansion_test.go) | 467 |
+| [internal/gateway/string_sets_test.go](../internal/gateway/string_sets_test.go) | 67 |
 | [internal/gateway/string_slices_test.go](../internal/gateway/string_slices_test.go) | 167 |
 | [internal/gateway/sync_commit_test.go](../internal/gateway/sync_commit_test.go) | 72 |
 | [internal/gateway/system_catalog_test.go](../internal/gateway/system_catalog_test.go) | 39 |
@@ -373,6 +375,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 366 个代码文件，84208 行。
+合计 368 个代码文件，84761 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

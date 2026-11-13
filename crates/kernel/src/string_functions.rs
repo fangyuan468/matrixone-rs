@@ -56,6 +56,10 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "ord"
             | "char"
             | "unhex"
+            | "elt"
+            | "field"
+            | "make_set"
+            | "export_set"
     )
 }
 
@@ -137,7 +141,8 @@ fn valid_arity(name: &str, count: usize) -> bool {
         "length" | "octet_length" | "char_length" | "lengthutf8" | "ltrim" | "rtrim"
         | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" | "space"
         | "quote" | "ascii" | "ord" | "unhex" => count == 1,
-        "concat" | "concat_ws" => count >= 2,
+        "concat" | "concat_ws" | "elt" | "field" | "make_set" => count >= 2,
+        "export_set" => (3..=5).contains(&count),
         "char" => count >= 1,
         "substring" | "substr" | "mid" => (2..=3).contains(&count),
         "left" | "right" | "repeat" | "instr" | "find_in_set" | "findinset" | "startswith"
@@ -333,6 +338,55 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
             }
         }
         return Ok(Kind::Varchar(65535));
+    }
+    if matches!(name, "elt" | "make_set" | "export_set") {
+        let index_kind = numeric_kind(values[0], &kinds[0])?;
+        crate::numeric_cast::validate(&index_kind, Kind::Int)?;
+        if name != "elt"
+            && (crate::conditional::boolean_expr(values[0])
+                || matches!(index_kind, Kind::Bool | Kind::Decimal(..))
+                || crate::decimal::literal(values[0])
+                    .is_some_and(|s| s.contains('.') && !s.contains(['e', 'E'])))
+        {
+            return Err(Error::unsupported(
+                "set mask BOOL or DECIMAL conversion is not implemented",
+            ));
+        }
+        let end = if name == "export_set" {
+            kinds.len().min(4)
+        } else {
+            kinds.len()
+        };
+        // Reuse typed string conversion validation without CONCAT's arity.
+        for i in 1..end {
+            validate("quote", &[values[i]], &kinds[i..=i])?;
+        }
+        if name == "export_set" && values.len() == 5 {
+            crate::numeric_cast::validate(&numeric_kind(values[4], &kinds[4])?, Kind::Int)?;
+        }
+        return Ok(
+            if name != "export_set" && kinds[1..].iter().any(Kind::is_binary) {
+                Kind::Blob
+            } else {
+                Kind::Varchar(65535)
+            },
+        );
+    }
+    if name == "field" {
+        let non_null: Vec<_> = values
+            .iter()
+            .zip(kinds)
+            .filter(|(expr, _)| !crate::conditional::null_literal(expr))
+            .collect();
+        if !non_null.iter().all(|(_, kind)| kind.is_text()) {
+            for (expr, kind) in non_null {
+                if crate::conditional::boolean_expr(expr) || *kind == Kind::Bool {
+                    return Err(Error::unsupported("FIELD boolean input is not supported"));
+                }
+                crate::numeric_cast::validate(&numeric_kind(expr, kind)?, Kind::Float)?;
+            }
+        }
+        return Ok(Kind::Uint64);
     }
     if name == "char" {
         for (value, kind) in values.iter().zip(kinds) {
@@ -1120,6 +1174,164 @@ where
     })
 }
 
+// Adapted from MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
+// func_binary.go::Elt/FieldString/FieldNumber/MakeSet/ExportSet.
+// Copyright 2021 - 2022 Matrix Origin, Apache-2.0 (see LICENSE and NOTICE).
+fn set_mask(value: Cell) -> Result<Option<u64>> {
+    match value {
+        Cell::Null => Ok(None),
+        Cell::UInt(value) => Ok(Some(value)),
+        Cell::Decimal(_) => Err(Error::unsupported("DECIMAL set mask is not implemented")),
+        Cell::Float(value) => {
+            // MO's float getter truncates before reinterpreting as unsigned.
+            // Refuse non-finite/out-of-range casts instead of relying on the
+            // platform-dependent Go float-to-int conversion at those limits.
+            if !value.is_finite() || value < i64::MIN as f64 || value >= -(i64::MIN as f64) {
+                return Err(bad("set mask outside signed floating integer range"));
+            }
+            Ok(Some((value as i64) as u64))
+        }
+        value => slice_index(value).map(|n| n.map(|n| n as u64)),
+    }
+}
+
+fn evaluate_set<'a, F>(
+    name: &str,
+    values: &[&'a Expr],
+    kinds: &[Kind],
+    zone: &crate::time_zone::TimeZone,
+    eval: F,
+) -> Result<Cell>
+where
+    F: Fn(&'a Expr) -> Result<Cell>,
+{
+    let number = numeric_value(values[0], &eval)?;
+    let end = if name == "export_set" {
+        values.len().min(4)
+    } else {
+        values.len()
+    };
+    // MO evaluates argument conversions before the selection operation.
+    let strings = values[1..end]
+        .iter()
+        .zip(&kinds[1..end])
+        .map(|(value, kind)| expansion_bytes(expansion_value(value, &eval)?, kind, zone))
+        .collect::<Result<Vec<_>>>()?;
+    let mut result = Vec::new();
+    if name == "elt" {
+        let index = match number {
+            Cell::UInt(n) => Some(n),
+            n => slice_index(n)?.and_then(|n| u64::try_from(n).ok()),
+        };
+        let selected = index
+            .filter(|n| *n > 0 && *n <= strings.len() as u64)
+            .and_then(|n| strings[n as usize - 1].as_deref());
+        let Some(selected) = selected else {
+            return Ok(Cell::Null);
+        };
+        append_bytes(&mut result, selected)?;
+    } else if name == "make_set" {
+        let Some(mask) = set_mask(number)? else {
+            return Ok(Cell::Null);
+        };
+        let mut selected = false;
+        for (i, value) in strings.iter().take(64).enumerate() {
+            if mask >> i & 1 == 1
+                && let Some(value) = value
+            {
+                if selected {
+                    append_bytes(&mut result, b",")?;
+                }
+                append_bytes(&mut result, value)?;
+                selected = true;
+            }
+        }
+    } else {
+        let count = if values.len() == 5 {
+            match numeric_value(values[4], &eval)? {
+                Cell::UInt(n) => Some(n as i64),
+                n => slice_index(n)?,
+            }
+        } else {
+            None
+        }
+        .unwrap_or(64)
+        .clamp(1, 64);
+        let mask = set_mask(number)?;
+        let (Some(mask), Some(on), Some(off)) = (mask, &strings[0], &strings[1]) else {
+            return Ok(Cell::Null);
+        };
+        let sep = strings.get(2).and_then(Option::as_deref).unwrap_or(b",");
+        for i in 0..count {
+            if i > 0 {
+                append_bytes(&mut result, sep)?;
+            }
+            append_bytes(&mut result, if mask >> i & 1 == 1 { on } else { off })?;
+        }
+    }
+    Ok(
+        if name != "export_set" && kinds[1..].iter().any(Kind::is_binary) {
+            Cell::Binary(result)
+        } else {
+            byte_cell(result)
+        },
+    )
+}
+
+fn evaluate_field<'a, F>(values: &[&'a Expr], kinds: &[Kind], eval: F) -> Result<Cell>
+where
+    F: Fn(&'a Expr) -> Result<Cell>,
+{
+    let active: Vec<_> = values
+        .iter()
+        .zip(kinds)
+        .filter(|(expr, _)| !crate::conditional::null_literal(expr))
+        .map(|(expr, kind)| numeric_kind(expr, kind))
+        .collect::<Result<_>>()?;
+    let strings = active.iter().all(Kind::is_text);
+    let exact = active
+        .first()
+        .is_some_and(|kind| kind.is_integer() && active.iter().all(|other| other == kind));
+    let args = values
+        .iter()
+        .map(|value| {
+            let value = numeric_value(value, &eval)?;
+            if strings || exact {
+                Ok(value)
+            } else {
+                crate::numeric_cast::cast(value, &Kind::Float)
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut folded = Vec::new();
+    if strings {
+        for value in args.iter().cloned() {
+            folded.push(
+                bytes(value)?
+                    .map(|s| {
+                        unicode_text(&s).map(|s| {
+                            s.chars()
+                                .map(|c| {
+                                    unicode_case_mapping::case_folded(c)
+                                        .map_or(c as u32, |n| n.get())
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .transpose()?,
+            );
+        }
+    }
+    let index = (1..args.len()).find(|&i| {
+        if strings {
+            folded[0].is_some() && folded[0] == folded[i]
+        } else {
+            args[0] != Cell::Null && args[i] != Cell::Null && args[0] == args[i]
+        }
+    });
+    Ok(Cell::UInt(index.unwrap_or(0) as u64))
+}
+
 pub(crate) fn evaluate<'a, F>(
     name: &str,
     values: &[&'a Expr],
@@ -1132,6 +1344,12 @@ where
 {
     if !valid_arity(name, values.len()) {
         return Err(bad("invalid string function arguments"));
+    }
+    if matches!(name, "elt" | "make_set" | "export_set") {
+        return evaluate_set(name, values, kinds, zone, eval);
+    }
+    if name == "field" {
+        return evaluate_field(values, kinds, eval);
     }
     if name == "trim" {
         return trim(values, None, kinds, zone, eval);

@@ -1,5 +1,11 @@
 # MO 替代能力矩阵
 
+Confirmed（字符串选择与位集合子范围）：同一 `6d71bb82…` 串行回放 14 份未改官方原文件，严格完整 **13**、失败 **1**，无忽略、异常或 infra。新增 ELT `52/0/0/0`、MAKE_SET `33/0/0/0`、EXPORT_SET `37/0/0/0` 三份严格完整通过，**均在原 34 外**；已交付的十份直接回归保持，不计新增。FIELD `61/15/0/0` 仍失败，三函数子范围已验收，14 文件整组、此前五/六/11 文件阶段与字符串整块仍未通过。原 34 只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 995 份未在最终候选执行，重叠不加总。[逐文件及代码实验](mo-regression.md#2026-11-14-字符串选择与位集合子范围验收)。
+
+用户可见变化：新增类型化 ELT/FIELD 与字符串位集合生成，保留 NULL、UINT64、简单 Unicode 折叠及 BLOB 返回类型，沿用转换/4 MiB 预算和失败写入原子性；INT32 CAST 按固定 parser 在解析期拒绝。FIELD 的 CHAR/DOUBLE 主键建表 4 处及其 9 处级联不扩修，表头 CR 被 tester 读成 LF 的 2 处已反射确认，保留 failed，不改忽略状态。DECIMAL 位掩码、非有限/越界浮点及未接入二进制数值转换、新函数持久视图仍拒绝，无新依赖、ABI、格式或部署。377 份构建输入与官方输入/tester 不变；最终输入 28 项 Rust、客户端窄测、库 Clippy/build/fmt/inventory 通过，未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核。
+
+以下为各自历史候选，不覆盖本次验收。
+
 Confirmed（字节转换子范围）：同一 `3b52375a…` 串行回放 11 份未改官方原文件。ASCII `41/0/0/0`、ORD `16/0/0/0`、CHAR `21/0/0/0`、UNHEX `7/0/0/0` 新增严格完整通过，**4 份均在原 34 之外**；上一轮 QUOTE/STRCMP/INSERT/FORMAT/LENGTH/REPLACE 六份保持严格通过，不计新增。HEX/UNHEX `138/1/0/0` 仍失败；当前候选严格完整 10、失败 1，无忽略、异常或 infra。四函数子范围通过，11 文件整组、先前五/六文件阶段和字符串整块仍未通过。原 34 只执行 FORMAT/LENGTH/REPLACE，新完整通过 0、另 31 份未执行；全部其余 998 份未在最终候选执行，不与 31 份加总。[逐文件及代码实验](mo-regression.md#2026-11-14-字符串字节转换子范围验收)。
 
 用户可见变化：ASCII 返回 UINT8 首字节，ORD 复用固定 MO 的 UTF-8 字节小端次序，CHAR 保留低字节/NULL 与数值转换规则，UNHEX 保持 BLOB 原字节、奇数补零和非法输入 NULL。CHAR 的 BOOL/日期等拒绝，二进制到数值等未接入转换及新增持久函数视图仍拒绝；无新依赖、ABI、格式或部署。375 份构建输入和官方输入/tester 前后一致；27 项 Rust、客户端窄测、库 Clippy/build/fmt/inventory 通过。HEX 表头拆列保留 failed，不登记为 upstream-ignore。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器，完整 wire 未核。
