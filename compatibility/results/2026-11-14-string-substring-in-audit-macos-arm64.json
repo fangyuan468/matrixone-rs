@@ -1,0 +1,299 @@
+{
+  "parent_commit": "a5a93f744d7782ccaf798050fb934bd0d42f0c1d",
+  "binary_sha256": "c97b8827c03a0e5b234fd785bbbcba1ba0c07cf39ac26f2626fdb1d622536942",
+  "source_inputs": 371,
+  "official_result": "compatibility/results/2026-11-14-string-substring-in-final-regression-macos-arm64.json",
+  "current_four_baseline_result": "compatibility/results/2026-11-14-string-remaining-four-baseline-regression-macos-arm64.json",
+  "baseline_binary_sha256": "be039156cdc5ca3b373deb62be4cf4a2219c7b94f6b67b1efcd3242cbe5af76d",
+  "strict_complete_files": [
+    "function/func_string_format.test",
+    "function/func_string_length.test"
+  ],
+  "new_strict_complete_original34": [],
+  "new_files_comparison": "IN fix versus actual be039156 baseline adds no complete original file. FORMAT was already accepted and pushed as a5a93f7 in the first phase of this turn.",
+  "turn_new_strict_complete_original34": [
+    "function/func_string_format.test"
+  ],
+  "turn_comparison_binary": "3fa16f8bf103f2a6294df89fe6f2dd91ac6ba220e1cf7c29a07a1a254d9878c8",
+  "selected_scope_accepted": false,
+  "string_expansion_stage_accepted": false,
+  "official_case_result_unchanged": true,
+  "full_wire_metadata_verified": false,
+  "make_check_executed": false,
+  "full_1009_executed": false,
+  "prior_guard_set_executed": false,
+  "go_race_vet_executed": false,
+  "old_reader_tests_executed": 0,
+  "original34_unexecuted": [
+    "charset_collation/charset_collation_advanced.sql",
+    "charset_collation/charset_collation_basic.sql",
+    "charset_collation/charset_collation_errors.sql",
+    "dml/insert/insert_duplicate.sql",
+    "dml/insert/insert_with_function.sql",
+    "dml/select/limit.sql",
+    "dtype/binary.test",
+    "dtype/text.test",
+    "dtype/text_1.sql",
+    "dtype/text_blob.sql",
+    "fulltext/fulltext2.sql",
+    "function/builtin.sql",
+    "function/func_aggr_sum.test",
+    "function/func_geometry.test",
+    "function/func_json_arrow.sql",
+    "function/func_percent_rank.sql",
+    "function/func_string_concat_ws.test",
+    "function/func_string_lpad_rpad.test",
+    "function/func_string_octet_length.test",
+    "function/func_string_replace.test",
+    "function/func_string_reverse.test",
+    "function/func_substr.sql",
+    "function/function_instr.sql",
+    "function/function_mid.sql",
+    "function/function_split_part.sql",
+    "function/function_substring_index.sql",
+    "function/table_func_generate_series.test",
+    "operator/like_operator.sql"
+  ],
+  "engineering": [
+    {
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "mors-kernel",
+        "--test",
+        "string_functions"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.8,
+      "log": "target/string-substring-in-20261114/narrow-all.log"
+    },
+    {
+      "command": [
+        "cargo",
+        "clippy",
+        "-p",
+        "mors-kernel",
+        "--lib",
+        "--locked",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 4.89,
+      "log": "target/string-substring-in-20261114/clippy.log"
+    },
+    {
+      "command": [
+        "make",
+        "inventory"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.4,
+      "log": "target/string-substring-in-20261114/inventory.log"
+    },
+    {
+      "command": [
+        "make",
+        "build"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 34.9,
+      "log": "target/string-substring-in-20261114/build.log"
+    }
+  ],
+  "narrow_tests": {
+    "passed": 19,
+    "failed": 0,
+    "ignored": 0,
+    "test_binary": "string_functions",
+    "earlier_9_test_math_validation_not_summed": true
+  },
+  "fixed_mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "fixed_mo_sources_sha256": {
+    "pkg/sql/plan/function/list_operator.go": "b4afac8a773fd42f77b6596269369b4ef1ef05855f25fae4d9874c5d44ebdd01",
+    "pkg/sql/plan/function/list_builtIn.go": "e2a386523a39c91ebfa74472ea355e33ed423004fff68456dba3a985e8e81458",
+    "pkg/sql/parsers/tree/expr.go": "99884e54d9c6b3904e965f569a1696e8bd430d526ed1162331934f57cc4b831a",
+    "pkg/sql/parsers/tree/format.go": "410947e569da9d033e2c611a083c280ba6f3d43352562fad839c853067a8ac4a",
+    "pkg/sql/plan/query_builder.go": "5af265d03b3c0a6039760ae700c6e6f5923828eb2bd71a5183c700dd3063f0c4"
+  },
+  "source_probe_and_test_logs": {
+    "mo_predicate_probe.go": "package main\nimport(\"context\";\"encoding/json\";\"os\";\"fmt\";\"github.com/matrixorigin/matrixone/pkg/sql/parsers\";\"github.com/matrixorigin/matrixone/pkg/sql/parsers/dialect\";\"github.com/matrixorigin/matrixone/pkg/sql/parsers/tree\")\nfunc main(){for _,sql:=range []string{\"SELECT '1' IN ('1', SUBSTRING(-9223372036854775809, 1))\",\"SELECT '1' IN ('1', MID(-9223372036854775809, 1))\",\"SELECT 'A' NOT IN ('B', SUBSTRING('A',1))\",\"SELECT (1,2) IN ((1,2),(2,3))\",\"SELECT 'it''s' IN ('A')\"} {s,e:=parsers.ParseOne(context.Background(),dialect.MYSQL,sql,1);label:=\"\";if e==nil {q:=s.(*tree.Select).Select.(*tree.SelectClause);label=tree.String(q.Exprs[0].Expr,dialect.MYSQL)};json.NewEncoder(os.Stdout).Encode(map[string]any{\"sql\":sql,\"label\":label,\"error\":fmt.Sprint(e)})}}\n",
+    "mo-predicate-probe-2.jsonl": "{\"error\":\"\\u003cnil\\u003e\",\"label\":\"1 in (1, SUBSTRING(-9223372036854775809, 1))\",\"sql\":\"SELECT '1' IN ('1', SUBSTRING(-9223372036854775809, 1))\"}\n{\"error\":\"\\u003cnil\\u003e\",\"label\":\"1 in (1, MID(-9223372036854775809, 1))\",\"sql\":\"SELECT '1' IN ('1', MID(-9223372036854775809, 1))\"}\n{\"error\":\"\\u003cnil\\u003e\",\"label\":\"A not in (B, SUBSTRING(A, 1))\",\"sql\":\"SELECT 'A' NOT IN ('B', SUBSTRING('A',1))\"}\n{\"error\":\"\\u003cnil\\u003e\",\"label\":\"(1, 2) in ((1, 2), (2, 3))\",\"sql\":\"SELECT (1,2) IN ((1,2),(2,3))\"}\n{\"error\":\"\\u003cnil\\u003e\",\"label\":\"it's in (A)\",\"sql\":\"SELECT 'it''s' IN ('A')\"}\n",
+    "mo-predicate-probe.stderr": "# command-line-arguments\n../matrixone-rs/.claude/worktrees/codex/rust-kernel/target/string-substring-in-20261114/mo_predicate_probe.go:3:237: unknown escape\n",
+    "narrow-1.log": "   Compiling mors-kernel v0.0.1 (/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/crates/kernel)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.86s\n     Running tests/string_functions.rs (target/debug/deps/string_functions-1b6fa8e4e57ca521)\n\nrunning 1 test\ntest substring_in_projection_uses_logical_boolean_and_preserves_stored_view_types ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.11s\n\n",
+    "narrow-all.log": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running tests/string_functions.rs (target/debug/deps/string_functions-1b6fa8e4e57ca521)\n\nrunning 19 tests\ntest string_expansion_respects_character_byte_and_count_limits ... ok\ntest format_uses_pinned_mo_locale_rounding_null_and_resource_rules ... ok\ntest binary_scalar_and_expansion_predicates_preserve_bytes_and_checked_conversions ... ok\ntest date_conversion_dependencies_validate_calendar_and_preserve_unix_precision_and_zone ... ok\ntest string_arguments_share_exact_numeric_and_temporal_formatting ... ok\ntest expansion_composes_with_string_addition_and_temporal_columns ... ok\ntest expansion_converts_decimal_literals_and_typed_counts_without_float_loss ... ok\ntest string_expansion_works_in_columns_writes_and_prepared_queries ... ok\ntest expansion_dependencies_use_text_aliases_and_nested_scalar_operations ... ok\ntest length_dependencies_bind_conditionless_joins_and_qualify_group_diagnostics ... ok\ntest string_slices_follow_unicode_positions_and_checked_index_conversions ... ok\ntest substring_alias_grammar_preserves_values_and_cast_headings ... ok\ntest string_functions_bound_results_reject_unimplemented_conversions_and_persisted_views ... ok\ntest string_transformations_follow_simple_unicode_and_work_in_queries_and_writes ... ok\ntest string_lengths_and_concatenation_work_in_scalar_grouped_and_write_paths ... ok\ntest string_slices_work_in_queries_writes_prepared_statements_and_reject_persisted_views ... ok\ntest string_numeric_assignment_to_bigint_shares_checked_casts_and_atomicity ... ok\ntest substring_in_projection_uses_logical_boolean_and_preserves_stored_view_types ... ok\ntest uppercase_expansion_respects_the_expression_result_budget ... ok\n\ntest result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s\n\n"
+  },
+  "header_reflection_probe": {
+    "source": "target/string-expansion-dependencies/RepeatExpectedWidth.java",
+    "source_sha256": "277126769bf21d6878456154c4b070432a1e50db1cebfb808b4d43ac7b1accfb",
+    "records": [
+      {
+        "row": 63,
+        "input": "target/string-expansion-dependencies/repeat-expectation-fragment.txt",
+        "input_sha256": "441e544ade7cbc642507bab5617ebeb895cb17faebb7686112c8fc8d463a036e",
+        "output": {
+          "expected_width_parsed": 2,
+          "projection_width": 1,
+          "correct_single_column_metadata_rejected": true
+        },
+        "command": [
+          "java",
+          "-cp",
+          "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/string-substring-in-20261114/header-probe-classes:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/target/classes:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-codec-1.10.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-collections4-4.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-io-2.6.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-lang3-3.7.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-text-1.3.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/curvesapi-1.04.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/dom4j-1.6.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/fastjson-1.2.83.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/freemarker-2.3.28.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/gson-2.8.5.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/hamcrest-2.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/hamcrest-core-1.3.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/java-diff-utils-4.7.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/jbehave-core-4.6.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/junit-4.12.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/kafka-clients-3.6.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/log4j-1.2.17.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/lz4-java-1.8.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/mo-tester-1.0-SNAPSHOT.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/mybatis-3.3.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/mysql-connector-java-8.0.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/paranamer-2.8.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/plexus-utils-3.1.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/poi-3.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/poi-ooxml-3.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/poi-ooxml-schemas-3.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/protobuf-java-3.6.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/slf4j-api-2.0.9.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/snakeyaml-1.26.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/snappy-java-1.1.10.4.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/stax-api-1.0.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xml-apis-1.0.b2.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xmlbeans-2.6.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xmlpull-1.1.3.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xpp3_min-1.1.4c.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xstream-1.4.9.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/zstd-jni-1.5.5-1.jar",
+          "RepeatExpectedWidth",
+          "target/string-expansion-dependencies/repeat-expectation-fragment.txt"
+        ],
+        "exit_code": 0,
+        "official_result_fragment_verified": true
+      },
+      {
+        "row": 173,
+        "input": "target/unicode-names-dependencies-final/header-probe-173.txt",
+        "input_sha256": "446b43c94f63a8789cf827d9208799edbd88dd7f02b9f143939a74d4fdf22b6a",
+        "output": {
+          "expected_width_parsed": 2,
+          "projection_width": 1,
+          "correct_single_column_metadata_rejected": true
+        },
+        "command": [
+          "java",
+          "-cp",
+          "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/string-substring-in-20261114/header-probe-classes:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/target/classes:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-codec-1.10.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-collections4-4.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-io-2.6.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-lang3-3.7.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-text-1.3.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/curvesapi-1.04.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/dom4j-1.6.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/fastjson-1.2.83.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/freemarker-2.3.28.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/gson-2.8.5.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/hamcrest-2.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/hamcrest-core-1.3.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/java-diff-utils-4.7.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/jbehave-core-4.6.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/junit-4.12.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/kafka-clients-3.6.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/log4j-1.2.17.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/lz4-java-1.8.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/mo-tester-1.0-SNAPSHOT.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/mybatis-3.3.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/mysql-connector-java-8.0.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/paranamer-2.8.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/plexus-utils-3.1.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/poi-3.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/poi-ooxml-3.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/poi-ooxml-schemas-3.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/protobuf-java-3.6.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/slf4j-api-2.0.9.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/snakeyaml-1.26.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/snappy-java-1.1.10.4.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/stax-api-1.0.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xml-apis-1.0.b2.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xmlbeans-2.6.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xmlpull-1.1.3.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xpp3_min-1.1.4c.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xstream-1.4.9.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/zstd-jni-1.5.5-1.jar",
+          "RepeatExpectedWidth",
+          "target/unicode-names-dependencies-final/header-probe-173.txt"
+        ],
+        "exit_code": 0,
+        "official_result_fragment_verified": true
+      },
+      {
+        "row": 174,
+        "input": "target/unicode-names-dependencies-final/header-probe-174.txt",
+        "input_sha256": "d2ffbd8194b5fa9405b20edb0e6ee98286d158e683eb8e90a11919311e99218b",
+        "output": {
+          "expected_width_parsed": 2,
+          "projection_width": 1,
+          "correct_single_column_metadata_rejected": true
+        },
+        "command": [
+          "java",
+          "-cp",
+          "/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/string-substring-in-20261114/header-probe-classes:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/target/classes:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-codec-1.10.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-collections4-4.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-io-2.6.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-lang3-3.7.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/commons-text-1.3.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/curvesapi-1.04.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/dom4j-1.6.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/fastjson-1.2.83.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/freemarker-2.3.28.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/gson-2.8.5.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/hamcrest-2.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/hamcrest-core-1.3.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/java-diff-utils-4.7.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/jbehave-core-4.6.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/junit-4.12.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/kafka-clients-3.6.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/log4j-1.2.17.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/lz4-java-1.8.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/mo-tester-1.0-SNAPSHOT.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/mybatis-3.3.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/mysql-connector-java-8.0.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/paranamer-2.8.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/plexus-utils-3.1.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/poi-3.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/poi-ooxml-3.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/poi-ooxml-schemas-3.15.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/protobuf-java-3.6.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/slf4j-api-2.0.9.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/snakeyaml-1.26.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/snappy-java-1.1.10.4.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/stax-api-1.0.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xml-apis-1.0.b2.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xmlbeans-2.6.0.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xmlpull-1.1.3.1.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xpp3_min-1.1.4c.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/xstream-1.4.9.jar:/Users/fangyuan/code/matrixone-rs/.claude/worktrees/codex/rust-kernel/target/mo-tester/lib/zstd-jni-1.5.5-1.jar",
+          "RepeatExpectedWidth",
+          "target/unicode-names-dependencies-final/header-probe-174.txt"
+        ],
+        "exit_code": 0,
+        "official_result_fragment_verified": true
+      }
+    ],
+    "no_tester_modification": true
+  },
+  "tester_source_and_classes_unchanged": true,
+  "remaining_failures": [
+    {
+      "file": "function/func_string_repeat.sql",
+      "row": 63
+    },
+    {
+      "file": "function/func_string_rtrim_ltrim.test",
+      "row": 173
+    },
+    {
+      "file": "function/func_string_rtrim_ltrim.test",
+      "row": 174
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "row": 187
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "row": 188
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "row": 379
+    },
+    {
+      "file": "function/func_string_substring.test",
+      "row": 380
+    }
+  ],
+  "failure_analysis": [
+    {
+      "status": "Confirmed",
+      "file": "function/func_string_repeat.sql",
+      "rows": [
+        63
+      ],
+      "category": "fixed_tester_expected_header_column_split",
+      "still_failed_not_upstream_ignore": true,
+      "detail": "Re-executed reflection probe rejects correct one-column metadata because the unchanged expected header parses as two columns."
+    },
+    {
+      "status": "Confirmed",
+      "file": "function/func_string_rtrim_ltrim.test",
+      "rows": [
+        173,
+        174
+      ],
+      "category": "fixed_tester_expected_header_column_split",
+      "still_failed_not_upstream_ignore": true
+    },
+    {
+      "status": "Confirmed",
+      "file": "function/func_string_substring.test",
+      "rows": [
+        187,
+        188,
+        379,
+        380
+      ],
+      "category": "fixed_source_blob_return_vs_old_expected_varchar",
+      "still_failed_not_upstream_ignore": true,
+      "source": "list_builtIn.go SUBSTRING overloads 4 and 6 return T_blob",
+      "detail": "Values match. Preserve BLOB kind and wire mapping. No full-wire compatibility claim."
+    }
+  ],
+  "resolved_product_gap": {
+    "file": "function/func_string_substring.test",
+    "rows": [
+      91,
+      283
+    ],
+    "before": [
+      253,
+      6,
+      0,
+      0
+    ],
+    "after": [
+      255,
+      4,
+      0,
+      0
+    ],
+    "source": "list_operator.go IN/NOT_IN returns BOOL; ComparisonExpr/Tuple formatting and tree.String probe",
+    "implementation": "Rust query projection returns logical BOOL for direct IN-list; shared label formatter strips string quotes and formats row tuples; no Go or tester changes."
+  },
+  "space": {
+    "status": "passed_with_ignored",
+    "counts": [
+      55,
+      0,
+      2,
+      0
+    ],
+    "strict_complete": false
+  },
+  "persistence_boundary": "Expression binder and views::schema retain existing IN-list INT catalog types, including nested predicates. Projection metadata correction does not rewrite stored SQL or catalog schemas. New/reopened view paths are tested; genuine old reader not run. Full nested predicate and stored-view BOOL typing remain gaps.",
+  "no_new_dependencies_abi_storage_or_deployment": true,
+  "inventory": {
+    "report": "docs/code-size-report.md",
+    "code_files": 362,
+    "physical_lines": 83362,
+    "per_file_physical_lines_in_report": true,
+    "module_boundary_check_passed": true
+  }
+}

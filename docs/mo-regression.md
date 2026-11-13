@@ -4,6 +4,34 @@
 
 
 
+## 2026-11-14 IN 投影修正及指定六文件定向核查
+
+Confirmed：FORMAT 数学组合子范围已先提交推送为 `a5a93f7`。随后在同一 `be039156…` 实跑四文件基线，再修复 SUBSTRING 的直接 IN 投影类型/标签，最终同一二进制 `c97b8827c03a0e5b234fd785bbbcba1ba0c07cf39ac26f2626fdb1d622536942` 严格串行回放六份未改原文件。**严格完整通过 2 份、含忽略的 passed 1 份、失败 3 份**，无异常或 infra。原 34 另 28 份及历史守护未跑，不与 f9 十文件、其它候选或重叠报告相加。六文件阶段及字符串整块仍未通过，`selected_scope_accepted=false` 保留。
+
+| 原文件（function/） | be039156 基线 | c97b8827 最终：成功/失败/忽略/异常 | 严格完整通过 |
+|---|---|---|---|
+| func_string_format.test | 219/0/0/0 | 219/0/0/0 | 是，保持；相对本轮起点 3fa 新增 1 份 |
+| func_string_length.test | 55/0/0/0 | 55/0/0/0 | 是，保持 |
+| func_string_repeat.sql | 107/1/0/0 | 107/1/0/0 | 否 |
+| func_string_rtrim_ltrim.test | 152/2/0/0 | 152/2/0/0 | 否 |
+| func_string_space.test | 55/0/2/0 | 55/0/2/0 | 否，有忽略 |
+| func_string_substring.test | 253/6/0/0 | 255/4/0/0 | 否 |
+
+基线来自两次独立定向报告（FORMAT/LENGTH 两份及另外四份），使用同一 be 二进制；最终六份统一使用 c97 二进制。IN 修正本身新增完整通过 **0 份**；本轮相对已交付 3fa 新增完整通过 FORMAT **1 份**，不能重复计数。
+
+| 缺口 | 固定源码或代码实验 | 实际结果 |
+|---|---|---|
+| SUBSTRING 行 91/283 IN 投影 | `list_operator.go` IN/NOT_IN 返回 BOOL；`tree/expr.go` ComparisonExpr/Tuple，五组固定 parser/tree.String 实验；Rust 投影/共享标签格式器 | 两处不再失败；普通、JOIN、聚合、参数、NULL、行 IN 及视图重启窄测通过。只修直接投影逻辑类型，未在 wire 特判 |
+| REPEAT 行 63，RTRIM/LTRIM 行 173/174 | 原 `RepeatExpectedWidth.java` 反射调用固定 tester 的 `convertToRSSet`，本轮重新编译并执行三组原 expected 片段 | 均得到 expected width=2、SQL 投影 width=1，正确单列元数据被拒绝。保留全部三处 failed，不改原 case/expected/tester，不改记 upstream-ignore |
+| SUBSTRING 行 187/188/379/380 | 固定 `list_builtIn.go` SUBSTRING 重载 4/6 返回 BLOB，复核源码摘要与 `f964de9…` 一致 | 值正确；旧 result 期待 VARCHAR，保留正确 BLOB 重载和四处 failed，不修改 wire 凑过 |
+| SPACE 两条上游忽略 | 原文件当前实际回放 | 文件 passed 但含忽略，不算严格完整通过 |
+
+本次修改后的 19 项字符串窄测、库 Clippy、构建、fmt、inventory 通过；371 份构建输入与官方回放一致。前阶段数学等 9 项窄测属于 be 输入，不与此计数相加。Go 源码探针首次因转义夹具编译失败，已修正并保留 stderr；产品窄测无失败。未运行 make check、1009、历史守护、全仓 Go race/vet 或旧读取器条件项。完整 wire 元数据未核验。
+
+持久视图由独立 schema owner 继续使用既有 IN-list INT 声明，包含嵌套算术视图；本次普通投影使用 BOOL，不改绑定/求值和已保存 SQL，避免存量目录/读取器契约变化。新建及重启视图窄测已通过，真实旧读取器未补跑；完整嵌套谓词及持久视图 BOOL 元数据仍有差异。无新依赖、ABI、格式或部署。四份失败/含忽略文件未验收通过，此记录不宣称 SUBSTRING 或六文件阶段交付完成。
+
+证据：[四文件基线](../compatibility/results/2026-11-14-string-remaining-four-baseline-regression-macos-arm64.json)、[最终六文件报告](../compatibility/results/2026-11-14-string-substring-in-final-regression-macos-arm64.json)、[源码实验与失败归因审计](../compatibility/results/2026-11-14-string-substring-in-audit-macos-arm64.json)。最终原日志：`target/mo-regression/writer-string-substring-in-final-20261114-000` 至 `005`；开发与反射日志：`target/string-substring-in-20261114/`。
+
 ## 2026-11-14 FORMAT 数学组合子范围验收
 
 Confirmed：已交付头 `b36c799…` 为本次起点。当前同一二进制 `be039156cdc5ca3b373deb62be4cf4a2219c7b94f6b67b1efcd3242cbe5af76d` 仅串行回放两份未改官方原文件：FORMAT **219/0/0/0**、LENGTH **55/0/0/0**，两份均严格完整通过，无忽略、异常或 infra。相对 `3fa16f8b…`，新增完整通过 FORMAT **1 份**，LENGTH 保持。原 34 另 32 份、其余全部 1007 份及历史守护未执行；不与 f9 十文件或其它候选加总。两文件子范围通过，字符串整块仍未通过。

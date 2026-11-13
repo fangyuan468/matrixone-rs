@@ -285,3 +285,11 @@ Confirmed（变更前）：普通 UPDATE/DELETE 已在行扫描前绑定 WHERE�
 三个诊断均已核查固定源码：重复建表 `compile/ddl.go` 调用 NewTableAlreadyExists 并携带表名；NULL 写入 `colexec/preinsert/preinsert.go` 调用 `colexec/constraint_util.go::BatchDataNotNullCheck`，moerr 映射为 3819/HY000；溢出科学字面量 `mysql_lexer.go::toFloat` 返回 LEX_ERROR，独立调用固定 parser 已复现原 FORMAT SQL 的列位置和 near 片段。仅新 SQL 的科学字面量溢出在解析边界拒绝，旧持久 SQL 读取保留原规则。开发与验收仅必要窄测、构建及对应官方原文件，不运行 make check 或 1009；结果后续据实补记。
 
 本次冻结 `be039156…`：FORMAT 219/0/0/0、LENGTH 55/0/0/0，两文件严格通过，FORMAT 新增 1 份；另 32 份原目标及历史守护未执行。9 项窄测、库 Clippy、构建、fmt、inventory 通过，不跑 make check/1009。371 份构建输入一致。子范围通过，整块未通过；源码实验和初期失败日志见 [定向验收](../mo-regression.md#2026-11-14-format-数学组合子范围验收)。
+
+## SUBSTRING 中直接 IN 投影的逻辑类型（2026-11-14）
+
+先在已推送 `a5a93f7` 的同一 `be039156…` 候选串行复现四份原文件：REPEAT 107/1/0/0、RTRIM/LTRIM 152/2/0/0、SPACE 55/0/2/0、SUBSTRING 253/6/0/0。无新增完整通过。固定 MO `list_operator.go` 的 IN/NOT_IN 返回 BOOL；`tree/expr.go` 的 ComparisonExpr/Tuple 格式与直接调用固定 parser/tree.String 的五组实验一致。SUBSTRING 其余四处 BLOB 元数据与旧 result 不同，但固定 `list_builtIn.go` 的 SUBSTRING 重载 4/6 明确返回 BLOB，保留值、类型及失败状态。
+
+只纠正 Rust query 投影构造中的直接 IN/NOT IN 逻辑结果类型及复用字符串表达式格式器生成的标签，不在 Go/wire 特判。普通、JOIN、聚合均进入同一投影 owner。绑定及求值继续沿用现有 0/1/NULL 及比较规则；持久视图 schema 由独立 views owner 保持旧 INT 声明，避免改变存量视图目录/重启匹配或新建视图的读取器契约。完整嵌套谓词类型和持久视图 BOOL 元数据不在此有界修正内，仍登记差异；不引入存储格式或迁移。新增窄测覆盖投影、别名、预处理、NULL/行 IN、JOIN/聚合与视图重启。验收仍须保留 tester 拆列、SPACE 忽略及 BLOB 旧预期冲突，不把它们计为完整通过。
+
+最终 `c97b8827…` 的六文件核查：FORMAT 219/0/0/0、LENGTH 55/0/0/0 严格通过；SUBSTRING 255/4/0/0，IN 两处不再失败，四处 BLOB 旧预期冲突保留。REPEAT 107/1、RTRIM/LTRIM 152/2 仍 failed，SPACE 55/0/2/0 含忽略。本修正新增完整通过 0；19 项字符串窄测和库 Clippy/构建/inventory 通过。六文件阶段和字符串整块仍未通过，详见 [当前证据](../mo-regression.md#2026-11-14-in-投影修正及指定六文件定向核查)。

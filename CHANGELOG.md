@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — 直接 IN 投影修正及六文件核查（整块未通过）
+
+- Fixed：Rust 直接 IN/NOT IN 投影返回逻辑 BOOL，并复用字符串表达式标签格式；普通、JOIN、聚合共用投影 owner。持久视图 schema 和嵌套表达式保留旧类型契约，无格式或 wire 特判。
+- Validation：19 项字符串窄测（含视图重启）、库 Clippy、构建、fmt、inventory 通过；五组固定 MO 标签实验及三组固定 tester 反射实验完成。最终 `c97b8827…` 串行六文件：FORMAT/LENGTH 严格通过 2 份，SPACE 含忽略，REPEAT/RTRIM/LTRIM/SUBSTRING 仍失败。SUBSTRING 253/6 降至 255/4，新增完整通过 0；本轮仅 FORMAT 相对起点新增 1 份，不重复计数，另 28 份原目标未跑。
+- Limitations：六文件阶段/字符串整块仍未通过；三处 tester 表头拆列及四处 BLOB/旧 VARCHAR 预期冲突保留 failed，不改忽略、官方输入或比较器。未跑 make check、1009、历史守护、旧读取器或全仓 Go race/vet；完整 wire 未核。源码探针首次转义夹具失败已修，原 stderr 保留。无新依赖、ABI、格式或部署。[逐文件及实验](docs/mo-regression.md#2026-11-14-in-投影修正及指定六文件定向核查)。
+
 ### 2026-11-14 — FORMAT 数学组合子范围
 
 - Added / Fixed：有限 f64 数学与默认 scale 舍入接入表达式绑定/求值，文本 MOD 按另一操作数的数值类型转换；复用 std 和已有受检转换。按固定 MO 源码修复重复建表、科学字面量溢出与 NOT NULL 写入诊断，保留拒绝及原子性。

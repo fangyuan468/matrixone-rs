@@ -1296,6 +1296,22 @@ where
 }
 
 pub(crate) fn label(expr: &Expr) -> Option<String> {
+    if let Expr::InList {
+        expr,
+        list,
+        negated,
+    } = expr
+    {
+        return Some(format!(
+            "{} {}in ({})",
+            string_function_argument(expr),
+            if *negated { "not " } else { "" },
+            list.iter()
+                .map(string_function_argument)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     if let Expr::Extract { field, expr, .. } = expr {
         return Some(format!(
             "extract({}, {})",
@@ -1444,6 +1460,14 @@ fn string_function_argument(expr: &Expr) -> String {
         return label;
     }
     match expr {
+        Expr::Tuple(values) => format!(
+            "({})",
+            values
+                .iter()
+                .map(string_function_argument)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
             value.clone()
         }

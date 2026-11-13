@@ -140,6 +140,15 @@ where
             }
             SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => {
                 let kind = validate_expr_in(e, schema.as_ref(), context)?;
+                // IN-list's execution binder retains its historical integer
+                // representation, also used by durable view schemas. A direct
+                // query projection exposes its logical BOOL result, like IN
+                // subqueries, without changing stored SQL or catalog types.
+                let kind = if matches!(crate::bind::unparenthesized(e), Expr::InList { .. }) {
+                    Kind::Bool
+                } else {
+                    kind
+                };
                 let vector_predicate = vector_predicate(e, schema.as_ref(), context)?;
                 let variable = crate::variables::boolean_label(e);
                 let policy_variable = crate::variables::password_policy_label(e);

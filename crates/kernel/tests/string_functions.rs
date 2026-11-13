@@ -4,6 +4,94 @@ use common::{Fixture, sql};
 use mors_kernel::engine::Cell;
 
 #[test]
+fn substring_in_projection_uses_logical_boolean_and_preserves_stored_view_types() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    for (query, heading, expected) in [
+        (
+            "SELECT '1' IN ('1', SUBSTRING(-9223372036854775809, 1))",
+            "1 in (1, substring(-9223372036854775809, 1))",
+            Cell::Int(1),
+        ),
+        (
+            "SELECT '1' IN ('1', MID(-9223372036854775809, 1))",
+            "1 in (1, MID(-9223372036854775809, 1))",
+            Cell::Int(1),
+        ),
+        (
+            "SELECT 'A' NOT IN ('B', SUBSTRING('A',1))",
+            "A not in (B, substring(A, 1))",
+            Cell::Int(0),
+        ),
+        (
+            "SELECT (1,2) IN ((1,2),(2,3))",
+            "(1, 2) in ((1, 2), (2, 3))",
+            Cell::Int(1),
+        ),
+        ("SELECT 'it''s' IN ('A')", "it's in (A)", Cell::Int(0)),
+        ("SELECT 1 IN (2,NULL)", "1 in (2, null)", Cell::Null),
+    ] {
+        let result = sql(&mut session, query);
+        assert_eq!(result.rows, vec![vec![expected]]);
+        assert_eq!(result.columns[0].kind, "boolean");
+        assert_eq!(result.columns[0].name, heading);
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT ((1 IN (1))) AS explicit_name").columns[0].name,
+        "explicit_name"
+    );
+    let result = session
+        .execute(
+            "SELECT ? IN (?,?)",
+            &[Cell::Int(2), Cell::Int(1), Cell::Int(2)],
+            false,
+        )
+        .unwrap();
+    assert_eq!(result.rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(result.columns[0].kind, "boolean");
+    for query in [
+        "CREATE TABLE t(id INT PRIMARY KEY)",
+        "CREATE TABLE u(id INT PRIMARY KEY)",
+        "INSERT INTO t VALUES(1),(2)",
+        "INSERT INTO u VALUES(1)",
+        "CREATE VIEW v AS SELECT id IN (1) AS predicate FROM t",
+        "CREATE VIEW nested_v AS SELECT (id IN (1))+1 AS value FROM t",
+    ] {
+        sql(&mut session, query);
+    }
+    for query in [
+        "SELECT id IN (1) FROM t ORDER BY id",
+        "SELECT t.id IN (u.id) FROM t JOIN u ON t.id=u.id",
+        "SELECT id IN (1) FROM t GROUP BY id ORDER BY id",
+    ] {
+        assert_eq!(sql(&mut session, query).columns[0].kind, "boolean");
+    }
+    let stored = sql(&mut session, "SELECT predicate FROM v");
+    assert_eq!(stored.columns[0].kind, "int");
+    assert_eq!(stored.rows, vec![vec![Cell::Int(1)], vec![Cell::Int(0)]]);
+    assert_eq!(
+        sql(&mut session, "SELECT value FROM nested_v").rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(1)]]
+    );
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(mors_kernel::engine::Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(
+        sql(&mut session, "SELECT predicate FROM v").columns[0].kind,
+        "int"
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT value FROM nested_v").rows,
+        vec![vec![Cell::Int(2)], vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id IN (1) FROM t").columns[0].kind,
+        "boolean"
+    );
+}
+
+#[test]
 fn length_dependencies_bind_conditionless_joins_and_qualify_group_diagnostics() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
