@@ -936,6 +936,11 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
         (kind, value @ Cell::Decimal(_)) if kind.is_integer() => {
             crate::numeric_cast::cast(value, kind)
         }
+        // INSERT and UPDATE assign through a target CAST. Reuse its signed
+        // rounding and checked bounds for division and floating remainder.
+        (kind, value @ Cell::Float(_)) if kind.is_integer() => {
+            crate::numeric_cast::cast(value, kind)
+        }
         (Kind::Uint64, Cell::Int(v)) => u64::try_from(v).map(Cell::UInt).map_err(|_| {
             Error::new(
                 1690,

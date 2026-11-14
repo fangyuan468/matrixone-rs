@@ -337,3 +337,49 @@ fn create_table_as_validates_before_create_and_rolls_back() {
             .is_err()
     );
 }
+
+#[test]
+fn insert_select_division_and_remainder_fill_composite_integer_key() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE t2(a INT,b INT,PRIMARY KEY(a,b))",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO t2 SELECT result/100,result%100 FROM generate_series(1,10000,1) g",
+        )
+        .affected,
+        10000
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM t2").rows,
+        vec![vec![Cell::Int(10000)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a,b FROM t2 WHERE b=50 ORDER BY a LIMIT 4"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(50)],
+            vec![Cell::Int(2), Cell::Int(50)],
+            vec![Cell::Int(3), Cell::Int(50)],
+            vec![Cell::Int(4), Cell::Int(50)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a,b FROM t2 WHERE b=0 ORDER BY a DESC LIMIT 2"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(100), Cell::Int(0)],
+            vec![Cell::Int(99), Cell::Int(0)]
+        ]
+    );
+}

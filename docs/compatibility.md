@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（数值除法/取余结果的整数目标列共同转换，`fa16b07f…`）：固定 MO `pkg/sql/plan/bind_insert.go::initInsertReplaceStmt` 对 INSERT SELECT 的来源投影调用 `build_constraint_util.go::forceCastExpr`，生成目标列 CAST；`pkg/sql/plan/function/func_cast.go::{floatToInteger,overflowForNumericToNumeric}` 对浮点到整数执行有符号舍入及目标范围检查。
+
+`schema.rs::coerce` 是 VALUES、INSERT SELECT 和 UPDATE 的共同目标转换边界，现将有限 `Cell::Float` 接入现有 `numeric_cast::cast`，复用有符号 `f64::round`、整数宽度检查、负值无符号拒绝和原错误路径。MO 整数 `/` 的计划类型走 DECIMAL；Rust 保留当前已验证的 Float 除法执行与结果元数据，只在写入边界改编目标 CAST，没有移植 MO 计划树或向量算子。无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终同一冻结二进制 `fa16b07ffb27677718d78156de5c1f2ce18883ba0383dc496b3d00018290ee5c` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-numeric-division-join-final-regression-macos-arm64.json) | 177 | 3 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-numeric-division-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 1 / failed |
+
+相对紧邻候选，join **3 条新增成功、0 条丢失成功、0 条新增失败**：第 176 行一万行 `result/100,result%100` INSERT SELECT 成功，第 177/178 行后续 JOIN 查询恢复。第 192、200、201 行的 SQL、expected、actual 逐字不变，分别保留完整 `mo_indexes` 通配和 JOIN 4 MiB 中间物化边界。subquery 的成功和失败日志均逐字一致。完整证据见[回归记录](mo-regression.md#2026-11-15-数值除法取余结果的整数目标列共同转换)和[机器审计](../compatibility/results/2026-11-15-numeric-division-final-audit-macos-arm64.json)。
+
+定向 Rust **21 通过/0 失败/2 个既有条件忽略**：`scalar_division` 4/4、`insert_select` 7/7、`narrow_integers` 3 通过/1 忽略、`integer_32` 2 通过/1 忽略、`scalar_float` 3/3、`numeric_cast` 2/2。新增守护覆盖表列、常量、prepare、浮点取余、UPDATE、严格 TINYINT 上界、负值无符号、失败原子性及官方同形一万行复合整数键。make build、fmt、inventory、diff check 和定向 Clippy 通过；inventory 为 **408 个代码文件、104832 物理行**。定向 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。
+
+`bounded_numeric_division_insert_assignment_subscope_accepted=true`、`division_remainder_integer_target_assignment_accepted=true` 仅接受现有有限浮点 `/` 与浮点 `%` 结果到整数目标列的 CAST 子范围，覆盖表列、常量、prepare、VALUES、INSERT SELECT 和 UPDATE。通用 DECIMAL 除法、完整 MO 算术类型提升、完整隐式转换、非有限值及完整数值 wire 未验收。既有 CTAS、SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围保持接受；`full_numeric_division_type_support=false`、`full_insert_type_coercion_accepted=false`、`selected_official_files_accepted=false`、`full_join_support=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（CTAS SELECT 子句与 Schema 推导，`11e77ad7…`）：固定 MO `pkg/sql/parsers/tree/create.go::CreateTable` 以 `AsSource/IsAsSelect` 保存完整 SELECT；`pkg/sql/plan/build_ddl.go::genAsSelectCols` 从查询 `ProjectList` 推导列，`buildTableDefs` 生成保留完整来源的 INSERT SELECT；`pkg/sql/compile/ddl.go::Scope.CreateTable` 建表后执行该插入。
 
 `sql.rs` 保留 AS 查询并复用 SELECT 形状校验；`insert_select.rs` 在同一事务 View 绑定、推导 Schema 并物化完整来源，`schema.rs` 校验 1..64 列及重名，`Command::Create` 携带执行期 Schema。`write.rs` 建表后构造内部 INSERT，复用现有写入、类型转换、索引、约束和原子提交。`query.rs` 为通配及未限定直接列传播 nullable/default/float display。Rust 行式路径直接传递 AST 和 Schema，没有移植 MO 计划树或向量算子；无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

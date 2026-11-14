@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — 数值除法/取余结果的整数目标列共同转换
+
+- Added/Changed：对照固定 MO `bind_insert.go::initInsertReplaceStmt`、`build_constraint_util.go::forceCastExpr` 和 `func_cast.go::{floatToInteger,overflowForNumericToNumeric}`，在 `schema.rs::coerce` 的 VALUES、INSERT SELECT、UPDATE 共同写入边界，将有限 `Cell::Float` 复用到现有 `numeric_cast::cast`，按目标整数类型有符号舍入并检查范围及负值无符号。保留现有 Float `/`、浮点 `%` 执行和结果元数据，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `fa16b07f…` 串行回放未改 `join/join.sql` **177 成功/3 失败/0 官方忽略**，第 176–178 行恢复，新增成功 3 条、丢失成功 0 条、新增失败 0 条；第 192、200、201 行失败字段逐字不变。`subquery/subquery-with-in.sql` **706/8/21**，成功及失败日志逐字一致。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。定向 Rust **21 通过/0 失败/2 个既有条件忽略**，定向 Clippy、make build、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、104832 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-数值除法取余结果的整数目标列共同转换)。
+- Limitations：`bounded_numeric_division_insert_assignment_subscope_accepted=true`、`division_remainder_integer_target_assignment_accepted=true` 仅指现有有限浮点结果到整数目标列的 CAST 子范围。通用 DECIMAL 除法、完整 MO 算术类型提升、完整隐式转换、非有限值和完整数值 wire 未验收。JOIN 第 192 行完整 mo_indexes 通配及第 200/201 行 4 MiB 中间物化预算保持缺口；subquery 原 8 条诊断、括号 UNION、二级索引预算/级联和 mo_ctl 保持。既有 CTAS、SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围保持。未跑 make check、1009、历史长清单、rightjoin/fullouterjoin 或其他已交付 SQL 子块；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — CTAS SELECT 子句（含 LIMIT/OFFSET）与 Schema 推导
 
 - Added/Changed：对照固定 MO `tree/create.go::CreateTable`、`build_ddl.go::{genAsSelectCols,buildTableDefs}` 和 `compile/ddl.go::Scope.CreateTable`，在 `sql.rs` 保留 CTAS 的完整 AS 查询并复用 SELECT 形状校验；`insert_select.rs` 在同一事务 View 推导 Schema、绑定并物化来源，`schema.rs` 校验列数和重名，`Command::Create` 仅携带执行期 Schema。`write.rs` 建表后构造内部 INSERT，复用现有类型转换、索引、约束和原子提交；`query.rs` 为通配及未限定直接列传播 nullable/default/float display。覆盖 WHERE/ORDER BY/LIMIT/OFFSET、空结果、prepare、临时表及事务回滚，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

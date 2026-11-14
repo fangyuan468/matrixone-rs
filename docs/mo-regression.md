@@ -1,5 +1,31 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 数值除法/取余结果的整数目标列共同转换
+
+Confirmed（有界共同机制，`fa16b07f…`）：固定 MO `pkg/sql/plan/bind_insert.go::initInsertReplaceStmt` 对 INSERT SELECT 的每个来源投影调用 `pkg/sql/plan/build_constraint_util.go::forceCastExpr`，把来源值 CAST 到目标列；`pkg/sql/plan/function/list_operator.go` 与 `type_check.go::fixedTypeCastRule2` 决定 DIV/MOD 的操作数及结果类型，`pkg/sql/plan/function/func_cast.go::{floatToInteger,overflowForNumericToNumeric}` 对浮点到有符号整数使用 `math.Round` 并检查目标范围。
+
+Rust 没有 MO 的计划树和向量算子，且现有 `/` 已以 `Cell::Float` 求值，因此在共同写入边界改编目标 CAST。`schema.rs::coerce` 新增有限 `Cell::Float` 到整数目标的分支，交给现有 `numeric_cast::cast`；该 owner 复用有符号 `f64::round`、目标宽度检查、负值无符号拒绝和原错误路径。VALUES、INSERT SELECT 和 UPDATE 都经过此边界；`arithmetic.rs`、`expr.rs`、来源 Schema、结果元数据和 JOIN 未改。无新依赖、执行器、线程、ABI、wire、spill、持久字段或格式变化，最大格式 v66。
+
+只接受现有有限浮点 `/` 和浮点 `%` 结果到整数目标列的 CAST 子范围，覆盖表列、常量、prepare、VALUES、INSERT SELECT 和 UPDATE。通用 DECIMAL 除法、完整 MO 算术类型提升、完整隐式转换、非有限值和完整数值 wire 不在本块；严格溢出及失败语句原子性保持。
+
+最终同一冻结二进制 `fa16b07ffb27677718d78156de5c1f2ce18883ba0383dc496b3d00018290ee5c`（mtime `2026-11-15 06:38:28 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-numeric-division-join-final-regression-macos-arm64.json) | 177 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-numeric-division-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误；tester exit 1 对应文件内真实剩余失败。相对紧邻候选 `11e77ad7…`，join **3 条新增成功、0 条丢失成功、0 条新增失败**：第 **176** 行 `insert into t2 select result/100,result%100 from generate_series(1,10000,1) g;` 从 `Data truncation: value is out of range or has wrong type for a` 转为成功，第 **177/178** 行后续 JOIN 查询由空结果及元数据差异恢复。旧成功日志是最终成功日志的严格子序列，仅插入这三条。
+
+join 第 **192** 行完整 `mo_indexes` 通配和第 **200/201** 行 `join intermediate exceeds 4 MiB` 的 SQL、expected、actual 与上一候选逐字不变，本块未提高预算或扩做 JOIN。subquery 第 **10、11、33、34** 行列数/通配符诊断、第 **553** 行括号 UNION、第 **1123** 行二级索引写预算、第 **1124** 行结果/元数据级联和第 **1186** 行 `mo_ctl FLUSH` 保持；整个成功及失败日志与上一候选逐字一致。完整行号、SQL、旧/新 actual、成功日志和产物哈希见[机器审计](../compatibility/results/2026-11-15-numeric-division-final-audit-macos-arm64.json)。
+
+定向 Rust 共 **21 通过、0 失败、2 个既有条件忽略**：`scalar_division` 4/4、`insert_select` 7/7、`narrow_integers` 3 通过/1 忽略、`integer_32` 2 通过/1 忽略、`scalar_float` 3/3、`numeric_cast` 2/2。新增 `division_results_follow_integer_target_assignment_and_strict_bounds` 覆盖表列、常量、prepare、浮点取余、UPDATE、正负舍入、TINYINT 严格上界、负值无符号和失败原子性；新增 `insert_select_division_and_remainder_fill_composite_integer_key` 覆盖官方同形一万行复合整数键写入及后续点查。
+
+make build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、104832 物理行**。定向 lib 及上述测试的 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets` 严格门禁。首轮两项新增窄测即通过，最终官方验收只使用上述冻结二进制。
+
+`bounded_numeric_division_insert_assignment_subscope_accepted=true`、`division_remainder_integer_target_assignment_accepted=true` 仅指上述子范围；`full_numeric_division_type_support=false`、`full_insert_type_coercion_accepted=false`、`join_official_file_strict_accepted=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_join_support=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`。既有 CTAS、SOME/ANY、WHERE 聚合拒绝、HAVING 分组列、量化 IN 左操作数、epoch 时间数值比较、括号 IN、REAL 声明、DML IN、UNION 对齐、独立单列/行值 IN 与相关外层引用子范围保持接受。完整 mo_indexes、JOIN 流式/Top-N、subquery 原 8 条、spill、事务隔离与锁、协议和持久恢复保持缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+
 ## 2026-11-15 CTAS SELECT 子句（含 LIMIT/OFFSET）与 Schema 推导
 
 Confirmed（有界共同机制，`11e77ad7…`）：固定 MO `pkg/sql/parsers/tree/create.go::CreateTable` 以 `AsSource/IsAsSelect` 保存完整 SELECT，LIMIT/OFFSET 属于来源查询；`pkg/sql/plan/build_ddl.go::genAsSelectCols` 绑定完整 Select 并从 `ProjectList` 推导列名、类型、nullable 及直接源列默认值，`buildTableDefs` 生成 `INSERT INTO new_table SELECT ... FROM (<AsSource>)`；`pkg/sql/compile/ddl.go::Scope.CreateTable` 建表后执行 `CreateAsSelectSql`。

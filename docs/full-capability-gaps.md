@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（数值除法/取余结果的整数目标列共同转换，`fa16b07f…`）：固定 MO 的 INSERT SELECT 目标 `forceCastExpr`、浮点整数 `math.Round` 和范围检查已改编到 `schema.rs::coerce`。VALUES、INSERT SELECT 和 UPDATE 的共同写入边界将有限 `Cell::Float` 交给现有 `numeric_cast::cast`，复用有符号舍入、目标宽度检查、负值无符号拒绝和错误路径。现有 Float 除法、浮点取余、结果元数据、事务 View、鉴权、取消和预算保持，无新执行器、依赖、wire、spill 或格式变化。
+
+同一最终候选回放两份未改官方原文件：`join/join.sql` **177 成功/3 失败/0 官方忽略**，`subquery/subquery-with-in.sql` **706/8/21**，均为 0 异常、0 未执行。相对紧邻候选，join 第 176–178 行恢复，新增成功 3 条、丢失成功 0 条、新增失败 0 条；第 192、200、201 行失败字段不变，仍分别是完整 mo_indexes 通配和 JOIN 4 MiB 中间物化限制。subquery 成功/失败日志逐字不变。定向 Rust **21 通过/0 失败/2 个既有条件忽略**，make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104832 行。
+
+本块接受 `bounded_numeric_division_insert_assignment_subscope_accepted=true` 和 `division_remainder_integer_target_assignment_accepted=true`，范围仅为现有有限浮点 `/`、浮点 `%` 结果写入整数目标列，覆盖表列、常量、prepare、VALUES、INSERT SELECT 和 UPDATE。通用 DECIMAL 除法、完整 MO 算术类型提升、完整隐式转换、非有限值及完整数值 wire 未验收。既有 CTAS、SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围保持接受。完整 mo_indexes、JOIN 有界执行、subquery 原 8 条诊断/括号 UNION/二级索引预算及级联/mo_ctl、spill、事务隔离与锁、协议和持久恢复仍是缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-数值除法取余结果的整数目标列共同转换)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（CTAS SELECT 子句与 Schema 推导，`11e77ad7…`）：固定 MO 的 `CreateTable.AsSource`、`genAsSelectCols/buildTableDefs` 和 `Scope.CreateTable` 已改编到现有 Rust 查询与写入路径。CTAS 保留现有直接 SELECT 的 WHERE/ORDER BY/LIMIT/OFFSET，从查询推导持久 Schema，建表后在同一事务复用 INSERT SELECT；通配及未限定直接列保留 nullable/default/float display。原事务 View、鉴权、取消、写入和 JOIN 预算保持，无新执行器、依赖、wire、spill 或格式变化。
 
 同一最终候选回放两份未改官方原文件：`join/join.sql` **174 成功/6 失败/0 官方忽略**，`subquery/subquery-with-in.sql` **706/8/21**，均为 0 异常、0 未执行。相对紧邻候选，join 第 199、203 行恢复，新增成功 2 条、丢失成功 0 条、新增失败 0 条；第 176–178、192 行失败字段不变，第 200/201 行仍由 JOIN 4 MiB 中间物化预算拒绝。subquery 成功/失败日志逐字不变。`insert_select` **6/6**、make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104709 行。

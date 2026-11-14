@@ -1,0 +1,291 @@
+{
+  "date": "2026-11-15",
+  "scope": "数值除法/取余结果的整数目标列共同转换",
+  "conclusion": "Confirmed（有界共同机制）：INSERT SELECT、VALUES 和 UPDATE 在写入边界复用现有 numeric CAST，将有限浮点 / 与浮点 % 结果按目标整数类型舍入并检查范围。官方 join 第176–178行恢复，新增成功3、丢失成功0、新增失败0；192、200、201行失败字段逐字不变。完整数值类型提升、JOIN、CTAS、子查询和wire未验收。",
+  "base_head": "2d91886d26515bdfafb69195d977d45ab706afa2",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "fa16b07ffb27677718d78156de5c1f2ce18883ba0383dc496b3d00018290ee5c",
+  "binary_mtime": "2026-11-15 06:38:28 +0800",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "无新增依赖、执行器、ABI、wire、spill、持久字段或格式版本；仅复用写入边界的现有数值CAST，最大存储格式保持v66",
+  "mo_source_functions": {
+    "pkg/sql/plan/bind_insert.go::initInsertReplaceStmt": "逐来源投影调用forceCastExpr到目标列类型。",
+    "pkg/sql/plan/build_constraint_util.go::forceCastExpr": "生成真实目标CAST，不修改来源查询结果。",
+    "pkg/sql/plan/function/list_operator.go": "DIV/MOD重载和retType决定来源数值类型。",
+    "pkg/sql/plan/function/type_check.go::fixedTypeCastRule2": "整数/浮点/DECIMAL除法操作数的共同类型转换。",
+    "pkg/sql/plan/function/func_cast.go::{floatToInteger,overflowForNumericToNumeric}": "浮点到有符号整数使用math.Round并检查目标范围。"
+  },
+  "rust_adaptation": "MO整数/经计划CAST使用DECIMAL，本仓库保留已验收的Float除法执行和结果元数据，不移植MO向量算术或计划树。schema.rs::coerce在VALUES、INSERT SELECT和UPDATE共同写入边界，将有限Cell::Float交给现有numeric_cast::cast；该owner复用有符号舍入、目标宽度检查、负值无符号拒绝和原有错误路径。arithmetic.rs、expr.rs和来源Schema未改。",
+  "scope_boundaries": "接受现有有限浮点结果到整数目标列的CAST子范围，覆盖整数/、浮点%、表列、常量、prepare、INSERT SELECT、VALUES和UPDATE。严格溢出、语句原子性、除零和NULL边界由窄测守护。通用DECIMAL除法、完整MO算术类型提升、完整隐式转换、非有限值和完整数值wire未验收。",
+  "resource_boundaries": "复用现有查询、事务View、鉴权、取消、写入及JOIN预算；没有新增线程、缓存、spill、执行器或存储字段，JOIN 4 MiB中间物化限制未放宽。",
+  "accepted_semantics": {
+    "bounded_numeric_division_insert_assignment_subscope_accepted": true,
+    "division_remainder_integer_target_assignment_accepted": true,
+    "full_numeric_division_type_support": false,
+    "full_insert_type_coercion_accepted": false,
+    "bounded_ctas_query_clause_subscope_accepted": true,
+    "ctas_limit_offset_query_clause_accepted": true,
+    "ctas_schema_inference_subscope_accepted": true,
+    "ctas_direct_column_default_inheritance_subscope_accepted": true,
+    "ctas_follow_on_join_accepted": false,
+    "any_some_quantified_comparison_accepted": true,
+    "bounded_any_some_scalar_quantified_comparison_accepted": true,
+    "where_aggregate_semantic_validation_accepted": true,
+    "having_group_column_semantics_subscope_accepted": true,
+    "quantified_in_left_operand_shape_accepted": true,
+    "in_epoch_temporal_numeric_comparison_accepted": true,
+    "nested_parenthesized_scalar_in_shape_accepted": true,
+    "nested_parenthesized_union_parser_accepted": false,
+    "real_double_alias_subscope_accepted": true,
+    "bounded_update_delete_in_subquery_subscope_accepted": true,
+    "bounded_union_branch_type_alignment_subscope_accepted": true,
+    "bounded_correlated_outer_reference_subscope_accepted": true,
+    "bounded_independent_row_valued_in_mark_hash_subscope_accepted": true,
+    "bounded_independent_single_column_in_mark_hash_subscope_accepted": true,
+    "join_official_file_strict_accepted": false,
+    "subquery_with_in_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_subquery_support": false,
+    "full_join_support": false,
+    "full_dml_support": false,
+    "full_wire_metadata_verified": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "join/join.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 177,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-numeric-division-final-join-20261115",
+      "runner_console": "target/mo-regression/numeric-division-final-20261115-console/join.txt",
+      "runner_console_sha256": "7874cf7b9404a84125ea39a18656aaf19717f62fae904edbb7580f5dbc2649b4",
+      "record": "compatibility/results/2026-11-15-numeric-division-join-final-regression-macos-arm64.json",
+      "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+      "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1",
+      "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "7bc2ce96ceab6615ea3690a8cb6c7281f599838a0aa10ffffc006c23d67a45e0",
+        "first-mismatches.json": "74da717d26eb4423b4ea3cf30acf1b5dc2ece2947ccf53d066f38a333520df8d",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "2d60f70127751a3dcba54275d88aaf63d6fe613560b1c5d52903d55af96dcb49",
+        "server.log": "4afff2d8bd86feab69c79012245c37ce6dc1e60464cda67e3e0ac9ed5629a958",
+        "success.txt": "d6a0e2ab39f1fa2e651028fe5a8458fbc532d69d1bdd934829c485bfeb786db1",
+        "summary.json": "a09cab282cf84d94ff04353a93f4c120de8507021e9a7b25b5193ac6bf006de4",
+        "tester.log": "f060791773713fd7ca46181543328f040027f05caa25f511b5fabc9c4471878e",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "subquery/subquery-with-in.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 706,
+        "failed": 8,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-numeric-division-final-subquery-with-in-20261115",
+      "runner_console": "target/mo-regression/numeric-division-final-20261115-console/subquery-with-in.txt",
+      "runner_console_sha256": "37cb9c4ab98d6c32544cd372a12ceb58555c6eae355789a3d1cd55cffc7474b6",
+      "record": "compatibility/results/2026-11-15-numeric-division-subquery-with-in-final-regression-macos-arm64.json",
+      "case_sha256": "55b306ad718695766b0d383f67e223c0ab5db926999d2f11603f8e615f9bf4f5",
+      "result_sha256": "b297078d7d5f0031adc2979553658fbe010f1c0968ffcc146bc58685220f68d8",
+      "case_result_sha256": "56d558172242617d1c5ab880adbf5ecd6e497451d95fff3bf950a98006a1b686",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "199c6f67e77d1f85ecac59b91be6df00aafad8e38d6b0fb342b344ae6a9e4c33",
+        "first-mismatches.json": "7d658b56559c62e134781fd35fef831c61c74b49d402b62a238249ead10ae2e0",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "bdd105bcc21853cec04ccd9a5886f571758c8274e0e29563f47ec013251bfbe1",
+        "server.log": "291e647954a1e3c2ddadff250a51c4a2824afeaa25949a80521c0847e7e7accf",
+        "success.txt": "6fcd9bcbd8a923ce0ad190216e35a00dc73feafbb1846d523536ec753cce43c8",
+        "summary.json": "f465438f5a1f4b6595f4f172abc9708a0d1595d652168e99b2c33761c8502caf",
+        "tester.log": "039f16d171337b639f3bc033bb1a23b1dad4a0dc2931101cadbf27be7dd56c06",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "line_comparison": {
+    "join/join.sql": {
+      "baseline_evidence": "target/mo-regression/gg-ctas-final-join-20261115",
+      "final_evidence": "target/mo-regression/gg-numeric-division-final-join-20261115",
+      "baseline_summary": {
+        "success": 174,
+        "failed": 6,
+        "ignored": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 177,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "recovered_failures": [
+        {
+          "row": 176,
+          "sql": "insert into t2 select result/100,result%100 from generate_series(1,10000,1) g;",
+          "baseline_actual": "Data truncation: value is out of range or has wrong type for a"
+        },
+        {
+          "row": 177,
+          "sql": "select t1.a,t1.b from t1 join t2 on t1.b=t2.a and t1.b=t2.b order by t1.a desc limit 4;",
+          "baseline_actual": "➤ a[4,32,0]  ¦  b[4,32,0]"
+        },
+        {
+          "row": 178,
+          "sql": "select t2.a,t2.b from t2 join t1 on t2.a=t1.b and t2.b=t1.a order by t2.a desc limit 4;",
+          "baseline_actual": "➤ a[4,32,0]  ¦  b[4,32,0]"
+        }
+      ],
+      "new_failure_rows": [],
+      "lost_successes": [],
+      "added_successes": [
+        "[cases/join/join.sql]:insert into t2 select result/100,result%100 from generate_series(1,10000,1) g;",
+        "[cases/join/join.sql]:select t1.a,t1.b from t1 join t2 on t1.b=t2.a and t1.b=t2.b order by t1.a desc limit 4;",
+        "[cases/join/join.sql]:select t2.a,t2.b from t2 join t1 on t2.a=t1.b and t2.b=t1.a order by t2.a desc limit 4;"
+      ],
+      "unchanged_failure_rows": [
+        192,
+        200,
+        201
+      ],
+      "reclassified_failures": [],
+      "old_success_is_strict_subsequence": true,
+      "success_log_byte_identical": false,
+      "error_log_byte_identical": false
+    },
+    "subquery/subquery-with-in.sql": {
+      "baseline_evidence": "target/mo-regression/gg-ctas-final-subquery-with-in-20261115",
+      "final_evidence": "target/mo-regression/gg-numeric-division-final-subquery-with-in-20261115",
+      "baseline_summary": {
+        "success": 706,
+        "failed": 8,
+        "ignored": 21
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 706,
+        "failed": 8,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "recovered_failures": [],
+      "new_failure_rows": [],
+      "lost_successes": [],
+      "added_successes": [],
+      "unchanged_failure_rows": [
+        10,
+        11,
+        33,
+        34,
+        553,
+        1123,
+        1124,
+        1186
+      ],
+      "reclassified_failures": [],
+      "old_success_is_strict_subsequence": false,
+      "success_log_byte_identical": true,
+      "error_log_byte_identical": true
+    }
+  },
+  "tests": [
+    {
+      "command": "cargo test -p mors-kernel --test scalar_division --test insert_select --test narrow_integers --test integer_32 --test scalar_float --test numeric_cast",
+      "targets": {
+        "scalar_division": {
+          "passed": 4,
+          "failed": 0,
+          "ignored": 0
+        },
+        "insert_select": {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        },
+        "narrow_integers": {
+          "passed": 3,
+          "failed": 0,
+          "ignored": 1
+        },
+        "integer_32": {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 1
+        },
+        "scalar_float": {
+          "passed": 3,
+          "failed": 0,
+          "ignored": 0
+        },
+        "numeric_cast": {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      "console": "target/mo-regression/numeric-division-final-20261115-console/tests.txt",
+      "console_sha256": "eacdbf830c1c6a03aec9dbe821f86650f0850ee0bb59923f497d8b4cc931cc74"
+    },
+    {
+      "command": "cargo clippy -p mors-kernel --lib --test scalar_division --test insert_select --test narrow_integers --test integer_32 --test scalar_float --test numeric_cast --locked -- -D warnings -A clippy::collapsible_if",
+      "passed": true,
+      "console": "target/mo-regression/numeric-division-final-20261115-console/clippy.txt",
+      "console_sha256": "b6c78ac9a18e8939891caab8bec12c8d3a293029d0071310a33a456f1dbc9810"
+    }
+  ],
+  "verification": {
+    "make_build": true,
+    "build_console": "target/mo-regression/numeric-division-final-20261115-console/build.txt",
+    "build_console_sha256": "3208329f71d360beb0173082021d37ac378d5816599984423e1ebb46ead07bea",
+    "cargo_fmt": true,
+    "make_inventory": true,
+    "inventory": {
+      "code_files": 408,
+      "physical_lines": 104832
+    },
+    "git_diff_check": true,
+    "make_check": false,
+    "suite_1009": false,
+    "rightjoin_fullouterjoin": false
+  },
+  "development_notes": "首轮两项新增窄测即通过；通用目标转换覆盖官方同形10000行复合整数键INSERT SELECT。共享窄整数、FLOAT/REAL和numeric CAST守护保持。未修改arithmetic.rs、expr.rs、JOIN或wire，未为200/201行扩做流式JOIN或Top-N。"
+}

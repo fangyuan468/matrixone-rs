@@ -238,3 +238,75 @@ fn division_by_zero_obeys_dml_context_and_statement_atomicity() {
         vec![vec![Cell::Int(2)], vec![Cell::Int(13)], vec![Cell::Int(20)]]
     );
 }
+
+#[test]
+fn division_results_follow_integer_target_assignment_and_strict_bounds() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE source(id INT PRIMARY KEY,n INT,d INT,f DOUBLE)",
+        "INSERT INTO source VALUES(1,7,2,7),(2,-7,2,-7),(3,149,100,149),(4,150,100,150)",
+        "CREATE TABLE assigned(id INT PRIMARY KEY,q INT,r INT,fr INT)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let insert = "INSERT INTO assigned SELECT id,n/d,n%d,f%d FROM source ORDER BY id";
+    session.execute(insert, &[], true).unwrap();
+    assert!(sql(&mut session, "SELECT id FROM assigned").rows.is_empty());
+    assert_eq!(sql(&mut session, insert).affected, 4);
+    assert_eq!(
+        sql(&mut session, "SELECT id,q,r,fr FROM assigned ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(4), Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(-4), Cell::Int(-1), Cell::Int(-1)],
+            vec![Cell::Int(3), Cell::Int(1), Cell::Int(49), Cell::Int(49)],
+            vec![Cell::Int(4), Cell::Int(2), Cell::Int(50), Cell::Int(50)],
+        ]
+    );
+
+    sql(&mut session, "ALTER TABLE source ADD COLUMN q INT");
+    sql(&mut session, "UPDATE source SET q=n/d");
+    assert_eq!(
+        sql(&mut session, "SELECT q FROM source ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(4)],
+            vec![Cell::Int(-4)],
+            vec![Cell::Int(1)],
+            vec![Cell::Int(2)],
+        ]
+    );
+    sql(&mut session, "CREATE TABLE constants(q INT)");
+    sql(&mut session, "INSERT INTO constants VALUES(5/2),(5%2)");
+    assert_eq!(
+        sql(&mut session, "SELECT q FROM constants").rows,
+        vec![vec![Cell::Int(3)], vec![Cell::Int(1)]]
+    );
+
+    for statement in [
+        "CREATE TABLE small(v TINYINT)",
+        "CREATE TABLE bounds(id INT PRIMARY KEY,n INT)",
+        "INSERT INTO bounds VALUES(1,254),(2,255)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let error = session
+        .execute(
+            "INSERT INTO small SELECT n/2 FROM bounds ORDER BY id",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1690, "22001"));
+    assert!(sql(&mut session, "SELECT v FROM small").rows.is_empty());
+    sql(&mut session, "CREATE TABLE unsigned_target(v INT UNSIGNED)");
+    assert!(
+        session
+            .execute("INSERT INTO unsigned_target SELECT -1/2", &[], false)
+            .is_err()
+    );
+    assert!(
+        sql(&mut session, "SELECT v FROM unsigned_target")
+            .rows
+            .is_empty()
+    );
+}
