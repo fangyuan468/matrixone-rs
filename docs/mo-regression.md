@@ -1,5 +1,26 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 TEXT 完整两文件块
+
+Confirmed（TEXT 两文件块，`111d5f11…`）：在基点 `4f16a60c1851f923dffbc89e1d820150b155b6b7` 的同一旧二进制 `c2eea141…` 上，`dtype/text.test` 与 `dtype/text_1.sql` 基线成功/失败/忽略/异常分别为 **98/5/0/0**、**231/37/0/0**。实现后只在同一最终二进制 `111d5f11c9650d3bf82553d7cd00e78374a28abf7b929865c24f04cb7827e253` 上串行回放两份未改官方原文件，均新增严格完整通过，属于原 34；不与其他候选加总。
+
+| 最终官方原文件 | 完整 | 忽略 | 失败 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| `dtype/text.test` | 103 | 0 | 0 | 0 | 0 | 0 / passed |
+| `dtype/text_1.sql` | 268 | 0 | 0 | 0 | 0 | 0 / passed |
+
+两文件另无超时、未报告、上游跳过、结果解析诊断或基础设施错误。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`；case/result SHA256 分别为 `a219c19d…`、`01722dac…`，基线与最终一致。tester diff `5fa21d78…`、classes/JAR `bbd7ae12…` 同样一致。[TEXT 基线](../compatibility/results/2026-11-14-text-baseline-regression-macos-arm64.json)、[TEXT_1 基线](../compatibility/results/2026-11-14-text-one-baseline-regression-macos-arm64.json)、[TEXT 最终](../compatibility/results/2026-11-14-text-final-regression-macos-arm64.json)、[TEXT_1 最终](../compatibility/results/2026-11-14-text-one-final-regression-macos-arm64.json)及[完整审计](../compatibility/results/2026-11-14-text-block-audit-macos-arm64.json)分别留档。
+
+实现复用现有单机 owner：TEXT 计划宽度经既有 `Column.length` 和 Go 三倍字符宽度映射为 wire 0；直接非空字符串常量按固定 MO 暴露 VARCHAR(字符数)、空串为 CHAR(0)，NULL 保持旧回退，不改持久 schema；TEXT/CHAR/VARCHAR 与数值 `+/-/*` 提升 DOUBLE，两侧均为字符类型时拼接保持。VALUES/INSERT SELECT 的直接数字字面量保留原始拼写；三参数 SUBSTRING 的 TEXT 来源返回 TEXT。显式无宽度 CHAR CAST 归一 VARCHAR，TEXT 到窄 CHAR/VARCHAR 使用固定 20101 诊断，目标宽度至少 255 按固定 MO 跳过长度检查；TIMESTAMP CAST 复用会话时区和 scale 舍入。TEXT 主键与缺表诊断对齐原结果。
+
+UPDATE LIMIT 在 sqlparser 0.53 缺少字段的边界内，仅于解析/classify 间用不可由 MySQL 普通语法伪造的临时 marker 传递真实 AST，随后清除；执行复用 LIMIT 求值和 staged apply，失败不发布部分写入。GROUP BY 以 Vec 保持首次出现组序、HashMap 保持查组复杂度；RIGHT JOIN 以右侧为外层保持主序，原配对数、字节及结果预算保持。TEXT UNION/UNION ALL 要求分支列数相同且均为 TEXT，复用各分支权限/事务视图及最终 DISTINCT、全局 ORDER BY/LIMIT/OFFSET；其他类型提升、INSERT SELECT UNION 和持久 UNION 视图仍拒绝。未实现分布式协议或新框架，ADR 0122 边界不变。
+
+最终验证为 **44 项 Rust 通过、0 失败、1 个既有条件忽略**：库内 TEXT 3 项，聚合/JOIN/INSERT SELECT/TIMESTAMP/字符串赋值/切片/主键更新/LIMIT/DISTINCT 九目标 41 项；忽略项为需要 v53 旧二进制的 `v53_reader_refuses_timestamp_table_column_and_view`，未执行。Go **7 项（含子测试）通过、0 失败、0 忽略**。release build、严格库 Clippy、fmt、diff check 和 inventory 通过；inventory **404 个代码文件、97344 物理行**。
+
+首次库 Clippy 因 UPDATE LIMIT 表达式扩大 `Command` 枚举返回 101，装箱后最终通过。两次 Cargo 编排把 `text_tests::` 过滤器传播到无关 `--test` 目标，均在确认 0 项问题后终止并不计结果；独立库测试与不带过滤器的九目标测试才是上述计数。早期 RIGHT JOIN 借用、UNION 行类型和格式错误也已修正，详见审计；没有中间候选官方结果被计入最终通过。
+
+`accepted_text_block=true`、`selected_scope_accepted=true` 仅指这两份原文件；`original_34_executed=2`、`original_34_newly_strict_complete=2`、`original_34_unexecuted=32`，其余 **1007** 份 case 未执行。`string_expansion_stage_accepted=false`，LIKE 及其他历史失败未重跑、不提升；`metadata_compared=true`、`full_wire_metadata_verified=false`。未跑 make check、1009、历史通过清单、已交付 INSERT/JSON/LIMIT/generate_series 子块、全仓 Go race/vet 或 make experiments。无新增依赖、ABI、持久格式或部署变化，未改官方 case/result/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-14 generate_series 完整原文件块
 
 Confirmed（generate_series 原文件块，`c2eea141…`）：旧已交付二进制 `9b7c953d…` 的基线为 **29/27/0/0**。中间候选 `f5075161…` 完整执行后为 **55/1/0/0**，唯一差异是文本日期时间系列的客户端类型与小数显示；修正后在同一最终二进制 `c2eea141c4273562dfdf0e834aae5b3826a3944a332b1c9f4e85237974e22d29` 上只回放未改 `function/table_func_generate_series.test`，结果 **56/0/0/0**，严格完整新增原 34 的 **1** 份。其余 **1008** 份未执行，其中原 34 剩余 **31** 份；不同候选结果不加总。

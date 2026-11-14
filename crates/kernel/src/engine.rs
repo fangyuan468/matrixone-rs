@@ -654,7 +654,13 @@ impl Session {
                             subqueries: Some(&subqueries),
                             ..context
                         };
-                        if crate::sql::derived(&query).is_some() || crate::series::uses(&query) {
+                        if crate::sql::derived(&query).is_some()
+                            || crate::series::uses(&query)
+                            || matches!(
+                                query.body.as_ref(),
+                                sqlparser::ast::SetExpr::SetOperation { .. }
+                            )
+                        {
                             return derived_query::select(self, &query, &view, context, prepare)
                                 .map(|(reply, _)| reply);
                         }

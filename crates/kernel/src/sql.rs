@@ -21,6 +21,7 @@ struct MoDialect {
 }
 
 const EXPRESSION_DEPTH_ERROR: &str = "SQL expression depth exceeds 24";
+const UPDATE_LIMIT_MARKER: &str = "__mors_update_limit";
 
 // Parser recursion limits do not bound left-associative ASTs. Check before
 // parse_infix clones its left operand, and again before binding/displaying ASTs.
@@ -178,6 +179,29 @@ impl Dialect for MoDialect {
         &self,
         parser: &mut Parser,
     ) -> Option<std::result::Result<Statement, ParserError>> {
+        if matches!(parser.peek_token().token, Token::Word(ref word)
+            if word.keyword == Keyword::UPDATE && word.quote_style.is_none())
+        {
+            return Some((|| {
+                parser.next_token();
+                let mut statement = parser.parse_update()?;
+                if let Statement::Update {
+                    returning: returning @ None,
+                    ..
+                } = &mut statement
+                    && parser.parse_keyword(Keyword::LIMIT)
+                {
+                    // sqlparser 0.53 has no UPDATE LIMIT field. Carry the real
+                    // expression only until classify extracts it. The bracket
+                    // quote style cannot be produced by the MySQL lexer.
+                    *returning = Some(vec![SelectItem::ExprWithAlias {
+                        expr: parser.parse_expr()?,
+                        alias: Ident::with_quote('[', UPDATE_LIMIT_MARKER),
+                    }]);
+                }
+                Ok(statement)
+            })());
+        }
         MySqlDialect {}.parse_statement(parser)
     }
     fn require_interval_qualifier(&self) -> bool {
@@ -258,7 +282,7 @@ pub(crate) enum Command {
     DropView(ObjectName, bool),
     Truncate(ObjectName),
     Insert(Insert, usize),
-    Update(Statement, usize),
+    Update(Statement, Option<Box<Expr>>, usize),
     Delete(Delete, usize),
     Select(Query, usize),
 }
@@ -266,7 +290,7 @@ impl Command {
     pub(crate) fn parameters(&self) -> usize {
         match self {
             Self::Insert(_, n)
-            | Self::Update(_, n)
+            | Self::Update(_, _, n)
             | Self::Delete(_, n)
             | Self::Select(_, n)
             | Self::ExplainSelect(_, n) => *n,
@@ -1366,6 +1390,71 @@ fn drop_index(sql: &str) -> Result<Option<Command>> {
     Ok(Some(Command::DropIndex(ObjectName(parts), name, if_exists)))
 }
 
+pub(crate) fn bare_query(body: SetExpr) -> Query {
+    Query {
+        with: None,
+        body: Box::new(body),
+        order_by: None,
+        limit: None,
+        limit_by: Vec::new(),
+        offset: None,
+        fetch: None,
+        locks: Vec::new(),
+        for_clause: None,
+        settings: None,
+        format_clause: None,
+    }
+}
+
+fn validate_union(query: &Query, count: usize, check_shape: bool, depth: usize) -> Result<()> {
+    if depth >= 8 {
+        return Err(Error::resource("more than 8 nested set operations"));
+    }
+    if query.with.is_some()
+        || !query.limit_by.is_empty()
+        || query.fetch.is_some()
+        || !query.locks.is_empty()
+        || query.for_clause.is_some()
+        || query.settings.is_some()
+        || query.format_clause.is_some()
+    {
+        return Err(Error::unsupported("UNION query clause is not implemented"));
+    }
+    let SetExpr::SetOperation {
+        left,
+        right,
+        op: SetOperator::Union,
+        set_quantifier: SetQuantifier::None | SetQuantifier::Distinct | SetQuantifier::All,
+    } = query.body.as_ref()
+    else {
+        return Err(Error::unsupported(
+            "only UNION and UNION ALL are implemented",
+        ));
+    };
+    for operand in [left, right] {
+        let branch = bare_query(operand.as_ref().clone());
+        match operand.as_ref() {
+            SetExpr::Select(_) => {
+                if !matches!(
+                    classify(Statement::Query(Box::new(branch)), count, check_shape)?,
+                    Command::Select(..)
+                ) {
+                    return Err(Error::unsupported("UNION branch is not implemented"));
+                }
+            }
+            SetExpr::SetOperation { .. } => {
+                validate_union(&branch, count, check_shape, depth + 1)?;
+            }
+            _ => {
+                return Err(Error::unsupported(
+                    "parenthesized or non-SELECT UNION branches are not implemented",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Command> {
     let supported = |statement: &Statement, canonical: String| {
         if check_shape {
@@ -1819,18 +1908,40 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             table,
             assignments,
             selection,
+            returning,
             ..
         } => {
             relation(table)?;
-            supported(
-                &statement,
-                format!(
-                    "UPDATE {table} SET {}{}",
-                    join(assignments),
-                    where_clause(selection)
-                ),
-            )?;
-            Ok(Command::Update(statement, count))
+            let limit = match returning.as_deref() {
+                None => None,
+                Some([SelectItem::ExprWithAlias { expr, alias }])
+                    if alias.value == UPDATE_LIMIT_MARKER && alias.quote_style == Some('[') =>
+                {
+                    Some(expr)
+                }
+                _ => {
+                    return Err(Error::unsupported(
+                        "UPDATE RETURNING or clause is not implemented",
+                    ));
+                }
+            };
+            let canonical = format!(
+                "UPDATE {table} SET {}{}{}",
+                join(assignments),
+                where_clause(selection),
+                limit.map_or_else(String::new, |limit| format!(" LIMIT {limit}"))
+            );
+            supported(&statement, canonical)?;
+            let mut statement = statement.clone();
+            let Statement::Update { returning, .. } = &mut statement else {
+                unreachable!()
+            };
+            *returning = None;
+            Ok(Command::Update(
+                statement,
+                limit.cloned().map(Box::new),
+                count,
+            ))
         }
         Statement::Delete(delete) => {
             let FromTable::WithFromKeyword(tables) = &delete.from else {
@@ -1851,6 +1962,11 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             Ok(Command::Delete(delete.clone(), count))
         }
         Statement::Query(query) => {
+            if matches!(query.body.as_ref(), SetExpr::SetOperation { .. }) {
+                validate_union(query, count, check_shape, 0)?;
+                supported(&statement, query.to_string())?;
+                return Ok(Command::Select(*query.clone(), count));
+            }
             let SetExpr::Select(select) = query.body.as_ref() else {
                 return Err(Error::unsupported("only SELECT is implemented"));
             };

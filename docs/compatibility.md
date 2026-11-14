@@ -1,5 +1,15 @@
 # MO 替代能力矩阵
 
+Confirmed（TEXT 两文件块，`111d5f11…`）：旧二进制 `c2eea141…` 的 `dtype/text.test`、`dtype/text_1.sql` 基线成功/失败/忽略/异常为 **98/5/0/0**、**231/37/0/0**。最终同一冻结二进制 `111d5f11c9650d3bf82553d7cd00e78374a28abf7b929865c24f04cb7827e253` 只串行回放这两份未改官方原文件，分别为 **103 完整/0 忽略/0 失败/0 异常/0 未执行**、**268 完整/0 忽略/0 失败/0 异常/0 未执行**，严格完整新增原 34 的 **2** 份。无超时、未报告、解析诊断或基础设施错误；其余 **1007** 份未执行，其中原 34 剩余 **32** 份，不与历史候选加总。
+
+用户可见变化：TEXT wire 宽度为 0；直接非空字符串常量为 VARCHAR(字符数)，空串为 CHAR(0)，NULL 保持旧回退；TEXT/CHAR/VARCHAR 与数值 `+/-/*` 返回 DOUBLE，两侧均为字符类型时拼接保持。直接高精度数字写入 TEXT 保留拼写，三参数 SUBSTRING 的 TEXT 来源返回 TEXT。CHAR/VARCHAR CAST 的无宽度归一、255 边界及 20101 窄目标诊断、TIMESTAMP CAST scale 舍入、TEXT 主键和缺表诊断已对齐本文件。UPDATE LIMIT 复用参数求值与 staged apply；GROUP BY 保持首次出现组序，RIGHT JOIN 保持右侧主序；同列数 TEXT UNION/UNION ALL 支持去重/保留及全局 ORDER BY/LIMIT/OFFSET。未扩展其他 UNION 类型提升、INSERT SELECT UNION、持久 UNION 视图或分布式协议。
+
+最终 **44 项 Rust 通过、0 失败、1 个既有 v53 旧读取器条件忽略**，Go **7 项（含子测试）通过、0 失败、0 忽略**。release build、严格库 Clippy、fmt、inventory 和 diff check 通过；inventory **404 个代码文件、97344 物理行**。首次 Clippy 枚举大小错误及两次 Cargo 过滤器编排问题均留档，0 项目标和旧候选不计入最终结果。
+
+`accepted_text_block=true`、`selected_scope_accepted=true` 仅指这两份原文件；`string_expansion_stage_accepted=false`，`full_wire_metadata_verified=false`。未跑 make check、1009、历史通过清单、已交付其他 SQL 子块或全仓 Go 检查。无新增依赖、ABI、持久格式或部署变化，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。[逐文件与审计](mo-regression.md#2026-11-14-text-完整两文件块)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（generate_series 原文件块，`c2eea141…`）：旧已交付二进制 `9b7c953d…` 的未改官方 `function/table_func_generate_series.test` 基线为 **29/27/0/0**；中间候选 `f5075161…` 为 **55/1/0/0**。最终同一冻结候选只回放这一份原文件，结果 **56/0/0/0**，严格完整新增原 34 的 **1** 份。含忽略通过、异常、未执行、未报告、解析诊断及基础设施错误均为 **0**，tester exit 0。其余 **1008** 份未在本候选执行，其中原 34 剩余 **31** 份；不与历史候选加总。
 
 用户可见变化：日期时间 `generate_series` 支持原 case 的年/季度/月日历推进、月末裁剪及周到微秒固定间隔和正负方向。文本参数的计划输出为 VARCHAR，scale 取起止文本小数位最大值并封顶 6；显式 DATE/DATETIME 参数保持 DATETIME。`generate_random_int64/float64` 复现 Go `math/rand` 固定种子流及方法/参数错误；单存储表相关整数 `CROSS APPLY` 支持逐左行执行和对应 EXPLAIN，真实准备、权限及系统表检查保持生效。

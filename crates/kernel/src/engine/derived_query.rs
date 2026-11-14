@@ -1,7 +1,7 @@
 //! Execute non-lateral derived sources in the caller's existing transaction view.
 use super::*;
 use crate::types::{Schema, bad};
-use sqlparser::ast::{Query, SetExpr};
+use sqlparser::ast::{Distinct, Query, SetExpr, SetOperator, SetQuantifier};
 use std::collections::HashSet;
 
 pub(super) fn select(
@@ -52,6 +52,95 @@ fn execute(
     depth: usize,
 ) -> Result<(Reply, Schema)> {
     check_cancel(&session.cancel)?;
+    if let SetExpr::SetOperation {
+        left,
+        right,
+        op: SetOperator::Union,
+        set_quantifier,
+    } = query.body.as_ref()
+    {
+        let branch = |body: &SetExpr| crate::sql::bare_query(body.clone());
+        let (left, mut schema) = execute(
+            session,
+            &branch(left),
+            view,
+            context,
+            prepare,
+            charge_result,
+            None,
+            depth,
+        )?;
+        let (right, right_schema) = execute(
+            session,
+            &branch(right),
+            view,
+            context,
+            prepare,
+            charge_result,
+            None,
+            depth,
+        )?;
+        if schema.fields.len() != right_schema.fields.len()
+            || schema
+                .fields
+                .iter()
+                .zip(&right_schema.fields)
+                .any(|(left, right)| left.kind != Kind::Text || right.kind != Kind::Text)
+        {
+            return Err(Error::unsupported(
+                "UNION requires the same number of TEXT columns in each branch",
+            ));
+        }
+        for (field, right) in schema.fields.iter_mut().zip(right_schema.fields) {
+            field.nullable |= right.nullable;
+        }
+        let mut rows = left
+            .rows
+            .into_iter()
+            .map(|row| (String::new(), row))
+            .collect::<Vec<_>>();
+        rows.extend(right.rows.into_iter().map(|row| (String::new(), row)));
+        // This constant only constructs a synthetic wildcard SELECT. No user
+        // SQL is reconstructed; the original outer clauses stay as AST nodes.
+        let sqlparser::ast::Statement::Query(mut materialized) = crate::sql::parse("SELECT *")?
+        else {
+            unreachable!()
+        };
+        materialized.order_by = query.order_by.clone();
+        materialized.limit = query.limit.clone();
+        materialized.offset = query.offset.clone();
+        let SetExpr::Select(select) = materialized.body.as_mut() else {
+            unreachable!()
+        };
+        select.distinct = match set_quantifier {
+            SetQuantifier::All => None,
+            SetQuantifier::None | SetQuantifier::Distinct => Some(Distinct::Distinct),
+            _ => {
+                return Err(Error::unsupported(
+                    "UNION BY NAME quantifier is not implemented",
+                ));
+            }
+        };
+        return crate::query::select_rows_with(
+            &materialized,
+            Some(schema),
+            context,
+            &session.cancel,
+            prepare,
+            false,
+            charge_result,
+            sink,
+            move |_, _, emit, precheck| {
+                precheck(&rows)?;
+                for row in rows {
+                    if !emit(row)? {
+                        break;
+                    }
+                }
+                Ok(())
+            },
+        );
+    }
     if let Some((inner, alias)) = crate::sql::derived(query) {
         if depth >= 8 {
             return Err(Error::resource("more than 8 nested derived tables"));

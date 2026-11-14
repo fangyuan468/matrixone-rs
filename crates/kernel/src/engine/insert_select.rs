@@ -80,13 +80,11 @@ pub(super) fn materialize(
                     SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => expr,
                     _ => unreachable!(),
                 };
-                if !prepare && crate::decimal::literal(expr).is_some() {
+                if !prepare && let Some(literal) = crate::decimal::literal(expr) {
                     // Preserve exact direct-literal precision, just as the
-                    // string function owner does; no arbitrary source SQL is
-                    // re-executed and column/derived values retain their kind.
-                    let value = crate::string_functions::expansion_value(expr, &|expr| {
-                        crate::expr::eval(expr, None, &[], context)
-                    })?;
+                    // VALUES owner does; no arbitrary source SQL is re-executed
+                    // and column/derived values retain their kind.
+                    let value = Cell::Text(literal);
                     literal_text[index] = Some(crate::string_cast::convert(
                         value,
                         &source.kind,

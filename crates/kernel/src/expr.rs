@@ -351,6 +351,12 @@ pub(crate) fn eval(
                 crate::date::cast(recurse(expr)?)
             } else if matches!(data_type, DataType::Bool | DataType::Boolean) {
                 crate::boolean::comparison(recurse(expr)?)
+            } else if let DataType::Timestamp(scale, TimezoneInfo::None) = data_type {
+                crate::timestamp::cast(
+                    recurse(expr)?,
+                    crate::datetime::precision(*scale)?,
+                    context.time_zone,
+                )
             } else if let DataType::Datetime(scale) = data_type {
                 crate::datetime::cast(recurse(expr)?, crate::datetime::precision(*scale)?)
             } else if let DataType::Time(scale, TimezoneInfo::None) = data_type {
@@ -744,6 +750,21 @@ pub(crate) fn eval(
                         Err(bad("float overflow"))
                     }
                 };
+                if result_kind == Some(Kind::Float)
+                    && (matches!(a, Cell::Text(_)) || matches!(b, Cell::Text(_)))
+                {
+                    let (Cell::Float(a), Cell::Float(b)) = (
+                        crate::numeric_cast::cast(a, &Kind::Float)?,
+                        crate::numeric_cast::cast(b, &Kind::Float)?,
+                    ) else {
+                        unreachable!()
+                    };
+                    return number(match op {
+                        BinaryOperator::Plus => a + b,
+                        BinaryOperator::Minus => a - b,
+                        _ => a * b,
+                    });
+                }
                 return match (a, b) {
                     (
                         a @ (Cell::Text(_) | Cell::Binary(_)),

@@ -1,0 +1,169 @@
+{
+  "base_head": "4f16a60c1851f923dffbc89e1d820150b155b6b7",
+  "branch": "codex/rust-kernel",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "final_binary_sha256": "111d5f11c9650d3bf82553d7cd00e78374a28abf7b929865c24f04cb7827e253",
+  "final_bridge_sha256": "86c54de005a55c65712c07acbec1914d9400f369240da697b8e02add65ad5d82",
+  "scope": "TEXT two-file block in ADR 0119; ADR 0122 single-node boundary unchanged",
+  "implementation": [
+    "TEXT plan width zero and existing Go width multiplier, without ABI changes",
+    "Direct string literals expose fixed-MO VARCHAR rune width and CHAR(0) metadata; NULL retains its legacy result metadata",
+    "TEXT/CHAR/VARCHAR and numeric addition, subtraction and multiplication through DOUBLE",
+    "UPDATE LIMIT with staged writes and the existing LIMIT expression evaluator",
+    "direct numeric literal spelling for TEXT VALUES and INSERT SELECT",
+    "TEXT to CHAR/VARCHAR conversion boundaries and fixed MO diagnostics",
+    "TIMESTAMP CAST through the existing temporal assignment and session time zone owner",
+    "three-argument SUBSTRING on TEXT returns TEXT",
+    "first-occurrence GROUP BY order and right-source-major RIGHT JOIN order",
+    "TEXT UNION and UNION ALL with global ORDER BY/LIMIT/OFFSET through existing query owners"
+  ],
+  "development_fixes": [
+    "Initial RIGHT JOIN closure caused three E0499 mutable-borrow errors; the closure now returns an optional row and the outer owner applies result accounting.",
+    "Initial UNION materialization passed Vec<Row> to the (String, Row) precheck interface and caused E0308; both branches now use the existing row identity tuple.",
+    "Initial fmt check found join.rs and string_functions.rs formatting differences; cargo fmt corrected them.",
+    "First final library Clippy exited 101 because Option<Expr> made Command trigger large_enum_variant; UPDATE LIMIT now stores Option<Box<Expr>> and final Clippy passed.",
+    "Focused final review of Kind::Text found that direct string literals and NULL also inherited the new zero width. Fixed-MO base_binder/makePlan2StringConstExprWithType evidence led to direct VARCHAR rune-width and CHAR(0) result metadata, while NULL retains its legacy result contract. Candidate ac407d9d62cfbae565fb779c9860d9edf64a5b1fb1ed2f64e0e56662175aa3b0 was superseded; every listed guard and both official files were rerun on 111d5f11c9650d3bf82553d7cd00e78374a28abf7b929865c24f04cb7827e253, and no result is summed across candidates."
+  ],
+  "verification_orchestration_corrections": [
+    "The first cargo test command omitted --lib. Its text_tests:: filter also selected zero tests in unrelated integration binaries; after library compilation it waited in those targets and was terminated. It is not counted as a test result.",
+    "The first combined final guard command placed text_tests:: before multiple --test targets, again applying that filter to every target. It was terminated and not counted. The independent library result and the subsequent unfiltered nine-target integration result are the only counted Rust results."
+  ],
+  "checks": {
+    "release_build": {
+      "command": "rtk make build",
+      "exit_code": 0
+    },
+    "library_clippy": {
+      "command": "rtk cargo clippy -p mors-kernel --lib --locked -- -D warnings",
+      "final_exit_code": 0,
+      "initial_exit_code": 101
+    },
+    "format": {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0
+    },
+    "diff_check": {
+      "command": "git diff --check",
+      "exit_code": 0
+    },
+    "inventory": {
+      "command": "make inventory",
+      "exit_code": 0,
+      "code_files": 404,
+      "physical_lines": 97344
+    }
+  },
+  "tests": {
+    "rust_text_library": {
+      "command": "rtk cargo test -p mors-kernel --lib text_tests:: -- --nocapture",
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0,
+      "filtered_out": 94
+    },
+    "rust_affected_integration": {
+      "command": "rtk cargo test -p mors-kernel --test aggregate --test joins --test insert_select --test timestamp_columns --test string_assignments --test string_slices --test primary_key_update --test limit --test select_distinct",
+      "suites": 9,
+      "passed": 41,
+      "failed": 0,
+      "ignored": 1,
+      "ignored_test": "timestamp_columns::v53_reader_refuses_timestamp_table_column_and_view (requires MORS_OLD_BINARY pointing at the v53 reader)"
+    },
+    "go_affected": {
+      "package": "./internal/gateway",
+      "test_names": [
+        "TestTextNativeWidth",
+        "TestTimestampMetadataAndEncoding",
+        "TestCharPreparedColumnDefinitionsAndNativeLength",
+        "TestTypedStringAssignmentsOrdinaryPreparedAndAtomicErrors",
+        "TestStringSlicesTextAndPreparedFields"
+      ],
+      "passed_including_subtests": 7,
+      "failed": 0,
+      "ignored": 0
+    }
+  },
+  "official_baseline": [
+    {
+      "scope": "dtype/text.test",
+      "binary_sha256": "c2eea141c4273562dfdf0e834aae5b3826a3944a332b1c9f4e85237974e22d29",
+      "complete": 98,
+      "ignored": 0,
+      "failed": 5,
+      "abnormal": 0,
+      "unexecuted": 0
+    },
+    {
+      "scope": "dtype/text_1.sql",
+      "binary_sha256": "c2eea141c4273562dfdf0e834aae5b3826a3944a332b1c9f4e85237974e22d29",
+      "complete": 231,
+      "ignored": 0,
+      "failed": 37,
+      "abnormal": 0,
+      "unexecuted": 0
+    }
+  ],
+  "official_final_same_candidate": [
+    {
+      "scope": "dtype/text.test",
+      "case_result_sha256": "a219c19de94fa898994b1afdda1e4d60e4f98b9cb0bd410d4385cd85416f4a8d",
+      "tester_exit_code": 0,
+      "complete": 103,
+      "ignored": 0,
+      "failed": 0,
+      "abnormal": 0,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "result_parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "status": "passed"
+    },
+    {
+      "scope": "dtype/text_1.sql",
+      "case_result_sha256": "01722dac3586f1ccae3f014ed3bb271555c2b4519f662a4f5fa5c9f2663309ea",
+      "tester_exit_code": 0,
+      "complete": 268,
+      "ignored": 0,
+      "failed": 0,
+      "abnormal": 0,
+      "unexecuted": 0,
+      "unreported": 0,
+      "timed_out": false,
+      "result_parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "status": "passed"
+    }
+  ],
+  "scope_accounting": {
+    "selected_scope_accepted": true,
+    "accepted_text_block": true,
+    "original_34_executed": 2,
+    "original_34_newly_strict_complete": 2,
+    "original_34_unexecuted": 32,
+    "all_other_case_files_unexecuted": 1007,
+    "string_expansion_stage_accepted": false,
+    "metadata_compared": true,
+    "full_wire_metadata_verified": false,
+    "cross_candidate_totals": false
+  },
+  "not_run": [
+    "make check",
+    "1009-case suite",
+    "historical passed-case lists",
+    "previously delivered INSERT function, JSON arrow, LIMIT/OFFSET and generate_series blocks",
+    "full-workspace Go race/vet",
+    "make experiments",
+    "conditional v53 old-reader test"
+  ],
+  "unchanged": [
+    "official case/result/tester/comparator",
+    "existing MO containers and data",
+    "target contents except ordinary build and new regression evidence",
+    "dependencies",
+    "C ABI",
+    "persistent format",
+    "deployment"
+  ]
+}

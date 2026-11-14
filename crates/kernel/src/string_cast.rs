@@ -32,6 +32,9 @@ pub(crate) fn target(data_type: &DataType, explicit: bool) -> Result<Option<Kind
         DataType::Text | DataType::TinyText | DataType::MediumText | DataType::LongText => {
             Kind::Text
         }
+        // MO's CAST grammar normalizes CHAR without a display width to
+        // VARCHAR; a declared CHAR column or explicit CHAR(1) stays fixed.
+        DataType::Char(None) if explicit => Kind::Varchar(65535),
         DataType::Char(length) | DataType::Varchar(length) => {
             let fixed = matches!(data_type, DataType::Char(_));
             let n = match length {
@@ -273,12 +276,27 @@ fn convert_in(
                 .utf8_chunks()
                 .map(|c| c.valid().chars().count() + c.invalid().len())
                 .sum::<usize>();
-            if *n != 0 && count > *n {
-                return Err(Error::new(
+            // strToStr exempts TEXT only at wide CHAR/VARCHAR destinations;
+            // narrow destinations use MO's column-cast diagnostic.
+            let unchecked_text = *input == Kind::Text && *n >= 255;
+            if !unchecked_text && *n != 0 && count > *n {
+                let error = Error::new(
                     1406,
                     "22001",
                     format!("string value exceeds {n} characters"),
-                ));
+                );
+                if *input == Kind::Text {
+                    let text = String::from_utf8(bytes)
+                        .map_err(|_| Error::unsupported("invalid UTF-8 TEXT value"))?;
+                    return Err(assignment_overflow(
+                        error,
+                        &text,
+                        input,
+                        target,
+                        AssignmentDiagnostic::Column,
+                    ));
+                }
+                return Err(error);
             }
         }
         return Ok(crate::string_functions::byte_cell(bytes));

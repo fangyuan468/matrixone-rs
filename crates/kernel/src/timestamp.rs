@@ -46,6 +46,14 @@ pub(crate) fn assignment(value: Cell, scale: usize, zone: &TimeZone) -> Result<C
     Ok(Cell::Timestamp(utc.format(FORMAT).to_string()))
 }
 
+pub(crate) fn cast(value: Cell, scale: usize, zone: &TimeZone) -> Result<Cell> {
+    if value == Cell::Null {
+        Ok(Cell::Null)
+    } else {
+        assignment(value, scale, zone)
+    }
+}
+
 pub(crate) fn comparison(value: Cell, scale: usize, zone: &TimeZone) -> Result<Cell> {
     match value {
         Cell::Null | Cell::Timestamp(_) => Ok(value),

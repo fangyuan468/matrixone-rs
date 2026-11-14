@@ -56,6 +56,8 @@ mod binary_storage_tests;
 #[cfg(test)]
 mod comment_storage_tests;
 #[cfg(test)]
+mod text_tests;
+#[cfg(test)]
 mod unicode_name_storage_tests;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

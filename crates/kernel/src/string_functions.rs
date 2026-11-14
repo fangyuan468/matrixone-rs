@@ -695,6 +695,7 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
             // MO's CHAR overload returns the default CHAR type, not the
             // source width. Binary inputs prefer the BLOB overload.
             Kind::Char(_) => Kind::Char(255),
+            Kind::Text if values.len() == 3 => Kind::Text,
             kind if kind.is_binary() => Kind::Blob,
             _ => Kind::Varchar(65535),
         },
@@ -2443,6 +2444,7 @@ pub(crate) fn label(expr: &Expr) -> Option<String> {
                 | sqlparser::ast::DataType::TinyText
                 | sqlparser::ast::DataType::MediumText
                 | sqlparser::ast::DataType::LongText
+                | sqlparser::ast::DataType::Timestamp(_, sqlparser::ast::TimezoneInfo::None,)
                 | sqlparser::ast::DataType::Decimal(_)
                 | sqlparser::ast::DataType::Numeric(_)
                 | sqlparser::ast::DataType::Dec(_)
@@ -2541,6 +2543,7 @@ pub(crate) fn label(expr: &Expr) -> Option<String> {
 fn type_label(data_type: &sqlparser::ast::DataType) -> String {
     use sqlparser::ast::{DataType, ExactNumberInfo};
     match data_type {
+        DataType::Char(None) => "varchar".into(),
         DataType::Decimal(ExactNumberInfo::None)
         | DataType::Numeric(ExactNumberInfo::None)
         | DataType::Dec(ExactNumberInfo::None) => "decimal(38)".into(),

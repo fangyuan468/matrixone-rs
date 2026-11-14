@@ -420,6 +420,23 @@ fn validate_expr_with(
                     ));
                 }
                 Ok(Kind::Bool)
+            } else if let DataType::Timestamp(scale, TimezoneInfo::None) = data_type {
+                if !null_literal(expr)
+                    && !matches!(
+                        input,
+                        Kind::Text
+                            | Kind::Char(_)
+                            | Kind::Varchar(_)
+                            | Kind::Date
+                            | Kind::DateTime(_)
+                            | Kind::Timestamp(_)
+                    )
+                {
+                    return Err(Error::unsupported(
+                        "CAST to TIMESTAMP from this type is not implemented",
+                    ));
+                }
+                Ok(Kind::Timestamp(crate::datetime::precision(*scale)?))
             } else if let DataType::Datetime(scale) = data_type {
                 if input.is_integer() && !null_literal(expr) {
                     return Err(Error::new(
@@ -738,6 +755,15 @@ fn validate_expr_with(
                     let r = crate::string_functions::numeric_kind(right, &r)?;
                     if let Some(kind) = crate::decimal::arithmetic_kind(op, left, &l, right, &r)? {
                         return Ok(kind);
+                    }
+                    if matches!(
+                        op,
+                        BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+                    ) && ((l.is_text() && r.is_number()) || (r.is_text() && l.is_number()))
+                    {
+                        // fixedTypeCastRule1 promotes mixed TEXT/numeric
+                        // addition, subtraction and multiplication to DOUBLE.
+                        return Ok(Kind::Float);
                     }
                     if *op == BinaryOperator::Divide
                         && (l.is_text() || r.is_text())

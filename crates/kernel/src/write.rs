@@ -87,6 +87,20 @@ fn assignment(
     if field.kind.is_binary() || field.kind.is_text() {
         let input = crate::bind::validate_string_conversion(expr, schema, context)?;
         crate::string_cast::validate(&input, field.kind.clone())?;
+        if field.kind.is_text()
+            && schema.is_none()
+            && matches!(expr, Expr::Value(Value::Number(..)))
+        {
+            // SetInsertValueString preserves direct numeric spelling instead
+            // of first rounding it through the general DECIMAL/DOUBLE path.
+            return crate::string_cast::insert_text(
+                expr,
+                Cell::Null,
+                &input,
+                &field.kind,
+                context.time_zone,
+            );
+        }
         let value = crate::string_functions::expansion_value(expr, &|expr| {
             eval(expr, schema, row, context)
         })?;
@@ -233,6 +247,7 @@ fn dml_schema<'a>(
                 table, selection, ..
             },
             _,
+            _,
         ) => (
             table_name(relation(table)?, context.database)?,
             selection.as_ref(),
@@ -307,8 +322,18 @@ pub(crate) fn validate_prepare(
         Command::Insert(insert, _) => {
             insert_assignments(insert, &schema, context)?;
         }
-        Command::Update(Statement::Update { assignments, .. }, _) => {
+        Command::Update(Statement::Update { assignments, .. }, limit, _) => {
             update_assignments(assignments, &schema, context)?;
+            if let Some(limit) = limit {
+                crate::bind::validate_expr_in(
+                    limit,
+                    None,
+                    EvalContext {
+                        subqueries: None,
+                        ..context
+                    },
+                )?;
+            }
         }
         Command::Delete(..) => (),
         _ => unreachable!(),
@@ -1428,8 +1453,18 @@ pub(crate) fn execute(
                         changes.push((key, Some(bytes)));
                     }
                 }
-                Command::Update(Statement::Update { assignments, .. }, _) => {
+                Command::Update(Statement::Update { assignments, .. }, limit, _) => {
                     let assignments = update_assignments(assignments, &schema, context)?;
+                    let limit = limit.as_ref().map_or(Ok(u64::MAX), |limit| {
+                        crate::query::row_count(
+                            limit,
+                            EvalContext {
+                                subqueries: None,
+                                ..context
+                            },
+                            "LIMIT",
+                        )
+                    })?;
                     let mut matched = 0u64;
                     let mut staged = Vec::new();
                     let mut old_keys = HashSet::new();
@@ -1439,6 +1474,9 @@ pub(crate) fn execute(
                         cancel,
                         crate::expr::primary_key(selection, &schema, context),
                     )? {
+                        if matched == limit {
+                            break;
+                        }
                         check_cancel(cancel)?;
                         if let Some(e) = selection
                             && truth(eval(e, Some(&schema), &row, context)?)? != Some(true)

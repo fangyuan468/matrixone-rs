@@ -524,7 +524,32 @@ where
                     default: None,
                     comment: String::new(),
                 };
-                let mut column = field.result_column(name);
+                let mut column = match heading {
+                    Expr::Value(
+                        Value::SingleQuotedString(value) | Value::DoubleQuotedString(value),
+                    ) => {
+                        // base_binder exposes non-empty literals as VARCHAR(rune width)
+                        // and empty literals as CHAR(0), independently of storage TEXT.
+                        let width = value.chars().count();
+                        let kind = if width == 0 {
+                            Kind::Char(0)
+                        } else {
+                            Kind::Varchar(width)
+                        };
+                        let mut column = Column::new(name, &kind);
+                        if width > 0 {
+                            column.length = Some(width);
+                        }
+                        column
+                    }
+                    Expr::Value(Value::Null) => {
+                        // Preserve the existing NULL result contract in this TEXT-only block.
+                        let mut column = field.result_column(name);
+                        column.length = None;
+                        column
+                    }
+                    _ => field.result_column(name),
+                };
                 if variable.is_some() {
                     column.kind = "system_bool".into();
                 } else if policy_variable.is_some() {
@@ -845,7 +870,7 @@ where
     ))
 }
 
-fn row_count(expression: &Expr, context: EvalContext<'_>, clause: &str) -> Result<u64> {
+pub(crate) fn row_count(expression: &Expr, context: EvalContext<'_>, clause: &str) -> Result<u64> {
     match eval(expression, None, &[], context)? {
         Cell::Int(value) if value >= 0 => Ok(value as u64),
         Cell::UInt(value) => Ok(value),

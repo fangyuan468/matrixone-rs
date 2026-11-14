@@ -188,6 +188,12 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 				field.Charset = 33
 				field.ColumnLength = math.MaxUint32
 			}
+			if col.Kind == "text" && col.Length != nil {
+				if *col.Length > math.MaxUint32/3 {
+					return nil, fmt.Errorf("invalid native TEXT length")
+				}
+				field.ColumnLength = *col.Length * 3
+			}
 			if col.Kind == "varchar" && col.Length != nil {
 				if *col.Length == math.MaxUint32 {
 					field.Type = mysql.MYSQL_TYPE_BLOB

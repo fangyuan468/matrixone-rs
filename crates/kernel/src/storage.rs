@@ -307,7 +307,7 @@ impl View<'_> {
             let bytes = table
                 .get(key)
                 .map_err(storage)?
-                .ok_or_else(|| Error::new(1146, "42S02", format!("table {name} does not exist")))?;
+                .ok_or_else(|| Error::new(1146, "42S02", format!("no such table {name}")))?;
             serde_json::from_slice(bytes.value()).map_err(storage)
         }
         match self {

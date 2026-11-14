@@ -242,6 +242,9 @@ impl Column {
                 | Kind::FixedBinary(length)
                 | Kind::Varbinary(length) => Some(*length),
                 Kind::Blob => Some(67_108_864),
+                // MO's TEXT plan width is zero; the gateway applies its
+                // common three-byte character multiplier to that width.
+                Kind::Text => Some(0),
                 _ => None,
             },
             scale: match kind {

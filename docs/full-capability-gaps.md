@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（TEXT 两文件块，`111d5f11…`）：未改 `dtype/text.test`、`dtype/text_1.sql` 在同一最终候选分别为 **103/0/0/0/0**、**268/0/0/0/0**（完整/忽略/失败/异常/未执行），原 34 新增严格完整 **2** 份。44 项 Rust 通过、1 个既有条件忽略，Go 7 项通过，build/Clippy/fmt/inventory/diff check 通过。
+
+本块接受 TEXT 宽度、直接字符串常量 VARCHAR/CHAR(0) 元数据、混合 `+/-/*`、直接数字写入、三参数切片类型、CHAR/VARCHAR 与 TIMESTAMP CAST、UPDATE LIMIT、首次出现组序、RIGHT JOIN 右侧主序及 TEXT UNION/UNION ALL。其他 UNION 类型提升、INSERT SELECT UNION、持久 UNION 视图和通用 UPDATE 排序仍未开放；单机 staged 写入、权限、事务视图与预算保持，ADR 0122 不变。
+
+最终候选只执行这两份官方原文件；其余 **1007** 份未执行，其中原 34 剩余 **32** 份。`string_expansion_stage_accepted=false`，完整 MO 替代和完整 wire 未验收，历史失败与其他已交付子块未重跑、不加总。未跑 make check、1009、历史长清单或全仓 Go 检查；未触碰现有 MO 容器或数据。[逐文件证据与审计](mo-regression.md#2026-11-14-text-完整两文件块)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（generate_series 原文件块，`c2eea141…`）：未改 `function/table_func_generate_series.test` 从旧候选 **29/27/0/0** 到最终 **56/0/0/0**，原 34 新增严格完整 **1** 份、剩余 **31** 份未在本候选执行。日期时间系列、固定种子随机表函数、相关整数 `CROSS APPLY` 与对应 EXPLAIN 已在该原文件边界内接受；20 项最小 Rust 守护及 build/Clippy/fmt/inventory/diff check 通过。
 
 文本起止参数的计划输出为 VARCHAR，按起止文本最大 scale 显示；显式 DATE/DATETIME 参数保持 DATETIME。随机实现移植 Go `math/rand` 并保留 BSD 许可。APPLY 仅限一个存储左表和一个相关整数系列右来源，复用真实准备、逐表鉴权、系统表可见性、取消与 JOIN 预算；通用 `LATERAL`、`OUTER APPLY`、多左表 APPLY、其他相关表函数和持久表函数视图仍是缺口。未新增依赖、ABI、wire 结构或持久格式变化，格式保持 v64。

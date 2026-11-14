@@ -553,42 +553,64 @@ pub(crate) fn select(
             let mut output = Vec::new();
             let mut bytes = 0;
             let current_schema = schema(&sources[..index + 2]);
-            for l in &left {
-                let mut any = false;
-                for (i, r) in right.iter().enumerate() {
-                    check_cancel(cancel)?;
-                    pairs = pairs.saturating_add(1);
-                    if pairs > MAX_PAIRS {
-                        return Err(Error::resource("join exceeds 1000000 candidate pairs"));
-                    }
-                    pair_bytes = pair_bytes
-                        .saturating_add(row_size(l))
-                        .saturating_add(row_size(r));
-                    if pair_bytes > MAX_PAIR_BYTES {
-                        return Err(Error::resource("join candidate processing exceeds 128 MiB"));
-                    }
-                    let mut row = l.clone();
-                    row.extend(r.iter().cloned());
-                    if let Some(condition) = &step.condition
-                        && truth(eval(condition, Some(&current_schema), &row, context)?)?
-                            != Some(true)
-                    {
-                        continue;
-                    }
-                    any = true;
-                    matched[i] = true;
-                    push(&mut output, row, &mut bytes)?;
+            let mut pair = |l: &Row, r: &Row| -> Result<Option<Row>> {
+                check_cancel(cancel)?;
+                pairs = pairs.saturating_add(1);
+                if pairs > MAX_PAIRS {
+                    return Err(Error::resource("join exceeds 1000000 candidate pairs"));
                 }
-                if !any && matches!(step.mode, Mode::Left | Mode::Full) {
-                    let mut row = l.clone();
-                    row.extend(std::iter::repeat_n(
-                        Cell::Null,
-                        sources[index + 1].fields.len(),
-                    ));
-                    push(&mut output, row, &mut bytes)?;
+                pair_bytes = pair_bytes
+                    .saturating_add(row_size(l))
+                    .saturating_add(row_size(r));
+                if pair_bytes > MAX_PAIR_BYTES {
+                    return Err(Error::resource("join candidate processing exceeds 128 MiB"));
+                }
+                let mut row = l.clone();
+                row.extend(r.iter().cloned());
+                if let Some(condition) = &step.condition
+                    && truth(eval(condition, Some(&current_schema), &row, context)?)? != Some(true)
+                {
+                    return Ok(None);
+                }
+                Ok(Some(row))
+            };
+            if matches!(step.mode, Mode::Right) {
+                // RIGHT JOIN preserves the right source's outer-loop order.
+                for r in &right {
+                    let mut any = false;
+                    for l in &left {
+                        if let Some(row) = pair(l, r)? {
+                            any = true;
+                            push(&mut output, row, &mut bytes)?;
+                        }
+                    }
+                    if !any {
+                        let mut row = vec![Cell::Null; width];
+                        row.extend(r.iter().cloned());
+                        push(&mut output, row, &mut bytes)?;
+                    }
+                }
+            } else {
+                for l in &left {
+                    let mut any = false;
+                    for (i, r) in right.iter().enumerate() {
+                        if let Some(row) = pair(l, r)? {
+                            any = true;
+                            matched[i] = true;
+                            push(&mut output, row, &mut bytes)?;
+                        }
+                    }
+                    if !any && matches!(step.mode, Mode::Left | Mode::Full) {
+                        let mut row = l.clone();
+                        row.extend(std::iter::repeat_n(
+                            Cell::Null,
+                            sources[index + 1].fields.len(),
+                        ));
+                        push(&mut output, row, &mut bytes)?;
+                    }
                 }
             }
-            if matches!(step.mode, Mode::Right | Mode::Full) {
+            if matches!(step.mode, Mode::Full) {
                 for (r, matched) in right.into_iter().zip(matched) {
                     if !matched {
                         check_cancel(cancel)?;

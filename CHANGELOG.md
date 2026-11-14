@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — TEXT 完整两文件块
+
+- Added/Fixed：完成 TEXT wire 宽度、直接字符串常量 VARCHAR/CHAR(0) 元数据、数值混合算术、直接高精度数字写入、三参数切片类型、CHAR/VARCHAR 与 TIMESTAMP CAST、主键/缺表诊断、UPDATE LIMIT、首次出现 GROUP BY 行序、RIGHT JOIN 右侧主序，以及同列数 TEXT UNION/UNION ALL 和全局排序/分页。复用单机事务视图、权限、staged apply 与既有预算，未新增分布式协议、依赖、ABI 或持久格式。
+- Validation：同一最终 `111d5f11…` 上未改 `dtype/text.test` 为 **103 完整/0 忽略/0 失败/0 异常/0 未执行**，`dtype/text_1.sql` 为 **268/0/0/0/0**，新增原 34 严格完整 2 份。44 项 Rust 通过、1 个既有条件忽略，Go 7 项通过；release build、严格库 Clippy、fmt、inventory、diff check 通过，inventory 为 404 个代码文件、97344 行。
+- Limitations：本候选其余 1007 份未执行，字符串整块未验收。其他 UNION 类型提升、INSERT SELECT UNION 与持久 UNION 视图仍拒绝；未跑 make check、1009、历史通过清单或已交付其他 SQL 子块。首次 Clippy 与 Cargo 编排修正留档，不跨候选加总，未修改官方 case/result/tester，未触碰 MO 容器和数据。[逐文件与审计](docs/mo-regression.md#2026-11-14-text-完整两文件块)。
+
 ### 2026-11-14 — 单机事务存储有界架构审查
 
 - Added：新增 [ADR 0122](docs/adr/0122-single-node-transaction-evolution.md)，按 11 项范围区分当前实现、已有设计约束和未来未定；记录事务/快照/提交事实、锁与取消、unknown 重试、跨分片恢复、日志应用、fencing、目录和自主序号边界，并在架构文档建立入口。

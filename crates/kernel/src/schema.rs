@@ -403,6 +403,15 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
         }
     }
     if let Some(primary) = primary
+        && fields[primary].kind == Kind::Text
+    {
+        return Err(Error::new(
+            20105,
+            "HY000",
+            "not supported: text type in primary key",
+        ));
+    }
+    if let Some(primary) = primary
         && fields[primary].kind == Kind::Json
     {
         return Err(Error::new(

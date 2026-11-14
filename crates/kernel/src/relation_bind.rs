@@ -235,6 +235,7 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
                 ..
             },
             _,
+            _,
         ) => {
             let source = Source::new(Some(table))?;
             for assignment in assignments {

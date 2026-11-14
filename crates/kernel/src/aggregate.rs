@@ -5,7 +5,7 @@ use crate::expr::{compare, eval, truth};
 use crate::types::*;
 use sqlparser::ast::*;
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeSet, HashMap},
     ops::ControlFlow,
     sync::atomic::AtomicBool,
 };
@@ -665,7 +665,7 @@ pub(crate) fn plan(
 
 // A typed equality key avoids string conversion collisions and groups both zeros.
 // Input expression kinds are fixed by binding; mixed numeric coercion is not added here.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Key {
     Null,
     Int(i64),
@@ -864,10 +864,12 @@ impl Plan {
     where
         F: FnOnce(&mut RowVisitor<'_>) -> Result<()>,
     {
-        let mut groups = BTreeMap::<Vec<Key>, Group>::new();
+        let mut groups = Vec::<Group>::new();
+        let mut indices = HashMap::<Vec<Key>, usize>::new();
         let mut bytes = 0;
         if self.groups.is_empty() {
-            groups.insert(Vec::new(), self.group(Vec::new(), &mut bytes)?);
+            indices.insert(Vec::new(), 0);
+            groups.push(self.group(Vec::new(), &mut bytes)?);
         }
         input(&mut |(_, row)| {
             check_cancel(cancel)?;
@@ -882,10 +884,15 @@ impl Plan {
                 .map(|e| eval(e, source, &row, context))
                 .collect::<Result<Row>>()?;
             let keys = values.iter().map(key).collect::<Result<Vec<_>>>()?;
-            let group = match groups.entry(keys) {
-                Entry::Vacant(entry) => entry.insert(self.group(values, &mut bytes)?),
-                Entry::Occupied(entry) => entry.into_mut(),
+            let index = if let Some(index) = indices.get(&keys) {
+                *index
+            } else {
+                let index = groups.len();
+                groups.push(self.group(values, &mut bytes)?);
+                indices.insert(keys, index);
+                index
             };
+            let group = &mut groups[index];
             for (index, aggregate) in self.aggregates.iter().enumerate() {
                 if matches!(aggregate.operation, Operation::Concat) {
                     let values = aggregate
@@ -1013,7 +1020,7 @@ impl Plan {
             Ok(true)
         })?;
         groups
-            .into_values()
+            .into_iter()
             .map(|mut group| {
                 check_cancel(cancel)?;
                 for (index, aggregate) in self.aggregates.iter().enumerate() {

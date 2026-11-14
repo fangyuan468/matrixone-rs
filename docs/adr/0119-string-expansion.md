@@ -551,3 +551,17 @@ Confirmed（变更前）：普通 UPDATE/DELETE 已在行扫描前绑定 WHERE�
 本次只运行相关窄测、构建、库 Clippy、inventory 和直接原文件，不运行 make check、1009 或历史守护。官方回放结果另记，不以本段实现描述宣称文件或字符串整块通过；原六文件中的 tester/BLOB 冲突和 SPACE 忽略仍保留。
 
 最终 `7986f924…` 串行五文件：FORMAT 219/0/0/0、LENGTH 55/0/0/0、REPLACE 119/0/0/0 严格完整通过；LIKE operator 156/4/0/0、INSERT with function 40/9/0/0 仍失败，新增完整文件 0。34 项相关窄测通过、1 旧读取器条件忽略，库 Clippy/build/fmt/inventory 通过。371 份构建输入一致，原 34 另 29 份未在本候选执行，不与历史加总。五文件及字符串整块未通过，逐处剩余差异与实验见 [定向证据](../mo-regression.md#2026-11-14-数值-likeoct-null-及-char-写入边界定向核查)。
+
+## TEXT 两文件块与行序、集合共同依赖（2026-11-14）
+
+接续已推送 ADR 0122 基点 `4f16a60c…`，只处理 `dtype/text.test` 与 `dtype/text_1.sql` 在同一旧二进制 `c2eea141…` 实际复现的 5+37 处失败及必要共同依赖。固定 MO `fixedTypeCastRule1` 将 TEXT/CHAR/VARCHAR 与数值 `+/-/*` 转为 DOUBLE，两侧均为字符类型的既有拼接保持；`SetInsertValueString` 的直接数字拼写用于 VALUES 和显式 INSERT SELECT 字面量，避免 scale 大于 38 时先经 DECIMAL/DOUBLE 舍入。三参数 SUBSTRING 的 TEXT 重载返回 TEXT，两参数行为不变。
+
+TEXT 计划宽度为 0，复用 `Column.length` 和 Go 既有三倍字符宽度映射，C ABI 不变。最终范围复核按固定 `makePlan2StringConstExprWithType` 将直接非空字符串常量结果暴露为 VARCHAR(字符数)、空串为 CHAR(0)，普通及预处理共用；NULL 保持旧元数据回退。该修正只作用于直接结果列，不改绑定、求值或持久 schema。固定 `func_cast.go::strToStr` 在 TEXT 到 CHAR/VARCHAR 且目标宽度至少 255 时跳过长度检查，窄目标经 `formatCastError` 返回 20101；无宽度显式 CHAR CAST 按 grammar 归一为 VARCHAR，显式 CHAR(n) 保持定宽。TIMESTAMP CAST 复用现有时间 assignment、目标 scale 舍入和会话时区，NULL 直接传播。TEXT 主键和缺表错误按原 case 对齐。
+
+sqlparser 0.53 的 UPDATE AST 没有 LIMIT 字段。方言只在解析/classify 之间将真实 LIMIT 表达式放在带 bracket quote 的临时 RETURNING marker 中，classify 完整形状复核后立即取出并清除；普通 MySQL RETURNING 不能伪造该 marker。执行复用 SELECT LIMIT 的非负 UINT64 求值和 UPDATE staged apply，LIMIT 只限制匹配行数，参数、0、负数失败原子性由原 write owner 保证，不引入另一套事务路径。
+
+GROUP BY 以 Vec 保存首次遇到组序、HashMap 保存键到组索引，保留原聚合与内存计费。RIGHT JOIN 改为右侧外层、当前左侧结果内层，INNER/LEFT/FULL 主序与 FULL 未匹配补行保持，候选对数/字节和结果预算不变。TEXT UNION/UNION ALL 仅接受相同列数且全为 TEXT 的 SELECT 分支；每分支仍在调用方事务视图内执行并鉴权，最终复用现有 DISTINCT、全局 ORDER BY/LIMIT/OFFSET。其他类型提升、INSERT SELECT UNION、持久 UNION 视图、CTE 及其他 set 操作明确拒绝，不新增通用执行框架或分布式协议。
+
+最终同一二进制 `111d5f11c9650d3bf82553d7cd00e78374a28abf7b929865c24f04cb7827e253` 上，TEXT **103 完整/0 忽略/0 失败/0 异常/0 未执行**，TEXT_1 **268/0/0/0/0**，两份均严格完整新增，tester exit 0，无未报告或 infra。44 项 Rust 通过、1 个既有 v53 旧读取器条件忽略，Go 7 项通过；build、严格库 Clippy、fmt、diff check、inventory 通过。首次 Clippy 枚举大小问题和两次 Cargo 过滤器编排均保留审计，0 项目标不计通过。
+
+`accepted_text_block=true` 仅指这两份未改官方原文件，字符串整块仍未验收。最终候选其余 1007 份未执行，未跑 make check、1009、历史通过清单或已交付其他 SQL 子块，不跨候选加总。无新依赖、ABI、持久格式或部署变化；官方输入/tester/comparator、现有 MO 容器与数据未改。[逐文件证据与完整审计](../mo-regression.md#2026-11-14-text-完整两文件块)。
