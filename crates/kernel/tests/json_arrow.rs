@@ -248,6 +248,6 @@ fn constructed_json_supports_arrow_and_predicates() {
             .iter()
             .map(|column| column.length)
             .collect::<Vec<_>>(),
-        vec![Some(u32::MAX as usize), Some(21), Some(32)]
+        vec![Some(u32::MAX as usize), Some(21), Some(31)]
     );
 }

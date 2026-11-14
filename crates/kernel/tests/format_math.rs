@@ -164,6 +164,127 @@ fn math_conversion_errors_and_failed_writes_remain_atomic() {
 }
 
 #[test]
+fn abs_preserves_exact_decimals_in_scalars_writes_and_extrema() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let result = sql(
+        &mut session,
+        "SELECT ABS(9999999999999999999999),ABS(-9999999999999999999999),ABS(-0.4141),ABS(1241)*ABS(-0.4141),ABS(NULL),ABS(1e10),ABS(10/0)",
+    );
+    assert_eq!(
+        result.rows,
+        vec![vec![
+            Cell::Decimal("9999999999999999999999".into()),
+            Cell::Decimal("9999999999999999999999".into()),
+            Cell::Decimal("0.4141".into()),
+            Cell::Decimal("513.8981".into()),
+            Cell::Null,
+            Cell::Float(1e10),
+            Cell::Null,
+        ]]
+    );
+    assert_eq!(
+        result
+            .columns
+            .iter()
+            .map(|column| (column.kind.as_str(), column.length, column.scale))
+            .collect::<Vec<_>>(),
+        vec![
+            ("decimal", Some(38), Some(0)),
+            ("decimal", Some(38), Some(0)),
+            ("decimal", Some(18), Some(4)),
+            ("decimal", Some(38), Some(4)),
+            ("int", None, None),
+            ("float", None, None),
+            ("float", None, None),
+        ]
+    );
+    for statement in [
+        "CREATE TABLE decimals(id INT PRIMARY KEY, value DECIMAL(12,4))",
+        "INSERT INTO decimals VALUES(1,-1.2345),(2,0),(3,NULL)",
+        "CREATE TABLE integers(a INT,b INT,c INT)",
+        "INSERT INTO integers SELECT ABS(-341.741),ABS(-234141113),ABS(-141241)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT ABS(value) FROM decimals ORDER BY id").rows,
+        vec![
+            vec![Cell::Decimal("1.2345".into())],
+            vec![Cell::Decimal("0.0000".into())],
+            vec![Cell::Null],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT MIN(ABS(value)),MAX(ABS(value)) FROM decimals"
+        )
+        .rows,
+        vec![vec![
+            Cell::Decimal("0.0000".into()),
+            Cell::Decimal("1.2345".into()),
+        ]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM integers").rows,
+        vec![vec![
+            Cell::Int(342),
+            Cell::Int(234141113),
+            Cell::Int(141241)
+        ]]
+    );
+}
+
+#[test]
+fn abs_rejects_boolean_inputs_and_comparison_projection_preserves_view_types() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE numbers(id INT PRIMARY KEY,u TINYINT UNSIGNED)",
+    );
+    sql(&mut session, "INSERT INTO numbers VALUES(1,255)");
+    for query in [
+        "SELECT ABS(TRUE)",
+        "SELECT ABS(1=1)",
+        "SELECT ABS(u=256) FROM numbers",
+    ] {
+        let error = session.execute(query, &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (20203, "HY000"));
+        assert_eq!(
+            error.message,
+            "invalid argument function abs, bad value [BOOL]"
+        );
+    }
+    let result = sql(
+        &mut session,
+        "SELECT ABS(-100)>ABS(-102),ABS(-100)<>ABS(100),'a'<>'b',id=id FROM numbers",
+    );
+    assert!(result.columns.iter().all(|column| column.kind == "boolean"));
+    assert_eq!(result.columns[1].name, "abs(-100) != abs(100)");
+    assert_eq!(result.columns[2].name, "a != b");
+    assert_eq!(
+        result.rows,
+        vec![vec![Cell::Int(0), Cell::Int(0), Cell::Int(1), Cell::Int(1)]]
+    );
+    sql(
+        &mut session,
+        "CREATE VIEW number_comparison AS SELECT id=id AS predicate FROM numbers",
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            sql(&mut session, "SELECT predicate FROM number_comparison").columns[0].kind,
+            "int"
+        );
+        drop(session);
+        fixture.engine.take();
+        fixture.engine = Some(mors_kernel::engine::Engine::open(&fixture.path).unwrap());
+        session = fixture.session();
+    }
+}
+
+#[test]
 fn text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

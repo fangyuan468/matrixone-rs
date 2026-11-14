@@ -139,9 +139,12 @@ fn string_search_common_calendar_and_numeric_dependencies_are_checked() {
         vec![vec![text("02-29-2124"),text("Feb February 2 29th 29 060 123456 13 01 01 04 1 PM 01:04:05 PM 05 13:04:05 Thu Thursday 4 24 % q "),text("a.b"),Cell::Float(1.5),Cell::UInt(u64::MAX),Cell::Decimal("1".into()),Cell::Decimal("1".into()),Cell::Null]]);
     assert_eq!(sql(&mut s,"SELECT 18446744073709551615 % -1,-5 % 18446744073709551615,MOD(-5,18446744073709551615),18446744073709551615 % CAST(2 AS UNSIGNED),SUBSTRING_INDEX('a.b.c','.',18446744073709551615 % 2)").rows,
         vec![vec![Cell::Decimal("0".into()),Cell::Decimal("-5".into()),Cell::Decimal("-5".into()),Cell::UInt(1),text("a")]]);
+    assert_eq!(
+        sql(&mut s, "SELECT ABS(1.2)").rows,
+        vec![vec![Cell::Decimal("1.2".into())]]
+    );
     for query in [
         "SELECT ABS(-9223372036854775808)",
-        "SELECT ABS(1.2)",
         "SELECT DATE_FORMAT('2024-02-29','%V')",
         "SELECT DATE_FORMAT('bad','%Y')",
         "SELECT 18446744073709551615 % CAST(-1 AS INT)",
@@ -238,11 +241,11 @@ fn isnull_composes_with_string_inputs_and_rejects_invalid_children() {
             "invalid input: column missing does not exist"
         );
     }
+    sql(&mut s, "SET @n=ISNULL(ABS(1.2))");
     for query in [
         "SELECT ISNULL()",
         "SELECT ISNULL(1,2)",
         "SELECT ISNULL(missing)",
-        "SET @n=ISNULL(ABS(1.2))",
         "CREATE VIEW null_view AS SELECT ISNULL(1)",
     ] {
         assert!(s.execute(query, &[], false).is_err(), "{query}");

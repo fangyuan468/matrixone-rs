@@ -116,6 +116,22 @@ fn distinct_runs_after_projection_before_order_and_limit() {
             .rows,
         vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
     );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT DISTINCT ABS(a) AS z FROM t ORDER BY (z)"
+        )
+        .rows,
+        vec![vec![Cell::Null], vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    let error = session
+        .execute("SELECT DISTINCT a AS z FROM t ORDER BY ABS(z)", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1149, "42000"));
+    assert_eq!(
+        error.message,
+        "SQL syntax error: for SELECT DISTINCT, ORDER BY expressions must appear in select list"
+    );
     for statement in [
         "SELECT DISTINCT a FROM t ORDER BY b",
         "SELECT DISTINCT a FROM t ORDER BY missing LIMIT 0",

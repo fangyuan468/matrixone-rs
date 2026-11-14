@@ -1,0 +1,162 @@
+{
+  "date": "2026-11-14",
+  "scope": "function/func_math_abs.test",
+  "base_commit": "757a5465c4bf55f343c21f5d0002f5d2b607f249",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "final_binary_sha256": "12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3",
+  "native_archive_sha256": "be895423686277b3930cf96706ea775096ed55646e446cb46fe8e9e97a49bbfd",
+  "native_header_sha256": "d813a933be3f9a7915d7cfd94e01f33c3b5a195c8487524203a4ff4055a1b514",
+  "product_source_sha256": {
+    "crates/kernel/src/arithmetic.rs": "4eccffd54e7241b21f0ab90d236ace6b71f03f19e20dfa98d752344780a26f9b",
+    "crates/kernel/src/decimal.rs": "27de17e4a087d6b6c41a462dde1e5daa2acb2f28ff9feb52199f0ce848973ae7",
+    "crates/kernel/src/query.rs": "aae7d7504a21fe15415c4e3ceaf44062334aace02cda29005c0908fdb694c951",
+    "crates/kernel/src/schema.rs": "4661b6f3ea04a38560f52514aed0fe9377b014b28b6ff1d3a27de4546d40d641",
+    "internal/gateway/result.go": "6f7e419e933674957edf076a9f67cd10f43ac6052124cf69d038dd4d7cb0e2ee"
+  },
+  "test_source_sha256": {
+    "crates/kernel/tests/format_math.rs": "4b420d204d4a232edbd1e2f4c5dbe437ea4553fed718201708b48b9240659fab",
+    "crates/kernel/tests/json_arrow.rs": "1983a51b106e57872f6dac0fc4bb02651b76d9a4ad52de6f174e2b58ece88379",
+    "crates/kernel/tests/select_distinct.rs": "1ea32d6e5ad87d437a8c93503e965a31ac11604be58b6fa2934c7d6f84f866f7",
+    "crates/kernel/tests/string_search.rs": "b92f6bf0c839db52b5005237b95ac39f7a5c80ac5e116f7e108c39e0944c16c3",
+    "internal/gateway/decimal_test.go": "53fa2300777066988e3659971281c1660c6a03cb5b0cb75f91a39d92bdd20fd7"
+  },
+  "official": {
+    "evidence": "2026-11-14-abs-final-regression-macos-arm64.json",
+    "runner_label": "t70-abs-final-r3",
+    "status": "passed",
+    "tester_exit_code": 0,
+    "success": 40,
+    "failed": 0,
+    "ignored": 2,
+    "abnormal": 0,
+    "total": 42,
+    "unreported_files": 0,
+    "unexecuted_files": 0,
+    "result_parser_diagnostics": 0,
+    "infrastructure_errors": 0,
+    "timed_out": false,
+    "case_result_sha256": "a7125e976516d47345c4cc3eadbfc3d5f165ca94fd512f6f3ec2411e6b7d86c7",
+    "case_sha256": "be5dbaa6702de5f050922475a8111c291d02dbe7d55afd5ce74d4fbe866db741",
+    "result_sha256": "5f89ff64568844967272d73aa18f97d4fe67de22842e8c55cde7c250ae9d4b69",
+    "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+    "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+    "metadata_compared": true,
+    "ignored_reason": "Two statements under -- @bvt:issue#3265: GROUP BY ABS(i)/alias with ORDER BY a + 1"
+  },
+  "baseline": {
+    "evidence": "2026-11-14-abs-baseline-regression-macos-arm64.json",
+    "binary_sha256": "111d5f11c9650d3bf82553d7cd00e78374a28abf7b929865c24f04cb7827e253",
+    "success": 29,
+    "failed": 11,
+    "ignored": 2,
+    "abnormal": 0
+  },
+  "intermediate_candidates": [
+    {
+      "evidence": "2026-11-14-abs-blocked-startup-regression-macos-arm64.json",
+      "binary_sha256": "0a763ae8375b98c29cfb67f6ada8acc96fe2c7e09ab99751deb3cdc628605991",
+      "status": "blocked",
+      "reason": "Disposable server produced no readiness log within 15 seconds; no SQL executed; root cause Unverified"
+    },
+    {
+      "evidence": "2026-11-14-abs-38-success-2-failed-regression-macos-arm64.json",
+      "binary_sha256": "0a763ae8375b98c29cfb67f6ada8acc96fe2c7e09ab99751deb3cdc628605991",
+      "status": "failed",
+      "success": 38,
+      "failed": 2,
+      "ignored": 2,
+      "abnormal": 0,
+      "reason": "Both failures were DECIMAL scale-zero wire precision [3,38,0] instead of official [3,39,0]; values matched"
+    }
+  ],
+  "final_rust_guards": {
+    "command": "RUST_MIN_STACK=8388608 rtk proxy cargo test --locked -p mors-kernel --test format_math --test select_distinct --test string_search --test json_arrow --test string_functions --test numeric_cast",
+    "exit_code": 0,
+    "passed": 38,
+    "failed": 0,
+    "ignored": 0,
+    "by_target": {
+      "format_math": 6,
+      "select_distinct": 2,
+      "string_search": 6,
+      "json_arrow": 3,
+      "string_functions": 19,
+      "numeric_cast": 2
+    }
+  },
+  "final_go_guards": {
+    "command": "CGO_ENABLED=1 CGO_CFLAGS='<native archive/header digest>' go test -v -count=1 ./internal/gateway -run '^(TestDecimalScaleZeroAndAbsPrecision|TestDecimalTextPreparedAndRestart|TestJSONResultMetadata|TestJSONArrowResultMetadataAndPreparedFields|TestStringCompositionExactValuesAndPreparedFields)$'",
+    "exit_code": 0,
+    "passed": 5,
+    "failed": 0,
+    "ignored": 0,
+    "tests": [
+      "TestDecimalScaleZeroAndAbsPrecision",
+      "TestDecimalTextPreparedAndRestart",
+      "TestJSONResultMetadata",
+      "TestJSONArrowResultMetadataAndPreparedFields",
+      "TestStringCompositionExactValuesAndPreparedFields"
+    ]
+  },
+  "static_checks": {
+    "make_build": "passed",
+    "kernel_lib_clippy_deny_warnings": "passed",
+    "cargo_fmt_check": "passed",
+    "gofmt_check": "passed",
+    "make_inventory": "passed",
+    "git_diff_check": "passed",
+    "code_files": 404,
+    "physical_lines": 97627
+  },
+  "development_failures": [
+    {
+      "command": "TestDecimalScaleZeroAndAbsPrecision before gateway fix",
+      "observed": "prepared=false column=0 precision=38 scale=0 ok=true; expected precision 39",
+      "resolution": "Use fixed MO DECIMAL GetLength width+2 for both scale zero and nonzero; preserve JSON wire width 33 through its internal display parameter"
+    },
+    {
+      "command": "rtk cargo fmt --all && rtk proxy cargo test --locked -p mors-kernel --test format_math --test select_distinct --test string_search --test string_functions --test decimal_columns --test insert_select --test string_assignments --test aggregate --test conditional --test numeric_cast --test narrow_integers --test integer_32 --test joins --test derived_tables",
+      "exit_code": 101,
+      "observed": "51 tests passed and 3 existing conditional old-reader tests were ignored in completed targets; string_functions aborted with default-stack overflow at depth 21 and remaining targets did not execute",
+      "control": "HEAD versions of arithmetic.rs, decimal.rs, query.rs and schema.rs reproduced the same overflow; final candidate used RUST_MIN_STACK=8388608 and all six selected targets completed",
+      "counted_as_final": false
+    },
+    {
+      "command": "Early progress statement claimed 53 passed and 3 ignored before process completion",
+      "resolution": "Immediately retracted; only terminal command output is used in this audit"
+    }
+  ],
+  "acceptance": {
+    "accepted_abs_file": true,
+    "selected_scope_tester_passed": true,
+    "selected_scope_accepted": false,
+    "strict_complete": false,
+    "passed_with_upstream_ignored": true,
+    "original_34_executed": 0,
+    "original_34_newly_strict_complete": 0,
+    "original_34_unexecuted": 34,
+    "other_case_files_unexecuted": 1008,
+    "string_expansion_stage_accepted": false,
+    "full_wire_metadata_verified": false,
+    "semantics": "accepted_abs_file means official tester exit zero with two upstream ignored statements; selected_scope_accepted remains false under the zero-ignore strict-complete definition"
+  },
+  "not_run": [
+    "make check",
+    "1009-file suite",
+    "historical long guard lists",
+    "delivered TEXT, generate_series, LIMIT/OFFSET, INSERT function and other SQL blocks",
+    "repository-wide Go race/vet",
+    "make experiments"
+  ],
+  "unchanged": [
+    "official case/result/resources",
+    "tester and result comparator",
+    "C ABI and wire packet structures",
+    "persistent format v64",
+    "transaction/storage architecture and ADR 0122 boundaries",
+    "existing MO containers and data",
+    "target directory was not cleaned"
+  ],
+  "new_dependencies": 0
+}

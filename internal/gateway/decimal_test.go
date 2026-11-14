@@ -71,3 +71,45 @@ func TestDecimalTextPreparedAndRestart(t *testing.T) {
 	db, stop = startTestServer(t, path)
 	check()
 }
+
+func TestDecimalScaleZeroAndAbsPrecision(t *testing.T) {
+	db, stop := startTestServer(t, t.TempDir())
+	defer stop()
+	query := "SELECT ABS(9999999999999999999999),CAST(1 AS DECIMAL(10,0)),ABS(1241)*ABS(-0.4141)"
+	for _, prepared := range []bool{false, true} {
+		var rows *sql.Rows
+		var err error
+		if prepared {
+			var statement *sql.Stmt
+			statement, err = db.Prepare(query)
+			if err == nil {
+				rows, err = statement.Query()
+			}
+			if statement != nil {
+				defer statement.Close()
+			}
+		} else {
+			rows, err = db.Query(query)
+		}
+		if err != nil {
+			t.Fatalf("prepared=%v: %v", prepared, err)
+		}
+		columns, err := rows.ColumnTypes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantPrecision := []int64{39, 11, 38}
+		wantScale := []int64{0, 0, 4}
+		for i, column := range columns {
+			precision, scale, ok := column.DecimalSize()
+			if !ok || precision != wantPrecision[i] || scale != wantScale[i] {
+				t.Fatalf("prepared=%v column=%d precision=%d scale=%d ok=%v", prepared, i, precision, scale, ok)
+			}
+		}
+		var wide, integer, product string
+		if !rows.Next() || rows.Scan(&wide, &integer, &product) != nil || wide != "9999999999999999999999" || integer != "1" || product != "513.8981" || rows.Next() || rows.Err() != nil {
+			t.Fatalf("prepared=%v values=%q %q %q: %v", prepared, wide, integer, product, rows.Err())
+		}
+		rows.Close()
+	}
+}

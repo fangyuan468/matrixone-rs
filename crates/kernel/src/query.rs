@@ -382,7 +382,9 @@ pub(crate) fn json_result_metadata(
             }
             (Kind::Int32, _) => column.length = Some(11),
             (Kind::Int, false) => column.length = Some(21),
-            (Kind::Decimal(38, 0), false) => column.length = Some(32),
+            // The shared gateway adds sign and decimal-point positions. Keep
+            // this JSON-specific display width at 33 under that MO rule.
+            (Kind::Decimal(38, 0), false) => column.length = Some(31),
             _ => {}
         }
     }
@@ -468,11 +470,11 @@ where
             }
             SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => {
                 let kind = validate_expr_in(e, schema.as_ref(), context)?;
-                // IN-list's execution binder retains its historical integer
-                // representation, also used by durable view schemas. A direct
-                // query projection exposes its logical BOOL result, like IN
-                // subqueries, without changing stored SQL or catalog types.
-                let kind = if matches!(crate::bind::unparenthesized(e), Expr::InList { .. }) {
+                // Some predicate binders retain their historical integer
+                // representation for durable view schemas. Direct query
+                // projections expose MO's logical BOOL result without changing
+                // stored SQL or catalog types.
+                let kind = if crate::conditional::boolean_expr(e) {
                     Kind::Bool
                 } else {
                     kind
@@ -494,6 +496,7 @@ where
                         })
                         .or_else(|| between_label(heading))
                         .or_else(|| like_label(heading))
+                        .or_else(|| not_equal_label(heading))
                         .or_else(|| crate::numeric_cast::label(heading))
                         .or_else(|| crate::conditional::label(heading))
                         .or_else(|| string_function_label(heading))
@@ -643,6 +646,11 @@ where
                     .unwrap_or_else(|| item.expr.clone())
             } else {
                 item.expr.clone()
+            };
+            let expression = if distinct {
+                expand_order_aliases(expression, &select.projection)
+            } else {
+                expression
             };
             if validate_expr_in(&expression, schema.as_ref(), context)? == Kind::Json
                 && !matches!(
@@ -998,6 +1006,53 @@ fn validate_split_count_columns(
     Ok(())
 }
 
+// MO's order binder resolves aliases inside the expression before applying
+// the DISTINCT projection-membership check.
+fn expand_order_aliases(mut expr: Expr, projection: &[SelectItem]) -> Expr {
+    struct Expand<'a> {
+        projection: &'a [SelectItem],
+        query_depth: usize,
+    }
+    impl VisitorMut for Expand<'_> {
+        type Break = ();
+        fn pre_visit_query(&mut self, _: &mut Query) -> ControlFlow<()> {
+            self.query_depth += 1;
+            ControlFlow::Continue(())
+        }
+        fn post_visit_query(&mut self, _: &mut Query) -> ControlFlow<()> {
+            self.query_depth -= 1;
+            ControlFlow::Continue(())
+        }
+        fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+            let Expr::Identifier(name) = expr else {
+                return ControlFlow::Continue(());
+            };
+            if self.query_depth != 0 {
+                return ControlFlow::Continue(());
+            }
+            if let Some(replacement) = self.projection.iter().find_map(|item| match item {
+                SelectItem::ExprWithAlias { expr, alias }
+                    if crate::schema::name_eq(&alias.value, &name.value) =>
+                {
+                    Some(expr.clone())
+                }
+                _ => None,
+            }) {
+                *expr = replacement;
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let _ = VisitMut::visit(
+        &mut expr,
+        &mut Expand {
+            projection,
+            query_depth: 0,
+        },
+    );
+    expr
+}
+
 fn between_label(expr: &Expr) -> Option<String> {
     let Expr::Between {
         expr,
@@ -1023,6 +1078,25 @@ fn between_label(expr: &Expr) -> Option<String> {
         operand(low)?,
         operand(high)?
     ))
+}
+
+fn not_equal_label(expr: &Expr) -> Option<String> {
+    let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::NotEq,
+        right,
+    } = expr
+    else {
+        return None;
+    };
+    let operand = |expr: &Expr| match expr {
+        Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
+            value.clone()
+        }
+        Expr::Value(Value::Null) => "null".into(),
+        _ => unary_vector_label(expr).unwrap_or_else(|| expr.to_string()),
+    };
+    Some(format!("{} != {}", operand(left), operand(right)))
 }
 
 fn like_label(expr: &Expr) -> Option<String> {

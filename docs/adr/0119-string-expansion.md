@@ -565,3 +565,17 @@ GROUP BY 以 Vec 保存首次遇到组序、HashMap 保存键到组索引，保�
 最终同一二进制 `111d5f11c9650d3bf82553d7cd00e78374a28abf7b929865c24f04cb7827e253` 上，TEXT **103 完整/0 忽略/0 失败/0 异常/0 未执行**，TEXT_1 **268/0/0/0/0**，两份均严格完整新增，tester exit 0，无未报告或 infra。44 项 Rust 通过、1 个既有 v53 旧读取器条件忽略，Go 7 项通过；build、严格库 Clippy、fmt、diff check、inventory 通过。首次 Clippy 枚举大小问题和两次 Cargo 过滤器编排均保留审计，0 项目标不计通过。
 
 `accepted_text_block=true` 仅指这两份未改官方原文件，字符串整块仍未验收。最终候选其余 1007 份未执行，未跑 make check、1009、历史通过清单或已交付其他 SQL 子块，不跨候选加总。无新依赖、ABI、持久格式或部署变化；官方输入/tester/comparator、现有 MO 容器与数据未改。[逐文件证据与完整审计](../mo-regression.md#2026-11-14-text-完整两文件块)。
+
+## ABS 精确数值与比较、DISTINCT 共同依赖（2026-11-14）
+
+固定 MO `list_builtIn.go::supportedMathBuiltIns` 的 ABS 重载保留输入整数宽度类别、FLOAT/DOUBLE 及 DECIMAL 精度/scale，`func_unary.go::absDecimal*` 只清除符号。Rust 复用 `decimal::arithmetic_literal` 恢复小数字面量及超宽整数的精确类型，DECIMAL 列和直接字面量经既有 BigDecimal 转换清除符号；整数、FLOAT/DOUBLE、文本与向量重载保持原 owner，未接入的 DECIMAL 混合转换仍由原表达式 owner 拒绝，ABS 内不新增另一套算术求值。BOOL 字面量、比较或其他谓词输入按固定重载匹配返回 20203，不把 BOOL 的 0/1 求值表示伪装成数值入参。
+
+ABS 产生的 DECIMAL 写入整数目标时，复用 `numeric_cast` 已有的精确有符号舍入、无符号截断和宽度检查，保持 staged write 原子性；不新增存储表示或通用浮点转换。普通查询中的比较、AND/OR、IS NULL、IN 等谓词结果按 MO 暴露 BOOL，求值仍使用既有 0/1/NULL，独立 `views` owner 中的持久 schema 保持既有 INT 契约。`<>` 的直接结果标签规范为 `!=`，ABS/SQRT 操作数标签复用既有小写函数名规则。
+
+DISTINCT 的 ORDER BY 括号内别名按 [ADR 0104](0104-select-distinct.md) 在当前查询层展开后再检查投影成员关系，子查询内部标识符不继承外层别名；`ORDER BY ABS(alias)` 展开后的完整表达式若不在选择列表仍报 1149。该接续没有新增依赖、ABI、持久格式、统一事务或 Data Branch 实现。
+
+固定 MO `pkg/defines/type.go::MysqlType.GetLength` 对 DECIMAL 始终返回 `width+2`，包括 scale=0；Go 网关据此统一设置 wire ColumnLength。超宽整数字面量仍保持 DECIMAL(38,0) 内部类型，官方 precision 39 来自 wire 40，不伪造 DECIMAL(39,0)。JSON 专用显示参数由 32 调整为 31，在共享 `+2` 规则下保持已交付 wire 33。
+
+Confirmed（ABS 原文件 tester 块，`12ded7fd…`）：旧二进制基线 **29/11/2/0**，中间候选 **38/2/2/0** 的两处均为 scale=0 precision；最终同一冻结二进制 `12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3` 上未改 `function/func_math_abs.test` 为 **40 成功/0 失败/2 官方忽略/0 异常/0 未执行**，tester exit 0，未报告、解析诊断和基础设施错误均为 0。两条忽略属于 `-- @bvt:issue#3265`，所以 `accepted_abs_file=true`、`selected_scope_tester_passed=true`，但 `selected_scope_accepted=false`、`strict_complete=false`。该文件在原 34 外，其余 1008 份未执行，字符串整块仍未验收。
+
+最终 38 项 Rust、5 项 Go 通过，build、严格库 Clippy、fmt、gofmt、inventory 和 diff check 通过；inventory 404 个代码文件、97627 行。早期默认栈 14-target 命令在既有 depth 21 用例栈溢出，HEAD 对照复现；最终 `string_functions` 以 8 MiB 栈完成 19 项，中止运行不计通过。首次启动 blocked 和中间失败证据保留。未跑 make check、1009、历史长清单或其他 SQL 子块；官方输入/tester/comparator、ABI、v64、现有容器与数据未变。[逐文件与机器审计](../mo-regression.md#2026-11-14-abs-精确数值与共同依赖)。

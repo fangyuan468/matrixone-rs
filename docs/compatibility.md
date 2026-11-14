@@ -1,5 +1,15 @@
 # MO 替代能力矩阵
 
+Confirmed（ABS 原文件 tester 块，`12ded7fd…`）：旧二进制 `111d5f11…` 的未改 `function/func_math_abs.test` 基线为 **29 成功/11 失败/2 官方忽略/0 异常**；中间候选 `0a763ae8…` 为 **38/2/2/0**，两处只剩 scale=0 DECIMAL wire 精度。最终同一冻结二进制 `12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3` 完整回放该原文件，结果 **40 成功/0 失败/2 官方忽略/0 异常/0 未执行**，tester exit 0；未报告、解析诊断和基础设施错误均为 0。这是**含 2 条上游忽略的官方 tester 通过**，零忽略严格完整仍为 false。该文件在原 34 外；原 34 本次执行 0 份，其余 1008 份未执行，不跨候选加总。
+
+用户可见变化：ABS 支持精确小数字面量、超宽整数字面量和 DECIMAL 列/表达式，复用现有 BigDecimal、MIN/MAX 与受检整数写入；BOOL 入参按固定 MO 拒绝。直接比较等谓词投影暴露 BOOL，`<>` 标签使用 `!=`，持久视图旧 INT schema 保持。DISTINCT 在当前查询层展开 ORDER BY 别名后再检查投影成员。网关对所有 scale=0/非零 DECIMAL 按固定 MO 保留符号和小数点两个位置，超宽 ABS 的 precision 39 与 DECIMAL(10,0) 的 11 已覆盖普通/预处理客户端；JSON 既有 wire 宽度 33 保持不变。
+
+最终 **38 项 Rust、5 项 Go** 通过，均为 0 失败、0 忽略；release build、严格库 Clippy、fmt、gofmt、inventory 和 diff check 通过，inventory **404 个代码文件、97627 物理行**。`string_functions` 使用 `RUST_MIN_STACK=8388608` 完成 19 项；早期默认栈 14-target 命令在 depth 21 栈溢出，HEAD 对照同样复现，中止前后的部分结果不计入最终 38 项。首次启动 blocked、38/2/2 中间结果及修复前 precision 38!=39 的客户端失败均留档。
+
+`accepted_abs_file=true`、`selected_scope_tester_passed=true` 仅指该文件的 tester 结果；`selected_scope_accepted=false`、`strict_complete=false`，两条忽略位于官方 `-- @bvt:issue#3265` 块。`string_expansion_stage_accepted=false`，`full_wire_metadata_verified=false`。未跑 make check、1009、历史长清单、其他已交付 SQL 子块或全仓 Go race/vet。无新增依赖、ABI、持久格式或部署变化，未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。[基线](../compatibility/results/2026-11-14-abs-baseline-regression-macos-arm64.json)；[最终回归](../compatibility/results/2026-11-14-abs-final-regression-macos-arm64.json)；[逐文件与审计](mo-regression.md#2026-11-14-abs-精确数值与共同依赖)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（TEXT 两文件块，`111d5f11…`）：旧二进制 `c2eea141…` 的 `dtype/text.test`、`dtype/text_1.sql` 基线成功/失败/忽略/异常为 **98/5/0/0**、**231/37/0/0**。最终同一冻结二进制 `111d5f11c9650d3bf82553d7cd00e78374a28abf7b929865c24f04cb7827e253` 只串行回放这两份未改官方原文件，分别为 **103 完整/0 忽略/0 失败/0 异常/0 未执行**、**268 完整/0 忽略/0 失败/0 异常/0 未执行**，严格完整新增原 34 的 **2** 份。无超时、未报告、解析诊断或基础设施错误；其余 **1007** 份未执行，其中原 34 剩余 **32** 份，不与历史候选加总。
 
 用户可见变化：TEXT wire 宽度为 0；直接非空字符串常量为 VARCHAR(字符数)，空串为 CHAR(0)，NULL 保持旧回退；TEXT/CHAR/VARCHAR 与数值 `+/-/*` 返回 DOUBLE，两侧均为字符类型时拼接保持。直接高精度数字写入 TEXT 保留拼写，三参数 SUBSTRING 的 TEXT 来源返回 TEXT。CHAR/VARCHAR CAST 的无宽度归一、255 边界及 20101 窄目标诊断、TIMESTAMP CAST scale 舍入、TEXT 主键和缺表诊断已对齐本文件。UPDATE LIMIT 复用参数求值与 staged apply；GROUP BY 保持首次出现组序，RIGHT JOIN 保持右侧主序；同列数 TEXT UNION/UNION ALL 支持去重/保留及全局 ORDER BY/LIMIT/OFFSET。未扩展其他 UNION 类型提升、INSERT SELECT UNION、持久 UNION 视图或分布式协议。

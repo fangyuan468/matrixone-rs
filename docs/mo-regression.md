@@ -1,5 +1,30 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 ABS 精确数值与共同依赖
+
+Confirmed（ABS 原文件 tester 块，`12ded7fd…`）：旧已交付二进制 `111d5f11…` 的基线为 **29 成功/11 失败/2 官方忽略/0 异常**。中间候选 `0a763ae8…` 完整执行后为 **38/2/2/0**，两处失败均只有官方 `[3,39,0]` 对实际 `[3,38,0]` 的 scale=0 DECIMAL precision 差异，值一致。修复网关后，最终同一冻结二进制 `12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3` 只回放未改 `function/func_math_abs.test`，结果 **40/0/2/0**，tester exit 0。
+
+| 候选 | 二进制 SHA256 | 成功/失败/官方忽略/异常 | 结论 |
+|---|---|---:|---|
+| 基线 | `111d5f11c9650d3bf82553d7cd00e78374a28abf7b929865c24f04cb7827e253` | 29/11/2/0 | 实现前单文件基线 |
+| 启动阻塞 | `0a763ae8375b98c29cfb67f6ada8acc96fe2c7e09ab99751deb3cdc628605991` | 未执行 | 15 秒无就绪日志；原因 Unverified |
+| 中间失败 | `0a763ae8375b98c29cfb67f6ada8acc96fe2c7e09ab99751deb3cdc628605991` | 38/2/2/0 | 两处 scale=0 wire precision 差异 |
+| 最终 | `12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3` | 40/0/2/0 | tester 通过，含两条上游忽略 |
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。官方 case/result 联合摘要 `a7125e976516d47345c4cc3eadbfc3d5f165ca94fd512f6f3ec2411e6b7d86c7`，各自 SHA256 为 `be5dbaa6…`、`5f89ff64…`；tester diff `5fa21d78…`、classes/JAR `bbd7ae12…` 在基线、中间和最终一致。最终未执行、未报告、超时、结果解析诊断、文件级及全局基础设施错误均为 **0**。[基线](../compatibility/results/2026-11-14-abs-baseline-regression-macos-arm64.json)、[启动阻塞](../compatibility/results/2026-11-14-abs-blocked-startup-regression-macos-arm64.json)、[中间失败](../compatibility/results/2026-11-14-abs-38-success-2-failed-regression-macos-arm64.json)、[最终回归](../compatibility/results/2026-11-14-abs-final-regression-macos-arm64.json)及[机器审计](../compatibility/results/2026-11-14-abs-final-audit-macos-arm64.json)分别留档。
+
+ABS 复用 `decimal::arithmetic_literal`、`decimal::cast/abs` 和 `numeric_cast`，支持精确小数字面量、超宽整数、DECIMAL 列/表达式、MIN/MAX 及 INSERT SELECT 到整数目标；不经过浮点中间值。BOOL 字面量和谓词输入返回固定 20203。普通查询的比较等谓词投影暴露 BOOL，求值及持久视图旧 INT schema 保持；`<>` 标签规范为 `!=`。DISTINCT 的 ORDER BY 在当前查询层展开投影别名后再做成员检查，不进入子查询。
+
+固定 MO `pkg/defines/type.go::MysqlType.GetLength` 对 DECIMAL 始终使用 `width+2`。网关由 scale>0 才加小数点位置改为统一加两个位置，超宽 ABS 的内部类型仍为 DECIMAL(38,0)，官方 precision 39 来自 wire ColumnLength 40。JSON 专用内部显示参数改为 31，使其在共享规则下继续保持 wire 33。普通和预处理客户端同时验证 ABS precision 39、DECIMAL(10,0) precision 11、乘法 precision 38/scale 4 及精确值。
+
+最终六个 Rust 目标共 **38 通过/0 失败/0 忽略**：format_math 6、select_distinct 2、string_search 6、json_arrow 3、string_functions 19、numeric_cast 2；五项 Go 普通/预处理及编码守护通过。release build、严格库 Clippy、Rust/Go fmt、inventory 和 diff check 通过；inventory 为 **404 个代码文件、97627 物理行**。新增 Go 测试在修复前真实得到 `precision=38`、预期 39，修复后通过。
+
+早期 14-target Rust 命令退出 101：已完成目标有 51 通过和 3 个既有旧读取器条件忽略，`string_functions` 在 depth 21 的 LENGTH 用例默认栈溢出，后续目标未执行；这些部分结果不计入最终 38 项。将四个产品文件临时换成 HEAD 版本的对照同样溢出，恢复后最终命令以 `RUST_MIN_STACK=8388608` 完成全部六目标。本块未扩大为栈或存储重构。过早报告的 53/3 已撤回，只有终止状态输出计入审计。
+
+`accepted_abs_file=true`、`selected_scope_tester_passed=true` 指官方 tester 通过；两条忽略来自原文件 `-- @bvt:issue#3265` 下的 `GROUP BY ABS(i)`/别名及 `ORDER BY a+1`，因此 `selected_scope_accepted=false`、`strict_complete=false`，不能称为零忽略严格完整。该文件在原 34 外；`original_34_executed=0`、`original_34_newly_strict_complete=0`、`original_34_unexecuted=34`，其余 **1008** 份 case 未执行。`string_expansion_stage_accepted=false`，`metadata_compared=true`，`full_wire_metadata_verified=false`。
+
+未跑 make check、1009、历史长清单、其他已交付 SQL 子块、全仓 Go race/vet 或 make experiments。无新增依赖、配置、ABI、持久格式或部署变化，格式保持 v64；未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。统一事务和 Data Branch 继续仅是路线图/ADR 后续边界，本块没有相关实现。
+
 ## 2026-11-14 TEXT 完整两文件块
 
 Confirmed（TEXT 两文件块，`111d5f11…`）：在基点 `4f16a60c1851f923dffbc89e1d820150b155b6b7` 的同一旧二进制 `c2eea141…` 上，`dtype/text.test` 与 `dtype/text_1.sql` 基线成功/失败/忽略/异常分别为 **98/5/0/0**、**231/37/0/0**。实现后只在同一最终二进制 `111d5f11c9650d3bf82553d7cd00e78374a28abf7b929865c24f04cb7827e253` 上串行回放两份未改官方原文件，均新增严格完整通过，属于原 34；不与其他候选加总。

@@ -321,6 +321,16 @@ pub(crate) fn integer(value: &str, unsigned: bool) -> Result<Cell> {
     }
 }
 
+pub(crate) fn abs(value: Cell, kind: &Kind) -> Result<Cell> {
+    let value = match value {
+        Cell::Decimal(value) => {
+            Cell::Decimal(value.strip_prefix('-').unwrap_or(&value).to_string())
+        }
+        value => value,
+    };
+    cast(value, kind)
+}
+
 pub(crate) fn coerce(value: Cell, precision: usize, scale: usize) -> Result<Cell> {
     let value = match value {
         Cell::Int(value) => value.to_string(),

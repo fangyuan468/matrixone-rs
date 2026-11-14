@@ -96,10 +96,8 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 				return nil, fmt.Errorf("invalid native DECIMAL precision or scale")
 			}
 			field.Type = mysql.MYSQL_TYPE_DECIMAL
-			field.ColumnLength = *col.Length + 1
-			if *col.Scale != 0 {
-				field.ColumnLength++
-			}
+			// MO reserves sign and decimal-point positions even at scale zero.
+			field.ColumnLength = *col.Length + 2
 			field.Decimal = uint8(*col.Scale)
 			field.Flag = 0
 		case "date":

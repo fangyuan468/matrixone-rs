@@ -446,10 +446,23 @@ pub(crate) fn evaluate(
     }
 }
 
-// Scalar ABS is shared by the string slicing count expressions. Keep the
-// existing vector overload separate and refuse implicit decimal intermediates.
+// Scalar ABS is shared by the string slicing count expressions. Keep vector
+// and exact-decimal handling in their existing owners.
 pub(crate) fn abs_kind(expr: &Expr, kind: &Kind) -> Result<Kind> {
-    if boolean_literal(expr) || implicit_decimal(expr) {
+    if crate::conditional::boolean_expr(expr) || *kind == Kind::Bool {
+        return Err(Error::new(
+            20203,
+            "HY000",
+            "invalid argument function abs, bad value [BOOL]",
+        ));
+    }
+    if let Some(kind) = crate::decimal::arithmetic_literal(expr)? {
+        return Ok(kind);
+    }
+    if matches!(kind, Kind::Decimal(..)) {
+        return Ok(kind.clone());
+    }
+    if implicit_decimal(expr) {
         return Err(Error::unsupported(
             "ABS conversion for this type is not implemented",
         ));
@@ -471,6 +484,9 @@ pub(crate) fn abs_kind(expr: &Expr, kind: &Kind) -> Result<Kind> {
 }
 
 pub(crate) fn abs(value: Cell, kind: &Kind) -> Result<Cell> {
+    if matches!(kind, Kind::Decimal(..)) {
+        return crate::decimal::abs(value, kind);
+    }
     let value = crate::numeric_cast::cast(value, kind)?;
     Ok(match value {
         Cell::Null | Cell::UInt(_) => value,

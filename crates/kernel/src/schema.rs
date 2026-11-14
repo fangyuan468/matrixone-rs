@@ -782,6 +782,9 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
         (kind, value @ Cell::Text(_)) if kind.is_integer() && *kind != Kind::Uint64 => {
             crate::numeric_cast::cast(value, kind)
         }
+        (kind, value @ Cell::Decimal(_)) if kind.is_integer() => {
+            crate::numeric_cast::cast(value, kind)
+        }
         (Kind::Uint64, Cell::Int(v)) => u64::try_from(v).map(Cell::UInt).map_err(|_| {
             Error::new(
                 1690,

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — ABS 精确数值与共同表达式依赖
+
+- Added/Fixed：ABS 支持精确 DECIMAL 字面量、超宽整数、DECIMAL 列/表达式及受检整数写入；BOOL 入参诊断、直接谓词 BOOL 元数据、`<>` 标签和 DISTINCT ORDER BY 别名展开对齐固定 MO。DECIMAL wire 统一保留符号和小数点位置，修复 scale=0 precision，并保持 JSON 既有 wire 宽度。
+- Validation：旧二进制基线 29/11/2/0，中间候选 38/2/2/0 留档；同一最终 `12ded7fd…` 上未改 `function/func_math_abs.test` 为 **40 成功/0 失败/2 官方忽略/0 异常/0 未执行**，tester exit 0。38 项 Rust、5 项 Go 通过，release build、严格库 Clippy、fmt、gofmt、inventory、diff check 通过；inventory 为 404 个代码文件、97627 行。
+- Limitations：这是含 2 条 `-- @bvt:issue#3265` 上游忽略的 tester 通过，零忽略严格完整为 false；文件在原 34 外，其余 1008 份未执行，字符串整块未验收。默认栈的既有 depth 21 溢出以 HEAD 对照确认，最终 `string_functions` 用 8 MiB 栈完成；未跑 make check、1009、历史长清单或其他 SQL 子块。无新依赖、ABI、持久格式或部署变化，未修改官方输入/tester，未触碰 MO 容器、数据或 target。[逐文件与审计](docs/mo-regression.md#2026-11-14-abs-精确数值与共同依赖)。
+
 ### 2026-11-14 — 统一事务与整体 Data Branch 后续边界
 
 - Added：在[路线图](docs/roadmap.md)、[全功能差距清单](docs/full-capability-gaps.md)和 [ADR 0122](docs/adr/0122-single-node-transaction-evolution.md) 登记跨库/跨显式授权租户统一事务，以及单机稳定后的租户级、实例级尤其跨实例整体可写 Data Branch；明确一致快照与原子提交、身份分离、两文件一致点、保留/GC、安全闭包、传输和恢复验收。
