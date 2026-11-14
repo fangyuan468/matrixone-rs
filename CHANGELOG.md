@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — 单机事务存储有界架构审查
+
+- Added：新增 [ADR 0122](docs/adr/0122-single-node-transaction-evolution.md)，按 11 项范围区分当前实现、已有设计约束和未来未定；记录事务/快照/提交事实、锁与取消、unknown 重试、跨分片恢复、日志应用、fencing、目录和自主序号边界，并在架构文档建立入口。
+- Decision：继续保留单机 redb、单写许可和 `sequences.redb`，没有发现需要当前代码调整的演进阻断；这些机制不承担分布式语义。未来自动重试、分片或复制必须先满足稳定身份、durable decision、幂等、应用水位与 owner fencing 门禁，不新增空框架。
+- Validation：以 `6ea14408…` 和固定 MO `f964de9b…` 核对生产代码、指定 ADR 与现有测试源；仅做文档差异检查，未重新运行代码测试、全仓检查、官方全量或历史 case 清单。无实现、依赖、ABI、持久格式或部署变化，未触碰官方 case/result/tester、MO 容器或 target。
+
 ### 2026-11-14 — 日期时间、随机表函数与相关 APPLY
 
 - Added/Fixed：完成官方 generate_series 原文件块的日期时间日历/固定间隔、文本与 DATETIME 输出、固定种子 `generate_random_int64/float64`、参数错误，以及单存储表相关整数 `CROSS APPLY` 执行和真实准备后的 EXPLAIN；随机算法保留 Go BSD 许可。

@@ -148,6 +148,7 @@ VARCHAR 类型与目录同事务提高最低读取版本至 v4，版本只升不
 
 隔离级别、锁/乐观冲突规则、死锁处理、autocommit、savepoint 和 DDL 提交语义必须通过 MO 并发历史验证后固化。
 当前不能仅凭 MO 包名或 README 判定其所有隔离行为，标记 **Unverified**。
+2026-11-14 有界审查核实了当前单机事务、快照、取消、unknown、序号自主提交及未来替换边界，见 [ADR 0122](adr/0122-single-node-transaction-evolution.md)。当前只有事务级单写许可和进程内同步，没有行/表/范围锁协议；任何集群能力仍须通过 ADR 0002 的故障与协议门禁。
 [PostgreSQL WAL 原理](https://www.postgresql.org/docs/18/wal-intro.html)是持久化顺序参考，不是本项目已实现恢复能力的证据。
 
 ## 7. 向量、全文与融合查询
