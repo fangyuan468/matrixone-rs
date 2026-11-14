@@ -693,7 +693,7 @@ where
     let take = offset.saturating_add(limit);
     let output = Schema {
         fields,
-        primary: None,
+        primary: vec![],
         indexes: vec![],
         sequence: None,
         view: false,
@@ -736,7 +736,10 @@ where
     };
     let scan_order = if ordered_source && orders.len() == 1 {
         schema.as_ref().and_then(|schema| {
-            let primary = schema.primary?;
+            let primary = schema.single_primary()?;
+            if schema.extended_primary_format() {
+                return None;
+            }
             let Expr::Identifier(name) = &orders[0].0 else {
                 return None;
             };

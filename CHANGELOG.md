@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — VARCHAR/复合主键与索引 DDL 共同机制
+
+- Added/Changed：CREATE 与 ALTER 共用主键列绑定，覆盖 VARCHAR、浮点、DECIMAL、BINARY 及复合主键，保留声明顺序、非空、唯一性、UPDATE、二级索引和目录语义；扩展主键使用无哈希类型化行键，最低存储格式升至 v65，旧单列数值主键保持旧行键。接入 `ADD CONSTRAINT PRIMARY KEY`、列级 `UNIQUE KEY` 和固定 MO 的 1068 多主键诊断。
+- Validation：同一最终 `38787818…` 串行回放八份主键/索引 DDL 和三份指定 JOIN 回归；全部 0 官方忽略、0 异常、0 未执行。仅 `ddl/primary_key_transfer.sql` 以 **33/0** 严格完整通过，其余失败保留；最终 10 项 Rust 守护通过，含 ALTER 故障/崩溃恢复、v65 reader、DML 和索引。release build、严格库及本块测试 Clippy、fmt、inventory、diff check 通过；inventory 为 406 个代码文件、98922 物理行。[逐文件结果与审计](docs/mo-regression.md#2026-11-14-varchar复合主键与索引-ddl-共同机制)。
+- Limitations：八份直接 DDL 与三份回归的合范围未验收，未把缺表级联算作独立收益。`mo_indexes` 虚拟目录、索引 COMMENT、DROP PRIMARY、多操作 ALTER、外部表和 UUID 仍未实现；视图 nullability 未随 ALTER ADD PRIMARY 同步。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，不推算文件数或完成率；无新依赖或 ABI 变化，未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-14 — 非 LATERAL 派生来源 JOIN 共同机制
 
 - Added：普通表与非 LATERAL 派生查询共用有界逗号、CROSS 及 ON 内外连接的来源绑定、准备和物化路径；各派生来源独立绑定输出 schema/列别名，合并可见来源后绑定 ON。无别名派生成员只参与非限定绑定和通配展开。复用同一事务 View、逐对象鉴权、取消及既有连接预算，通过执行回调保持内核模块无环；无新依赖、ABI 或持久格式变化。

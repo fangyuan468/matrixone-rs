@@ -87,6 +87,39 @@ fn populated_indexes_validate_atomically_and_follow_row_changes_and_restart() {
 }
 
 #[test]
+fn inline_unique_key_uses_existing_secondary_index_semantics() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT PRIMARY KEY,uname VARCHAR(20) UNIQUE KEY,birth DATE UNIQUE KEY)",
+    );
+    assert_eq!(index_names(&mut s, "t"), ["uname", "birth", "PRIMARY"]);
+    sql(&mut s, "INSERT INTO t VALUES(1,'SMITH','1980-12-17')");
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES(2,'SMITH','1981-02-20')", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES(2,'ALLEN','1980-12-17')", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "UPDATE t SET id=2 WHERE uname='SMITH'");
+    assert_eq!(
+        sql(&mut s, "SELECT id,uname,birth FROM t").rows,
+        vec![vec![
+            Cell::Int(2),
+            Cell::Text("SMITH".into()),
+            Cell::Date("1980-12-17".into()),
+        ]]
+    );
+}
+
+#[test]
 fn index_ddl_checks_table_all_ownership_and_rejects_unhandled_shapes() {
     let fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();

@@ -103,7 +103,7 @@ impl Engine {
                 .map_err(storage)?
                 .map(|v| v.value())
                 .unwrap_or(1);
-            if !matches!(version, 1..=64) {
+            if !matches!(version, 1..=65) {
                 return Err(Error::unsupported("unsupported storage format"));
             }
             format.insert("version", version).map_err(storage)?;
@@ -939,6 +939,7 @@ impl Session {
                     let alter = matches!(
                         command,
                         crate::sql::Command::AlterAddColumn(..)
+                            | crate::sql::Command::AlterAddPrimary(..)
                             | crate::sql::Command::AlterDropColumn(..)
                             | crate::sql::Command::AlterRenameColumn(..)
                     );

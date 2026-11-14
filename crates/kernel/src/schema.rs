@@ -198,7 +198,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
         return Err(Error::unsupported("table requires 1..64 columns"));
     }
     let mut fields = Vec::new();
-    let mut primary = None;
+    let mut primary = Vec::new();
     let mut names = HashSet::new();
     let mut index_specs = Vec::new();
     for (index, column) in create.columns.iter().enumerate() {
@@ -336,9 +336,10 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
                     is_primary: true,
                     characteristics: None,
                 } => {
-                    if primary.replace(index).is_some() {
-                        return Err(bad("multiple primary keys"));
+                    if !primary.is_empty() {
+                        return Err(multiple_primary());
                     }
+                    primary.push(index);
                     nullable = false;
                 }
                 ColumnOption::Unique {
@@ -377,23 +378,21 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             ..
         } = constraint
         {
-            if columns.len() != 1
-                || index_type.is_some()
-                || !index_options.is_empty()
-                || characteristics.is_some()
-            {
+            if index_type.is_some() || !index_options.is_empty() || characteristics.is_some() {
                 return Err(Error::unsupported(
-                    "only a single-column primary key without index options is implemented",
+                    "primary key index options are not implemented",
                 ));
             }
-            let index = fields
-                .iter()
-                .position(|f| name_eq(&f.name, &columns[0].value))
-                .ok_or_else(|| bad("unknown primary key column"))?;
-            if primary.replace(index).is_some() {
-                return Err(bad("multiple primary keys"));
+            if !primary.is_empty() {
+                return Err(multiple_primary());
             }
-            fields[index].nullable = false;
+            primary = primary_columns(
+                &fields,
+                &columns.iter().map(|c| c.value.clone()).collect::<Vec<_>>(),
+            )?;
+            for &index in &primary {
+                fields[index].nullable = false;
+            }
         } else if let TableConstraint::Unique {
             index_name,
             index_type: None,
@@ -445,39 +444,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             ));
         }
     }
-    if let Some(primary) = primary
-        && fields[primary].kind == Kind::Text
-    {
-        return Err(Error::new(
-            20105,
-            "HY000",
-            "not supported: text type in primary key",
-        ));
-    }
-    if let Some(primary) = primary
-        && fields[primary].kind == Kind::Json
-    {
-        return Err(Error::new(
-            20105,
-            "HY000",
-            format!(
-                "not supported: JSON column '{}' cannot be in primary key",
-                fields[primary].name
-            ),
-        ));
-    }
-    if let Some(primary) = primary
-        && !fields[primary].kind.is_integer()
-        && fields[primary].kind != Kind::Bool
-        && fields[primary].kind != Kind::Date
-        && !matches!(fields[primary].kind, Kind::DateTime(_))
-        && !matches!(fields[primary].kind, Kind::Timestamp(_))
-        && !matches!(fields[primary].kind, Kind::Time(_))
-    {
-        return Err(Error::unsupported(
-            "primary key must be BOOL, an integer, DATE, DATETIME, TIMESTAMP or TIME",
-        ));
-    }
+    validate_primary(&fields, &primary)?;
     if create.auto_increment_offset.is_some() && !fields.iter().any(|f| f.auto_increment) {
         return Err(Error::unsupported(
             "AUTO_INCREMENT start requires an auto column",
@@ -490,6 +457,65 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
         sequence: None,
         view: false,
     })
+}
+
+pub(crate) fn multiple_primary() -> Error {
+    Error::new(1068, "42000", "Multiple primary key defined")
+}
+
+pub(crate) fn primary_columns(fields: &[Field], columns: &[String]) -> Result<Vec<usize>> {
+    if columns.is_empty() {
+        return Err(Error::unsupported(
+            "primary key requires at least one column",
+        ));
+    }
+    let mut primary = Vec::with_capacity(columns.len());
+    for column in columns {
+        let index = fields
+            .iter()
+            .position(|field| name_eq(&field.name, column))
+            .ok_or_else(|| {
+                Error::new(
+                    20301,
+                    "HY000",
+                    format!("invalid input: column '{column}' doesn't exist in table"),
+                )
+            })?;
+        if primary.contains(&index) {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                format!("invalid input: duplicate column name '{column}' in primary key"),
+            ));
+        }
+        primary.push(index);
+    }
+    Ok(primary)
+}
+
+pub(crate) fn validate_primary(fields: &[Field], primary: &[usize]) -> Result<()> {
+    for &index in primary {
+        let field = &fields[index];
+        let message = match &field.kind {
+            Kind::Text if primary.len() == 1 => "not supported: text type in primary key".into(),
+            Kind::Text => format!(
+                "not supported: TEXT column '{}' cannot be in index",
+                field.name
+            ),
+            Kind::Blob => "not supported: blob type in primary key".into(),
+            Kind::Json => format!(
+                "not supported: JSON column '{}' cannot be in primary key",
+                field.name
+            ),
+            Kind::Vector(_) | Kind::Vector64(_) => format!(
+                "not supported: VECTOR column '{}' cannot be in primary key",
+                field.name
+            ),
+            _ => continue,
+        };
+        return Err(Error::new(20105, "HY000", message));
+    }
+    Ok(())
 }
 
 pub(crate) fn index_definitions(

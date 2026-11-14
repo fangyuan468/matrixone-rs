@@ -1,0 +1,57 @@
+{
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "scope": "ddl/secondary_index_create.sql",
+  "case_files": 1,
+  "case_result_sha256": "721acfa3985d6e0c495dc055dfea290db9ba2002071ffc878182dfe3e9eb751d",
+  "metadata_compared": true,
+  "known_issue_blocks_ignored": true,
+  "binary_sha256": "8a6cdbbdb2f78ed988f43d6466517817c0798526e767a6b5eaa3620828b8f8e6",
+  "tester_builtin_databases": [
+    "default",
+    "mo_catalog",
+    "mo_task",
+    "information_schema",
+    "mysql",
+    "system_metrics",
+    "system",
+    "query_result",
+    "mo_debug"
+  ],
+  "java": "see java-version.txt",
+  "fixture_user": "fixture",
+  "fixture_password_source": "synthetic",
+  "driver_timezone": "UTC",
+  "socket_timeout_ms": 6000,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "timed_out": false,
+  "tester_exit_code": 1,
+  "seconds": 0.41632462479174137,
+  "summary": {
+    "file": "SUMMARY",
+    "total": 66,
+    "success": 56,
+    "failed": 10,
+    "ignored": 0,
+    "abnormal": 0
+  },
+  "files": [
+    {
+      "file": "cases/ddl/secondary_index_create.sql",
+      "total": 66,
+      "success": 56,
+      "failed": 10,
+      "ignored": 0,
+      "abnormal": 0
+    }
+  ],
+  "unreported_files": [],
+  "unexecuted_files": [],
+  "status": "failed",
+  "upstream_skipped_files": [],
+  "file_infrastructure_errors": {},
+  "global_infrastructure_errors": [],
+  "result_parser_diagnostics": [],
+  "infrastructure_errors": []
+}

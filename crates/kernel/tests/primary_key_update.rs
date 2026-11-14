@@ -237,7 +237,6 @@ fn named_single_column_primary_keys_preserve_constraints_and_shape_checks() {
         1062
     );
     for statement in [
-        "CREATE TABLE bad_multi(a INT,b INT,PRIMARY KEY named(a,b))",
         "CREATE TABLE bad_type(a INT,PRIMARY KEY named USING BTREE(a))",
         "CREATE TABLE bad_options(a INT,PRIMARY KEY named(a) COMMENT 'x')",
         "CREATE TABLE bad_characteristics(a INT,PRIMARY KEY named(a) DEFERRABLE)",

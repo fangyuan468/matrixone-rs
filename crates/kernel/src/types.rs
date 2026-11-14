@@ -162,8 +162,14 @@ pub(crate) struct Field {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Schema {
     pub fields: Vec<Field>,
-    // None uses a storage-only row identity; it is never projected as a column.
-    pub primary: Option<usize>,
+    // An empty key uses a storage-only row identity. Keep the legacy null/index
+    // JSON shapes for existing readers; a composite key uses an array and v65.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_primary",
+        serialize_with = "serialize_primary"
+    )]
+    pub primary: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub indexes: Vec<Index>,
     #[serde(default)]
@@ -177,6 +183,66 @@ pub(crate) struct Index {
     pub columns: Vec<usize>,
     pub unique: bool,
 }
+
+impl Schema {
+    pub(crate) fn single_primary(&self) -> Option<usize> {
+        match self.primary.as_slice() {
+            [column] => Some(*column),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn extended_primary_format(&self) -> bool {
+        self.primary.len() > 1
+            || self.primary.iter().any(|&column| {
+                self.fields.get(column).is_some_and(|field| {
+                    matches!(
+                        field.kind,
+                        Kind::Float
+                            | Kind::Float32
+                            | Kind::Decimal(..)
+                            | Kind::Binary
+                            | Kind::FixedBinary(_)
+                            | Kind::Varbinary(_)
+                            | Kind::Char(_)
+                            | Kind::Varchar(_)
+                    )
+                })
+            })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PersistedPrimary {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+fn deserialize_primary<'de, D>(deserializer: D) -> std::result::Result<Vec<usize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(
+        match Option::<PersistedPrimary>::deserialize(deserializer)? {
+            None => vec![],
+            Some(PersistedPrimary::One(column)) => vec![column],
+            Some(PersistedPrimary::Many(columns)) => columns,
+        },
+    )
+}
+
+fn serialize_primary<S>(columns: &[usize], serializer: S) -> std::result::Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match columns {
+        [] => serializer.serialize_none(),
+        [column] => serializer.serialize_some(column),
+        columns => columns.serialize(serializer),
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !value
 }

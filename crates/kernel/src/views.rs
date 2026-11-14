@@ -580,7 +580,7 @@ pub(crate) fn schema(
     }
     Ok(Schema {
         fields,
-        primary: None,
+        primary: vec![],
         indexes: Vec::new(),
         sequence: None,
         view: true,
@@ -835,7 +835,7 @@ pub(crate) fn validate_catalog(
         if !scope_valid(name, false)
             || (definition.invoker && version < 35)
             || !schema.view
-            || schema.primary.is_some()
+            || !schema.primary.is_empty()
             || schema.sequence.is_some()
             || schema.fields.is_empty()
             || schema.fields.len() > 64

@@ -7,3 +7,9 @@
 沿用锁定的 [redb 4.5.0 事务](https://docs.rs/redb/4.5.0/redb/struct.WriteTransaction.html)作为原子写入组件；行键与索引分别由现有存储和索引模块维护。已有 [redb / SQLite 实验](../../experiments/README.md#3-本地事务是否要先自研-wal)提供组件对比，但不证明完整故障模型。SQLite 3.53.3 的内存表实测 `UPDATE t SET id=3-id` 在两个主键交换时触发唯一约束，而上面的 MO 探针成功；因此不能直接以 SQLite 的默认约束行为替代 MO 的整句校验。[两侧输入输出](../../compatibility/results/2026-11-12-primary-key-update-probe-macos-arm64.json)记录该差分。
 
 以旧行集计算并暂存完整的新行集，在任何持久写入前验证所有新主键、未修改行和二级唯一索引；键交换允许，冲突保留语句先前状态。行和二级索引在同一事务中一起提交或回滚。所有单表 UPDATE 的赋值均从原始行求值，匹配但未改变的行也计入影响行数；这是对原先从左至右赋值和只计实际变化的行为的兼容修正。隔离 MO 在 `+08:00` 会话下对 TIMESTAMP 冲突显示 UTC 值，现有索引和主键路径均采用这一所测行为。语句取消、写集上限和错误注入仍服从现有边界。此次只实现已有 BOOL、整数、DATE、DATETIME、TIMESTAMP 单列主键中非自增字段的更新；自增列改值需要同时处理独立 sidecar 计数器，继续明确拒绝。复合主键、外键、UPDATE JOIN、完整转换、全部错误码、完整影响行数和分布式并发语义仍未完成；主键置 NULL 的错误码与所测 MO 不同。真实断电、满盘和完整迁移回退尚未验证。[原 case 和差分](../mo-regression.md#2026-11-12-非自增单列主键更新阶段回归)。
+
+## 2026-11-14 后续扩展：VARCHAR 与复合主键
+
+上一段的“复合主键未完成”仅描述原实施阶段。后续实现保留同一主键 owner：CREATE 与 ALTER ADD PRIMARY 按声明顺序绑定一个或多个组成列，拒绝未知、重复和 NULL 列；VARCHAR、浮点、DECIMAL、BINARY 及复合主键与既有单列数值主键共用 INSERT/UPDATE 唯一性、二级索引和目录语义。扩展主键使用带类型及长度信息的持久行键，不使用哈希；旧单列数值主键保持原行键和点查/存储序优化，扩展键不套用这些优化。
+
+包含扩展主键的新表或 ALTER 结果使用格式 v65，旧读取器继续由版本门闩拒绝。ALTER ADD PRIMARY 先校验已有行的 NULL 和重复键，再于同一 redb 事务中更新目录、行键和二级索引；故障及崩溃恢复测试覆盖提交前后。该扩展没有实现 DROP PRIMARY、`mo_indexes` 虚拟目录、索引 COMMENT、多操作 ALTER 或视图 nullability 的同步迁移，完整主键/索引 DDL 仍未验收。[实现边界与同候选验证](../mo-regression.md#2026-11-14-varchar复合主键与索引-ddl-共同机制)。

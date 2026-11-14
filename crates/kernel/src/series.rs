@@ -159,7 +159,7 @@ fn schema(fields: Vec<(&str, Kind)>) -> Schema {
                 comment: String::new(),
             })
             .collect(),
-        primary: None,
+        primary: vec![],
         indexes: vec![],
         sequence: None,
         view: false,

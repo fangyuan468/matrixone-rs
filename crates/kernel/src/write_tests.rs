@@ -1008,6 +1008,7 @@ fn alter_reshape_fault_child() {
     {
         "drop" => "ALTER TABLE t DROP COLUMN id",
         "rename" => "ALTER TABLE t RENAME COLUMN b TO z",
+        "primary" => "ALTER TABLE t ADD PRIMARY KEY(id)",
         _ => panic!("unknown reshape operation"),
     };
     let stage = std::env::var("MORS_TEST_OWNERSHIP_FAIL")
@@ -1029,10 +1030,13 @@ fn alter_reshape_fault_child() {
 fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
     use redb::{ReadableDatabase, TableDefinition};
     let executable = std::env::current_exe().unwrap();
-    for operation in ["drop", "rename"] {
+    for operation in ["drop", "rename", "primary"] {
         for transaction in ["auto", "implicit", "explicit"] {
+            if operation == "primary" && transaction != "auto" {
+                continue;
+            }
             let mut stages = vec!["alter_catalog_written"];
-            if operation == "drop" {
+            if matches!(operation, "drop" | "primary") {
                 stages.extend(["alter_rows_written", "alter_indexes_written"]);
             }
             if transaction == "auto" {
@@ -1049,12 +1053,21 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                     fs::create_dir(&path).unwrap();
                     let engine = Engine::open(&path).unwrap();
                     let mut session = engine.session();
-                    for sql in [
-                        "CREATE TABLE t(id BIGINT PRIMARY KEY,a INT AUTO_INCREMENT,b INT,UNIQUE KEY u(a,b),KEY kid(id))",
-                        "INSERT INTO t VALUES(9223372036854775807,7,9)",
+                    let setup = if operation == "primary" {
+                        vec![
+                            "CREATE TABLE t(id VARCHAR(20),a INT,b INT,UNIQUE KEY u(a,b),KEY kid(id))",
+                            "INSERT INTO t VALUES('x',7,9)",
+                        ]
+                    } else {
+                        vec![
+                            "CREATE TABLE t(id BIGINT PRIMARY KEY,a INT AUTO_INCREMENT,b INT,UNIQUE KEY u(a,b),KEY kid(id))",
+                            "INSERT INTO t VALUES(9223372036854775807,7,9)",
+                        ]
+                    };
+                    for sql in setup.into_iter().chain([
                         "CREATE VIEW v AS SELECT * FROM t",
                         "CREATE VIEW v2 AS SELECT * FROM v",
-                    ] {
+                    ]) {
                         session.execute(sql, &[], false).unwrap();
                     }
                     drop((session, engine));
@@ -1128,22 +1141,36 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                     );
                     assert_eq!(
                         result.rows,
-                        if dropped {
+                        if operation == "primary" {
+                            vec![vec![Cell::Text("x".into()), Cell::Int(7), Cell::Int(9)]]
+                        } else if dropped {
                             vec![vec![Cell::Int(7), Cell::Int(9)]]
                         } else {
                             vec![vec![Cell::Int(i64::MAX), Cell::Int(7), Cell::Int(9)]]
                         }
                     );
-                    let duplicate = if dropped {
-                        "INSERT INTO t VALUES(7,9)"
+                    if operation == "primary" {
+                        let duplicate =
+                            session.execute("INSERT INTO t VALUES('x',8,9)", &[], false);
+                        if committed {
+                            assert_eq!(duplicate.unwrap_err().code, 1062);
+                        } else {
+                            duplicate.unwrap();
+                        }
                     } else {
-                        "INSERT INTO t VALUES(42,7,9)"
-                    };
-                    assert_eq!(
-                        session.execute(duplicate, &[], false).unwrap_err().code,
-                        1062
-                    );
-                    let insert = if dropped {
+                        let duplicate = if dropped {
+                            "INSERT INTO t VALUES(7,9)"
+                        } else {
+                            "INSERT INTO t VALUES(42,7,9)"
+                        };
+                        assert_eq!(
+                            session.execute(duplicate, &[], false).unwrap_err().code,
+                            1062
+                        );
+                    }
+                    let insert = if operation == "primary" {
+                        "INSERT INTO t VALUES('y',NULL,10)"
+                    } else if dropped {
                         "INSERT INTO t VALUES(NULL,10)"
                     } else {
                         "INSERT INTO t VALUES(42,NULL,10)"
@@ -1154,7 +1181,11 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                             .execute("SELECT a FROM t WHERE a=8", &[], false)
                             .unwrap()
                             .rows,
-                        vec![vec![Cell::Int(8)]]
+                        if operation == "primary" && committed {
+                            vec![]
+                        } else {
+                            vec![vec![Cell::Int(8)]]
+                        }
                     );
                     drop((session, engine));
                     let db = redb::Database::open(path.join("mors.redb")).unwrap();
@@ -1164,7 +1195,13 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                         .unwrap();
                     assert_eq!(
                         format.get("version").unwrap().unwrap().value(),
-                        if dropped { 59 } else { 58 }
+                        if dropped {
+                            59
+                        } else if operation == "primary" && committed {
+                            65
+                        } else {
+                            58
+                        }
                     );
                     drop((format, read, db));
                     fs::remove_dir_all(path).unwrap();

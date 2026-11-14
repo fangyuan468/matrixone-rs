@@ -22,7 +22,7 @@ pub(crate) fn show_names(
             float_display: None,
             comment: String::new(),
         }],
-        primary: None,
+        primary: vec![],
         indexes: vec![],
         sequence: None,
         view: false,
@@ -151,8 +151,8 @@ pub(crate) fn show_index(
         for index in &schema.indexes {
             add(&index.name, index.unique, &index.columns);
         }
-        if let Some(primary) = schema.primary {
-            add("PRIMARY", true, &[primary]);
+        if !schema.primary.is_empty() {
+            add("PRIMARY", true, &schema.primary);
         }
     }
     Ok(Reply {
@@ -287,7 +287,7 @@ pub(crate) fn describe(
                         .into(),
                     ),
                     Cell::Text(
-                        if schema.primary == Some(index) {
+                        if schema.primary.contains(&index) {
                             "PRI"
                         } else if schema
                             .indexes
@@ -375,8 +375,14 @@ pub(crate) fn show_create(
                 definition
             })
             .collect::<Vec<_>>();
-        if let Some(primary) = schema.primary {
-            definitions.push(format!("  PRIMARY KEY (`{}`)", schema.fields[primary].name));
+        if !schema.primary.is_empty() {
+            let columns = schema
+                .primary
+                .iter()
+                .map(|&index| format!("`{}`", schema.fields[index].name))
+                .collect::<Vec<_>>()
+                .join(",");
+            definitions.push(format!("  PRIMARY KEY ({columns})"));
         }
         for index in &schema.indexes {
             let columns = index

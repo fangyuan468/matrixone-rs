@@ -575,6 +575,7 @@ pub(super) fn authorize(
                 ))
             }
             crate::sql::Command::AlterAddColumn(name, ..)
+            | crate::sql::Command::AlterAddPrimary(name, ..)
             | crate::sql::Command::AlterDropColumn(name, ..)
             | crate::sql::Command::AlterRenameColumn(name, ..) => {
                 let table = crate::schema::table_name(name, database)?;

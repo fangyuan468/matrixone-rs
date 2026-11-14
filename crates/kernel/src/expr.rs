@@ -1221,8 +1221,9 @@ pub(crate) fn primary_key(
     schema: &Schema,
     context: EvalContext<'_>,
 ) -> Option<i64> {
+    let primary = schema.single_primary()?;
     // DATE comparison has different coercions than integer primary keys.
-    if !schema.fields[schema.primary?].kind.is_integer() {
+    if schema.extended_primary_format() || !schema.fields[primary].kind.is_integer() {
         return None;
     }
     let Expr::BinaryOp {
@@ -1238,10 +1239,10 @@ pub(crate) fn primary_key(
         (right.as_ref(), left.as_ref()),
     ] {
         if let Expr::Identifier(name) = column
-            && crate::schema::name_eq(&name.value, &schema.fields[schema.primary?].name)
+            && crate::schema::name_eq(&name.value, &schema.fields[primary].name)
         {
             let value = eval(literal, None, &[], context).ok()?;
-            if schema.fields[schema.primary?].kind == Kind::Uint64 {
+            if schema.fields[primary].kind == Kind::Uint64 {
                 let id = match value {
                     Cell::UInt(id) => id,
                     Cell::Int(id) => u64::try_from(id).ok()?,

@@ -199,6 +199,7 @@ pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Resu
         | Command::CreateIndex(name, ..)
         | Command::DropIndex(name, ..)
         | Command::AlterAddColumn(name, ..)
+        | Command::AlterAddPrimary(name, ..)
         | Command::AlterDropColumn(name, ..)
         | Command::AlterRenameColumn(name, ..)
         | Command::DropView(name, _) => Some(crate::schema::table_name(name, database)?),

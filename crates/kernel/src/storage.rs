@@ -26,6 +26,27 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
     for entry in catalog.iter().map_err(storage)? {
         let (key, value) = entry.map_err(storage)?;
         let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
+        let mut primary = Vec::with_capacity(schema.primary.len());
+        for &column in &schema.primary {
+            let Some(field) = schema.fields.get(column) else {
+                return Err(storage("invalid persisted primary key column"));
+            };
+            if primary.contains(&column)
+                || field.nullable
+                || matches!(
+                    field.kind,
+                    Kind::Text | Kind::Blob | Kind::Json | Kind::Vector(_) | Kind::Vector64(_)
+                )
+            {
+                return Err(storage("invalid persisted primary key metadata"));
+            }
+            primary.push(column);
+        }
+        if version < 65 && schema.extended_primary_format() {
+            return Err(storage(
+                "string, floating, decimal, binary or composite primary key requires storage format v65",
+            ));
+        }
         if version < 63
             && (!key.value().is_ascii()
                 || schema.fields.iter().any(|field| !field.name.is_ascii())
@@ -293,7 +314,7 @@ impl View<'_> {
             };
             return Ok(Schema {
                 fields,
-                primary: None,
+                primary: vec![],
                 indexes: Vec::new(),
                 sequence: None,
                 view: false,

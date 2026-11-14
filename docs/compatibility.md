@@ -1,5 +1,15 @@
 # MO 替代能力矩阵
 
+Confirmed（VARCHAR/复合主键与索引 DDL 有界共同机制，`38787818…`）：固定 MO `build_ddl.go` 的 `PrimaryKeyIndex/KeyParts` 语义已核对。Rust 的 CREATE/ALTER 复用同一主键列绑定、写入、二级索引和目录路径，支持 VARCHAR、浮点、DECIMAL、BINARY 及复合主键，保留列声明顺序、非空、唯一性、UPDATE 和 SHOW 语义。旧单列数值主键保持旧行键；扩展主键使用无哈希、无歧义的类型化行键，最低格式升至 v65。另支持 `ADD CONSTRAINT PRIMARY KEY`、列级 `UNIQUE KEY` 和固定 MO 的 1068/42000 多主键诊断。
+
+最终同一冻结二进制 `38787818428710b4515e1611e0bc779f3ec7324ab60b76a79e00e11f20ef9e59` 串行回放八份主键/索引 DDL 和 `subquery/from-subquery.sql`、`join/join.sql`、`join/leftjoin.sql`，全部 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`。仅 `ddl/primary_key_transfer.sql` 以 **33 成功/0 失败** 整文件严格完整通过；其余十份仍有失败，逐文件计数和 226 条剩余失败分类见[回归记录](mo-regression.md#2026-11-14-varchar复合主键与索引-ddl-共同机制)及[最终审计](../compatibility/results/2026-11-14-primary-ddl-final-audit-macos-arm64.json)。缺表级联未计作独立修复收益。
+
+最终 **10 项 Rust、0 失败、0 忽略**，覆盖主键 DDL/DML、目录、重启、v65 reader、二级索引及 ALTER 故障/崩溃恢复。release build、严格库及本块测试 Clippy、fmt、inventory、diff check 通过；inventory **406 个代码文件、98922 物理行**。无新依赖或 ABI 变化，官方 case/result/tester/comparator 未改。
+
+`varchar_and_composite_primary_key_subscope_accepted=true`、`selected_official_files_accepted=false`、`full_primary_key_index_ddl_accepted=false`。`mo_indexes` 虚拟目录、索引 COMMENT、DROP PRIMARY、多操作 ALTER、外部表和 UUID 仍未实现，视图 nullability 未随 ALTER ADD PRIMARY 同步。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，完整 wire 未核，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（非 LATERAL 派生来源 JOIN 共同机制，`adbc4015…`）：对照固定 MO `pkg/sql/plan/query_builder.go` 的 `buildTable`、`addBinding` 和 `buildJoinTable`，普通表与派生查询现在共用有界 JOIN/逗号来源绑定、准备和物化。各派生输入独立生成输出 schema 并应用列别名，合并当前可见来源后绑定 ON；无别名输入使用空限定名，只参与非限定列绑定和通配展开。实现复用 sqlparser 0.53、同一事务 View、逐对象权限、取消和连接预算，以派生执行回调保持 `engine` 与 `join` 无环。
 
 最终同一冻结二进制 `adbc4015ef58b7495726f65ea70764f3b123b1cee9ae5ec33a92885de25a28de` 串行回放五份未改官方原文件：`subquery/from-subquery.sql` **57 成功/18 失败**，`join/join.sql` **161/19**，`join/leftjoin.sql` **47/21**，`join/rightjoin.sql` **16/0**，`join/fullouterjoin.sql` **74/16**；五份均为 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`。只有 rightjoin 整文件严格完整通过，五文件合范围 **355 成功/74 失败**，未整体验收。成功日志直接确认无别名派生逗号连接、LEFT JOIN 的 DISTINCT 派生右来源，以及含 FULL JOIN 的派生聚合来源。

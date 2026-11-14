@@ -1,0 +1,239 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::{Cell, Engine};
+use redb::{ReadableDatabase, TableDefinition};
+
+#[test]
+fn varchar_and_composite_primary_keys_share_write_and_catalog_semantics() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE v(id VARCHAR(20) PRIMARY KEY,u INT UNIQUE)",
+    );
+    sql(&mut s, "INSERT INTO v VALUES('a',10),('b',20)");
+    assert_eq!(
+        s.execute("INSERT INTO v VALUES('a',30)", &[], false)
+            .unwrap_err()
+            .message,
+        "Duplicate entry 'a' for key 'id'"
+    );
+    assert_eq!(
+        s.execute("UPDATE v SET id='b' WHERE id='a'", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "UPDATE v SET id='c' WHERE id='a'");
+
+    sql(&mut s, "CREATE TABLE single_float(id DOUBLE PRIMARY KEY)");
+    sql(&mut s, "INSERT INTO single_float VALUES(1.5),(2.5)");
+    assert_eq!(
+        s.execute("INSERT INTO single_float VALUES(1.5)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE typed(f DOUBLE,d DECIMAL(8,2),c CHAR(4),PRIMARY KEY(f,d,c))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO typed VALUES(1.5,2.50,'x'),(2.5,3.50,'y')",
+    );
+    assert_eq!(
+        s.execute("INSERT INTO typed VALUES(1.5,2.50,'x')", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+
+    sql(
+        &mut s,
+        "CREATE TABLE pair(a INT,b VARCHAR(20),CONSTRAINT pair_pk PRIMARY KEY(a,b),KEY kb(b))",
+    );
+    sql(&mut s, "INSERT INTO pair VALUES(1,'23'),(12,'3')");
+    let duplicate = s
+        .execute("INSERT INTO pair VALUES(1,'23')", &[], false)
+        .unwrap_err();
+    assert_eq!(duplicate.code, 1062);
+    assert_eq!(
+        duplicate.message,
+        "Duplicate entry '(1,23)' for key '(a,b)'"
+    );
+    assert_eq!(
+        s.execute("INSERT INTO pair VALUES(2,NULL)", &[], false)
+            .unwrap_err()
+            .code,
+        3819
+    );
+    sql(&mut s, "UPDATE pair SET a=a+10,b=CONCAT(b,'x')");
+    assert_eq!(
+        sql(&mut s, "SELECT a,b FROM pair ORDER BY a,b").rows,
+        vec![
+            vec![Cell::Int(11), Cell::Text("23x".into())],
+            vec![Cell::Int(22), Cell::Text("3x".into())],
+        ]
+    );
+
+    let describe = sql(&mut s, "DESCRIBE pair");
+    assert_eq!(describe.rows[0][2], Cell::Text("NO".into()));
+    assert_eq!(describe.rows[0][3], Cell::Text("PRI".into()));
+    assert_eq!(describe.rows[1][2], Cell::Text("NO".into()));
+    assert_eq!(describe.rows[1][3], Cell::Text("PRI".into()));
+    let show_create = sql(&mut s, "SHOW CREATE TABLE pair");
+    let Cell::Text(ddl) = &show_create.rows[0][1] else {
+        panic!("expected CREATE TABLE text")
+    };
+    assert!(ddl.contains("`a` int NOT NULL"));
+    assert!(ddl.contains("`b` varchar(20) NOT NULL"));
+    assert!(ddl.contains("PRIMARY KEY (`a`,`b`)"));
+    let primary = sql(&mut s, "SHOW INDEX FROM pair")
+        .rows
+        .into_iter()
+        .filter(|row| row[2] == Cell::Text("PRIMARY".into()))
+        .collect::<Vec<_>>();
+    assert_eq!(primary.len(), 2);
+    assert_eq!(primary[0][3], Cell::Int(1));
+    assert_eq!(primary[0][4], Cell::Text("a".into()));
+    assert_eq!(primary[1][3], Cell::Int(2));
+    assert_eq!(primary[1][4], Cell::Text("b".into()));
+
+    drop(s);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(
+        sql(&mut s, "SELECT id,u FROM v ORDER BY id").rows,
+        vec![
+            vec![Cell::Text("b".into()), Cell::Int(20)],
+            vec![Cell::Text("c".into()), Cell::Int(10)],
+        ]
+    );
+    assert_eq!(
+        s.execute("INSERT INTO v VALUES('d',10)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        s.execute("INSERT INTO pair VALUES(11,'23x')", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+}
+
+#[test]
+fn alter_add_primary_key_rekeys_existing_rows_and_preserves_indexes() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE t(id VARCHAR(20),u INT,KEY ku(u))");
+    sql(&mut s, "INSERT INTO t VALUES('a',10),('b',20)");
+    sql(&mut s, "ALTER TABLE t ADD CONSTRAINT PRIMARY KEY(id)");
+    let multiple = s
+        .execute("ALTER TABLE t ADD CONSTRAINT PRIMARY KEY(u)", &[], false)
+        .unwrap_err();
+    assert_eq!(multiple.code, 1068);
+    assert_eq!(multiple.message, "Multiple primary key defined");
+    sql(&mut s, "ALTER TABLE t ADD KEY ku2(u)");
+    sql(&mut s, "UPDATE t SET id='c',u=30 WHERE id='a'");
+    assert_eq!(
+        sql(&mut s, "SELECT id,u FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Text("b".into()), Cell::Int(20)],
+            vec![Cell::Text("c".into()), Cell::Int(30)],
+        ]
+    );
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES('c',40)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+
+    sql(&mut s, "CREATE TABLE duplicate_rows(id VARCHAR(20),u INT)");
+    sql(&mut s, "INSERT INTO duplicate_rows VALUES('x',1),('x',2)");
+    assert_eq!(
+        s.execute("ALTER TABLE duplicate_rows ADD PRIMARY KEY(id)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "INSERT INTO duplicate_rows VALUES('y',3)");
+    sql(&mut s, "DELETE FROM duplicate_rows WHERE u=2");
+    sql(&mut s, "ALTER TABLE duplicate_rows ADD PRIMARY KEY(id,u)");
+
+    sql(&mut s, "CREATE TABLE null_rows(id VARCHAR(20),u INT)");
+    sql(&mut s, "INSERT INTO null_rows VALUES(NULL,1)");
+    assert_eq!(
+        s.execute("ALTER TABLE null_rows ADD PRIMARY KEY(id)", &[], false)
+            .unwrap_err()
+            .code,
+        3819
+    );
+    sql(&mut s, "UPDATE null_rows SET id='x'");
+    sql(&mut s, "ALTER TABLE null_rows ADD PRIMARY KEY(id)");
+}
+
+fn version(fixture: &mut Fixture) -> u64 {
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_read().unwrap();
+    let version = tx
+        .open_table(TableDefinition::<&str, u64>::new("format"))
+        .unwrap()
+        .get("version")
+        .unwrap()
+        .unwrap()
+        .value();
+    drop(tx);
+    drop(db);
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    version
+}
+
+#[test]
+fn extended_primary_format_is_monotonic_and_rejects_old_readers() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE legacy(id INT PRIMARY KEY)");
+    drop(s);
+    assert_eq!(version(&mut fixture), 1);
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE extended(id VARCHAR(20),n INT,PRIMARY KEY(id,n))",
+    );
+    sql(&mut s, "INSERT INTO extended VALUES('x',1)");
+    drop(s);
+    assert_eq!(version(&mut fixture), 65);
+
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    tx.open_table(TableDefinition::<&str, u64>::new("format"))
+        .unwrap()
+        .insert("version", 64)
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    assert!(Engine::open(&fixture.path).is_err());
+
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    tx.open_table(TableDefinition::<&str, u64>::new("format"))
+        .unwrap()
+        .insert("version", 65)
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(
+        sql(&mut s, "SELECT id,n FROM extended").rows,
+        vec![vec![Cell::Text("x".into()), Cell::Int(1)]]
+    );
+}

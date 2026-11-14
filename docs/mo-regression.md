@@ -1,5 +1,33 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 VARCHAR/复合主键与索引 DDL 共同机制
+
+Confirmed（有界主键/索引共同机制，`38787818…`）：固定 MO `pkg/sql/plan/build_ddl.go` 的 `PrimaryKeyIndex/KeyParts` 保留主键列声明顺序、拒绝未知/重复列并强制组成列非空；复合主键不套用二级索引的 16 列上限。Rust 复用既有 schema、写入、二级索引和目录 owner，统一 VARCHAR、浮点、DECIMAL、BINARY、日期时间及复合主键的绑定、唯一性、更新和 SHOW/ALTER 语义。原单列整数等主键保持旧行键；扩展主键使用无哈希、无歧义的类型化行键并把最低存储格式提升到 **v65**，旧 reader 由既有版本门闩拒绝。另接入 `ADD CONSTRAINT PRIMARY KEY` 与列级 `UNIQUE KEY` 的 sqlparser 形状归一化，多主键错误对齐固定 MO 的 1068/42000。
+
+最终只在同一冻结二进制 `38787818428710b4515e1611e0bc779f3ec7324ab60b76a79e00e11f20ef9e59` 上串行回放以下未改官方原文件。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`，`metadata_compared=true`；每份均为独立临时引擎/JVM。
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`ddl/comprimary_key.sql`](../compatibility/results/2026-11-14-primary-ddl-comprimary-final-regression-macos-arm64.json) | 40 | 31 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/alter_table_add_drop_primary_key.sql`](../compatibility/results/2026-11-14-primary-ddl-alter-primary-final-regression-macos-arm64.json) | 196 | 69 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/primary_key_transfer.sql`](../compatibility/results/2026-11-14-primary-ddl-primary-transfer-final-regression-macos-arm64.json) | 33 | 0 | 0 | 0 | 0 | 0 / passed |
+| [`ddl/create_index.sql`](../compatibility/results/2026-11-14-primary-ddl-create-index-final-regression-macos-arm64.json) | 82 | 21 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/secondary_index_create.sql`](../compatibility/results/2026-11-14-primary-ddl-secondary-index-create-final-regression-macos-arm64.json) | 56 | 10 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/secondary_index_alter.sql`](../compatibility/results/2026-11-14-primary-ddl-secondary-index-alter-final-regression-macos-arm64.json) | 45 | 13 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/alter_add_unique_index.sql`](../compatibility/results/2026-11-14-primary-ddl-alter-add-unique-index-final-regression-macos-arm64.json) | 22 | 6 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-14-primary-ddl-index-metadata-final-regression-macos-arm64.json) | 46 | 43 | 0 | 0 | 0 | 1 / failed |
+| [`subquery/from-subquery.sql`](../compatibility/results/2026-11-14-primary-ddl-from-subquery-final-regression-macos-arm64.json) | 73 | 2 | 0 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-14-primary-ddl-join-final-regression-macos-arm64.json) | 166 | 14 | 0 | 0 | 0 | 1 / failed |
+| [`join/leftjoin.sql`](../compatibility/results/2026-11-14-primary-ddl-leftjoin-final-regression-macos-arm64.json) | 51 | 17 | 0 | 0 | 0 | 1 / failed |
+
+11 份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。`primary_key_transfer.sql` 的列级唯一索引、单列/复合主键更新及查询全部通过；`comprimary_key.sql` 成功日志也直接覆盖 19 列复合主键建表。只有 `primary_key_transfer.sql` 是本轮整文件零忽略严格完整通过，其他文件及合范围未验收。
+
+剩余失败逐行分类见[最终审计](../compatibility/results/2026-11-14-primary-ddl-final-audit-macos-arm64.json)：复合主键文件主要是外部表/LOAD DATA、UUID 和结果差异；ALTER 文件主要是 DROP PRIMARY、多操作 ALTER、`information_schema.columns`、SHOW/权限及既有类型转换；索引文件主要是 `mo_indexes`、`information_schema.statistics`、索引 COMMENT、USING 位置和 FULLTEXT。三份指定 JOIN 回归的剩余失败属于表达式、括号/混用 JOIN、预算、CTAS、`mo_ctl`、EXPLAIN、GROUP_CONCAT 和 `mo_indexes`，没有把缺表级联当成独立修复收益。
+
+最终 **10 项 Rust、0 失败、0 忽略**，覆盖 VARCHAR/复合及扩展类型主键、DDL/DML、目录、重启、格式门闩、二级索引和 ALTER 故障/崩溃恢复。release build、严格库及本块测试 Clippy、fmt、inventory、diff check 通过；inventory 为 **406 个代码文件、98922 物理行**。首轮宽 `--all-targets` Clippy 在未修改的 `string_functions.rs` 既有 `items_after_test_module` 处失败，未计为通过门禁，也未改已交付字符串代码。前两轮官方候选及修正均保留在审计，最终结果不与其他二进制混合。
+
+`varchar_and_composite_primary_key_subscope_accepted=true`、`selected_official_files_accepted=false`、`full_primary_key_index_ddl_accepted=false`。`mo_indexes` 仍无虚拟目录 owner，索引 COMMENT、DROP PRIMARY、多操作 ALTER、外部表和 UUID 未由本块实现。未跑 make check、1009、历史长清单、全仓 Go race/vet 或 make experiments；未修改官方 case/result/tester/comparator，固定 MO 既有 `.worktrees/` 未跟踪目录保持原状，tracked case/resources 未改。未清理 target，未触碰现有 MO 容器或数据，统一事务、Data Branch 和分布式协议边界不变。
+
 ## 2026-11-14 非 LATERAL 派生来源 JOIN 共同机制
 
 Confirmed（有界派生 JOIN 子范围，`adbc4015…`）：本块按共同机制接入非 LATERAL 派生来源，没有按单文件首错增加特判。最终只在同一冻结二进制 `adbc4015ef58b7495726f65ea70764f3b123b1cee9ae5ec33a92885de25a28de` 上串行回放以下五份未改官方原文件；每份使用独立临时引擎/JVM，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`，`metadata_compared=true`。

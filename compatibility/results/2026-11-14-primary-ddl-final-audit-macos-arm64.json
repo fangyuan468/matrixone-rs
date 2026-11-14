@@ -1,0 +1,2934 @@
+{
+  "date": "2026-11-14",
+  "scope": "VARCHAR、复合及扩展类型主键与既有二级索引共同 DDL/DML 机制",
+  "conclusion": "Confirmed：有界共同机制已由同一最终候选验证；选定的官方文件合范围未全部通过。",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "38787818428710b4515e1611e0bc779f3ec7324ab60b76a79e00e11f20ef9e59",
+  "metadata_compared": true,
+  "storage_format": 65,
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/\n",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": " M src/main/java/io/mo/result/RSMetaData.java\n",
+  "official_files": [
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 71,
+        "success": 40,
+        "failed": 31,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/pk-ddl-comprimary-final3-20261114",
+      "record": "compatibility/results/2026-11-14-primary-ddl-comprimary-final-regression-macos-arm64.json",
+      "case_sha256": "c636123dca84046b22fa79bbe90b7370d73bc70acd273cca2911b0889d5d2baf",
+      "result_sha256": "cffa5b4fddfad4ab6d5897908c287f4fb5bf4ee430cd8e3d4c0a26c0f5a80b91",
+      "case_result_sha256": "167c4beb84f70d29a7d7d8011e3b87564ac0a7369d0a653546cdf9eef6998caa",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "c92b0195b1c3b5dd648d6f8db1004789914b9e8246c78150906f17d63c01cf72",
+        "report.txt": "c9720d7ca895d5742e02b446f4d3884b8cea0c085af4a9f351fd8af3aab45746",
+        "error.txt": "d075255cb076ecfb828baf35db2be3c25f66ca56660ec027cf0f86284ca83077",
+        "success.txt": "1e92ac2d1cb0c798012cf3615a43f7288fb64685bfe69291ebb71899d5f882da",
+        "tester.log": "b3689b798ea020358a22842665a0ad15088c603777f8b1a71d8700efb6eb835b",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 265,
+        "success": 196,
+        "failed": 69,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/pk-ddl-alter-primary-final3-20261114",
+      "record": "compatibility/results/2026-11-14-primary-ddl-alter-primary-final-regression-macos-arm64.json",
+      "case_sha256": "55b9f430bab4bb60e2f0609a8f890ac692d831d8ac41a0abdfc8d3fb50fcdcef",
+      "result_sha256": "19e5db5c0274051b91aa3132d90d81fde1ca15eaa0d4f4b19ab0c7bada8cc5ce",
+      "case_result_sha256": "0d947b41bdb72fb52982b455a28b8689d24d50ef4b4846bf429db0407dfb6de7",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "0f469e0db4f1c86192ad6f184ed9e317a02c9fade8dba4b79fadd22dfe7ab878",
+        "report.txt": "c3641357477d8904ab31e538e038eafd6b512c7118011a07d9eefd87bf3f8be2",
+        "error.txt": "8ba16528be05d1e8cf432f764f946325b523ca3ee0b2551c271fc8915cbcd87a",
+        "success.txt": "75acdcf1e85863f3787b09c76842f71611d8ee824776b22f884213b01b5314ae",
+        "tester.log": "c1074b16d7753ff6875944cedab27f731c66e877141bb8c71056d1ff91cb1664",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    {
+      "scope": "ddl/primary_key_transfer.sql",
+      "runner_exit": 0,
+      "status": "passed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 33,
+        "success": 33,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/pk-ddl-primary-transfer-final3-20261114",
+      "record": "compatibility/results/2026-11-14-primary-ddl-primary-transfer-final-regression-macos-arm64.json",
+      "case_sha256": "e0f955eb70754a1d5dcf63c5523d316105ebb3836bc1254ed1a05937fa5a26e3",
+      "result_sha256": "823aedb95ccd54f86fdb007a679374025a5fa25f036dee2d92c4addf27a9da3b",
+      "case_result_sha256": "5500dcb9a564bb90bda751e3ada03d89de309d998220389b4087b0f34f7b051c",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "0e6420e9f3b59d1757fb3ee8a25c2d26cd9737f85aa9cc3e52752fa4e24f3d57",
+        "report.txt": "d95b638cb2ec6d11e0ee2790995220ab4bada7e15356161a9086efc00766f72c",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "success.txt": "f4417bdb0f70695dce2b08149ba92b668bef714173cd0b5014a8c9273c6d81a3",
+        "tester.log": "e9a9555a86a0654ed9687ea7751384ed82e83e7dc1c8022cfa628b6225ae9084",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 103,
+        "success": 82,
+        "failed": 21,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/pk-ddl-create-index-final3-20261114",
+      "record": "compatibility/results/2026-11-14-primary-ddl-create-index-final-regression-macos-arm64.json",
+      "case_sha256": "1ddb6d1797262754b31bd6a55b042a2ccff64b855469ac119a33e246d7d376a8",
+      "result_sha256": "3633f0c0ff3f7fc50176b3f134da474c5da0b20f23cc56b11f668621d43e49a2",
+      "case_result_sha256": "d1164371d292aad8c26860241c9387922116f95a1b2e1a0dc14bea58cb4c2073",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "c021083b033c1e7a92998cdafbd9d3542a839a7e71d3d0ad7a5fbf436bb7ac52",
+        "report.txt": "6172df82a49ec27131e83d19f0e7f6af4984c135305512032fea77ceffbc9d23",
+        "error.txt": "68e29f4aecb7e9f2da8c1f3bb17f371e38ec1b1ad0fdf4923690a37bff2cbc5a",
+        "success.txt": "dcb0715ed2b12ba3dac7e4c04cdb700fcd5d728ef663b01ed80bffaaa49c393e",
+        "tester.log": "e1107490881adbe03d7d6cad1fd41113d2c4305db9e4734580c60fe0da3e6ce0",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 66,
+        "success": 56,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/pk-ddl-secondary-index-create-final3-20261114",
+      "record": "compatibility/results/2026-11-14-primary-ddl-secondary-index-create-final-regression-macos-arm64.json",
+      "case_sha256": "1bf1a78bee7d1b98d6d207b3e64aafb550f5ec4b6c0b9af9338a508282214c46",
+      "result_sha256": "bef3401422646e1c57cd1b2f026f408312843aa29f3eb573319fdddde83f0451",
+      "case_result_sha256": "721acfa3985d6e0c495dc055dfea290db9ba2002071ffc878182dfe3e9eb751d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "2c480486cc4688420a3561c55683ed4a8c99467f216c5dccb4cab6071077a822",
+        "report.txt": "8550301208496b6ac1d150884f2e271cc2b600f2eacb6352a8eef8bd2034bde1",
+        "error.txt": "0be7524d51179b27ab26602efb673dd46aa958492a9b842e019c15195888bb99",
+        "success.txt": "07944d251cd83f5f29ce8ffadef637ce94b72fc8611dd7c2445ceb42ec0ac1af",
+        "tester.log": "1b9d836bcab60d4ccc61e033e87fc00297389a116f8513dee826e45a325a335d",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 58,
+        "success": 45,
+        "failed": 13,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/pk-ddl-secondary-index-alter-final3-20261114",
+      "record": "compatibility/results/2026-11-14-primary-ddl-secondary-index-alter-final-regression-macos-arm64.json",
+      "case_sha256": "0a683639ea3711a77247a91ec8a964a36a851e93f23f952d47b90978e76e8684",
+      "result_sha256": "fdeb55249227bf80723e6379c44f7e09b09684e3095523237c333e02df41a225",
+      "case_result_sha256": "04cbfe8c8fd9d67926e010bb6f977ed28c2df4a29b449a7db9e95f0f3f848b2f",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "62ba524ceeec582260047bed2ec30ce2ef6e46fa64d81bf1f26393f8a9750bb6",
+        "report.txt": "5a0bb4d4c32fca22ebc59d645d400956d6efb8dd91d31487e7e26db3e5eb9c0b",
+        "error.txt": "7682de09321aae3984ea9803901316286a81c4e467e0280f2107766e0fdddab4",
+        "success.txt": "903dd1755f5c241372140ff6fb1598662de5771b6ab39bfba42646350db20a54",
+        "tester.log": "7f8e965fcb81161ea98ee749ddc7d1dbe3940e0732bff2dcd30ee672212e1b9c",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    {
+      "scope": "ddl/alter_add_unique_index.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 28,
+        "success": 22,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/pk-ddl-alter-add-unique-index-final3-20261114",
+      "record": "compatibility/results/2026-11-14-primary-ddl-alter-add-unique-index-final-regression-macos-arm64.json",
+      "case_sha256": "adf5aeb0c951ee78a0941d209119c2d3d8a0647e1f36180983db689ed969a951",
+      "result_sha256": "d5fc4785638d57da75e332ae5e48937bc28cf25c7bfc3986950c825aa046f4fe",
+      "case_result_sha256": "074a57e597bd87178412ee8e8d210ee30961544e22c431c53ac442923a95ca4d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "b9c4404d5137e0095c9f2c1f73020793afb7f7b57679b52789168918f63b0617",
+        "report.txt": "626c05cdd6c712640795e3edc995aac0983aa9af4567fb936ec1fa647fb9cf1f",
+        "error.txt": "8c82862e0d2051638673ecba86c8eb638f27893c6989c133f62eafecc37773e5",
+        "success.txt": "518d6b06fddf76ad5b39d9671b46e6a74ad9fc52fc9ee74b97f60e14fa6ce422",
+        "tester.log": "0dcccda3f0348dda266748cc9852bf3b559161e1796d28b56d461509de8bd103",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 46,
+        "failed": 43,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/pk-ddl-index-metadata-final3-20261114",
+      "record": "compatibility/results/2026-11-14-primary-ddl-index-metadata-final-regression-macos-arm64.json",
+      "case_sha256": "c29dc221ef3e4290287ebd25410e6186f4b480d8ca1d2bd1e96de32d765cfbc6",
+      "result_sha256": "297a97935fe521b9ecdbdc99e4945a85d310777e4597114ef8f05aaaf28d3626",
+      "case_result_sha256": "2b958e89566677ca24e9a17c0974afaa4439f06a3c307bbc84fc625e34ed3688",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "975a14be44909ab6f24329bb01007f74664f7c60c8a27c0357adc788626b9e82",
+        "report.txt": "f1a39a785d874cf2f7d50476dcc6834c73a6287f0b6d2d18f0aef19663596dad",
+        "error.txt": "4ee4f447ce9475276920403b1b37bd2bb827db64b4f9b8af662dc2faf8aaedc8",
+        "success.txt": "2431d6de476ee25ba1496271f22d47a02224152bf1d9466464036bbad2df2216",
+        "tester.log": "9331c7a597efa95a38585c42e1cd92be557c1c8e4e1c82428766ca8f2b5af484",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    {
+      "scope": "subquery/from-subquery.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 75,
+        "success": 73,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/pk-ddl-from-subquery-final3-20261114",
+      "record": "compatibility/results/2026-11-14-primary-ddl-from-subquery-final-regression-macos-arm64.json",
+      "case_sha256": "63fe2037b2de1a7761ec3d206a41a16c9377a72952d9fd46afdc55179b64a92e",
+      "result_sha256": "674e19d111b5e89a8394bd61681c1614130b76ec6768eeb9f9326d5ed00fee8f",
+      "case_result_sha256": "08b76da02e33e997aedfe08451099b6d58bac4704916cdc0fe800b29d110b0a8",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "25d733a1397b614c35c43e79637c6dc605c542401c0b463b72ea9faf39af2ef3",
+        "report.txt": "8c3386f699af57b02472f04c076ed9b08d83c27d7289ac775d01154b5999fc67",
+        "error.txt": "eda073653c8f7823546e2cb06feeb7eed97560379554221859540502a96375eb",
+        "success.txt": "852baf39616b4ffc32caa94bdbe5eb9e5a52f95ec58bd80077a25cc89cbbebbd",
+        "tester.log": "24db76fe64fb47d61a1fbeeafa1cd737d4e223769b1bc72c445d94ae1eb22bd3",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    {
+      "scope": "join/join.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 166,
+        "failed": 14,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/pk-ddl-join-final3-20261114",
+      "record": "compatibility/results/2026-11-14-primary-ddl-join-final-regression-macos-arm64.json",
+      "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+      "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1",
+      "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "7f63860d9690d52c5cccb3dd0eab6fccc9f0e5fe07fb1124d486be112c4395b0",
+        "report.txt": "6b4759f882c7050b709868abf16aea8348cc89924c9293d40110204e496f87be",
+        "error.txt": "8775c7fe7a9c2be3a154eb0abf87abf4b35bae61f5944216bc043e5ccb6c4ada",
+        "success.txt": "9eb4c252b8cbae0cc8d4e94c1805c8bc6bf3a1900446fc55e7cc399fbe192a55",
+        "tester.log": "ccfec2633cae89c727b5da476e89d945990f742a5e1158cf93df5282864539db",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 68,
+        "success": 51,
+        "failed": 17,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/pk-ddl-leftjoin-final3-20261114",
+      "record": "compatibility/results/2026-11-14-primary-ddl-leftjoin-final-regression-macos-arm64.json",
+      "case_sha256": "2a3a0d38ecb7f63f8e5dc2600ed3e6fb2a0d59f5c8ec011280108819b60dd698",
+      "result_sha256": "c885091844054a8ed077c7b7d4a551a20168b55d5edad115b37202349d8447bb",
+      "case_result_sha256": "3242508992fb75fcb0ba23d5cfcc8f241bfa2af4a064dcfd53aee3a79ec35df4",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "85ded83deb8f0c2ef8045af8039b212766eb1b0ace88f8a15efac881c01b4a03",
+        "report.txt": "33d584273c72e1d3ec2d4ebed5a44a754ac0ca3b9ee26d184eb2704e3377420b",
+        "error.txt": "c0021b4fdd7aa6b08d4ccc5cce1e1895a7af3dae31020438d926464c949f8207",
+        "success.txt": "8869796c3c9e11ec29ef9c034b63e9e605ae646cb6e036f560b318ca675ab94e",
+        "tester.log": "9e4315afa531b859539481b9a767e281d6e934afcf683919983e80ea5b4063cb",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237"
+      }
+    }
+  ],
+  "strict_complete_files": [
+    "ddl/primary_key_transfer.sql"
+  ],
+  "selected_official_files_accepted": false,
+  "varchar_and_composite_primary_key_subscope_accepted": true,
+  "full_primary_key_index_ddl_accepted": false,
+  "mo_indexes_virtual_catalog_implemented": false,
+  "rust_validation": {
+    "passed": 10,
+    "failed": 0,
+    "ignored": 0,
+    "commands": [
+      "cargo test -p mors-kernel --test composite_primary_key --test create_index --test primary_key_update",
+      "cargo test -p mors-kernel alter_reshape_recovers_schema_rows_indexes_views_and_slots --lib"
+    ]
+  },
+  "static_validation": {
+    "cargo_fmt_check": "passed",
+    "strict_library_and_block_tests_clippy": "passed",
+    "release_build": "passed",
+    "inventory": {
+      "files": 406,
+      "physical_lines": 98922
+    },
+    "git_diff_check": "passed",
+    "all_targets_clippy": "failed on unchanged string_functions.rs items_after_test_module; not counted as a passing gate"
+  },
+  "development_candidates": [
+    {
+      "candidate": 1,
+      "binary_sha256": "8a6cdbbdb2f78ed988f43d6466517817c0798526e767a6b5eaa3620828b8f8e6",
+      "results": [
+        {
+          "scope": "ddl/comprimary_key.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 71,
+            "success": 40,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-comprimary-candidate1-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/alter_table_add_drop_primary_key.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 265,
+            "success": 157,
+            "failed": 108,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-alter-primary-candidate1-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/primary_key_transfer.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 33,
+            "success": 3,
+            "failed": 30,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-primary-transfer-candidate1-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/create_index.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 103,
+            "success": 82,
+            "failed": 21,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-create-index-candidate1-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/secondary_index_create.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 66,
+            "success": 56,
+            "failed": 10,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-secondary-index-create-candidate1-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/secondary_index_alter.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 58,
+            "success": 45,
+            "failed": 13,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-secondary-index-alter-candidate1-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/alter_add_unique_index.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 28,
+            "success": 22,
+            "failed": 6,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-alter-add-unique-index-candidate1-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/index_metadata.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 89,
+            "success": 46,
+            "failed": 43,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-index-metadata-candidate1-regression-macos-arm64.json"
+        },
+        {
+          "scope": "subquery/from-subquery.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 75,
+            "success": 73,
+            "failed": 2,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-from-subquery-candidate1-regression-macos-arm64.json"
+        },
+        {
+          "scope": "join/join.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 180,
+            "success": 166,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-join-candidate1-regression-macos-arm64.json"
+        },
+        {
+          "scope": "join/leftjoin.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 68,
+            "success": 51,
+            "failed": 17,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-leftjoin-candidate1-regression-macos-arm64.json"
+        }
+      ]
+    },
+    {
+      "candidate": 2,
+      "binary_sha256": "5dd6c487388d36a4cdf2a65d587b139f1210b8f6fbe3729df56e43531e63dcfa",
+      "results": [
+        {
+          "scope": "ddl/comprimary_key.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 71,
+            "success": 40,
+            "failed": 31,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-comprimary-candidate2-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/alter_table_add_drop_primary_key.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 265,
+            "success": 194,
+            "failed": 71,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-alter-primary-candidate2-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/primary_key_transfer.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 33,
+            "success": 33,
+            "failed": 0,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-primary-transfer-candidate2-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/create_index.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 103,
+            "success": 82,
+            "failed": 21,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-create-index-candidate2-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/secondary_index_create.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 66,
+            "success": 56,
+            "failed": 10,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-secondary-index-create-candidate2-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/secondary_index_alter.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 58,
+            "success": 45,
+            "failed": 13,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-secondary-index-alter-candidate2-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/alter_add_unique_index.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 28,
+            "success": 22,
+            "failed": 6,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-alter-add-unique-index-candidate2-regression-macos-arm64.json"
+        },
+        {
+          "scope": "ddl/index_metadata.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 89,
+            "success": 46,
+            "failed": 43,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-index-metadata-candidate2-regression-macos-arm64.json"
+        },
+        {
+          "scope": "subquery/from-subquery.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 75,
+            "success": 73,
+            "failed": 2,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-from-subquery-candidate2-regression-macos-arm64.json"
+        },
+        {
+          "scope": "join/join.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 180,
+            "success": 166,
+            "failed": 14,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-join-candidate2-regression-macos-arm64.json"
+        },
+        {
+          "scope": "join/leftjoin.sql",
+          "summary": {
+            "file": "SUMMARY",
+            "total": 68,
+            "success": 51,
+            "failed": 17,
+            "ignored": 0,
+            "abnormal": 0
+          },
+          "record": "compatibility/results/2026-11-14-primary-ddl-leftjoin-candidate2-regression-macos-arm64.json"
+        }
+      ]
+    }
+  ],
+  "development_corrections": [
+    "补充 redb::ReadableDatabase 导入并移除未使用的 ReadableTable。",
+    "首份官方候选暴露 ADD CONSTRAINT PRIMARY KEY 与列级 UNIQUE KEY 的 sqlparser 形状缺口；增加有界 token 归一化后完整重跑。",
+    "第二份官方候选暴露多主键诊断差异；按固定 MO 对齐 1068/42000/Multiple primary key defined 后完整重跑。"
+  ],
+  "remaining_failure_categories": [
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "category": "UUID 建表失败级联",
+      "count": 3,
+      "rows": [
+        137,
+        138,
+        140
+      ]
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "category": "UUID 类型未实现",
+      "count": 1,
+      "rows": [
+        136
+      ]
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "category": "外部来源缺失级联",
+      "count": 14,
+      "rows": [
+        22,
+        26,
+        30,
+        34,
+        38,
+        43,
+        47,
+        51,
+        55,
+        59,
+        65,
+        69,
+        92,
+        127
+      ]
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "category": "外部表/LOAD DATA 直接语法缺口",
+      "count": 3,
+      "rows": [
+        18,
+        88,
+        126
+      ]
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "category": "结果元数据、缺源行及 SHOW CREATE 差异",
+      "count": 10,
+      "rows": [
+        23,
+        31,
+        39,
+        48,
+        56,
+        61,
+        66,
+        95,
+        98,
+        101
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "DROP PRIMARY KEY 未实现",
+      "count": 8,
+      "rows": [
+        192,
+        199,
+        212,
+        226,
+        238,
+        275,
+        322,
+        331
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "DROP PRIMARY PREPARE 后续级联",
+      "count": 1,
+      "rows": [
+        239
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "DROP PRIMARY 后唯一性状态级联",
+      "count": 1,
+      "rows": [
+        195
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "DROP PRIMARY 未执行后的主键状态级联",
+      "count": 3,
+      "rows": [
+        197,
+        214,
+        243
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）",
+      "count": 20,
+      "rows": [
+        174,
+        193,
+        194,
+        198,
+        200,
+        201,
+        213,
+        215,
+        216,
+        227,
+        228,
+        240,
+        241,
+        244,
+        245,
+        279,
+        280,
+        297,
+        301,
+        302
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "information_schema.columns 未实现",
+      "count": 14,
+      "rows": [
+        17,
+        31,
+        44,
+        58,
+        71,
+        83,
+        101,
+        117,
+        130,
+        148,
+        161,
+        175,
+        203,
+        217
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "临时表 ALTER 既有拒绝诊断差异",
+      "count": 1,
+      "rows": [
+        171
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "外部表及其缺失级联",
+      "count": 4,
+      "rows": [
+        181,
+        182,
+        183,
+        184
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "多操作 ALTER TABLE 未实现",
+      "count": 3,
+      "rows": [
+        292,
+        294,
+        296
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "多操作 ALTER 后的缺列级联",
+      "count": 2,
+      "rows": [
+        298,
+        299
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "大结果 generate_series 取消/预算",
+      "count": 1,
+      "rows": [
+        330
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "既有 BINARY 长度转换差异",
+      "count": 2,
+      "rows": [
+        108,
+        109
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "既有 CHAR 转换差异",
+      "count": 1,
+      "rows": [
+        293
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "既有 SHOW 权限结果差异",
+      "count": 4,
+      "rows": [
+        273,
+        274,
+        276,
+        277
+      ]
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "category": "行值或结果元数据差异",
+      "count": 4,
+      "rows": [
+        110,
+        295,
+        300,
+        335
+      ]
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口",
+      "count": 5,
+      "rows": [
+        142,
+        143,
+        144,
+        145,
+        146
+      ]
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "category": "含索引 COMMENT 的 SHOW CREATE 差异",
+      "count": 2,
+      "rows": [
+        63,
+        68
+      ]
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "category": "索引 COMMENT 建表失败级联",
+      "count": 6,
+      "rows": [
+        72,
+        73,
+        76,
+        77,
+        82,
+        83
+      ]
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "category": "索引 COMMENT 直接语法/绑定缺口",
+      "count": 8,
+      "rows": [
+        17,
+        62,
+        67,
+        71,
+        75,
+        79,
+        80,
+        81
+      ]
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "category": "CREATE INDEX USING BTREE 语法位置未实现",
+      "count": 1,
+      "rows": [
+        77
+      ]
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "category": "CREATE INDEX USING 失败后的 SHOW 差异",
+      "count": 2,
+      "rows": [
+        79,
+        80
+      ]
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "category": "mo_indexes 虚拟目录未实现",
+      "count": 7,
+      "rows": [
+        10,
+        24,
+        36,
+        49,
+        61,
+        72,
+        81
+      ]
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "category": "DROP/ADD PRIMARY 多操作 ALTER 未实现",
+      "count": 1,
+      "rows": [
+        13
+      ]
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "category": "mo_indexes 虚拟目录未实现",
+      "count": 10,
+      "rows": [
+        10,
+        16,
+        22,
+        31,
+        34,
+        44,
+        47,
+        60,
+        63,
+        67
+      ]
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "category": "多操作 ALTER 后的 SHOW 差异",
+      "count": 2,
+      "rows": [
+        14,
+        15
+      ]
+    },
+    {
+      "scope": "ddl/alter_add_unique_index.sql",
+      "category": "ALTER ADD UNIQUE KEY COMMENT 未实现",
+      "count": 3,
+      "rows": [
+        15,
+        36,
+        48
+      ]
+    },
+    {
+      "scope": "ddl/alter_add_unique_index.sql",
+      "category": "建表失败后的 ALTER/DROP 级联",
+      "count": 2,
+      "rows": [
+        63,
+        65
+      ]
+    },
+    {
+      "scope": "ddl/alter_add_unique_index.sql",
+      "category": "既有 CREATE TABLE 形状缺口",
+      "count": 1,
+      "rows": [
+        61
+      ]
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "category": "FULLTEXT INDEX 未实现",
+      "count": 1,
+      "rows": [
+        594
+      ]
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "category": "FULLTEXT 建表失败级联",
+      "count": 1,
+      "rows": [
+        602
+      ]
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "category": "information_schema.statistics 未实现",
+      "count": 16,
+      "rows": [
+        37,
+        77,
+        116,
+        155,
+        194,
+        232,
+        272,
+        311,
+        359,
+        412,
+        464,
+        494,
+        524,
+        552,
+        580,
+        601
+      ]
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "category": "mo_indexes 虚拟目录未实现",
+      "count": 18,
+      "rows": [
+        25,
+        65,
+        104,
+        143,
+        182,
+        220,
+        260,
+        299,
+        332,
+        347,
+        385,
+        400,
+        436,
+        452,
+        481,
+        512,
+        540,
+        568
+      ]
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "category": "索引 COMMENT 创建失败后的 DROP 级联",
+      "count": 2,
+      "rows": [
+        466,
+        467
+      ]
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "category": "索引 COMMENT 直接语法缺口",
+      "count": 4,
+      "rows": [
+        386,
+        437,
+        438,
+        498
+      ]
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "category": "重复索引创建诊断差异",
+      "count": 1,
+      "rows": [
+        526
+      ]
+    },
+    {
+      "scope": "subquery/from-subquery.sql",
+      "category": "派生来源中的表达式 operator 缺口",
+      "count": 2,
+      "rows": [
+        53,
+        54
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "CTAS LIMIT 未实现",
+      "count": 1,
+      "rows": [
+        199
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "CTAS 失败后的缺表级联",
+      "count": 3,
+      "rows": [
+        200,
+        201,
+        203
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "JOIN 候选处理预算",
+      "count": 2,
+      "rows": [
+        185,
+        186
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "generate_series 算术写入转换差异",
+      "count": 1,
+      "rows": [
+        176
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "mo_indexes 虚拟目录未实现",
+      "count": 1,
+      "rows": [
+        192
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "大结果 JOIN 写入后的空结果差异",
+      "count": 2,
+      "rows": [
+        177,
+        178
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "子查询比较预算",
+      "count": 2,
+      "rows": [
+        187,
+        188
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "括号 JOIN 来源未实现",
+      "count": 1,
+      "rows": [
+        154
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "逗号与 JOIN 混用未实现",
+      "count": 1,
+      "rows": [
+        169
+      ]
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "category": "CTAS ORDER/LIMIT 未实现",
+      "count": 1,
+      "rows": [
+        112
+      ]
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "category": "CTAS 失败后的缺表级联",
+      "count": 3,
+      "rows": [
+        113,
+        114,
+        116
+      ]
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "category": "GROUP_CONCAT 修饰未实现",
+      "count": 1,
+      "rows": [
+        103
+      ]
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "category": "JOIN EXPLAIN 未实现",
+      "count": 9,
+      "rows": [
+        23,
+        25,
+        27,
+        29,
+        31,
+        33,
+        35,
+        37,
+        129
+      ]
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "category": "mo_ctl FLUSH 未实现",
+      "count": 3,
+      "rows": [
+        17,
+        19,
+        21
+      ]
+    }
+  ],
+  "remaining_failures": [
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 18,
+      "sql": "create external table ex_table_cpk(clo1 tinyint,clo2 smallint,clo3 int,clo4 bigint,clo5 tinyint unsigned,clo6 smallint unsigned,clo7 int unsigned,clo8 bigint unsigned,col9 float,col10 double,col11 varchar(255),col12 Date,col13 DateTime,col14 timestamp,col15 bool,col16 decimal(5,2),col17 text,col18 varchar(255),col19 varchar(255),col20 varchar(255))infile{\"filepath\"='$resources/external_table_file/cpk_table_1.csv'} fields terminated by ',';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 356 near \"infile{\"filepath\"='<workspace>/resources/external_table_file/cpk_table_1.csv'} fields terminated by ',';\";",
+      "category": "外部表/LOAD DATA 直接语法缺口"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 22,
+      "sql": "insert into cpk_table_1 select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 23,
+      "sql": "select col3,col18 from cpk_table_1;",
+      "actual": "➤ col3[4,32,0]  ¦  col18[12,-1,0]",
+      "category": "结果元数据、缺源行及 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 26,
+      "sql": "insert into cpk_table_1 select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 30,
+      "sql": "insert into cpk_table_2 select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 31,
+      "sql": "select col1,col12,col3 from cpk_table_2;",
+      "actual": "➤ col1[-6,8,0]  ¦  col12[91,64,0]  ¦  col3[4,32,0]",
+      "category": "结果元数据、缺源行及 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 34,
+      "sql": "insert into cpk_table_2 select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 38,
+      "sql": "insert into cpk_table_3 select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 39,
+      "sql": "select col2,col9,col14,col20 from cpk_table_3;",
+      "actual": "➤ col2[5,16,0]  ¦  col9[7,24,0]  ¦  col14[93,64,0]  ¦  col20[12,-1,0]",
+      "category": "结果元数据、缺源行及 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 43,
+      "sql": "insert into cpk_table_3_pk select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 47,
+      "sql": "insert into cpk_table_4 select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 48,
+      "sql": "select col4,col5,col13,col10,col16 from cpk_table_4;",
+      "actual": "➤ col4[-5,64,0]  ¦  col5[-6,8,0]  ¦  col13[93,64,0]  ¦  col10[8,54,0]  ¦  col16[3,5,2]",
+      "category": "结果元数据、缺源行及 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 51,
+      "sql": "insert into cpk_table_4 select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 55,
+      "sql": "insert into cpk_table_5 select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 56,
+      "sql": "select col6,col7,col8,col18,col16,col19 from cpk_table_5;",
+      "actual": "➤ col6[5,16,0]  ¦  col7[4,32,0]  ¦  col8[-5,64,0]  ¦  col18[1,255,0]  ¦  col16[3,5,2]  ¦  col19[12,-1,0]",
+      "category": "结果元数据、缺源行及 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 59,
+      "sql": "insert into cpk_table_5 select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 61,
+      "sql": "show create table cpk_table_5;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\ncpk_table_5  ¦  CREATE TABLE `cpk_table_5` (\\n  `col1` tinyint DEFAULT NULL,\\n  `col2` smallint DEFAULT NULL,\\n  `col3` int DEFAULT NULL,\\n  `col4` bigint DEFAULT NULL,\\n  `col5` tinyint unsigned DEFAULT NULL,\\n  `col6` smallint unsigned NOT NULL,\\n  `col7` int unsigned NOT NULL,\\n  `col8` bigint unsigned NOT NULL,\\n  `col9` float DEFAULT NULL,\\n  `col10` double DEFAULT NULL,\\n  `col11` varchar(255) DEFAULT NULL,\\n  `col12` date DEFAULT NULL,\\n  `col13` datetime DEFAULT NULL,\\n  `col14` timestamp DEFAULT NULL,\\n  `col15` bool DEFAULT NULL,\\n  `col16` decimal(5,2) NOT NULL,\\n  `col17` text DEFAULT NULL,\\n  `col18` char(255) NOT NULL,\\n  `col19` varchar(255) NOT NULL,\\n  `col20` varchar(255) DEFAULT NULL,\\n  PRIMARY KEY (`col6`,`col7`,`col8`,`col18`,`col16`,`col19`)\\n)",
+      "category": "结果元数据、缺源行及 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 65,
+      "sql": "insert into cpk_table_6 select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 66,
+      "sql": "select * from cpk_table_6;",
+      "actual": "➤ col1[-6,8,0]  ¦  col2[5,16,0]  ¦  col3[4,32,0]  ¦  col4[-5,64,0]  ¦  col5[-6,8,0]  ¦  col6[5,16,0]  ¦  col7[4,32,0]  ¦  col8[-5,64,0]  ¦  col9[7,24,0]  ¦  col10[8,54,0]  ¦  col11[12,-1,0]  ¦  col12[91,64,0]  ¦  col13[93,64,0]  ¦  col14[93,64,0]  ¦  col15[-7,1,0]  ¦  col16[3,5,2]  ¦  col17[12,0,0]  ¦  col18[1,255,0]  ¦  col19[12,-1,0]  ¦  col20[12,-1,0]",
+      "category": "结果元数据、缺源行及 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 69,
+      "sql": "insert into cpk_table_6 select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 88,
+      "sql": "load data infile '$resources/external_table_file/ex_table_sep_1.csv' into table cpk_table_11 fields terminated by '|' enclosed by '\\\"';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 16 near \" infile '<workspace>/resources/external_table_file/ex_table_sep_1.csv' into table cpk_table_11 fields terminated by '|' enclosed by '\\\"';\";",
+      "category": "外部表/LOAD DATA 直接语法缺口"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 92,
+      "sql": "insert into cpk_table_42  select * from ex_table_cpk;",
+      "actual": "SQL parser error: table \"ex_table_cpk\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 95,
+      "sql": "select clo4, col14,col20 from cpk_table_43;",
+      "actual": "➤ clo4[-5,64,0]  ¦  col14[93,64,0]  ¦  col20[12,-1,0]",
+      "category": "结果元数据、缺源行及 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 98,
+      "sql": "select clo4, col14,col20 from cpk_table_43;",
+      "actual": "➤ clo4[-5,64,0]  ¦  col14[93,64,0]  ¦  col20[12,-1,0]  𝄀\n9  ¦  1975-09-09 23:59:59  ¦  balabalabalabalabala",
+      "category": "结果元数据、缺源行及 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 101,
+      "sql": "select clo4, col14,col20 from cpk_table_43;",
+      "actual": "➤ clo4[-5,64,0]  ¦  col14[93,64,0]  ¦  col20[12,-1,0]  𝄀\n9  ¦  1975-09-09 23:59:59  ¦  balabalabalabalabala",
+      "category": "结果元数据、缺源行及 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 126,
+      "sql": "CREATE external TABLE rawlog_withnull (\n`raw_item` VARCHAR(1024),\n`node_uuid` VARCHAR(36),\n`node_type` VARCHAR(64),\n`span_id` VARCHAR(16),\n`statement_id` VARCHAR(36),\n`logger_name` VARCHAR(1024),\n`timestamp` DATETIME,\n`level` VARCHAR(1024),\n`caller` VARCHAR(1024),\n`message` TEXT,\n`extra` JSON,\n`err_code` VARCHAR(1024),\n`error` TEXT,\n`stack` VARCHAR(4096),\n`span_name` VARCHAR(1024),\n`parent_span_id` VARCHAR(16),\n`start_time` DATETIME,\n`end_time` DATETIME,\n`duration` BIGINT UNSIGNED,\n`resource` JSON)\ninfile{\"filepath\"='$resources/external_table_file/rawlog_withnull.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 22 column 7 near \"\ninfile{\"filepath\"='<workspace>/resources/external_table_file/rawlog_withnull.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';\";",
+      "category": "外部表/LOAD DATA 直接语法缺口"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 127,
+      "sql": "select raw_item,node_uuid,node_type,span_id,statement_id,logger_name,timestamp from rawlog_withnull order by 1 limit 1;",
+      "actual": "SQL parser error: table \"rawlog_withnull\" does not exist",
+      "category": "外部来源缺失级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 136,
+      "sql": "CREATE TABLE test (\naccount_id BIGINT UNSIGNED NOT NULL,\ntask_id UUID NOT NULL,\ntask_name VARCHAR(1000) NOT NULL,\nPRIMARY KEY (account_id, task_id)\n);",
+      "actual": "type UUID is not implemented",
+      "category": "UUID 类型未实现"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 137,
+      "sql": "insert into test values(3,\"019126ce-64a8-78cf-1234-be2626281abd\",\"task3\");",
+      "actual": "no such table comprimary_key.test",
+      "category": "UUID 建表失败级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 138,
+      "sql": "insert into test values(3,\"019126ce-64a8-78cf-5678-be2626281abd\",\"task4\");",
+      "actual": "no such table comprimary_key.test",
+      "category": "UUID 建表失败级联"
+    },
+    {
+      "scope": "ddl/comprimary_key.sql",
+      "row": 140,
+      "sql": "insert into test values(3,\"019126ce-64a8-78cf-5678-be2626281abd\",\"task4\");",
+      "actual": "no such table comprimary_key.test",
+      "category": "UUID 建表失败级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 17,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri01' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 31,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri02' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 44,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri03' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 58,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri04' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 71,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri05' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 83,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri06' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 101,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri07' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 108,
+      "sql": "insert into pri08 values ('ewfijew', 372984324);",
+      "actual": "Data truncation: binary value length 7 exceeds 1 bytes",
+      "category": "既有 BINARY 长度转换差异"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 109,
+      "sql": "insert into pri08 values ('ew8u3ejkfcwev', 2147483647);",
+      "actual": "Data truncation: binary value length 13 exceeds 1 bytes",
+      "category": "既有 BINARY 长度转换差异"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 110,
+      "sql": "select * from pri08;",
+      "actual": "➤ col1[12,1,0]  ¦  col2[4,32,0]",
+      "category": "行值或结果元数据差异"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 117,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri08' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 130,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri09' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 148,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri10' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 161,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri11' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 171,
+      "sql": "alter table temp01 add constraint primary key (col2);",
+      "actual": "this DDL on temporary tables is not implemented",
+      "category": "临时表 ALTER 既有拒绝诊断差异"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 174,
+      "sql": "show columns from temp01;",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\ncol1  ¦  DATETIME(0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol2  ¦  BLOB(0)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 175,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'temp01' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 181,
+      "sql": "create external table ex_table_2_1(num_col1 tinyint,num_col2 smallint,num_col3 int,num_col4 bigint,num_col5 tinyint unsigned,num_col6 smallint unsigned,num_col7 int unsigned,num_col8 bigint unsigned ,num_col9 float(5,3),num_col10 double(6,5),num_col11 decimal(38,19))infile{\"filepath\"='$resources/external_table_file/ex_table_2_1.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 273 near \"infile{\"filepath\"='<workspace>/resources/external_table_file/ex_table_2_1.csv'} fields terminated by ',' enclosed by '\\\"' lines terminated by '\\n';\";",
+      "category": "外部表及其缺失级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 182,
+      "sql": "alter table ex_table_2_1 add constraint primary key (num_col1, num_col2);",
+      "actual": "no such table alter_table_add_drop_primary_key.ex_table_2_1",
+      "category": "外部表及其缺失级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 183,
+      "sql": "show create table ex_table_2_1;",
+      "actual": "no such table alter_table_add_drop_primary_key.ex_table_2_1",
+      "category": "外部表及其缺失级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 184,
+      "sql": "select * from ex_table_2_1;",
+      "actual": "SQL parser error: table \"ex_table_2_1\" does not exist",
+      "category": "外部表及其缺失级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 192,
+      "sql": "alter table droppri01 drop primary key;",
+      "actual": "ALTER TABLE operation is not implemented",
+      "category": "DROP PRIMARY KEY 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 193,
+      "sql": "show create table droppri01;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\ndroppri01  ¦  CREATE TABLE `droppri01` (\\n  `col1` int NOT NULL,\\n  `col2` decimal(38,0) DEFAULT NULL,\\n  PRIMARY KEY (`col1`)\\n)",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 194,
+      "sql": "show columns from droppri01;",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\ncol1  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\ncol2  ¦  DECIMAL(38,0)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 195,
+      "sql": "insert into droppri01 (col1, col2) values (1, 3489372843);",
+      "actual": "Duplicate entry '1' for key 'col1'",
+      "category": "DROP PRIMARY 后唯一性状态级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 197,
+      "sql": "alter table droppri01 add constraint primary key (col2);",
+      "actual": "Multiple primary key defined",
+      "category": "DROP PRIMARY 未执行后的主键状态级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 198,
+      "sql": "show create table droppri01;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\ndroppri01  ¦  CREATE TABLE `droppri01` (\\n  `col1` int NOT NULL,\\n  `col2` decimal(38,0) DEFAULT NULL,\\n  PRIMARY KEY (`col1`)\\n)",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 199,
+      "sql": "alter table droppri01 drop primary key;",
+      "actual": "ALTER TABLE operation is not implemented",
+      "category": "DROP PRIMARY KEY 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 200,
+      "sql": "show create table droppri01;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\ndroppri01  ¦  CREATE TABLE `droppri01` (\\n  `col1` int NOT NULL,\\n  `col2` decimal(38,0) DEFAULT NULL,\\n  PRIMARY KEY (`col1`)\\n)",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 201,
+      "sql": "show columns from droppri01;",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\ncol1  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\ncol2  ¦  DECIMAL(38,0)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 203,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'droppri01' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 212,
+      "sql": "alter table pri01 drop primary key;",
+      "actual": "ALTER TABLE operation is not implemented",
+      "category": "DROP PRIMARY KEY 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 213,
+      "sql": "show create table pri01;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\npri01  ¦  CREATE TABLE `pri01` (\\n  `col1` int NOT NULL,\\n  `col2` decimal(38,0) DEFAULT NULL,\\n  PRIMARY KEY (`col1`)\\n)",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 214,
+      "sql": "alter table pri01 add constraint primary key(col2);",
+      "actual": "Multiple primary key defined",
+      "category": "DROP PRIMARY 未执行后的主键状态级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 215,
+      "sql": "show create table pri01;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\npri01  ¦  CREATE TABLE `pri01` (\\n  `col1` int NOT NULL,\\n  `col2` decimal(38,0) DEFAULT NULL,\\n  PRIMARY KEY (`col1`)\\n)",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 216,
+      "sql": "show columns from pri01;",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\ncol1  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\ncol2  ¦  DECIMAL(38,0)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 217,
+      "sql": "select table_name,COLUMN_NAME, data_type,is_nullable from information_schema.columns where table_name like 'pri01' and COLUMN_NAME not like '__mo%';",
+      "actual": "SQL parser error: table \"columns\" does not exist",
+      "category": "information_schema.columns 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 226,
+      "sql": "alter table droppri02 drop primary key;",
+      "actual": "ALTER TABLE operation is not implemented",
+      "category": "DROP PRIMARY KEY 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 227,
+      "sql": "show create table droppri02;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\ndroppri02  ¦  CREATE TABLE `droppri02` (\\n  `col1` int NOT NULL AUTO_INCREMENT,\\n  `col2` decimal(38,0) NOT NULL,\\n  `col3` char(1) NOT NULL,\\n  `col4` varchar(65535) NOT NULL,\\n  `col5` float DEFAULT NULL,\\n  PRIMARY KEY (`col1`,`col2`,`col3`)\\n)",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 228,
+      "sql": "show columns from droppri02;",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\ncol1  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦  auto_increment  ¦    𝄀\ncol2  ¦  DECIMAL(38,0)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\ncol3  ¦  CHAR(1)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\ncol4  ¦  VARCHAR(65535)  ¦  NO  ¦    ¦  null  ¦    ¦    𝄀\ncol5  ¦  FLOAT(0)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 238,
+      "sql": "prepare s1 from 'alter table prepare01 drop primary key';",
+      "actual": "ALTER TABLE operation is not implemented",
+      "category": "DROP PRIMARY KEY 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 239,
+      "sql": "execute s1;",
+      "actual": "invalid state prepared statement 's1' does not exist",
+      "category": "DROP PRIMARY PREPARE 后续级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 240,
+      "sql": "show create table prepare01;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nprepare01  ¦  CREATE TABLE `prepare01` (\\n  `col1` int NOT NULL,\\n  `col2` char(1) DEFAULT NULL,\\n  PRIMARY KEY (`col1`)\\n)",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 241,
+      "sql": "show columns from prepare01;",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\ncol1  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\ncol2  ¦  CHAR(1)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 243,
+      "sql": "execute s2;",
+      "actual": "Multiple primary key defined",
+      "category": "DROP PRIMARY 未执行后的主键状态级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 244,
+      "sql": "show create table prepare01;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nprepare01  ¦  CREATE TABLE `prepare01` (\\n  `col1` int NOT NULL,\\n  `col2` char(1) DEFAULT NULL,\\n  PRIMARY KEY (`col1`)\\n)",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 245,
+      "sql": "show columns from prepare01;",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\ncol1  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\ncol2  ¦  CHAR(1)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 273,
+      "sql": "show create table test01;",
+      "actual": "internal error: do not have privilege to execute the statement",
+      "category": "既有 SHOW 权限结果差异"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 274,
+      "sql": "show columns from test01;",
+      "actual": "internal error: do not have privilege to execute the statement",
+      "category": "既有 SHOW 权限结果差异"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 275,
+      "sql": "alter table test01 drop primary key;",
+      "actual": "ALTER TABLE operation is not implemented",
+      "category": "DROP PRIMARY KEY 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 276,
+      "sql": "show create table test01;",
+      "actual": "internal error: do not have privilege to execute the statement",
+      "category": "既有 SHOW 权限结果差异"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 277,
+      "sql": "show columns from test01;",
+      "actual": "internal error: do not have privilege to execute the statement",
+      "category": "既有 SHOW 权限结果差异"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 279,
+      "sql": "show create table test01;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\ntest01  ¦  CREATE TABLE `test01` (\\n  `col1` int NOT NULL,\\n  `col2` varchar(10) DEFAULT NULL,\\n  PRIMARY KEY (`col1`)\\n)",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 280,
+      "sql": "show columns from test01;",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\ncol1  ¦  INT(32)  ¦  NO  ¦  PRI  ¦  null  ¦    ¦    𝄀\ncol2  ¦  VARCHAR(10)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 292,
+      "sql": "alter table mix01 modify col1 float after col3, change column col2 col2New double, rename column col3 to newCol3, add constraint primary key(col1);",
+      "actual": "SQL statement is not implemented",
+      "category": "多操作 ALTER TABLE 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 293,
+      "sql": "insert into mix01 (col1, col2, col3, col4) values (3, 'w', 37283.323, 'dswhjkfrewr');",
+      "actual": "internal error: Can't cast '37283.323' to CHAR type. Src length 9 is larger than Dest length 1",
+      "category": "既有 CHAR 转换差异"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 294,
+      "sql": "alter table mix01 add column col5 int after col1, rename column col2new to newnewCol2;",
+      "actual": "SQL statement is not implemented",
+      "category": "多操作 ALTER TABLE 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 295,
+      "sql": "select * from mix01;",
+      "actual": "➤ col1[4,32,0]  ¦  col2[3,39,0]  ¦  col3[1,1,0]  ¦  col4[12,-1,0]  𝄀\n1  ¦  2  ¦  a  ¦  w3uir34jn2k48ujf4  𝄀\n2  ¦  3  ¦  d  ¦  3289u3ji2dff43",
+      "category": "行值或结果元数据差异"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 296,
+      "sql": "alter table mix01 rename column col2new to newnewCol2, drop primary key;",
+      "actual": "SQL statement is not implemented",
+      "category": "多操作 ALTER TABLE 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 297,
+      "sql": "show create table mix01;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nmix01  ¦  CREATE TABLE `mix01` (\\n  `col1` int DEFAULT NULL,\\n  `col2` decimal(38,0) DEFAULT NULL,\\n  `col3` char(1) DEFAULT NULL,\\n  `col4` varchar(100) DEFAULT NULL\\n)",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 298,
+      "sql": "delete from mix01 where newnewcol2 = 2;",
+      "actual": "invalid input: column newnewcol2 does not exist",
+      "category": "多操作 ALTER 后的缺列级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 299,
+      "sql": "update mix01 set newnewcol2 = 8290432.324 where newcol3 = 'd';",
+      "actual": "invalid input: column newcol3 does not exist",
+      "category": "多操作 ALTER 后的缺列级联"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 300,
+      "sql": "select * from mix01;",
+      "actual": "➤ col1[4,32,0]  ¦  col2[3,39,0]  ¦  col3[1,1,0]  ¦  col4[12,-1,0]  𝄀\n1  ¦  2  ¦  a  ¦  w3uir34jn2k48ujf4  𝄀\n2  ¦  3  ¦  d  ¦  3289u3ji2dff43",
+      "category": "行值或结果元数据差异"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 301,
+      "sql": "show create table mix01;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nmix01  ¦  CREATE TABLE `mix01` (\\n  `col1` int DEFAULT NULL,\\n  `col2` decimal(38,0) DEFAULT NULL,\\n  `col3` char(1) DEFAULT NULL,\\n  `col4` varchar(100) DEFAULT NULL\\n)",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 302,
+      "sql": "show columns from mix01;",
+      "actual": "➤ Field[1,0,0]  ¦  Type[1,0,0]  ¦  Null[1,0,0]  ¦  Key[1,0,0]  ¦  Default[1,0,0]  ¦  Extra[1,0,0]  ¦  Comment[1,0,0]  𝄀\ncol1  ¦  INT(32)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol2  ¦  DECIMAL(38,0)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol3  ¦  CHAR(1)  ¦  YES  ¦    ¦  null  ¦    ¦    𝄀\ncol4  ¦  VARCHAR(100)  ¦  YES  ¦    ¦  null  ¦    ¦",
+      "category": "SHOW CREATE/SHOW COLUMNS 输出差异（含 DROP PRIMARY 后续）"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 322,
+      "sql": "alter table table01 drop primary key;",
+      "actual": "ALTER TABLE operation is not implemented",
+      "category": "DROP PRIMARY KEY 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 330,
+      "sql": "insert into t1 select result ,result from generate_series(1, 20000000) g;",
+      "actual": "query interrupted",
+      "category": "大结果 generate_series 取消/预算"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 331,
+      "sql": "alter table t1 drop primary key;",
+      "actual": "ALTER TABLE operation is not implemented",
+      "category": "DROP PRIMARY KEY 未实现"
+    },
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "row": 335,
+      "sql": "select count(*) from t2;",
+      "actual": "➤ count(*)[-5,64,0]  𝄀\n0",
+      "category": "行值或结果元数据差异"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 17,
+      "sql": "create unique index idx on t2(col2) comment 'create varchar index';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 43 near \" comment 'create varchar index';\";",
+      "category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 62,
+      "sql": "create unique index x ON t7(a) comment 'x';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 38 near \" comment 'x';\";",
+      "category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 63,
+      "sql": "show create table t7;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt7  ¦  CREATE TABLE `t7` (\\n  `a` int DEFAULT NULL,\\n  `b` int DEFAULT NULL\\n)",
+      "category": "含索引 COMMENT 的 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 67,
+      "sql": "create index x ON t8(a) comment 'x';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 31 near \" comment 'x';\";",
+      "category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 68,
+      "sql": "show create table t8;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt8  ¦  CREATE TABLE `t8` (\\n  `a` int DEFAULT NULL,\\n  `b` int DEFAULT NULL\\n)",
+      "category": "含索引 COMMENT 的 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 71,
+      "sql": "create table t9(a int, b int, unique key(a) comment 'a');",
+      "actual": "table constraint is not implemented",
+      "category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 72,
+      "sql": "show create table t9;",
+      "actual": "no such table create_index.t9",
+      "category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 73,
+      "sql": "drop table t9;",
+      "actual": "no such table create_index.t9",
+      "category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 75,
+      "sql": "create table t10(a int, b int, key(a) comment 'a');",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 45 near \" comment 'a');\";",
+      "category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 76,
+      "sql": "show create table t10;",
+      "actual": "no such table create_index.t10",
+      "category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 77,
+      "sql": "drop table t10;",
+      "actual": "no such table create_index.t10",
+      "category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 79,
+      "sql": "create table t11(a int, b int, unique key(a) comment 'a');",
+      "actual": "table constraint is not implemented",
+      "category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 80,
+      "sql": "create unique index x ON t11(a) comment 'x';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 39 near \" comment 'x';\";",
+      "category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 81,
+      "sql": "create index xx ON t11(a) comment 'xx';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 33 near \" comment 'xx';\";",
+      "category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 82,
+      "sql": "show create table t11;",
+      "actual": "no such table create_index.t11",
+      "category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 83,
+      "sql": "drop table t11;",
+      "actual": "no such table create_index.t11",
+      "category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 142,
+      "sql": "set @idxsql = concat(\"select count(*) from `\", (SELECT index_table_name FROM mo_catalog.mo_indexes WHERE column_name = 'lmethod'), \"`\");",
+      "actual": "subqueries are not implemented here",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 143,
+      "sql": "prepare err1 from @novar;",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 6 near \"@novar;\";",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 144,
+      "sql": "prepare s1 from @idxsql;",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 7 near \"@idxsql;\";",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 145,
+      "sql": "execute s1;",
+      "actual": "invalid state prepared statement 's1' does not exist",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 146,
+      "sql": "drop prepare s1;",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 12 near \" prepare s1;\";",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 10,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx1\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 24,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx2\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 36,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx3\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 49,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx4\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 61,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx5\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 72,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx6\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 77,
+      "sql": "create index idx7 using BTREE on t1(name);",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 23 near \" using BTREE on t1(name);\";",
+      "category": "CREATE INDEX USING BTREE 语法位置未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 79,
+      "sql": "show index from t1;",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  id  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  id",
+      "category": "CREATE INDEX USING 失败后的 SHOW 差异"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 80,
+      "sql": "show create table t1;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt1  ¦  CREATE TABLE `t1` (\\n  `id` int NOT NULL,\\n  `name` varchar(255) DEFAULT NULL,\\n  `age` int DEFAULT NULL,\\n  PRIMARY KEY (`id`)\\n)",
+      "category": "CREATE INDEX USING 失败后的 SHOW 差异"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 81,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx7\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 10,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx1\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 13,
+      "sql": "ALTER TABLE t1 DROP PRIMARY KEY, ADD PRIMARY KEY (id, id2);",
+      "actual": "SQL statement is not implemented",
+      "category": "DROP/ADD PRIMARY 多操作 ALTER 未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 14,
+      "sql": "show index from t1;",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt1  ¦  1  ¦  idx1  ¦  1  ¦  name  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦  YES  ¦    ¦    ¦    ¦    ¦  YES  ¦  name  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  id  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  id",
+      "category": "多操作 ALTER 后的 SHOW 差异"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 15,
+      "sql": "show create table t1;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt1  ¦  CREATE TABLE `t1` (\\n  `id` varchar(20) NOT NULL,\\n  `name` varchar(255) DEFAULT NULL,\\n  `age` int DEFAULT NULL,\\n  `id2` varchar(20) DEFAULT NULL,\\n  PRIMARY KEY (`id`),\\n  KEY `idx1` (`name`)\\n)",
+      "category": "多操作 ALTER 后的 SHOW 差异"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 16,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx1\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 22,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx1\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 31,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx2\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 34,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx2\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 44,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx3\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 47,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx3\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 60,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx4\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 63,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx4\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 67,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx4\";",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/alter_add_unique_index.sql",
+      "row": 15,
+      "sql": "ALTER TABLE t0 ADD UNIQUE KEY `unique_compound_key`(col1, col2) COMMENT 'Unique constraint for VARCHAR and DATETIME';",
+      "actual": "ALTER TABLE operation is not implemented",
+      "category": "ALTER ADD UNIQUE KEY COMMENT 未实现"
+    },
+    {
+      "scope": "ddl/alter_add_unique_index.sql",
+      "row": 36,
+      "sql": "ALTER TABLE t1 ADD UNIQUE KEY `unique_decimal_date_key`(col1, col2) COMMENT 'Unique constraint for DECIMAL and DATE';",
+      "actual": "ALTER TABLE operation is not implemented",
+      "category": "ALTER ADD UNIQUE KEY COMMENT 未实现"
+    },
+    {
+      "scope": "ddl/alter_add_unique_index.sql",
+      "row": 48,
+      "sql": "ALTER TABLE t3 ADD UNIQUE KEY `unique_empty_char`(col2) COMMENT 'Unique constraint for empty char';",
+      "actual": "ALTER TABLE operation is not implemented",
+      "category": "ALTER ADD UNIQUE KEY COMMENT 未实现"
+    },
+    {
+      "scope": "ddl/alter_add_unique_index.sql",
+      "row": 61,
+      "sql": "CREATE TABLE `files_related_mph` (\n`id` int(11) NOT NULL AUTO_INCREMENT,\n`file_id` int(11) DEFAULT NULL,\n`related_id` int(11) DEFAULT NULL,\n`related_type` varchar(255) DEFAULT NULL,\n`field` varchar(255) DEFAULT NULL,\n`order` double DEFAULT NULL,\nPRIMARY KEY (`id`),\nKEY `files_related_mph_fk` (`file_id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+      "actual": "statement contains unsupported clauses",
+      "category": "既有 CREATE TABLE 形状缺口"
+    },
+    {
+      "scope": "ddl/alter_add_unique_index.sql",
+      "row": 63,
+      "sql": "alter table `files_related_mph` add index `files_related_mph_oidx`(`order`);",
+      "actual": "no such table alter_add_unique_index.files_related_mph",
+      "category": "建表失败后的 ALTER/DROP 级联"
+    },
+    {
+      "scope": "ddl/alter_add_unique_index.sql",
+      "row": 65,
+      "sql": "drop table files_related_mph;",
+      "actual": "no such table alter_add_unique_index.files_related_mph",
+      "category": "建表失败后的 ALTER/DROP 级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 25,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't1' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 37,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't1';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 65,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't2' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 77,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't2';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 104,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't3' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 116,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't3';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 143,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't4' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 155,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't4';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 182,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't5' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 194,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't5';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 220,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't6' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 232,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't6';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 260,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't7' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 272,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't7';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 299,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't8' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 311,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't8';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 332,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't9' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 347,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't9' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 359,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't9';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 385,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't10' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 386,
+      "sql": "create unique index idx on t10(col2) comment 'create varchar index';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 44 near \" comment 'create varchar index';\";",
+      "category": "索引 COMMENT 直接语法缺口"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 400,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't10' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 412,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't10';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 436,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't11' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 437,
+      "sql": "create index x11 ON t11(a) comment 'xxxxxxx';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 34 near \" comment 'xxxxxxx';\";",
+      "category": "索引 COMMENT 直接语法缺口"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 438,
+      "sql": "create index x12 ON t11(b, c) comment 'yyyyyyyyy';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 37 near \" comment 'yyyyyyyyy';\";",
+      "category": "索引 COMMENT 直接语法缺口"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 452,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't11' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 464,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't11';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 466,
+      "sql": "drop index x11 on t11;",
+      "actual": "internal error: not found index: x11",
+      "category": "索引 COMMENT 创建失败后的 DROP 级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 467,
+      "sql": "drop index x12 on t11;",
+      "actual": "internal error: not found index: x12",
+      "category": "索引 COMMENT 创建失败后的 DROP 级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 481,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't11' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 494,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't11';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 498,
+      "sql": "create index idx_1 on t12(a, b) comment 'xxxxxxx';",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 39 near \" comment 'xxxxxxx';\";",
+      "category": "索引 COMMENT 直接语法缺口"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 512,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't12' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 524,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't12';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 526,
+      "sql": "create index idx_1 on t12(a, b);",
+      "actual": "null",
+      "category": "重复索引创建诊断差异"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 540,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't12' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 552,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't12';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 568,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't12' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "actual": "no such table mo_catalog.mo_indexes",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 580,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't12';",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 594,
+      "sql": "create table t13(\na int primary key,\nb varchar(100),\nc varchar(100),\nd int,\nunique key uk_d(d),\nkey idx_b(b),\nfulltext index ftidx(b, c)\n);",
+      "actual": "table constraint is not implemented",
+      "category": "FULLTEXT INDEX 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 601,
+      "sql": "select\nindex_name,\ncolumn_name,\nif(index_type = '', '<empty>', index_type) as index_type\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't13'\norder by index_name, seq_in_index;",
+      "actual": "SQL parser error: table \"statistics\" does not exist",
+      "category": "information_schema.statistics 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 602,
+      "sql": "drop table t13;",
+      "actual": "no such table db6.t13",
+      "category": "FULLTEXT 建表失败级联"
+    },
+    {
+      "scope": "subquery/from-subquery.sql",
+      "row": 53,
+      "sql": "select max(ti),min(si),avg(fl) from (select * from t1) sub where id < 4 || id > 5;",
+      "actual": "expression operator is not implemented",
+      "category": "派生来源中的表达式 operator 缺口"
+    },
+    {
+      "scope": "subquery/from-subquery.sql",
+      "row": 54,
+      "sql": "select max(ti)+10,min(si)-1,avg(fl) from (select * from t1) sub where id < 4 || id > 5;",
+      "actual": "expression operator is not implemented",
+      "category": "派生来源中的表达式 operator 缺口"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 154,
+      "sql": "select * from (t1 join t2 on t1.a = t2.a);",
+      "actual": "joins, table aliases and table functions are not implemented",
+      "category": "括号 JOIN 来源未实现"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 169,
+      "sql": "select * from t1,t2 join t3 on a=b;",
+      "actual": "mixing comma sources and JOIN is not implemented",
+      "category": "逗号与 JOIN 混用未实现"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 176,
+      "sql": "insert into t2 select result/100,result%100 from generate_series(1,10000,1) g;",
+      "actual": "Data truncation: value is out of range or has wrong type for a",
+      "category": "generate_series 算术写入转换差异"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 177,
+      "sql": "select t1.a,t1.b from t1 join t2 on t1.b=t2.a and t1.b=t2.b order by t1.a desc limit 4;",
+      "actual": "➤ a[4,32,0]  ¦  b[4,32,0]",
+      "category": "大结果 JOIN 写入后的空结果差异"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 178,
+      "sql": "select t2.a,t2.b from t2 join t1 on t2.a=t1.b and t2.b=t1.a order by t2.a desc limit 4;",
+      "actual": "➤ a[4,32,0]  ¦  b[4,32,0]",
+      "category": "大结果 JOIN 写入后的空结果差异"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 185,
+      "sql": "select t1.a,t1.b,t2.a,t2.b from t1 left join t2 on t1.b=t2.b order by t1.b desc limit 4;",
+      "actual": "join candidate processing exceeds 128 MiB",
+      "category": "JOIN 候选处理预算"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 186,
+      "sql": "select t1.a,t1.b,t2.a,t2.b from t1 right join t2 on t1.b=t2.b order by t1.b desc limit 4;",
+      "actual": "join candidate processing exceeds 128 MiB",
+      "category": "JOIN 候选处理预算"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 187,
+      "sql": "select * from t1 where t1.b in (select b from t2) order by t1.b desc limit 4;",
+      "actual": "subqueries exceed 1000000 comparison budget",
+      "category": "子查询比较预算"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 188,
+      "sql": "select * from t1 where t1.b not in (select b from t2) order by t1.b desc limit 4;",
+      "actual": "subqueries exceed 1000000 comparison budget",
+      "category": "子查询比较预算"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 192,
+      "sql": "select * from mo_catalog.mo_indexes where name = 'idx1' and table_id = (select rel_id from mo_catalog.mo_tables where relname = 't1');",
+      "actual": "SQL parser error: table \"mo_indexes\" does not exist",
+      "category": "mo_indexes 虚拟目录未实现"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 199,
+      "sql": "create table x2 as select * from x1 limit 10;",
+      "actual": "statement contains unsupported clauses",
+      "category": "CTAS LIMIT 未实现"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 200,
+      "sql": "select count(*) from x2 inner join x1 on x1.a = x2.a;",
+      "actual": "no such table join.x2",
+      "category": "CTAS 失败后的缺表级联"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 201,
+      "sql": "select * from x2 inner join x1 on x1.a = x2.a order by x1.a limit 10;",
+      "actual": "no such table join.x2",
+      "category": "CTAS 失败后的缺表级联"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 203,
+      "sql": "drop table x2;",
+      "actual": "no such table join.x2",
+      "category": "CTAS 失败后的缺表级联"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 17,
+      "sql": "select mo_ctl('dn', 'flush', 'd1.t1');",
+      "actual": "not supported: command FLUSH not supported",
+      "category": "mo_ctl FLUSH 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 19,
+      "sql": "select mo_ctl('dn', 'flush', 'd1.t2');",
+      "actual": "not supported: command FLUSH not supported",
+      "category": "mo_ctl FLUSH 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 21,
+      "sql": "select mo_ctl('dn', 'flush', 'd1.t3');",
+      "actual": "not supported: command FLUSH not supported",
+      "category": "mo_ctl FLUSH 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 23,
+      "sql": "explain select t2.c1 from t2 left join t1 on t1.c1 =t2.c1;",
+      "actual": "statement contains unsupported clauses",
+      "category": "JOIN EXPLAIN 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 25,
+      "sql": "explain select t1.c1,t2.c1 from t2 left join t1 on t1.c1 =t2.c1;",
+      "actual": "statement contains unsupported clauses",
+      "category": "JOIN EXPLAIN 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 27,
+      "sql": "explain select t3.c1 from t3 left join t1 on t1.c1 =t3.c1 and t1.c1 > t3.c2 where t3.c1<10;",
+      "actual": "statement contains unsupported clauses",
+      "category": "JOIN EXPLAIN 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 29,
+      "sql": "explain select t1.c1,t3.c1 from t3 left join t1 on t1.c1 =t3.c1 where t3.c1<10;",
+      "actual": "statement contains unsupported clauses",
+      "category": "JOIN EXPLAIN 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 31,
+      "sql": "explain select t2.c1 from t2 left join t1 on t1.c1 =t2.c2;",
+      "actual": "statement contains unsupported clauses",
+      "category": "JOIN EXPLAIN 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 33,
+      "sql": "explain select t3.c1 from t3 left join t2 on t3.c2=t2.c2;",
+      "actual": "statement contains unsupported clauses",
+      "category": "JOIN EXPLAIN 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 35,
+      "sql": "explain select t2.c1 from t2 left join (select t3.c1,t3.c2 from t1 join t3 on t1.c1=t3.c1) v1 on t2.c1 =v1.c1 and t2.c2=v1.c2;",
+      "actual": "statement contains unsupported clauses",
+      "category": "JOIN EXPLAIN 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 37,
+      "sql": "explain select t2.c1 from t2 left join (select t3.c1,t3.c2 from t1 join t3 on t1.c1=t3.c1 limit 5000) v1 on t2.c1 =v1.c1;",
+      "actual": "statement contains unsupported clauses",
+      "category": "JOIN EXPLAIN 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 103,
+      "sql": "SELECT DISTINCT ROUTINE_SCHEMA, ROUTINE_NAME, PARAMS.PARAMETER FROM ROUTINES LEFT JOIN ( SELECT SPECIFIC_SCHEMA, SPECIFIC_NAME, GROUP_CONCAT(CONCAT(DATA_TYPE, ' ', PARAMETER_NAME) ORDER BY ORDINAL_POSITION SEPARATOR ', ') PARAMETER, ROUTINE_TYPE FROM PARAMETERS GROUP BY SPECIFIC_SCHEMA, SPECIFIC_NAME, ROUTINE_TYPE ) PARAMS ON ROUTINES.ROUTINE_SCHEMA = PARAMS.SPECIFIC_SCHEMA AND ROUTINES.ROUTINE_NAME = PARAMS.SPECIFIC_NAME AND ROUTINES.ROUTINE_TYPE = PARAMS.ROUTINE_TYPE WHERE ROUTINE_SCHEMA = 'specific_name01' ORDER BY ROUTINE_SCHEMA;",
+      "actual": "GROUP_CONCAT modifier is not implemented",
+      "category": "GROUP_CONCAT 修饰未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 112,
+      "sql": "create table x2 as select * from x1 order by a limit 10;",
+      "actual": "statement contains unsupported clauses",
+      "category": "CTAS ORDER/LIMIT 未实现"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 113,
+      "sql": "select count(*) from x2 left join x1 on x1.a = x2.a;",
+      "actual": "no such table d1.x2",
+      "category": "CTAS 失败后的缺表级联"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 114,
+      "sql": "select * from x2 left join x1 on x1.a = x2.a order by x1.a limit 10;",
+      "actual": "no such table d1.x2",
+      "category": "CTAS 失败后的缺表级联"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 116,
+      "sql": "drop table x2;",
+      "actual": "no such table d1.x2",
+      "category": "CTAS 失败后的缺表级联"
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "row": 129,
+      "sql": "explain select o.id from t_order o join t_summary d on d.id = o.id left join (select distinct id from t_mapping) m on m.id = o.id where o.id = CAST(d.id AS INT);",
+      "actual": "statement contains unsupported clauses",
+      "category": "JOIN EXPLAIN 未实现"
+    }
+  ],
+  "product_and_test_sha256": {
+    "crates/kernel/src/aggregate.rs": "50d0c2a4c1aebe35e78b5b002fdf67a3cb9c411e41dedffd539b48b688ca3301",
+    "crates/kernel/src/catalog_query.rs": "cde3d0cad1ac5ab01e59ffd3221c4952570126b172403943dc130c9dd699ca3e",
+    "crates/kernel/src/engine.rs": "63d8a420af014f2bb6b64a577afc8b16695d3acae612b26ccdc95b0a8831357b",
+    "crates/kernel/src/engine/role_inheritance.rs": "bc83ddc8bcce1e9156b58b9cb0bc3885a63c3d955e3a5a2918958acbc079dddc",
+    "crates/kernel/src/engine/temporary.rs": "6f218fbc11c19b46a3d15c8eb129b38651b5b7bb8d683c2cf9921a3b5259601e",
+    "crates/kernel/src/expr.rs": "57f99f90bc9e3b78457de66db912005eff642133d39aa589c8f763140dbf9310",
+    "crates/kernel/src/indexes.rs": "46bcefe58a18c89c290fe8aba2d15c84601ec1e8832617cab5ab615a8c097970",
+    "crates/kernel/src/join.rs": "1da08e063d173753b512a379f2d7c7c92b6e0c4f5ee63a42e343905c42262056",
+    "crates/kernel/src/ownership.rs": "f289023f120a38203a567d233af7e3d549168a1968a2b0cb513ba996dda02b8f",
+    "crates/kernel/src/query.rs": "aa40e9ee8515225e43ce17bafd356843aec5bca1663eff7c0d0f9eb2f2fabb7a",
+    "crates/kernel/src/schema.rs": "1bcdad319dbabe171dae5669c696851da8bab960317a83b047a18c37b60060f7",
+    "crates/kernel/src/series.rs": "9eea8d98c2b1298bb5a64fecc0bdafa986fef34f19a7ab56ae00475f8fc5ad94",
+    "crates/kernel/src/sql.rs": "0eb3a68e175c6614aea612d499ebdb17b9d794b65ea46b1697cb8df6ab55ec2b",
+    "crates/kernel/src/storage.rs": "56b7b778d435de94f008a12e92fe75f4595edc1d063ee9900c62ce0ebb33583c",
+    "crates/kernel/src/types.rs": "39a72a4e893ff84a3828c3880ddd37719e0a629e93dbbce89ea55ed09de492ae",
+    "crates/kernel/src/views.rs": "f58d0d357d8d25cbaab92515452e9173b4a084ce9fc87d4394d774a27710e61c",
+    "crates/kernel/src/write.rs": "6f83c5cefbb5b528ec01dfab05e53d3c4d6361301e2556e9de293df5f4cb7356",
+    "crates/kernel/src/write_tests.rs": "99d24daa66466dd320c33601d44c4939bd04066c37f3cde0d3f3d0d2c0173bf9",
+    "crates/kernel/tests/composite_primary_key.rs": "e40749057a2bf7f5b5505300c44e505893afebb5e75c754117b57606cea09046",
+    "crates/kernel/tests/create_index.rs": "82a6bd4f6b186b2416e3da61282dfc3084d72174f17579f3f61dda839ccdd862",
+    "crates/kernel/tests/primary_key_update.rs": "b7aacb2701a7d5cfbe13d47f9aaefaf32013f7c8be0cd504e154d47fc059cf0a"
+  },
+  "not_run": [
+    "make check",
+    "1009",
+    "历史长清单",
+    "全仓 Go race/vet",
+    "make experiments"
+  ],
+  "boundaries": [
+    "未修改官方 case/result/tester/comparator；tester 保留既有 RSMetaData.java 补丁。",
+    "未伪造 mo_indexes 或内部索引表；未实现索引 COMMENT、DROP PRIMARY、多操作 ALTER、外部表或 UUID。",
+    "未修改已交付的派生 JOIN、字符串函数或其他无关 SQL 能力。",
+    "未清理 target，未触碰现有 MO 容器或数据；未实现统一事务、Data Branch 或分布式协议。"
+  ]
+}

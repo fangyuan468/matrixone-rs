@@ -8,6 +8,7 @@ use redb::{ReadableTable, WriteTransaction};
 use sqlparser::ast::*;
 use std::{
     collections::{BTreeMap, HashSet},
+    fmt::Write,
     sync::atomic::AtomicBool,
 };
 
@@ -361,12 +362,81 @@ fn primary_id(value: &Cell, field: &Field) -> Result<i64> {
     }
 }
 
-fn duplicate_primary(value: &Cell, field: &Field) -> Result<Error> {
-    let value = match (value, &field.kind) {
+fn encoded_primary_row_key(table: &str, schema: &Schema, row: &[Cell]) -> Result<String> {
+    fn variable(bytes: &mut Vec<u8>, tag: u8, value: &[u8]) -> Result<()> {
+        bytes.push(tag);
+        bytes.extend_from_slice(&u64::try_from(value.len()).map_err(storage)?.to_be_bytes());
+        bytes.extend_from_slice(value);
+        Ok(())
+    }
+
+    let mut bytes = Vec::new();
+    for &column in &schema.primary {
+        let value = row
+            .get(column)
+            .ok_or_else(|| storage("invalid primary column"))?;
+        match value {
+            Cell::Int(value) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&value.to_be_bytes());
+            }
+            Cell::UInt(value) => {
+                bytes.push(2);
+                bytes.extend_from_slice(&value.to_be_bytes());
+            }
+            Cell::Float(value) if value.is_finite() => {
+                bytes.push(3);
+                let value = if *value == 0.0 { 0.0 } else { *value };
+                bytes.extend_from_slice(&value.to_bits().to_be_bytes());
+            }
+            Cell::Decimal(value) => variable(&mut bytes, 4, value.as_bytes())?,
+            Cell::Date(value) => variable(&mut bytes, 5, value.as_bytes())?,
+            Cell::DateTime(value) => variable(&mut bytes, 6, value.as_bytes())?,
+            Cell::Timestamp(value) => variable(&mut bytes, 7, value.as_bytes())?,
+            Cell::Text(value) => variable(&mut bytes, 8, value.as_bytes())?,
+            Cell::Time(value) => {
+                bytes.push(9);
+                bytes.extend_from_slice(&value.to_be_bytes());
+            }
+            Cell::Binary(value) => variable(&mut bytes, 10, value)?,
+            _ => return Err(bad("invalid primary key")),
+        }
+        if bytes.len() > MAX_SCAN / 2 {
+            return Err(Error::resource(
+                "primary key exceeds local-alpha write budget",
+            ));
+        }
+    }
+    let mut encoded = String::with_capacity(bytes.len() * 2 + 1);
+    encoded.push('k');
+    for byte in bytes {
+        write!(&mut encoded, "{byte:02x}").map_err(storage)?;
+    }
+    Ok(format!("{table}/{encoded}"))
+}
+
+fn primary_row_key(table: &str, schema: &Schema, row: &[Cell]) -> Result<String> {
+    if !schema.extended_primary_format()
+        && let Some(primary) = schema.single_primary()
+    {
+        return Ok(row_key(
+            table,
+            primary_id(&row[primary], &schema.fields[primary])?,
+        ));
+    }
+    if schema.primary.is_empty() {
+        return Err(storage("missing primary key"));
+    }
+    encoded_primary_row_key(table, schema, row)
+}
+
+fn primary_value(value: &Cell, field: &Field) -> Result<String> {
+    Ok(match (value, &field.kind) {
         (Cell::Int(value), Kind::Bool) => (value != &0).to_string(),
         (Cell::Int(value), _) => value.to_string(),
         (Cell::UInt(value), _) => value.to_string(),
-        (Cell::Date(value), _) => value.clone(),
+        (Cell::Float(value), _) => value.to_string(),
+        (Cell::Decimal(value) | Cell::Date(value) | Cell::Text(value), _) => value.clone(),
         (Cell::Time(value), Kind::Time(scale)) => crate::time::format(*value, *scale),
         (Cell::DateTime(value), Kind::DateTime(scale))
         | (Cell::Timestamp(value), Kind::Timestamp(scale)) => {
@@ -376,12 +446,34 @@ fn duplicate_primary(value: &Cell, field: &Field) -> Result<Error> {
                 .ok_or_else(|| storage("invalid primary date/time"))?
                 .to_owned()
         }
+        (Cell::Binary(value), _) => String::from_utf8_lossy(value).into_owned(),
         _ => return Err(storage("invalid primary value")),
+    })
+}
+
+fn duplicate_primary(schema: &Schema, row: &[Cell]) -> Result<Error> {
+    let values = schema
+        .primary
+        .iter()
+        .map(|&column| primary_value(&row[column], &schema.fields[column]))
+        .collect::<Result<Vec<_>>>()?;
+    let columns = schema
+        .primary
+        .iter()
+        .map(|&column| schema.fields[column].name.as_str())
+        .collect::<Vec<_>>();
+    let (value, columns) = if columns.len() == 1 {
+        (values[0].clone(), columns[0].to_owned())
+    } else {
+        (
+            format!("({})", values.join(",")),
+            format!("({})", columns.join(",")),
+        )
     };
     Ok(Error::new(
         1062,
         "23000",
-        format!("Duplicate entry '{value}' for key '{}'", field.name),
+        format!("Duplicate entry '{value}' for key '{columns}'"),
     ))
 }
 
@@ -596,6 +688,11 @@ pub(crate) fn execute(
                     1
                 })
                 .max(if schema.indexes.is_empty() { 1 } else { 58 })
+                .max(if schema.extended_primary_format() {
+                    65
+                } else {
+                    1
+                })
                 .max(
                     if schema.fields.iter().any(|field| field.default.is_some()) {
                         53
@@ -666,7 +763,7 @@ pub(crate) fn execute(
                 ));
             }
             if schema.indexes.iter().any(|index| index.name == name)
-                || (name == "primary" && schema.primary.is_some())
+                || (name == "primary" && !schema.primary.is_empty())
             {
                 return Err(Error::new(
                     1061,
@@ -738,6 +835,105 @@ pub(crate) fn execute(
                 .map_err(storage)?;
             #[cfg(test)]
             crate::ownership::checkpoint("index_drop_catalog_written")?;
+            Ok(Reply::default())
+        }
+        Command::AlterAddPrimary(object, columns) => {
+            let name = table_name(&object, database)?;
+            protect_system_table(&view, &name)?;
+            view.database_exists(name.split('.').next().unwrap())?;
+            let old_schema = view.schema(&name)?;
+            if old_schema.view {
+                return Err(Error::new(
+                    20101,
+                    "HY000",
+                    "internal error: do not have privilege to execute the statement",
+                ));
+            }
+            if !old_schema.primary.is_empty() {
+                return Err(crate::schema::multiple_primary());
+            }
+            let primary = crate::schema::primary_columns(&old_schema.fields, &columns)?;
+            crate::schema::validate_primary(&old_schema.fields, &primary)?;
+            let mut schema = old_schema.clone();
+            schema.primary = primary;
+            for &column in &schema.primary {
+                schema.fields[column].nullable = false;
+            }
+
+            let old_rows = view.rows(&name, cancel, None)?;
+            let mut new_rows = Vec::with_capacity(old_rows.len());
+            let mut keys = HashSet::new();
+            let mut size = 0usize;
+            for (key, row) in old_rows.iter() {
+                check_cancel(cancel)?;
+                if row.len() != schema.fields.len() {
+                    return Err(storage("row does not match schema"));
+                }
+                for &column in &schema.primary {
+                    if row[column] == Cell::Null {
+                        coerce(Cell::Null, &schema.fields[column])?;
+                    }
+                }
+                let new_key = primary_row_key(&view.key(&name), &schema, row)?;
+                if !keys.insert(new_key.clone()) {
+                    return Err(duplicate_primary(&schema, row)?);
+                }
+                size = size
+                    .saturating_add(key.len())
+                    .saturating_add(new_key.len())
+                    .saturating_add(serde_json::to_vec(row).map_err(storage)?.len());
+                if size > MAX_SCAN {
+                    return Err(Error::resource(
+                        "ALTER TABLE exceeds local-alpha write budget",
+                    ));
+                }
+                new_rows.push((new_key, row.clone()));
+            }
+            let index_changes = crate::indexes::prepare_reshape(
+                tx,
+                &view.key(&name),
+                &old_schema,
+                &schema,
+                &old_rows,
+                &new_rows,
+                cancel,
+            )?;
+            let data = serde_json::to_vec(&schema).map_err(storage)?;
+            let new_rows = new_rows
+                .into_iter()
+                .map(|(key, row)| Ok((key, serde_json::to_vec(&row).map_err(storage)?)))
+                .collect::<Result<Vec<_>>>()?;
+            check_cancel(cancel)?;
+            if schema.extended_primary_format() {
+                initialize_format(tx, FormatFeature::PersistedType)?;
+                crate::indexes::initialize(tx)?;
+                let mut format = tx.open_table(FORMAT).map_err(storage)?;
+                let version = format
+                    .get("version")
+                    .map_err(storage)?
+                    .map_or(1, |value| value.value());
+                format.insert("version", version.max(65)).map_err(storage)?;
+            }
+            tx.open_table(CATALOG)
+                .map_err(storage)?
+                .insert(view.key(&name).as_str(), data.as_slice())
+                .map_err(storage)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("alter_catalog_written")?;
+            let mut rows = tx.open_table(ROWS).map_err(storage)?;
+            for (key, _) in old_rows {
+                rows.remove(key.as_str()).map_err(storage)?;
+            }
+            for (key, value) in new_rows {
+                rows.insert(key.as_str(), value.as_slice())
+                    .map_err(storage)?;
+            }
+            drop(rows);
+            #[cfg(test)]
+            crate::ownership::checkpoint("alter_rows_written")?;
+            crate::indexes::apply(tx, index_changes)?;
+            #[cfg(test)]
+            crate::ownership::checkpoint("alter_indexes_written")?;
             Ok(Reply::default())
         }
         Command::AlterAddColumn(object, mut field, position) => {
@@ -831,10 +1027,10 @@ pub(crate) fn execute(
                 changes.push((key, bytes));
             }
             schema.fields.insert(index, field);
-            if let Some(primary) = &mut schema.primary
-                && *primary >= index
-            {
-                *primary += 1;
+            for primary in &mut schema.primary {
+                if *primary >= index {
+                    *primary += 1;
+                }
             }
             for secondary in &mut schema.indexes {
                 for column in &mut secondary.columns {
@@ -939,12 +1135,16 @@ pub(crate) fn execute(
                 // The old object remains available if this transaction rolls back.
                 schema.sequence = None;
             }
-            let rekey = schema.primary == Some(index);
-            schema.primary = match schema.primary {
-                Some(primary) if primary == index => None,
-                Some(primary) if primary > index => Some(primary - 1),
-                primary => primary,
-            };
+            let rekey = schema.primary.contains(&index);
+            if rekey {
+                schema.primary.clear();
+            } else {
+                for primary in &mut schema.primary {
+                    if *primary > index {
+                        *primary -= 1;
+                    }
+                }
+            }
             for secondary in &mut schema.indexes {
                 secondary.columns.retain(|&column| column != index);
                 for column in &mut secondary.columns {
@@ -1322,7 +1522,7 @@ pub(crate) fn execute(
                 Command::Insert(insert, _) => {
                     let indices = insert_assignments(insert, &schema, context)?;
                     let selected = indices.iter().copied().collect::<HashSet<_>>();
-                    let mut hidden = if schema.primary.is_none() {
+                    let mut hidden = if schema.primary.is_empty() {
                         Some(next_row_id(tx, &view.key(&name))?)
                     } else {
                         None
@@ -1414,34 +1614,21 @@ pub(crate) fn execute(
                     let mut keys = HashSet::new();
                     for row in rows {
                         check_cancel(cancel)?;
-                        let id = if let Some(primary) = schema.primary {
-                            primary_id(&row[primary], &schema.fields[primary])?
-                        } else {
+                        let key = if schema.primary.is_empty() {
                             let id = hidden
                                 .ok_or_else(|| Error::resource("hidden row identity exhausted"))?;
                             hidden = id.checked_add(1);
-                            id
+                            row_key(&view.key(&name), id)
+                        } else {
+                            primary_row_key(&view.key(&name), &schema, &row)?
                         };
-                        let key = row_key(&view.key(&name), id);
                         if !keys.insert(key.clone())
                             || data.get(key.as_str()).map_err(storage)?.is_some()
                         {
-                            let message = if let Some(primary) = schema.primary {
-                                let value = match &row[primary] {
-                                    Cell::UInt(value) => value.to_string(),
-                                    _ if schema.fields[primary].kind == Kind::Bool => {
-                                        (id != 0).to_string()
-                                    }
-                                    _ => id.to_string(),
-                                };
-                                format!(
-                                    "Duplicate entry '{value}' for key '{}'",
-                                    schema.fields[primary].name
-                                )
-                            } else {
-                                "duplicate primary key".into()
-                            };
-                            return Err(Error::new(1062, "23000", message));
+                            if schema.primary.is_empty() {
+                                return Err(Error::new(1062, "23000", "duplicate primary key"));
+                            }
+                            return Err(duplicate_primary(&schema, &row)?);
                         }
                         let bytes = serde_json::to_vec(&row).map_err(storage)?;
                         if !selected_source {
@@ -1506,22 +1693,13 @@ pub(crate) fn execute(
                             if changed_bytes > MAX_SCAN {
                                 return Err(Error::resource("write set exceeds 16 MiB"));
                             }
-                            let new_key = if let Some(primary) = schema.primary {
-                                row_key(
-                                    &view.key(&name),
-                                    primary_id(&new[primary], &schema.fields[primary])?,
-                                )
-                            } else {
+                            let new_key = if schema.primary.is_empty() {
                                 key.clone()
+                            } else {
+                                primary_row_key(&view.key(&name), &schema, &new)?
                             };
                             if !new_keys.insert(new_key.clone()) {
-                                let primary = schema
-                                    .primary
-                                    .ok_or_else(|| storage("duplicate hidden row identity"))?;
-                                return Err(duplicate_primary(
-                                    &new[primary],
-                                    &schema.fields[primary],
-                                )?);
+                                return Err(duplicate_primary(&schema, &new)?);
                             }
                             old_keys.insert(key.clone());
                             staged.push((key, new_key, bytes, new));
@@ -1537,10 +1715,7 @@ pub(crate) fn execute(
                         if !old_keys.contains(&key)
                             && data.get(key.as_str()).map_err(storage)?.is_some()
                         {
-                            let primary = schema
-                                .primary
-                                .ok_or_else(|| storage("duplicate hidden row identity"))?;
-                            return Err(duplicate_primary(&row[primary], &schema.fields[primary])?);
+                            return Err(duplicate_primary(&schema, &row)?);
                         }
                         replacements.insert(key, Some(bytes));
                     }

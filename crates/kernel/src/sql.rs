@@ -272,6 +272,7 @@ pub(crate) enum Command {
     CreateIndex(ObjectName, String, Vec<String>, bool),
     DropIndex(ObjectName, String, bool),
     AlterAddColumn(ObjectName, Field, Option<MySQLColumnPosition>),
+    AlterAddPrimary(ObjectName, Vec<String>),
     AlterDropColumn(ObjectName, String),
     AlterRenameColumn(ObjectName, String, String),
     CreateView(ObjectName, Query),
@@ -339,6 +340,7 @@ fn parse_with_dialect(sql: &str, legacy: bool, canonical: bool) -> Result<Statem
         }
         normalize_cast_integer_aliases(sql, &mut tokens)?;
         normalize_create_table_charset_tokens(&mut tokens);
+        normalize_key_ddl_tokens(&mut tokens);
         normalize_float_declaration_tokens(&mut tokens);
         for token in &mut tokens {
             if let Token::Word(word) = &token.token
@@ -603,6 +605,75 @@ fn normalize_create_table_charset_tokens(tokens: &mut Vec<TokenWithSpan>) {
     }
     for (index, token) in equals.into_iter().rev() {
         tokens.insert(index, token);
+    }
+}
+
+// sqlparser 0.53 requires a constraint name after ALTER ... ADD CONSTRAINT and
+// omits optional KEY from a column-level UNIQUE constraint. Remove only those
+// two redundant tokens; named constraints and table-level UNIQUE KEY stay intact.
+fn normalize_key_ddl_tokens(tokens: &mut Vec<TokenWithSpan>) {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    let word = |index: usize, name: &str| {
+        matches!(&tokens[index].token, Token::Word(word)
+            if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(name))
+    };
+    let Some(first) = positions.first().copied() else {
+        return;
+    };
+    let table = positions.get(1).is_some_and(|index| word(*index, "table"));
+    if word(first, "alter") && table {
+        let mut removals = Vec::new();
+        for window in positions.windows(4) {
+            if word(window[0], "add")
+                && word(window[1], "constraint")
+                && word(window[2], "primary")
+                && word(window[3], "key")
+            {
+                removals.push(window[1]);
+            }
+        }
+        for index in removals.into_iter().rev() {
+            tokens.remove(index);
+        }
+        return;
+    }
+    let create_table = word(first, "create")
+        && positions
+            .iter()
+            .copied()
+            .take_while(|index| !matches!(tokens[*index].token, Token::LParen))
+            .any(|index| word(index, "table"));
+    if !create_table {
+        return;
+    }
+    let mut depth = 0usize;
+    let mut removals = Vec::new();
+    for (n, index) in positions.iter().copied().enumerate() {
+        match tokens[index].token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            _ if depth == 1 && word(index, "unique") => {
+                let Some(key) = positions.get(n + 1).copied() else {
+                    continue;
+                };
+                let Some(next) = positions.get(n + 2).copied() else {
+                    continue;
+                };
+                if word(key, "key") && matches!(tokens[next].token, Token::Comma | Token::RParen) {
+                    removals.push(key);
+                }
+            }
+            _ => {}
+        }
+    }
+    for index in removals.into_iter().rev() {
+        tokens.remove(index);
     }
 }
 
@@ -1877,6 +1948,47 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                 supported(&shape, canonical)?;
             }
             let (column_def, column_position) = match &operations[0] {
+                AlterTableOperation::AddConstraint(TableConstraint::PrimaryKey {
+                    columns,
+                    index_type: None,
+                    index_options,
+                    characteristics: None,
+                    ..
+                }) if index_options.is_empty() => {
+                    return Ok(Command::AlterAddPrimary(
+                        name.clone(),
+                        columns.iter().map(|column| column.value.clone()).collect(),
+                    ));
+                }
+                AlterTableOperation::AddConstraint(TableConstraint::Index {
+                    name: Some(index_name),
+                    index_type: None,
+                    columns,
+                    ..
+                }) => {
+                    return Ok(Command::CreateIndex(
+                        name.clone(),
+                        ident(&index_name.value)?,
+                        columns.iter().map(|column| column.value.clone()).collect(),
+                        false,
+                    ));
+                }
+                AlterTableOperation::AddConstraint(TableConstraint::Unique {
+                    index_name: Some(index_name),
+                    index_type: None,
+                    columns,
+                    index_options,
+                    characteristics: None,
+                    nulls_distinct: NullsDistinctOption::None,
+                    ..
+                }) if index_options.is_empty() => {
+                    return Ok(Command::CreateIndex(
+                        name.clone(),
+                        ident(&index_name.value)?,
+                        columns.iter().map(|column| column.value.clone()).collect(),
+                        true,
+                    ));
+                }
                 AlterTableOperation::DropColumn {
                     column_name,
                     if_exists: false,
@@ -1921,7 +2033,7 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             let field = parsed.fields.remove(0);
             if (!field.nullable && field.default.is_none())
                 || field.auto_increment
-                || parsed.primary.is_some()
+                || !parsed.primary.is_empty()
                 || !parsed.indexes.is_empty()
             {
                 return Err(Error::unsupported(
