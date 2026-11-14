@@ -11,24 +11,52 @@ pub(super) fn select(
     context: EvalContext<'_>,
     prepare: bool,
 ) -> Result<(Reply, Schema)> {
-    execute(session, query, view, context, prepare, 0, &mut 0)
+    execute(session, query, view, context, prepare, true, None, 0)
 }
 
+/// INSERT SELECT writes into the target transaction; its intermediate rows are
+/// not a client result and therefore do not use the client result byte budget.
+pub(super) fn select_unbounded(
+    session: &Session,
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    prepare: bool,
+) -> Result<(Reply, Schema)> {
+    execute(session, query, view, context, prepare, false, None, 0)
+}
+
+fn forward(
+    (mut reply, schema): (Reply, Schema),
+    sink: Option<&mut crate::query::RowSink<'_>>,
+) -> Result<(Reply, Schema)> {
+    if let Some(sink) = sink {
+        for row in std::mem::take(&mut reply.rows) {
+            if !sink(row)? {
+                break;
+            }
+        }
+    }
+    Ok((reply, schema))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn execute(
     session: &Session,
     query: &Query,
     view: &View<'_>,
     context: EvalContext<'_>,
     prepare: bool,
+    charge_result: bool,
+    sink: Option<&mut crate::query::RowSink<'_>>,
     depth: usize,
-    materialized: &mut usize,
 ) -> Result<(Reply, Schema)> {
     check_cancel(&session.cancel)?;
     if let Some((inner, alias)) = crate::sql::derived(query) {
         if depth >= 8 {
             return Err(Error::resource("more than 8 nested derived tables"));
         }
-        let (reply, mut schema) = execute(
+        let (_, mut schema) = execute(
             session,
             inner,
             view,
@@ -36,9 +64,10 @@ fn execute(
                 exists_only: false,
                 ..context
             },
-            prepare,
+            true,
+            charge_result,
+            None,
             depth + 1,
-            materialized,
         )?;
         let columns = alias.map_or(&[][..], |alias| alias.columns.as_slice());
         if columns.len() > schema.fields.len() {
@@ -63,18 +92,6 @@ fn execute(
                 ));
             }
         }
-        *materialized =
-            materialized.saturating_add(serde_json::to_vec(&reply.rows).map_err(storage)?.len());
-        if *materialized > MAX_RESULT {
-            return Err(Error::resource(
-                "derived tables exceed 4 MiB materialization budget",
-            ));
-        }
-        let rows = reply
-            .rows
-            .into_iter()
-            .map(|row| (String::new(), row))
-            .collect();
         let bound = crate::relation_bind::query(query, false)?;
         if crate::aggregate::needed(&bound) {
             let (rewritten, output, plan) =
@@ -85,20 +102,46 @@ fn execute(
             return crate::query::json_result_metadata(
                 query,
                 Some(&schema),
-                crate::query::select_rows(
+                crate::query::select_rows_with(
                     &rewritten,
                     Some(output),
                     context,
                     &session.cancel,
                     prepare,
-                    || {
-                        plan.execute(
-                            rows,
+                    false,
+                    charge_result,
+                    sink,
+                    |_, _, emit, precheck| {
+                        let rows = plan.execute_with(
+                            |source| {
+                                let mut inner_sink = |row| source((String::new(), row));
+                                execute(
+                                    session,
+                                    inner,
+                                    view,
+                                    EvalContext {
+                                        exists_only: false,
+                                        ..context
+                                    },
+                                    false,
+                                    charge_result,
+                                    Some(&mut inner_sink),
+                                    depth + 1,
+                                )?;
+                                Ok(())
+                            },
                             Some(&schema),
                             select.selection.as_ref(),
                             context,
                             &session.cancel,
-                        )
+                        )?;
+                        precheck(&rows)?;
+                        for row in rows {
+                            if !emit(row)? {
+                                break;
+                            }
+                        }
+                        Ok(())
                     },
                 ),
             );
@@ -106,13 +149,59 @@ fn execute(
         return crate::query::json_result_metadata(
             query,
             Some(&schema),
-            crate::query::select_rows(
+            crate::query::select_rows_with(
                 &bound,
                 Some(schema.clone()),
                 context,
                 &session.cancel,
                 prepare,
-                || Ok(rows),
+                false,
+                charge_result,
+                sink,
+                |_, materialize, emit, precheck| {
+                    if materialize {
+                        let (reply, _) = execute(
+                            session,
+                            inner,
+                            view,
+                            EvalContext {
+                                exists_only: false,
+                                ..context
+                            },
+                            false,
+                            charge_result,
+                            None,
+                            depth + 1,
+                        )?;
+                        let rows = reply
+                            .rows
+                            .into_iter()
+                            .map(|row| (String::new(), row))
+                            .collect::<Vec<_>>();
+                        precheck(&rows)?;
+                        for row in rows {
+                            if !emit(row)? {
+                                break;
+                            }
+                        }
+                        return Ok(());
+                    }
+                    let mut inner_sink = |row| emit((String::new(), row));
+                    execute(
+                        session,
+                        inner,
+                        view,
+                        EvalContext {
+                            exists_only: false,
+                            ..context
+                        },
+                        false,
+                        charge_result,
+                        Some(&mut inner_sink),
+                        depth + 1,
+                    )?;
+                    Ok(())
+                },
             ),
         );
     }
@@ -143,20 +232,30 @@ fn execute(
             return crate::query::json_result_metadata(
                 query,
                 Some(&schema),
-                crate::query::select_rows(
+                crate::query::select_rows_with(
                     &rewritten,
                     Some(output),
                     context,
                     &session.cancel,
                     prepare,
-                    || {
-                        plan.execute(
-                            range.unwrap().rows(&session.cancel)?,
+                    false,
+                    charge_result,
+                    sink,
+                    |_, _, emit, precheck| {
+                        let rows = plan.execute_with(
+                            |source| range.unwrap().for_each(&session.cancel, source),
                             Some(&schema),
                             select.selection.as_ref(),
                             context,
                             &session.cancel,
-                        )
+                        )?;
+                        precheck(&rows)?;
+                        for row in rows {
+                            if !emit(row)? {
+                                break;
+                            }
+                        }
+                        Ok(())
                     },
                 ),
             );
@@ -164,13 +263,30 @@ fn execute(
         return crate::query::json_result_metadata(
             query,
             Some(&schema),
-            crate::query::select_rows(
+            crate::query::select_rows_with(
                 &bound,
                 Some(schema.clone()),
                 context,
                 &session.cancel,
                 prepare,
-                || range.unwrap().rows(&session.cancel),
+                false,
+                charge_result,
+                sink,
+                |_, materialize, emit, precheck| {
+                    let range = range.unwrap();
+                    if materialize {
+                        let rows = range.rows(&session.cancel)?;
+                        precheck(&rows)?;
+                        for row in rows {
+                            if !emit(row)? {
+                                break;
+                            }
+                        }
+                        Ok(())
+                    } else {
+                        range.for_each(&session.cancel, emit)
+                    }
+                },
             ),
         );
     }
@@ -208,7 +324,10 @@ fn execute(
                 )?;
             }
         }
-        return crate::join::select(query, view, context, &session.cancel, prepare);
+        return forward(
+            crate::join::select(query, view, context, &session.cancel, prepare)?,
+            sink,
+        );
     }
     let command = crate::sql::Command::Select(query.clone(), 0);
     if let Some((name, _)) = crate::table_privileges::target(&command, &session.database)? {
@@ -224,12 +343,14 @@ fn execute(
             &session.cancel,
         )?;
     }
-    view_query::select(
+    view_query::select_stream(
         query,
         view,
         context,
         &session.cancel,
         prepare,
+        charge_result,
+        sink,
         session.principal.as_ref(),
         session.secondary_roles,
     )

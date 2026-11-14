@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — LIMIT/OFFSET 与行流执行
+
+- Added/Changed：支持逗号及独立 OFFSET、完整 UINT64 参数和负参数诊断；普通存储表、单派生来源、聚合及整数 generate_series 接入逐行执行。主键正反向扫描只保留实际返回行，其他排序使用稳定 Top-K；INSERT SELECT 来源与客户端结果预算解耦。
+- Validation：旧二进制基线 7/20 独立留档；同一最终 `9b7c953d…` 上未改 `dml/select/limit.sql` **27/0/0/0**，异常、未执行及基础设施错误均为 0。最终 28 项 Rust 守护通过，release build、库 Clippy、fmt、inventory、diff check 通过；401 个代码文件、93937 行。
+- Limitations：原 34 剩余 **32** 份未在本候选执行，字符串整块未验收。INSERT SELECT 仍保存转换行与序列化写集，无通用流式写集或 spill；其他未改造预算保持。未跑 make check、1009、历史长清单或已交付 INSERT/JSON 子块。无新依赖、ABI、持久格式或部署变化，未触碰 MO 容器和数据。[逐文件与审计](docs/mo-regression.md#2026-11-14-limitoffset-与行流执行)。
+
 ### 2026-11-14 — JSON 箭头与必要共同依赖
 
 - Added/Fixed：支持 `->`/`->>`、JSON_OBJECT/ARRAY/EXTRACT/UNQUOTE、对象/数组路径、标量比较与查询组合；补齐该官方文件所需 TIMESTAMP `DEFAULT CURRENT_TIMESTAMP` 和多表 DROP。结果元数据按 AST 限定在含新 JSON 表达式的查询，普通查询默认值及直接 JSON 列保持原样。

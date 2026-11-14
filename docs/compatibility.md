@@ -1,5 +1,17 @@
 # MO 替代能力矩阵
 
+Confirmed（LIMIT/OFFSET 子块，`9b7c953d…`）：旧已交付二进制 `ae592551…` 的未改官方 `dml/select/limit.sql` 基线为 **7/20/0/0**；最终同一冻结候选只回放这一份原文件，结果 **27/0/0/0**，严格完整新增原 34 的 **1** 份。含忽略通过、异常、未执行、未报告、解析诊断及基础设施错误均为 **0**，tester exit 0。其余 **1008** 份未在本候选执行，其中原 34 剩余 **32** 份；不与历史候选加总。
+
+用户可见变化：逗号 `LIMIT offset,count` 与独立 OFFSET 共用完整 UINT64 绑定和执行，负 OFFSET/LIMIT 使用固定 MO 诊断。普通存储表、单派生来源、聚合和整数 generate_series 逐行消费输入；直接主键 ORDER BY 复用存储键正反向顺序，大偏移只保留返回行，其他排序使用稳定 Top-K。普通客户端最终结果预算、GROUP/DISTINCT/JOIN 和未改造 DML/DDL 预算保持。
+
+INSERT SELECT 来源不再误用客户端 4 MiB 结果预算，也允许超过旧 16 MiB 来源/写集上限；仍在写入前保存转换行和序列化变更以保持语句原子性，未实现通用流式写集或 spill。单值、普通 VALUES/UPDATE 和二级索引等未扩范围预算保持。设计见 [ADR 0120](adr/0120-streaming-limit.md)。
+
+最终 **28 项 Rust、0 失败、0 忽略**，覆盖 UINT64/负参数、派生大结果计数、主键正反向大偏移、非主键 Top-K、大系列及大文本写入、失败原子性和旧预算边界。release build、库 Clippy、fmt、inventory 和 diff check 通过；inventory **401 个代码文件、93937 物理行**。`accepted_limit_file=true`、`selected_scope_accepted=true` 仅指这一份原文件，`string_expansion_stage_accepted=false`，`full_wire_metadata_verified=false`。
+
+官方 case/result SHA256 均为 `c2994768…`，tester diff/classes/JAR 哈希与基线一致，本轮未修改官方输入、tester、比较器或 wire。未跑 make check、1009、历史长清单、已交付 INSERT/JSON 子块或全仓 Go 检查。无新增依赖、配置、部署或 ABI 变化，持久格式保持 v64，未清理 target，未触碰现有 MO 容器或数据。[基线](../compatibility/results/2026-11-14-limit-baseline-regression-macos-arm64.json)；[最终回归](../compatibility/results/2026-11-14-limit-final-regression-macos-arm64.json)；[逐文件与审计](mo-regression.md#2026-11-14-limitoffset-与行流执行)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（JSON 箭头子块，`ae592551…`）：旧已交付二进制 `2da7f4d5…` 的基线为 **115/91/0/0**；中间候选 `20c84d59…` 为 **121/85/0/0**，85 处均仅结果元数据不同，保留为失败证据。最终同一冻结二进制只回放未改 `function/func_json_arrow.sql`，结果 **206/0/0/0**，严格完整新增 **1** 份，属于原 34。其余原 34 的 **33** 份和全部其他 **1008** 份未在最终候选执行，不与历史候选加总。
 
 用户可见变化：`->` 返回 JSON，`->>`/JSON_UNQUOTE 返回文本；JSON_OBJECT/ARRAY/EXTRACT 支持本文件使用的标量、NULL、嵌套对象、数组及 `$`/对象键/转义引号键/数组索引路径。箭头可用于过滤、标量子查询、连接、分组和已接入排序；SQL NULL/缺失路径返回 NULL，文档内 JSON null 在 `->` 下保留。构造结果复用 4 MiB 预算。普通 JSON 列比较、分组和排序的既有拒绝边界保持。

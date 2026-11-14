@@ -79,11 +79,18 @@ fn derived_sources_preserve_binding_types_grouping_and_parameters() {
             .parameters,
         1
     );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT * FROM (SELECT id FROM t LIMIT 1 OFFSET 1) x"
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
     for invalid in [
         "SELECT * FROM (SELECT id,id FROM t) x",
         "SELECT * FROM (SELECT id FROM t) x(a,b)",
         "SELECT t.id FROM (SELECT id FROM t) x",
-        "SELECT * FROM (SELECT id FROM t LIMIT 1 OFFSET 1) x",
         "SELECT * FROM LATERAL (SELECT id FROM t) x",
         "CREATE VIEW v AS SELECT x.id FROM (SELECT id FROM t) x",
         "SELECT * FROM (SELECT COUNT(*) FROM t GROUP BY ?) x",
@@ -94,7 +101,7 @@ fn derived_sources_preserve_binding_types_grouping_and_parameters() {
 }
 
 #[test]
-fn derived_sources_isolate_tenants_and_bound_materialization() {
+fn derived_sources_isolate_tenants_and_stream_nested_rows() {
     let fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();
     engine.create_tenant_namespace(1).unwrap();
@@ -125,7 +132,7 @@ fn derived_sources_isolate_tenants_and_bound_materialization() {
     let one = "SELECT * FROM (SELECT v FROM d.large) x";
     assert_eq!(sql(&mut a, one).rows.len(), 80);
     let two = "SELECT * FROM (SELECT * FROM (SELECT v FROM d.large) x) y";
-    assert_eq!(a.execute(two, &[], false).unwrap_err().code, 1037);
+    assert_eq!(sql(&mut a, two).rows.len(), 80);
     assert_eq!(
         sql(&mut b, "SELECT * FROM (SELECT v FROM d.t) x").rows,
         vec![vec![Cell::Int(22)]]

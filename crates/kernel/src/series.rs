@@ -1,4 +1,4 @@
-//! Bounded, independent integer generate_series table sources.
+//! Independent integer generate_series table sources.
 use crate::context::EvalContext;
 use crate::types::*;
 use sqlparser::ast::*;
@@ -177,35 +177,39 @@ impl Source<'_> {
             let distance = (i128::from(end) - i128::from(start)).abs();
             distance / i128::from(step).abs() + 1
         };
-        // Match the existing bounded scan model and account for each input row
-        // before allocating; this remains a materialized rather than streaming scan.
-        let row_bytes = std::mem::size_of::<(String, Row)>() + std::mem::size_of::<Cell>();
-        if len > 100_000 || len > (MAX_SCAN / row_bytes) as i128 {
-            return Err(Error::resource(
-                "generate_series exceeds local-alpha scan budget",
-            ));
-        }
-        Ok(Some(Range {
-            start,
-            step,
-            len: len as usize,
-        }))
+        let len = usize::try_from(len)
+            .map_err(|_| Error::resource("generate_series exceeds addressable row count"))?;
+        Ok(Some(Range { start, step, len }))
     }
 }
 
 impl Range {
-    pub(crate) fn rows(self, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
-        let mut rows = Vec::with_capacity(self.len);
+    pub(crate) fn for_each(
+        self,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+    ) -> Result<()> {
         let mut value = self.start;
         for index in 0..self.len {
             check_cancel(cancel)?;
-            rows.push((String::new(), vec![Cell::Int(value)]));
+            if !emit((String::new(), vec![Cell::Int(value)]))? {
+                break;
+            }
             if index + 1 < self.len {
                 value = value
                     .checked_add(self.step)
                     .ok_or_else(|| bad("integer overflow"))?;
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn rows(self, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
+        let mut rows = Vec::with_capacity(self.len.min(100_000));
+        self.for_each(cancel, &mut |row| {
+            rows.push(row);
+            Ok(true)
+        })?;
         Ok(rows)
     }
 }

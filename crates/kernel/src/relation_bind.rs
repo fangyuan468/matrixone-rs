@@ -206,6 +206,9 @@ pub(crate) fn query(original: &Query, remove_alias: bool) -> Result<Query> {
     if let Some(expr) = &mut query.limit {
         source.expression(expr, !remove_alias)?;
     }
+    if let Some(offset) = &mut query.offset {
+        source.expression(&mut offset.value, !remove_alias)?;
+    }
     if remove_alias
         && let Some(TableWithJoins {
             relation: TableFactor::Table { alias, .. },

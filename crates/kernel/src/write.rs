@@ -1304,6 +1304,10 @@ pub(crate) fn execute(
                     };
                     let mut rows = Vec::new();
                     let mut input_bytes = 0;
+                    let selected_source = insert
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| matches!(source.body.as_ref(), SetExpr::Select(_)));
                     enum InputRow<'a> {
                         Values(&'a [Expr]),
                         Selected(Row),
@@ -1370,9 +1374,11 @@ pub(crate) fn execute(
                                 }
                             })
                             .collect::<Result<Row>>()?;
-                        input_bytes += serde_json::to_vec(&row).map_err(storage)?.len();
-                        if input_bytes > MAX_SCAN {
-                            return Err(Error::resource("write set exceeds 16 MiB"));
+                        if !selected_source {
+                            input_bytes += serde_json::to_vec(&row).map_err(storage)?.len();
+                            if input_bytes > MAX_SCAN {
+                                return Err(Error::resource("write set exceeds 16 MiB"));
+                            }
                         }
                         requires_variable_vectors |= has_variable_vector(&row, &schema);
                         rows.push(row);
@@ -1413,9 +1419,11 @@ pub(crate) fn execute(
                             return Err(Error::new(1062, "23000", message));
                         }
                         let bytes = serde_json::to_vec(&row).map_err(storage)?;
-                        changed_bytes += bytes.len();
-                        if changed_bytes > MAX_SCAN {
-                            return Err(Error::resource("write set exceeds 16 MiB"));
+                        if !selected_source {
+                            changed_bytes += bytes.len();
+                            if changed_bytes > MAX_SCAN {
+                                return Err(Error::resource("write set exceeds 16 MiB"));
+                            }
                         }
                         changes.push((key, Some(bytes)));
                     }

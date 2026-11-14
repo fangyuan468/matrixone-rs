@@ -74,11 +74,12 @@ fn integer_series_supports_selection_aggregation_and_extremes() {
         20101
     );
     assert_eq!(
-        session
-            .execute("SELECT COUNT(*) FROM generate_series(1,100001)", &[], false)
-            .unwrap_err()
-            .code,
-        1037
+        sql(
+            &mut session,
+            "SELECT COUNT(*) FROM generate_series(1,100001)"
+        )
+        .rows,
+        vec![vec![Cell::Int(100001)]]
     );
     for invalid in [
         "SELECT * FROM generate_series(1,2,3,4)",

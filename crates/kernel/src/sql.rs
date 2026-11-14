@@ -1896,6 +1896,9 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             if let Some(limit) = &query.limit {
                 canonical += &format!(" LIMIT {limit}");
             }
+            if let Some(offset) = &query.offset {
+                canonical += &format!(" OFFSET {}{}", offset.value, offset.rows);
+            }
             supported(&statement, canonical)?;
             Ok(Command::Select(*query.clone(), count))
         }

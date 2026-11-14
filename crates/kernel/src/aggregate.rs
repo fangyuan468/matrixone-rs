@@ -837,17 +837,44 @@ impl Plan {
         context: EvalContext<'_>,
         cancel: &AtomicBool,
     ) -> Result<Vec<(String, Row)>> {
+        self.execute_with(
+            |emit| {
+                for row in input {
+                    if !emit(row)? {
+                        break;
+                    }
+                }
+                Ok(())
+            },
+            source,
+            selection,
+            context,
+            cancel,
+        )
+    }
+
+    pub(crate) fn execute_with<F>(
+        &self,
+        input: F,
+        source: Option<&Schema>,
+        selection: Option<&Expr>,
+        context: EvalContext<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, Row)>>
+    where
+        F: FnOnce(&mut RowVisitor<'_>) -> Result<()>,
+    {
         let mut groups = BTreeMap::<Vec<Key>, Group>::new();
         let mut bytes = 0;
         if self.groups.is_empty() {
             groups.insert(Vec::new(), self.group(Vec::new(), &mut bytes)?);
         }
-        for (_, row) in input {
+        input(&mut |(_, row)| {
             check_cancel(cancel)?;
             if let Some(selection) = selection
                 && truth(eval(selection, source, &row, context)?)? != Some(true)
             {
-                continue;
+                return Ok(true);
             }
             let values = self
                 .groups
@@ -983,7 +1010,8 @@ impl Plan {
                     }
                 }
             }
-        }
+            Ok(true)
+        })?;
         groups
             .into_values()
             .map(|mut group| {

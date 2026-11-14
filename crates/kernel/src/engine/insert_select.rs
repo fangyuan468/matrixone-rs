@@ -126,7 +126,7 @@ pub(super) fn materialize(
     if prepare {
         return Ok(Some(Vec::new()));
     }
-    let (reply, actual) = derived_query::select(session, query, view, context, false)?;
+    let (reply, actual) = derived_query::select_unbounded(session, query, view, context, false)?;
     if schema.fields.len() != actual.fields.len()
         || schema
             .fields

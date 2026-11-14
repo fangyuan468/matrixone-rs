@@ -16,6 +16,8 @@ pub struct Error {
     pub(crate) fatal: bool,
 }
 pub type Result<T> = std::result::Result<T, Error>;
+pub(crate) type RowSink<'a> = dyn FnMut(Row) -> Result<bool> + 'a;
+pub(crate) type RowVisitor<'a> = dyn FnMut((String, Row)) -> Result<bool> + 'a;
 impl Error {
     pub fn new(code: u16, state: &'static str, message: impl Into<String>) -> Self {
         Self {

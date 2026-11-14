@@ -1,5 +1,25 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 LIMIT/OFFSET 与行流执行
+
+Confirmed（LIMIT/OFFSET 子块，`9b7c953d…`）：旧已交付二进制 `ae592551…` 的基线为 **7/20/0/0**，20 处失败归为逗号 OFFSET 未接入、系列/派生整批物化和有界排序三类根因。最终同一冻结二进制 `9b7c953d63ce66803b66a1f90d9c0336d117b99889905e6a0737d38be4100843` 只回放未改 `dml/select/limit.sql`，结果 **27/0/0/0**，严格完整新增原 34 的 **1** 份。其余 **1008** 份未执行，其中原 34 剩余 **32** 份；不同候选结果不加总。
+
+| 候选 | 二进制 SHA256 | 成功/失败/忽略/异常 | 结论 |
+|---|---|---:|---|
+| 基线 | `ae5925516cfeceb3de0b279d96d33e762121829a0752c8735e24ca80571a2951` | 7/20/0/0 | 实现前单文件基线 |
+| 最终 | `9b7c953d63ce66803b66a1f90d9c0336d117b99889905e6a0737d38be4100843` | 27/0/0/0 | 严格完整；原 34 新增 1 |
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。官方 case/result SHA256 `c2994768185dd5424af17e31f4efadf4bb2b6a9839a621a27618fab83510e68d`，metadata comparison 开启。最终 tester exit 0，约 2.22 秒；含忽略通过、失败、异常、超时、未执行、未报告、结果解析诊断和基础设施错误分别均为 **0**。[基线机器证据](../compatibility/results/2026-11-14-limit-baseline-regression-macos-arm64.json)；[最终机器证据](../compatibility/results/2026-11-14-limit-final-regression-macos-arm64.json)。
+
+实现包括完整 UINT64 LIMIT/OFFSET 及负参数诊断、普通存储表逐行扫描、直接主键正反向有序扫描、其他排序的稳定 Top-K，以及单派生来源、聚合和整数 generate_series 的行流输入。客户端最终结果仍执行 4 MiB 预算；GROUP/DISTINCT/JOIN 和其他未改造路径保持原边界。INSERT SELECT 的来源/写集可超过旧 4/16 MiB 限制，但仍保存转换行和序列化写集，无通用流式写集或 spill。设计见 [ADR 0120](adr/0120-streaming-limit.md)。
+
+最终源码集中运行 **28 项 Rust，0 失败、0 忽略**：LIMIT 3、聚合 10、派生 3、系列 3、INSERT SELECT 4、DISTINCT 2、SPLIT_COUNT 3。release build、库 Clippy、fmt、inventory 和 diff check 通过；inventory 为 **401 个代码文件、93937 物理行**。开发中发现并修正 OFFSET 重复关键字、测试 DESC 行号假设及 aggregate→query 类型依赖环；旧预算和旧 OFFSET 拒绝断言按新能力更新，未改任何官方输入。
+
+`accepted_limit_file=true`、`selected_scope_accepted=true` 仅指这一份原文件；`original_34_executed=1`、`original_34_newly_strict_complete=1`、`original_34_unexecuted=32`，`string_expansion_stage_accepted=false`。完整 MO 替代、通用流水响应、任意大事务低内存写入和完整 wire 未宣称完成。未跑 make check、1009、历史长清单、已交付 INSERT/JSON 子块、全仓 Go race/vet 或 make experiments。
+
+tester diff SHA256 `5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a`、classes/JAR `bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b` 与基线一致；本轮未改 tester、协议比较或 wire。无新增依赖、配置、ABI 或部署变化，持久格式保持 v64，未清理 target，未触碰现有 MO 容器或数据。
+
+
 ## 2026-11-14 JSON 箭头、构造与共同依赖
 
 Confirmed（JSON 箭头子块，`ae592551…`）：旧已交付二进制 `2da7f4d5…` 的基线为 **115/91/0/0**；中间候选 `20c84d59…` 为 **121/85/0/0**，85 处失败均只有结果元数据差异，行值完全一致。最终同一冻结二进制 `ae5925516cfeceb3de0b279d96d33e762121829a0752c8735e24ca80571a2951` 只回放 `function/func_json_arrow.sql` 一份未改官方原文件，结果 **206/0/0/0**，严格完整新增 **1** 份，属于原 34。其余原 34 的 **33** 份及全部其他 **1008** 份未在最终候选执行；不同候选结果不加总，本轮未重跑上一 INSERT 子块或历史通过清单。

@@ -185,7 +185,7 @@ fn insert_select_rechecks_source_and_destination_privileges() {
 }
 
 #[test]
-fn insert_select_exceeding_result_budget_does_not_write_partial_rows() {
+fn insert_select_source_rows_are_not_client_result() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     sql(&mut session, "CREATE TABLE src(v VARCHAR(30000))");
@@ -205,12 +205,12 @@ fn insert_select_exceeding_result_budget_does_not_write_partial_rows() {
     assert_eq!(
         session
             .execute("INSERT INTO dst SELECT v FROM src", &[], false)
-            .unwrap_err()
-            .code,
-        1037
+            .unwrap()
+            .affected,
+        145
     );
     assert_eq!(
         sql(&mut session, "SELECT COUNT(*) FROM dst").rows,
-        vec![vec![Cell::Int(0)]]
+        vec![vec![Cell::Int(145)]]
     );
 }

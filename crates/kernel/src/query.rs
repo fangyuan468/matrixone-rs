@@ -7,7 +7,14 @@ use crate::storage::View;
 use crate::string_functions::label as string_function_label;
 use crate::types::*;
 use sqlparser::ast::*;
-use std::{cmp::Ordering, collections::BTreeSet, ops::ControlFlow, sync::atomic::AtomicBool};
+use std::{
+    cell::RefCell,
+    cmp::Ordering,
+    collections::{BTreeSet, BinaryHeap},
+    ops::ControlFlow,
+    rc::Rc,
+    sync::atomic::AtomicBool,
+};
 
 // SQL classification limits this to a projection over the existing single
 // empty row input. Bind through the real SELECT path without evaluating any
@@ -34,12 +41,67 @@ pub(crate) fn explain_scalar(
     })
 }
 
+pub(crate) use crate::types::{RowSink, RowVisitor};
+pub(crate) type RowPrecheck<'a> = dyn Fn(&[(String, Row)]) -> Result<()> + 'a;
+
 pub(crate) fn select<F>(
     query: &Query,
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     prepare: bool,
+    virtual_rows: F,
+) -> Result<(Reply, Schema)>
+where
+    F: FnOnce(&str) -> Result<Option<Vec<(String, Row)>>>,
+{
+    select_with_options(
+        query,
+        view,
+        context,
+        cancel,
+        prepare,
+        false,
+        true,
+        None,
+        virtual_rows,
+    )
+}
+
+/// Execute an ordinary stored table with optional primary-key scan ordering.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_ordered(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+    charge_result: bool,
+    sink: Option<&mut RowSink<'_>>,
+) -> Result<(Reply, Schema)> {
+    select_with_options(
+        query,
+        view,
+        context,
+        cancel,
+        prepare,
+        true,
+        charge_result,
+        sink,
+        |_| Ok(None),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_with_options<F>(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+    ordered_source: bool,
+    charge_result: bool,
+    sink: Option<&mut RowSink<'_>>,
     virtual_rows: F,
 ) -> Result<(Reply, Schema)>
 where
@@ -74,22 +136,46 @@ where
             "complete system table columns are not implemented",
         ));
     }
-    let input = || {
+    let input_schema = schema.clone();
+    let input = move |order: Option<bool>,
+                      materialize: bool,
+                      emit: &mut RowVisitor<'_>,
+                      precheck: &RowPrecheck<'_>| {
+        let mut batches = |rows: Vec<(String, Row)>| {
+            precheck(&rows)?;
+            for row in rows {
+                if !emit(row)? {
+                    break;
+                }
+            }
+            Ok(())
+        };
         if let Some(name) = &name {
             match virtual_rows(name)? {
-                Some(rows) => Ok(rows),
-                None => view.rows(
+                Some(rows) => batches(rows),
+                None if materialize => batches(view.rows(
                     name,
                     cancel,
                     crate::expr::primary_key(
                         select.selection.as_ref(),
-                        schema.as_ref().unwrap(),
+                        input_schema.as_ref().unwrap(),
                         context,
                     ),
+                )?),
+                None => view.for_each_row(
+                    name,
+                    cancel,
+                    crate::expr::primary_key(
+                        select.selection.as_ref(),
+                        input_schema.as_ref().unwrap(),
+                        context,
+                    ),
+                    order,
+                    emit,
                 ),
             }
         } else {
-            Ok(vec![(String::new(), vec![])])
+            batches(vec![(String::new(), vec![])])
         }
     };
     if crate::aggregate::needed(query) {
@@ -114,21 +200,48 @@ where
         return json_result_metadata(
             query,
             schema.as_ref(),
-            select_rows(&rewritten, Some(output), context, cancel, prepare, || {
-                plan.execute(
-                    input()?,
-                    schema.as_ref(),
-                    select.selection.as_ref(),
-                    context,
-                    cancel,
-                )
-            }),
+            select_rows_with(
+                &rewritten,
+                Some(output),
+                context,
+                cancel,
+                prepare,
+                false,
+                charge_result,
+                sink,
+                |_, _, emit, precheck| {
+                    let rows = plan.execute_with(
+                        |source| input(None, false, source, &|_| Ok(())),
+                        schema.as_ref(),
+                        select.selection.as_ref(),
+                        context,
+                        cancel,
+                    )?;
+                    precheck(&rows)?;
+                    for row in rows {
+                        if !emit(row)? {
+                            break;
+                        }
+                    }
+                    Ok(())
+                },
+            ),
         );
     }
     json_result_metadata(
         query,
         schema.as_ref(),
-        select_rows(query, schema.clone(), context, cancel, prepare, input),
+        select_rows_with(
+            query,
+            schema.clone(),
+            context,
+            cancel,
+            prepare,
+            ordered_source,
+            charge_result,
+            sink,
+            input,
+        ),
     )
 }
 
@@ -220,6 +333,43 @@ pub(crate) fn select_rows<F>(
 ) -> Result<(Reply, Schema)>
 where
     F: FnOnce() -> Result<Vec<(String, Row)>>,
+{
+    select_rows_with(
+        query,
+        schema,
+        context,
+        cancel,
+        prepare,
+        false,
+        true,
+        None,
+        move |_, _, emit, precheck| {
+            let rows = input()?;
+            precheck(&rows)?;
+            for row in rows {
+                if !emit(row)? {
+                    break;
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_rows_with<F>(
+    query: &Query,
+    schema: Option<Schema>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+    ordered_source: bool,
+    charge_result: bool,
+    sink: Option<&mut RowSink<'_>>,
+    input: F,
+) -> Result<(Reply, Schema)>
+where
+    F: FnOnce(Option<bool>, bool, &mut RowVisitor<'_>, &RowPrecheck<'_>) -> Result<()>,
 {
     let SetExpr::Select(select) = query.body.as_ref() else {
         unreachable!()
@@ -429,20 +579,19 @@ where
             orders.push((expression, item.asc.unwrap_or(true)));
         }
     }
-    let limit = if let Some(e) = &query.limit {
-        // LIMIT is evaluated during preparation, so it must not execute a
-        // predicate subquery before the prepared statement runs.
-        let limit_context = EvalContext {
-            subqueries: None,
-            ..context
-        };
-        match eval(e, None, &[], limit_context)? {
-            Cell::Int(n) if n >= 0 => usize::try_from(n).map_err(|_| bad("LIMIT out of range"))?,
-            _ => return Err(bad("LIMIT must be a nonnegative integer")),
-        }
-    } else {
-        usize::MAX
+    // LIMIT/OFFSET are evaluated during preparation, so they must not execute
+    // a predicate subquery before the prepared statement runs.
+    let limit_context = EvalContext {
+        subqueries: None,
+        ..context
     };
+    let limit = query.limit.as_ref().map_or(Ok(u64::MAX), |expression| {
+        row_count(expression, limit_context, "LIMIT")
+    })?;
+    let offset = query.offset.as_ref().map_or(Ok(0), |offset| {
+        row_count(&offset.value, limit_context, "OFFSET")
+    })?;
+    let take = offset.saturating_add(limit);
     let output = Schema {
         fields,
         primary: None,
@@ -459,11 +608,6 @@ where
             output,
         ));
     }
-    let input = input()?;
-    let mut rows = Vec::new();
-    let mut bytes = 0;
-    let mut seen = BTreeSet::new();
-    let mut distinct_bytes = 0usize;
     // DISTINCT still computes its keys. Until non-DISTINCT ordinal ordering
     // resolves its projection position, retain the existing evaluation path.
     let output_needed = !context.exists_only
@@ -474,86 +618,219 @@ where
                 .iter()
                 .any(|item| matches!(&item.expr, Expr::Value(Value::Number(..))))
         });
-    if output_needed && select.selection.is_none() && query.limit.is_none() {
-        validate_split_count_columns(&expressions, schema.as_ref(), &input, cancel)?;
-    }
-    for (_, input) in input {
-        check_cancel(cancel)?;
-        if let Some(selection) = &select.selection
-            && truth(eval(selection, schema.as_ref(), &input, context)?)? != Some(true)
-        {
-            continue;
-        }
-        let row = if output_needed {
-            expressions
-                .iter()
-                .map(|e| eval(e, schema.as_ref(), &input, context))
-                .collect::<Result<Row>>()?
+    let split_possible = output_needed
+        && select.selection.is_none()
+        && query.limit.is_none()
+        && expressions.iter().any(|expression| {
+            matches!(
+                crate::bind::unparenthesized(expression),
+                Expr::Function(function)
+                    if function.name.to_string().eq_ignore_ascii_case("split_part")
+            )
+        });
+    let precheck = |rows: &[(String, Row)]| {
+        if output_needed && select.selection.is_none() && query.limit.is_none() {
+            validate_split_count_columns(&expressions, schema.as_ref(), rows, cancel)
         } else {
-            Vec::new()
-        };
-        if distinct {
-            let key = row
+            Ok(())
+        }
+    };
+    let scan_order = if ordered_source && orders.len() == 1 {
+        schema.as_ref().and_then(|schema| {
+            let primary = schema.primary?;
+            let Expr::Identifier(name) = &orders[0].0 else {
+                return None;
+            };
+            (crate::schema::field_index(schema, &name.value).ok()? == primary)
+                .then_some(orders[0].1)
+        })
+    } else {
+        None
+    };
+    let ordered = scan_order.is_some();
+    let take = usize::try_from(take).unwrap_or(usize::MAX);
+    let offset_rows = usize::try_from(offset).unwrap_or(usize::MAX);
+    let directions = Rc::new(orders.iter().map(|(_, asc)| *asc).collect::<Vec<_>>());
+    let comparison_error = Rc::new(RefCell::new(None));
+    let mut heap = BinaryHeap::new();
+    let mut seen = BTreeSet::new();
+    let mut distinct_bytes = 0usize;
+    let mut matched = 0u64;
+    let mut returned = 0u64;
+    let mut reply_rows = Vec::new();
+    let mut result_bytes = 0usize;
+    let mut scan_bytes = 0usize;
+    let mut sink = sink;
+    let collect_result = sink.is_none();
+    let mut deliver = |row: Row| {
+        if charge_result && collect_result {
+            result_bytes =
+                result_bytes.saturating_add(serde_json::to_vec(&row).map_err(storage)?.len());
+            if result_bytes > MAX_RESULT {
+                return Err(Error::resource(
+                    "result/sort exceeds 4 MiB; reduce projection or data",
+                ));
+            }
+        }
+        if let Some(sink) = sink.as_deref_mut() {
+            sink(row)
+        } else {
+            reply_rows.push(row);
+            Ok(true)
+        }
+    };
+    input(
+        scan_order,
+        split_possible,
+        &mut |(_, input)| {
+            check_cancel(cancel)?;
+            if let Some(selection) = &select.selection
+                && truth(eval(selection, schema.as_ref(), &input, context)?)? != Some(true)
+            {
+                return Ok(true);
+            }
+            let row = if output_needed {
+                expressions
+                    .iter()
+                    .map(|e| eval(e, schema.as_ref(), &input, context))
+                    .collect::<Result<Row>>()?
+            } else {
+                Vec::new()
+            };
+            if distinct {
+                let key = row
+                    .iter()
+                    .map(crate::aggregate::key)
+                    .collect::<Result<Vec<_>>>()?;
+                if seen.contains(&key) {
+                    return Ok(true);
+                }
+                let payload = row.iter().fold(0usize, |sum, value| {
+                    sum.saturating_add(crate::aggregate::payload(value))
+                });
+                distinct_bytes = distinct_bytes
+                    .saturating_add(128)
+                    .saturating_add(row.len().saturating_mul(128))
+                    .saturating_add(payload);
+                if distinct_bytes > MAX_RESULT {
+                    return Err(Error::resource("SELECT DISTINCT state exceeds 4 MiB"));
+                }
+                seen.insert(key);
+            }
+            let keys = orders
                 .iter()
-                .map(crate::aggregate::key)
-                .collect::<Result<Vec<_>>>()?;
-            if seen.contains(&key) {
-                continue;
+                .map(|(e, _)| eval(e, schema.as_ref(), &input, context))
+                .collect::<Result<Row>>()?;
+            if matched < offset && (orders.is_empty() || ordered) {
+                matched = matched.saturating_add(1);
+                return Ok(true);
             }
-            let payload = row.iter().fold(0usize, |sum, value| {
-                sum.saturating_add(crate::aggregate::payload(value))
-            });
-            distinct_bytes = distinct_bytes
-                .saturating_add(128)
-                .saturating_add(row.len().saturating_mul(128))
-                .saturating_add(payload);
-            if distinct_bytes > MAX_RESULT {
-                return Err(Error::resource("SELECT DISTINCT state exceeds 4 MiB"));
+            matched = matched.saturating_add(1);
+            if orders.is_empty() || ordered {
+                let more = deliver(row)?;
+                returned = returned.saturating_add(1);
+                return Ok(more && returned < limit);
             }
-            seen.insert(key);
-        }
-        let keys = orders
-            .iter()
-            .map(|(e, _)| eval(e, schema.as_ref(), &input, context))
-            .collect::<Result<Row>>()?;
-        bytes += serde_json::to_vec(&row).map_err(storage)?.len()
-            + serde_json::to_vec(&keys).map_err(storage)?.len();
-        if bytes > MAX_RESULT {
-            return Err(Error::resource(
-                "result/sort exceeds 4 MiB; reduce projection or data",
-            ));
-        }
-        rows.push((row, keys));
-        if orders.is_empty() && rows.len() >= limit {
+            if charge_result && collect_result && offset == 0 && take == usize::MAX {
+                scan_bytes = scan_bytes
+                    .saturating_add(serde_json::to_vec(&row).map_err(storage)?.len())
+                    .saturating_add(serde_json::to_vec(&keys).map_err(storage)?.len());
+                if scan_bytes > MAX_RESULT {
+                    return Err(Error::resource(
+                        "result/sort exceeds 4 MiB; reduce projection or data",
+                    ));
+                }
+            }
+            let candidate = RankedRow {
+                row,
+                keys,
+                sequence: matched,
+                directions: Rc::clone(&directions),
+                error: Rc::clone(&comparison_error),
+            };
+            if heap.len() < take {
+                heap.push(candidate);
+            } else if heap
+                .peek()
+                .is_some_and(|worst| candidate.cmp(worst).is_lt())
+            {
+                heap.pop();
+                heap.push(candidate);
+            }
+            Ok(true)
+        },
+        &precheck,
+    )?;
+    if let Some(error) = comparison_error.borrow_mut().take() {
+        return Err(error);
+    }
+    for candidate in heap.into_sorted_vec().into_iter().skip(offset_rows) {
+        if !deliver(candidate.row)? {
             break;
         }
     }
-    let mut comparison_error = None;
-    rows.sort_by(|a, b| {
-        for (i, (_, ascending)) in orders.iter().enumerate() {
-            match compare(&a.1[i], &b.1[i]) {
-                Ok(cmp) if !cmp.is_eq() => return if *ascending { cmp } else { cmp.reverse() },
-                Err(e) => {
-                    comparison_error = Some(e);
+    Ok((
+        Reply {
+            columns,
+            rows: reply_rows,
+            ..Default::default()
+        },
+        output,
+    ))
+}
+
+fn row_count(expression: &Expr, context: EvalContext<'_>, clause: &str) -> Result<u64> {
+    match eval(expression, None, &[], context)? {
+        Cell::Int(value) if value >= 0 => Ok(value as u64),
+        Cell::UInt(value) => Ok(value),
+        Cell::Null => Err(bad(format!("SQL syntax error: {clause} cannot be NULL"))),
+        _ => Err(bad(format!(
+            "SQL syntax error: {clause} must be a non-negative integer"
+        ))),
+    }
+}
+
+struct RankedRow {
+    row: Row,
+    keys: Row,
+    sequence: u64,
+    directions: Rc<Vec<bool>>,
+    error: Rc<RefCell<Option<Error>>>,
+}
+impl PartialEq for RankedRow {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for RankedRow {}
+impl PartialOrd for RankedRow {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for RankedRow {
+    fn cmp(&self, other: &Self) -> Ordering {
+        for (index, ascending) in self.directions.iter().enumerate() {
+            match compare(&self.keys[index], &other.keys[index]) {
+                Ok(ordering) if !ordering.is_eq() => {
+                    return if *ascending {
+                        ordering
+                    } else {
+                        ordering.reverse()
+                    };
+                }
+                Err(error) => {
+                    let mut slot = self.error.borrow_mut();
+                    if slot.is_none() {
+                        *slot = Some(error);
+                    }
                     return Ordering::Equal;
                 }
                 _ => {}
             }
         }
-        Ordering::Equal
-    });
-    if let Some(error) = comparison_error {
-        return Err(error);
+        self.sequence.cmp(&other.sequence)
     }
-    rows.truncate(limit);
-    Ok((
-        Reply {
-            columns,
-            rows: rows.into_iter().map(|(row, _)| row).collect(),
-            ..Default::default()
-        },
-        output,
-    ))
 }
 
 // MO evaluates the implicit UINT32 cast over the input column before calling

@@ -374,6 +374,90 @@ impl View<'_> {
             }
         }
     }
+    /// Visit a consistent table range without materializing the complete scan.
+    /// Primary-key identities are encoded in their signed numeric order.
+    pub(crate) fn for_each_row(
+        &self,
+        name: &str,
+        cancel: &AtomicBool,
+        point: Option<i64>,
+        ascending: Option<bool>,
+        emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+    ) -> Result<()> {
+        if let Some(temporary) = self.temporary(name)? {
+            return temporary.for_each_row(name, cancel, point, ascending, emit);
+        }
+        fn scan(
+            table: &impl ReadableTable<&'static str, &'static [u8]>,
+            name: &str,
+            cancel: &AtomicBool,
+            point: Option<i64>,
+            ascending: Option<bool>,
+            emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+        ) -> Result<()> {
+            if let Some(id) = point {
+                check_cancel(cancel)?;
+                let key = row_key(name, id);
+                if let Some(value) = table.get(key.as_str()).map_err(storage)? {
+                    emit((key, serde_json::from_slice(value.value()).map_err(storage)?))?;
+                }
+                return Ok(());
+            }
+            let start = format!("{name}/");
+            let end = format!("{name}0");
+            let range = table.range(start.as_str()..end.as_str()).map_err(storage)?;
+            if ascending == Some(false) {
+                for entry in range.rev() {
+                    if !visit(entry, cancel, emit)? {
+                        break;
+                    }
+                }
+            } else {
+                for entry in range {
+                    if !visit(entry, cancel, emit)? {
+                        break;
+                    }
+                }
+            }
+            return Ok(());
+
+            fn visit(
+                entry: std::result::Result<
+                    (redb::AccessGuard<'_, &str>, redb::AccessGuard<'_, &[u8]>),
+                    redb::StorageError,
+                >,
+                cancel: &AtomicBool,
+                emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+            ) -> Result<bool> {
+                check_cancel(cancel)?;
+                let (key, value) = entry.map_err(storage)?;
+                emit((
+                    key.value().into(),
+                    serde_json::from_slice(value.value()).map_err(storage)?,
+                ))
+            }
+        }
+        let name = self.key(name);
+        match self {
+            Self::Read(tx, _, _) => scan(
+                &tx.open_table(ROWS).map_err(storage)?,
+                &name,
+                cancel,
+                point,
+                ascending,
+                emit,
+            ),
+            Self::Write(tx, _, _) => scan(
+                &tx.open_table(ROWS).map_err(storage)?,
+                &name,
+                cancel,
+                point,
+                ascending,
+                emit,
+            ),
+        }
+    }
+
     pub(crate) fn databases(&self) -> Result<Vec<String>> {
         fn list(t: &impl ReadableTable<&'static str, u8>, tenant: u64) -> Result<Vec<String>> {
             let prefix = prefix(tenant);

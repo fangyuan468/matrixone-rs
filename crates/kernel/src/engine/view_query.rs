@@ -20,6 +20,32 @@ pub(super) fn select(
     principal: Option<&UserSessionIdentity>,
     secondary_roles: bool,
 ) -> Result<(Reply, Schema)> {
+    select_stream(
+        query,
+        view,
+        context,
+        cancel,
+        prepare,
+        true,
+        None,
+        principal,
+        secondary_roles,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn select_stream(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+    charge_result: bool,
+    sink: Option<&mut crate::query::RowSink<'_>>,
+    principal: Option<&UserSessionIdentity>,
+    secondary_roles: bool,
+) -> Result<(Reply, Schema)> {
+    let mut sink = sink;
     let Some(identity) = principal else {
         return execute(
             query,
@@ -27,6 +53,8 @@ pub(super) fn select(
             context,
             cancel,
             prepare,
+            charge_result,
+            sink,
             &mut HashSet::new(),
             SecurityContext::Administrator,
         );
@@ -65,6 +93,8 @@ pub(super) fn select(
                             context,
                             cancel,
                             prepare,
+                            charge_result,
+                            sink.as_deref_mut(),
                             &mut HashSet::new(),
                             SecurityContext::Session(candidate),
                         )
@@ -83,6 +113,8 @@ pub(super) fn select(
         context,
         cancel,
         prepare,
+        charge_result,
+        sink,
         &mut HashSet::new(),
         SecurityContext::Session(identity),
     )
@@ -97,12 +129,15 @@ fn same_columns(left: &Schema, right: &Schema) -> bool {
             .all(|(a, b)| a.name == b.name && a.kind == b.kind)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute(
     query: &Query,
     view: &View<'_>,
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     prepare: bool,
+    charge_result: bool,
+    sink: Option<&mut crate::query::RowSink<'_>>,
     stack: &mut HashSet<String>,
     security: SecurityContext<'_>,
 ) -> Result<(Reply, Schema)> {
@@ -174,6 +209,8 @@ fn execute(
                 inner_context,
                 cancel,
                 prepare,
+                true,
+                None,
                 stack,
                 security,
             )?;
@@ -209,7 +246,27 @@ fn execute(
     } else {
         None
     };
-    crate::query::select(query, view, context, cancel, prepare, |_| Ok(rows))
+    if rows.is_none() && source.is_some() {
+        return crate::query::select_ordered(
+            query,
+            view,
+            context,
+            cancel,
+            prepare,
+            charge_result,
+            sink,
+        );
+    }
+    let (mut reply, schema) =
+        crate::query::select(query, view, context, cancel, prepare, |_| Ok(rows))?;
+    if let Some(sink) = sink {
+        for row in std::mem::take(&mut reply.rows) {
+            if !sink(row)? {
+                break;
+            }
+        }
+    }
+    Ok((reply, schema))
 }
 
 #[cfg(test)]
