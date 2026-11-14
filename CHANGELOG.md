@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — 子 JOIN 与派生表探测侧流式
+
+- Added/Changed：对照固定 MO `hashbuild/build.go::build`、`hashjoin/join.go::Call` 和 `loopjoin/join.go::Call`，`join.rs::execute_node` 改为每个节点仅物化有界 build 侧，probe 侧子 JOIN 通过 `RowVisitor` 逐行接入父哈希桶或嵌套循环，保留 RIGHT 建左探右、FULL matched 补行、残差复验和父子共享候选预算。`scan_with` 直接转发叶来源并传播停止，派生执行器自身有界结果不变，但去掉 JOIN 的第二次 4 MiB 收集；APPLY 保留原收集包装。无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `8541b50f…` 串行回放未改 `join/join.sql` **177 成功/3 失败/0 官方忽略**、`subquery/subquery-with-in.sql` **706/8/21**，两份成功及失败日志均与 `dd72825…` 逐字一致，新增成功 0、丢失成功 0、新增失败 0；第 176–178、187–188、199、203 行保持成功，第 192、200/201 行及 subquery 原 8 条不变。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。定向 Rust **37 通过/0 失败/0 忽略**，定向 Clippy、make build、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、105033 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-子-join-与派生表探测侧流式)。
+- Limitations：`bounded_nested_join_probe_streaming_subscope_accepted=true`、`bounded_derived_join_probe_streaming_subscope_accepted=true` 仅接受有界 build、流式 probe 子范围；`nested_join_fully_streaming_accepted=false`、`join_streaming_spill_accepted=false`。build 侧、派生执行器结果、哈希构建、聚合状态和客户端结果仍受原预算；CTAS 后续结果、完整 mo_indexes、subquery 原 8 条、完整 JOIN/派生表和 wire 未验收。既有最终 JOIN 聚合/Top-N、数值赋值、CTAS、SOME/ANY、WHERE/HAVING、IN/UNION/REAL 子范围保持。未跑 make check、1009、历史长清单、rightjoin/fullouterjoin 或其他已交付 SQL 子块；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — JOIN 最终产出流式聚合与有界 Top-N
 
 - Added/Changed：对照固定 MO `hashbuild/build.go`、`hashjoin/join.go`、`loopjoin/join.go`、`top/top.go` 和 `limit/limit.go`，`join.rs::execute_node` 以 `RowVisitor` 逐行产出最终 JOIN，接入 `aggregate.rs::execute_with` 和 `query.rs::select_rows_with` 的流式聚合、既有定容 BinaryHeap Top-N 及 LIMIT 提前停止。保留哈希/嵌套循环、残差复验、外连接补行、APPLY、子节点物化输入和候选预算；移除失去调用方的物化包装。无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

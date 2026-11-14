@@ -795,6 +795,54 @@ fn join_streams_matches_into_aggregates_top_n_and_early_limit() {
 }
 
 #[test]
+fn nested_and_derived_join_probes_stream_into_parent_consumers() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE x1(a INT,b INT)",
+        "INSERT INTO x1 VALUES(1,1),(2,2),(3,3)",
+        "INSERT INTO x1 SELECT 42,result FROM generate_series(1,6000,1) g",
+        "INSERT INTO x1 VALUES(10,10),(20,20)",
+        "CREATE TABLE x2(a INT,b INT)",
+        "INSERT INTO x2 VALUES(1,1),(2,2),(3,3),(42,1),(42,2),(42,3),(42,4),(42,5),(10,10),(20,20)",
+        "CREATE TABLE z(a INT)",
+        "INSERT INTO z VALUES(1),(42)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let nested = "(x2 INNER JOIN x1 ON x1.a=x2.a) INNER JOIN z ON z.a=x1.a";
+    assert_eq!(
+        sql(&mut session, &format!("SELECT COUNT(*) FROM {nested}")).rows,
+        vec![vec![Cell::Int(30001)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!("SELECT x2.a,x2.b,x1.a,x1.b FROM {nested} LIMIT 1"),
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(1), Cell::Int(1), Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT j.a,j.b,j.c,j.d FROM (\
+                SELECT x2.a AS a,x2.b AS b,x1.a AS c,x1.b AS d \
+                FROM x2 INNER JOIN x1 ON x1.a=x2.a\
+            ) j INNER JOIN z ON z.a=j.c \
+            ORDER BY j.c,j.b,j.d LIMIT 4 OFFSET 1",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(1)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(2)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(3)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(4)],
+        ]
+    );
+}
+
+#[test]
 fn join_enforces_work_budget_even_when_no_pairs_match() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

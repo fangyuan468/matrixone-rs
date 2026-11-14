@@ -1,5 +1,31 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 子 JOIN 与派生表探测侧流式
+
+Confirmed（有界共同机制，`8541b50f…`）：固定 MO `pkg/sql/colexec/hashbuild/build.go::build` 循环消费构建侧批次，保存原始 batches 并生成 JoinMap；`hashjoin/join.go::Call` 在 Build 后按批拉取 probe 输入，经 SyncBitmap/Finalize 处理未匹配行；`loopjoin/join.go::Call` 同样按 Build→Probe→Finalize 暂停和恢复批次产出。
+
+Rust 没有 MO 的批次计划树和向量算子，因此在现有行式 `join.rs` 改编。`execute_node` 每个节点只收集 build 侧，probe 侧递归执行子节点，并以 `RowVisitor` 把每行直接交给父哈希桶或嵌套循环。RIGHT 建左探右以保持右侧主序，其他模式建右探左；FULL 继续使用右侧 matched 位图补行。完整 ON 残差复验、重复 bucket 顺序、外连接补行和候选对/字节预算保持，父子递归以标准库 `Cell` 共享同一计数。
+
+`scan_with` 直接转发叶来源并传播提前停止。Stored 与 Derived 的既有来源结果仍由原 owner 取得，但不再进入 JOIN 的第二次 4 MiB 收集；派生执行器自身 Reply、结果/排序预算不变。Generated 改用既有 `for_each`，APPLY 仍经 `scan` 保留 4 MiB 收集边界。build 侧及其子 JOIN 输出、哈希构建、聚合状态、DISTINCT 和客户端结果继续原预算。无新依赖、执行器、线程、ABI、wire、spill、持久字段或格式变化，最大格式 v66。
+
+只接受嵌套 JOIN 与派生表作为父 probe 侧时的有界 Build／流式 Probe，以及其父 COUNT 聚合、ORDER BY+LIMIT/OFFSET Top-N 和无排序 LIMIT 提前停止。`nested_and_derived_join_probes_stream_into_parent_consumers` 使用 30005 行内层匹配，验证嵌套父 COUNT 为 30001、父 LIMIT 1 提前停止及同形派生 probe 的确定性 Top-N；四列子树超过旧 4 MiB 收集上限，夹具不使用 CTAS 或依赖无序物理行序。双侧全流式、通用 spill、完整大结果 JOIN、完整派生表和完整 wire 不在本块。
+
+最终同一冻结二进制 `8541b50f088498fb894679ba80ad405fd8c428428befffddfade035ef8983652`（mtime `2026-11-15 07:30:31 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-nested-join-stream-join-final-regression-macos-arm64.json) | 177 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-nested-join-stream-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误；tester exit 1 对应真实剩余失败。相对 `dd72825…`，两份成功及失败日志均逐字一致，新增成功 **0**、丢失成功 **0**、新增失败 **0**。join 第 **176–178、187–188、199、203** 行保持成功；第 **192** 行完整 mo_indexes 通配及第 **200/201** 行 COUNT=140003、Top-N 实际结果的 SQL、expected、actual 逐字不变，后两行仍由 CTAS LIMIT 无 ORDER BY 的既有物理行集及元数据差失败。subquery 第 **10、11、33、34、553、1123、1124、1186** 行逐字不变。详见[机器审计](../compatibility/results/2026-11-15-nested-join-stream-final-audit-macos-arm64.json)。
+
+定向 Rust 共 **37 通过、0 失败、0 忽略**：`joins` 11/11、`insert_select` 7/7、`scalar_division` 4/4、`aggregate` 10/10、`scalar_float` 3/3、`numeric_cast` 2/2。既有最终 JOIN 十万行聚合/Top-N、外连接、USING/NATURAL、哈希残差、权限、候选预算、CTAS 和数值赋值守护保持。实现后现有 10 项 JOIN 测试及新增测试均首轮通过。
+
+make build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、105033 物理行**。lib+joins 的定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets`。
+
+`bounded_nested_join_probe_streaming_subscope_accepted=true`、`bounded_derived_join_probe_streaming_subscope_accepted=true`，既有 `bounded_join_output_streaming_subscope_accepted=true`、`bounded_join_streaming_aggregation_subscope_accepted=true`、`bounded_join_top_n_streaming_subscope_accepted=true`、`join_limit_early_stop_subscope_accepted=true` 仅指上述有界子范围；`nested_join_fully_streaming_accepted=false`、`join_streaming_spill_accepted=false`、`ctas_follow_on_join_accepted=false`、`join_official_file_strict_accepted=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`。既有数值除法整数目标转换、CTAS、SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围保持接受。完整 mo_indexes、CTAS 后续结果、subquery 原 8 条、spill、事务隔离与锁、协议和持久恢复保持缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+
 ## 2026-11-15 JOIN 最终产出流式聚合与有界 Top-N
 
 Confirmed（有界共同机制，`b4acd343…`）：固定 MO `pkg/sql/colexec/hashbuild/build.go::Call` 在 BuildHashMap 阶段构建 JoinMap；`hashjoin/join.go::Call` 以 Build→Probe→SyncBitmap/Finalize 按批产出并处理 FULL 未匹配行；`loopjoin/join.go::Call` 按批暂停和恢复 Probe。`top/top.go::{Call,processBatch}` 在 Build 阶段持续消费输入并维护定容堆，`limit/limit.go::Call` 达到 LIMIT 后返回 ExecStop。

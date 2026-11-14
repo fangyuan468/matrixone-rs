@@ -5,7 +5,9 @@ use crate::schema::table_name;
 use crate::storage::View;
 use crate::types::*;
 use sqlparser::ast::*;
-use std::{collections::HashMap, ops::ControlFlow, sync::atomic::AtomicBool};
+use std::{
+    cell::Cell as SharedCell, collections::HashMap, ops::ControlFlow, sync::atomic::AtomicBool,
+};
 
 const MAX_PAIRS: usize = 1_000_000;
 const MAX_PAIR_BYTES: usize = 128 * 1024 * 1024;
@@ -577,6 +579,62 @@ enum Input<'a> {
 pub(crate) type DerivedExecutor<'a> = dyn Fn(&Query, bool, usize) -> Result<(Reply, Schema)> + 'a;
 pub(crate) type SystemExecutor<'a> = dyn Fn(&str) -> Result<Option<Vec<(String, Row)>>> + 'a;
 
+fn scan_with(
+    view: &View<'_>,
+    input: &Input<'_>,
+    cancel: &AtomicBool,
+    depth: usize,
+    execute_derived: Option<&DerivedExecutor<'_>>,
+    execute_system: &SystemExecutor<'_>,
+    emit: &mut RowVisitor<'_>,
+) -> Result<bool> {
+    if let Input::Generated(plan) = input {
+        let mut completed = true;
+        plan.as_ref()
+            .expect("generated scan during preparation")
+            .for_each(cancel, &mut |row| {
+                if emit(row)? {
+                    return Ok(true);
+                }
+                completed = false;
+                Ok(false)
+            })?;
+        return Ok(completed);
+    }
+    let rows = match input {
+        Input::Stored(name) => match execute_system(name)? {
+            Some(rows) => rows,
+            None => view.rows(name, cancel, None)?,
+        },
+        Input::Derived(query) => {
+            let rows = execute_derived
+                .ok_or_else(|| bad("derived source execution is unavailable"))?(
+                query,
+                false,
+                depth + 1,
+            )?
+            .0
+            .rows;
+            for row in rows {
+                check_cancel(cancel)?;
+                if !emit((String::new(), row))? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        Input::Generated(_) => unreachable!(),
+        Input::Applied(_) => return Err(bad("correlated source requires its left row")),
+    };
+    for (_, row) in rows {
+        check_cancel(cancel)?;
+        if !emit((String::new(), row))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn scan(
     view: &View<'_>,
     input: &Input<'_>,
@@ -587,32 +645,18 @@ fn scan(
 ) -> Result<Vec<Row>> {
     let mut result = Vec::new();
     let mut bytes = 0;
-    let rows = match input {
-        Input::Stored(name) => match execute_system(name)? {
-            Some(rows) => rows,
-            None => view.rows(name, cancel, None)?,
+    scan_with(
+        view,
+        input,
+        cancel,
+        depth,
+        execute_derived,
+        execute_system,
+        &mut |(_, row)| {
+            push(&mut result, row, &mut bytes)?;
+            Ok(true)
         },
-        Input::Derived(query) => execute_derived
-            .ok_or_else(|| bad("derived source execution is unavailable"))?(
-            query,
-            false,
-            depth + 1,
-        )?
-        .0
-        .rows
-        .into_iter()
-        .map(|row| (String::new(), row))
-        .collect(),
-        Input::Generated(plan) => plan
-            .as_ref()
-            .expect("generated scan during preparation")
-            .rows(cancel)?,
-        Input::Applied(_) => return Err(bad("correlated source requires its left row")),
-    };
-    for (_, row) in rows {
-        check_cancel(cancel)?;
-        push(&mut result, row, &mut bytes)?;
-    }
+    )?;
     Ok(result)
 }
 
@@ -772,8 +816,8 @@ fn execute_node(
     execute_system: &SystemExecutor<'_>,
     inputs: &[Input<'_>],
     sources: &[Source],
-    pairs: &mut usize,
-    pair_bytes: &mut usize,
+    pairs: &SharedCell<usize>,
+    pair_bytes: &SharedCell<usize>,
     emit: &mut RowVisitor<'_>,
 ) -> Result<bool> {
     let NodeKind::Join {
@@ -786,58 +830,58 @@ fn execute_node(
         let NodeKind::Leaf(index) = &node.kind else {
             unreachable!()
         };
-        for row in scan(
+        return scan_with(
             view,
             &inputs[*index],
             cancel,
             depth,
             execute_derived,
             execute_system,
-        )? {
-            if !emit((String::new(), row))? {
-                return Ok(false);
-            }
-        }
-        return Ok(true);
+            emit,
+        );
     };
-    // Child joins remain bounded inputs to their parent. Only the final join
-    // streams into aggregation, Top-N, or LIMIT instead of materializing output.
-    let collect = |node: &Node, pairs: &mut usize, pair_bytes: &mut usize| {
-        let mut rows = Vec::new();
-        let mut bytes = 0;
-        execute_node(
-            node,
-            view,
-            context,
-            cancel,
-            depth,
-            execute_derived,
-            execute_system,
-            inputs,
-            sources,
-            pairs,
-            pair_bytes,
-            &mut |(_, row)| {
-                push(&mut rows, row, &mut bytes)?;
-                Ok(true)
-            },
-        )?;
-        Ok::<_, Error>(rows)
+    // Keep the build side bounded, but stream the probe subtree directly into
+    // this join. RIGHT reverses the sides to retain right outer-row order.
+    let build_right = !matches!(mode, Mode::Right);
+    let (build_node, probe_node) = if build_right {
+        (right, left)
+    } else {
+        (left, right)
     };
-    let left_rows = collect(left, pairs, pair_bytes)?;
-    let right_rows = collect(right, pairs, pair_bytes)?;
-    let mut matched = vec![false; right_rows.len()];
+    let mut build_rows = Vec::new();
+    let mut build_bytes = 0;
+    execute_node(
+        build_node,
+        view,
+        context,
+        cancel,
+        depth,
+        execute_derived,
+        execute_system,
+        inputs,
+        sources,
+        pairs,
+        pair_bytes,
+        &mut |(_, row)| {
+            push(&mut build_rows, row, &mut build_bytes)?;
+            Ok(true)
+        },
+    )?;
+    let mut matched = vec![false; build_rows.len()];
     let current_schema = schema(&sources[node.start..node.end]);
-    let mut pair = |l: &Row, r: &Row| -> Result<Option<Row>> {
+    let pair = |l: &Row, r: &Row| -> Result<Option<Row>> {
         check_cancel(cancel)?;
-        *pairs = pairs.saturating_add(1);
-        if *pairs > MAX_PAIRS {
+        pairs.set(pairs.get().saturating_add(1));
+        if pairs.get() > MAX_PAIRS {
             return Err(Error::resource("join exceeds 1000000 candidate pairs"));
         }
-        *pair_bytes = pair_bytes
-            .saturating_add(row_size(l))
-            .saturating_add(row_size(r));
-        if *pair_bytes > MAX_PAIR_BYTES {
+        pair_bytes.set(
+            pair_bytes
+                .get()
+                .saturating_add(row_size(l))
+                .saturating_add(row_size(r)),
+        );
+        if pair_bytes.get() > MAX_PAIR_BYTES {
             return Err(Error::resource("join candidate processing exceeds 128 MiB"));
         }
         let mut row = l.clone();
@@ -850,84 +894,119 @@ fn execute_node(
         Ok(Some(row))
     };
     if let Some(plan) = hash_plan(condition.as_deref(), left.width, &current_schema) {
-        // RIGHT builds the left side so its probe retains right outer-row order.
-        // Other modes build the right side; FULL can then mark matched right rows.
-        let build_right = !matches!(mode, Mode::Right);
-        let (build_rows, probe_rows, build_columns, probe_columns) = if build_right {
-            (&right_rows, &left_rows, &plan.right, &plan.left)
+        let (build_columns, probe_columns) = if build_right {
+            (&plan.right, &plan.left)
         } else {
-            (&left_rows, &right_rows, &plan.left, &plan.right)
+            (&plan.left, &plan.right)
         };
-        let table = build_hash(build_rows, build_columns, cancel)?;
-        for probe in probe_rows {
-            check_cancel(cancel)?;
-            let mut any = false;
-            if let Some(key) = hash_key(probe, probe_columns)?
-                && let Some(bucket) = table.get(&key)
-            {
-                for &index in bucket {
-                    let build = &build_rows[index];
-                    let (l, r) = if build_right {
-                        (probe, build)
-                    } else {
-                        (build, probe)
-                    };
-                    if let Some(row) = pair(l, r)? {
-                        any = true;
-                        if build_right {
-                            matched[index] = true;
+        let table = build_hash(&build_rows, build_columns, cancel)?;
+        if !execute_node(
+            probe_node,
+            view,
+            context,
+            cancel,
+            depth,
+            execute_derived,
+            execute_system,
+            inputs,
+            sources,
+            pairs,
+            pair_bytes,
+            &mut |(_, probe)| {
+                check_cancel(cancel)?;
+                let mut any = false;
+                if let Some(key) = hash_key(&probe, probe_columns)?
+                    && let Some(bucket) = table.get(&key)
+                {
+                    for &index in bucket {
+                        let build = &build_rows[index];
+                        let (l, r) = if build_right {
+                            (&probe, build)
+                        } else {
+                            (build, &probe)
+                        };
+                        if let Some(row) = pair(l, r)? {
+                            any = true;
+                            if build_right {
+                                matched[index] = true;
+                            }
+                            if !emit((String::new(), row))? {
+                                return Ok(false);
+                            }
                         }
+                    }
+                }
+                let unmatched = if build_right {
+                    matches!(mode, Mode::Left | Mode::Full)
+                } else {
+                    matches!(mode, Mode::Right)
+                };
+                if !any && unmatched {
+                    let row = if build_right {
+                        let mut row = probe;
+                        row.extend(std::iter::repeat_n(Cell::Null, right.width));
+                        row
+                    } else {
+                        let mut row = vec![Cell::Null; left.width];
+                        row.extend(probe);
+                        row
+                    };
+                    return emit((String::new(), row));
+                }
+                Ok(true)
+            },
+        )? {
+            return Ok(false);
+        }
+    } else if matches!(mode, Mode::Right) {
+        if !execute_node(
+            probe_node,
+            view,
+            context,
+            cancel,
+            depth,
+            execute_derived,
+            execute_system,
+            inputs,
+            sources,
+            pairs,
+            pair_bytes,
+            &mut |(_, probe)| {
+                let mut any = false;
+                for l in &build_rows {
+                    if let Some(row) = pair(l, &probe)? {
+                        any = true;
                         if !emit((String::new(), row))? {
                             return Ok(false);
                         }
                     }
                 }
-            }
-            let unmatched = if build_right {
-                matches!(mode, Mode::Left | Mode::Full)
-            } else {
-                matches!(mode, Mode::Right)
-            };
-            if !any && unmatched {
-                let row = if build_right {
-                    let mut row = probe.clone();
-                    row.extend(std::iter::repeat_n(Cell::Null, right.width));
-                    row
-                } else {
+                if !any {
                     let mut row = vec![Cell::Null; left.width];
-                    row.extend(probe.iter().cloned());
-                    row
-                };
-                if !emit((String::new(), row))? {
-                    return Ok(false);
+                    row.extend(probe);
+                    return emit((String::new(), row));
                 }
-            }
+                Ok(true)
+            },
+        )? {
+            return Ok(false);
         }
-    } else if matches!(mode, Mode::Right) {
-        // Non-equi RIGHT JOIN preserves the right subtree's outer-loop order.
-        for r in &right_rows {
+    } else if !execute_node(
+        probe_node,
+        view,
+        context,
+        cancel,
+        depth,
+        execute_derived,
+        execute_system,
+        inputs,
+        sources,
+        pairs,
+        pair_bytes,
+        &mut |(_, probe)| {
             let mut any = false;
-            for l in &left_rows {
-                if let Some(row) = pair(l, r)? {
-                    any = true;
-                    if !emit((String::new(), row))? {
-                        return Ok(false);
-                    }
-                }
-            }
-            if !any {
-                let mut row = vec![Cell::Null; left.width];
-                row.extend(r.iter().cloned());
-                if !emit((String::new(), row))? {
-                    return Ok(false);
-                }
-            }
-        }
-    } else {
-        for l in &left_rows {
-            let mut any = false;
-            for (i, r) in right_rows.iter().enumerate() {
-                if let Some(row) = pair(l, r)? {
+            for (i, r) in build_rows.iter().enumerate() {
+                if let Some(row) = pair(&probe, r)? {
                     any = true;
                     matched[i] = true;
                     if !emit((String::new(), row))? {
@@ -936,16 +1015,17 @@ fn execute_node(
                 }
             }
             if !any && matches!(mode, Mode::Left | Mode::Full) {
-                let mut row = l.clone();
+                let mut row = probe;
                 row.extend(std::iter::repeat_n(Cell::Null, right.width));
-                if !emit((String::new(), row))? {
-                    return Ok(false);
-                }
+                return emit((String::new(), row));
             }
-        }
+            Ok(true)
+        },
+    )? {
+        return Ok(false);
     }
     if matches!(mode, Mode::Full) {
-        for (r, matched) in right_rows.into_iter().zip(matched) {
+        for (r, matched) in build_rows.into_iter().zip(matched) {
             if !matched {
                 check_cancel(cancel)?;
                 let mut row = vec![Cell::Null; left.width];
@@ -1294,8 +1374,8 @@ pub(crate) fn select(
             }
             return Ok(());
         }
-        let mut pairs = 0usize;
-        let mut pair_bytes = 0usize;
+        let pairs = SharedCell::new(0usize);
+        let pair_bytes = SharedCell::new(0usize);
         execute_node(
             tree.as_ref().unwrap(),
             view,
@@ -1306,8 +1386,8 @@ pub(crate) fn select(
             execute_system,
             &inputs,
             &sources,
-            &mut pairs,
-            &mut pair_bytes,
+            &pairs,
+            &pair_bytes,
             emit,
         )
         .map(|_| ())
