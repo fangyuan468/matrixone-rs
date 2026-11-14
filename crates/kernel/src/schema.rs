@@ -49,6 +49,40 @@ pub(crate) fn name_eq(left: &str, right: &str) -> bool {
         .map(lower_name_char)
         .eq(right.chars().map(lower_name_char))
 }
+
+// Text storage is UTF-8 and comparison is bytewise. The pinned MO charset
+// cases use these two collations with that same behavior; other declarations
+// stay explicit errors until their semantics are implemented.
+fn validate_charset_name(name: &str) -> Result<()> {
+    if name.eq_ignore_ascii_case("utf8mb4") {
+        Ok(())
+    } else {
+        Err(Error::unsupported(format!(
+            "character set {name} is not implemented"
+        )))
+    }
+}
+
+fn validate_collation_name(name: &str) -> Result<()> {
+    if matches!(
+        name.to_ascii_lowercase().as_str(),
+        "utf8mb4_bin" | "utf8mb4_general_ci"
+    ) {
+        Ok(())
+    } else {
+        Err(Error::unsupported(format!(
+            "collation {name} is not implemented"
+        )))
+    }
+}
+
+pub(crate) fn validate_collation(name: &ObjectName) -> Result<()> {
+    if name.0.len() != 1 {
+        return Err(Error::unsupported("qualified collation is not implemented"));
+    }
+    validate_collation_name(&name.0[0].value)
+}
+
 pub(crate) fn table_name(name: &ObjectName, database: &str) -> Result<String> {
     let parts = name
         .0
@@ -154,6 +188,12 @@ fn float_declaration(data_type: &DataType) -> Result<Option<(Kind, Option<FloatD
 }
 
 pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Result<Schema> {
+    if let Some(name) = &create.default_charset {
+        validate_charset_name(name)?;
+    }
+    if let Some(name) = &create.collation {
+        validate_collation_name(name)?;
+    }
     if create.columns.is_empty() || create.columns.len() > 64 {
         return Err(Error::unsupported("table requires 1..64 columns"));
     }

@@ -1,0 +1,89 @@
+mod common;
+
+use common::{Fixture, sql};
+use mors_kernel::engine::Cell;
+
+#[test]
+fn utf8mb4_declarations_and_collate_binding() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE plain(id INT PRIMARY KEY)");
+    sql(&mut session, "DROP TABLE plain");
+    sql(
+        &mut session,
+        "CREATE TABLE words(id INT PRIMARY KEY, name VARCHAR(100)) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO words VALUES(1,'Apple'),(2,'apple'),(3,'中😀')",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM words WHERE name COLLATE utf8mb4_general_ci='apple' ORDER BY id",
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT LENGTH(name),CHAR_LENGTH(name) FROM words WHERE id=3",
+        )
+        .rows,
+        vec![vec![Cell::Int(7), Cell::UInt(2)]]
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE binary_words(id INT PRIMARY KEY, name VARCHAR(100)) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
+    );
+    sql(&mut session, "INSERT INTO binary_words VALUES(1,'Test')");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM binary_words WHERE name COLLATE utf8mb4_bin='test'",
+        )
+        .rows,
+        Vec::<Vec<Cell>>::new()
+    );
+
+    for statement in [
+        "CREATE TABLE invalid_charset(id INT) CHARACTER SET utf8",
+        "CREATE TABLE invalid_collation(id INT) CHARACTER SET utf8mb4 COLLATE invalid_collation",
+        "CREATE TABLE invalid_engine(id INT) ENGINE=InnoDB",
+        "CREATE TABLE invalid_column_charset(name VARCHAR(10) CHARACTER SET utf8mb4)",
+        "CREATE TABLE invalid_column_collation(name VARCHAR(10) COLLATE utf8mb4_bin)",
+        "SELECT 1 COLLATE utf8mb4_bin",
+        "SELECT 'x' COLLATE latin1_bin",
+        "CREATE VIEW stored_collate AS SELECT name COLLATE utf8mb4_bin FROM words",
+    ] {
+        let error = session.execute(statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 1235, "{statement}: {error:?}");
+    }
+
+    let error = session
+        .execute(
+            "CREATE TABLE binary_attr(\n id INT PRIMARY KEY,\n data VARCHAR(100) BINARY\n) CHARACTER SET utf8mb4;",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1064);
+    assert!(
+        error
+            .message
+            .contains("near \" BINARY\n) CHARACTER SET utf8mb4;\"")
+    );
+
+    let error = session
+        .execute("SELECT * FROM absent", &[], false)
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "SQL parser error: table \"absent\" does not exist"
+    );
+    let error = session
+        .execute("DROP TABLE absent", &[], false)
+        .unwrap_err();
+    assert_eq!(error.message, "no such table default.absent");
+}

@@ -387,6 +387,7 @@ pub(crate) fn schema(
                 || matches!(
                     expr,
                     Expr::TypedString { .. }
+                        | Expr::Collate { .. }
                         | Expr::Extract { .. }
                         | Expr::IsTrue(_)
                         | Expr::IsFalse(_)

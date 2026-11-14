@@ -279,6 +279,13 @@ pub(crate) fn eval(
             }
         }
         Expr::Nested(e) => recurse(e),
+        Expr::Collate { expr, collation } => {
+            crate::schema::validate_collation(collation)?;
+            if !crate::bind::validate_expr_in(expr, schema, context)?.is_text() {
+                return Err(Error::unsupported("COLLATE requires a text expression"));
+            }
+            recurse(expr)
+        }
         Expr::Case {
             operand,
             conditions,

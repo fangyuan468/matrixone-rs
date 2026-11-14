@@ -238,7 +238,20 @@ fn execute(
                 crate::storage::SystemTable::Tables => relation_catalog::tables(view, cancel)?,
             })
         } else {
-            if view.schema(name)?.view {
+            let schema = view.schema(name).map_err(|error| {
+                if error.code != 1146 {
+                    return error;
+                }
+                let table = name
+                    .rsplit_once('.')
+                    .map_or(name.as_str(), |(_, table)| table);
+                Error::new(
+                    error.code,
+                    error.state,
+                    format!("SQL parser error: table \"{table}\" does not exist"),
+                )
+            })?;
+            if schema.view {
                 return Err(storage("missing view definition"));
             }
             None

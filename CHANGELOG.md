@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — UTF8MB4 声明与 charset errors 原文件
+
+- Added/Fixed：建表支持经白名单验证的 `CHARACTER SET utf8mb4` 与 `COLLATE utf8mb4_bin/utf8mb4_general_ci`，文本查询支持相同排序规则的 `COLLATE`；沿用既有 UTF-8 存储和字节比较。直接 SELECT 的缺表诊断对齐固定 MO，含新 `COLLATE` 的持久视图按旧读取器契约拒绝，列级字符集/排序规则声明及其他名称继续拒绝。
+- Validation：旧二进制基线 31 成功/127 失败；中间 `b17d0d85…` 与最终 `3a63a2db…` 分别完整回放，最终未改 `charset_collation/charset_collation_errors.sql` 为 **158 成功/0 失败/0 官方忽略/0 异常/0 未执行**，tester exit 0，未报告、解析诊断和基础设施错误均为 0。最终 1 项自包含 Rust 守护通过，release build、严格库 Clippy、fmt、inventory、diff check 通过；inventory 为 405 个代码文件、97929 行。
+- Limitations：这是原 34 新增零忽略严格完整 1 份，另 33 份未执行；其余 1008 份 case 未执行且包含这 33 份，不相加。通用字符集/排序规则、字符串整块和完整 wire 未验收。旧 `local_sql` 守护因既有 LIMIT/OFFSET 拒绝断言失败，未计入最终守护且未修改该能力。未跑 make check、1009、历史通过清单或其他已交付 SQL 子块；无新依赖、ABI 或格式变化。[逐文件与审计](docs/mo-regression.md#2026-11-14-utf8mb4-声明与-charset-errors-原文件)。
+
 ### 2026-11-14 — SPACE 原文件 tester 块
 
 - Changed：补齐原 34 的 `function/func_string_space.test` 官方验收；现有 SPACE 的精确计数、NULL、列写入、预处理、过滤、分组和组合表达式已覆盖全部非忽略原 case，无产品或测试源码改动。

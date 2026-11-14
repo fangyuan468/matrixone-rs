@@ -338,6 +338,7 @@ fn parse_with_dialect(sql: &str, legacy: bool, canonical: bool) -> Result<Statem
             }
         }
         normalize_cast_integer_aliases(sql, &mut tokens)?;
+        normalize_create_table_charset_tokens(&mut tokens);
         normalize_float_declaration_tokens(&mut tokens);
         for token in &mut tokens {
             if let Token::Word(word) = &token.token
@@ -525,6 +526,84 @@ fn normalize_cast_integer_aliases(sql: &str, tokens: &mut Vec<TokenWithSpan>) ->
         tokens.remove(integer);
     }
     Ok(())
+}
+
+// sqlparser accepts DEFAULT CHARSET=<name> and COLLATE=<name> after CREATE
+// TABLE, while MO also spells these options CHARACTER SET <name> and COLLATE
+// <name>. Normalize only top-level table options; column declarations and
+// query COLLATE expressions retain their native grammar and source spans.
+fn normalize_create_table_charset_tokens(tokens: &mut Vec<TokenWithSpan>) {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    let word = |index: usize, name: &str| {
+        matches!(&tokens[index].token, Token::Word(word)
+            if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(name))
+    };
+    let Some(first) = positions.first().copied() else {
+        return;
+    };
+    if !word(first, "create")
+        || !positions
+            .iter()
+            .copied()
+            .take_while(|index| !matches!(tokens[*index].token, Token::LParen))
+            .any(|index| word(index, "table"))
+    {
+        return;
+    }
+    let mut depth = 0usize;
+    let mut definitions_done = false;
+    let mut character_sets = Vec::new();
+    let mut equals = Vec::new();
+    for (n, index) in positions.iter().copied().enumerate() {
+        match tokens[index].token {
+            Token::LParen => depth += 1,
+            Token::RParen => {
+                depth = depth.saturating_sub(1);
+                definitions_done |= depth == 0;
+            }
+            _ if definitions_done && depth == 0 => {
+                let character_set = word(index, "character")
+                    && positions.get(n + 1).is_some_and(|next| word(*next, "set"));
+                let collation = word(index, "collate");
+                if !character_set && !collation {
+                    continue;
+                }
+                let value = if character_set { n + 2 } else { n + 1 };
+                let Some(name) = positions.get(value).copied() else {
+                    continue;
+                };
+                if !matches!(tokens[name].token, Token::Word(_)) {
+                    continue;
+                }
+                if character_set {
+                    character_sets.push((index, positions[n + 1]));
+                }
+                let mut token = tokens[index].clone();
+                token.token = Token::Eq;
+                equals.push((name, token));
+            }
+            _ => {}
+        }
+    }
+    for (character, set) in character_sets {
+        if let Token::Word(word) = &mut tokens[character].token {
+            word.value = "DEFAULT".into();
+            word.keyword = Keyword::DEFAULT;
+        }
+        if let Token::Word(word) = &mut tokens[set].token {
+            word.value = "CHARSET".into();
+            word.keyword = Keyword::CHARSET;
+        }
+    }
+    for (index, token) in equals.into_iter().rev() {
+        tokens.insert(index, token);
+    }
 }
 
 // sqlparser 0.53 has FLOAT(M) but unit DOUBLE, so neither native variant can
@@ -1636,7 +1715,7 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             supported(
                 &Statement::CreateTable(shape),
                 format!(
-                    "CREATE {}TABLE {}{} ({}){}",
+                    "CREATE {}TABLE {}{} ({}){}{}{}",
                     if create.temporary { "TEMPORARY " } else { "" },
                     if create.if_not_exists {
                         "IF NOT EXISTS "
@@ -1648,6 +1727,16 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                     create
                         .auto_increment_offset
                         .map(|v| format!(" AUTO_INCREMENT {v}"))
+                        .unwrap_or_default(),
+                    create
+                        .default_charset
+                        .as_ref()
+                        .map(|v| format!(" DEFAULT CHARSET={v}"))
+                        .unwrap_or_default(),
+                    create
+                        .collation
+                        .as_ref()
+                        .map(|v| format!(" COLLATE={v}"))
                         .unwrap_or_default()
                 ),
             )?;

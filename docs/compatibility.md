@@ -1,5 +1,15 @@
 # MO 替代能力矩阵
 
+Confirmed（UTF8MB4 声明与 charset errors 原文件，`3a63a2db…`）：旧二进制 `af3e9590…` 的未改 `charset_collation/charset_collation_errors.sql` 基线为 **31 成功/127 失败/0 官方忽略/0 异常**。中间候选 `b17d0d85…` 达到 158/0/0/0 后，补重新持久视图的 `COLLATE` 拒绝门闩；最终只在同一冻结二进制 `3a63a2db7a71334a9cbad67b4e8789d7074fb96a5d39a5d0a90c389442c0e3c5` 上验收，结果为 **158 成功/0 失败/0 官方忽略/0 异常/0 未执行**，tester exit 0。未报告、上游跳过、超时、解析诊断和基础设施错误均为 0，`metadata_compared=true`。这是原 34 新增的**零忽略严格完整 1 份**。
+
+用户可见变化：表级 `CHARACTER SET utf8mb4`、`COLLATE utf8mb4_bin` 和 `COLLATE utf8mb4_general_ci` 经 token 规范化进入真实 AST，并由 schema 白名单验证；文本表达式可使用上述两种 `COLLATE`。现有 UTF-8 存储与字节比较符合固定 MO 本文件的结果，无需新增持久排序规则状态。直接 SELECT 缺表时返回 `SQL parser error: table "…" does not exist`，DROP/INSERT 的既有缺表诊断保持。其他字符集/排序规则、非文本 COLLATE、列级字符集或排序规则声明，以及含新 COLLATE 的持久视图均明确拒绝。
+
+最终 **1 项 Rust、0 失败、0 忽略**，覆盖普通及字符集 CREATE TABLE、声明白名单、Unicode 长度、查询 COLLATE、BINARY 语法错误、缺表诊断和持久视图门闩；release build、严格库 Clippy、fmt、inventory 和 diff check 通过，inventory **405 个代码文件、97929 物理行**。官方 case/result 联合摘要为 `deaf9f70…`，独立 SHA256 分别为 `d044e896…`、`630ee47a…`；tester diff/classes/JAR 哈希与基线一致，未修改官方输入、tester 或比较器。
+
+`accepted_charset_collation_errors_file=true`、`selected_scope_accepted=true`、`strict_complete=true` 仅指该文件；原 34 本次执行 1 份、新增严格完整 1 份、另 33 份未执行，其余 **1008** 份 case 未执行且包含这 33 份，不相加。`string_expansion_stage_accepted=false`、`full_collation_support=false`、`full_wire_metadata_verified=false`。旧 `local_sql` 守护的 LIMIT/OFFSET 拒绝断言失败已留档，未修改该已交付能力。未跑 make check、1009、历史长清单或其他已交付 SQL 子块。无新依赖、ABI、持久格式或部署变化，未清理 target，未触碰现有 MO 容器或数据。[基线](../compatibility/results/2026-11-14-charset-collation-errors-baseline-regression-macos-arm64.json)；[中间候选](../compatibility/results/2026-11-14-charset-collation-errors-candidate-regression-macos-arm64.json)；[最终回归](../compatibility/results/2026-11-14-charset-collation-errors-final-regression-macos-arm64.json)；[机器审计](../compatibility/results/2026-11-14-charset-collation-errors-final-audit-macos-arm64.json)；[逐文件记录](mo-regression.md#2026-11-14-utf8mb4-声明与-charset-errors-原文件)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（SPACE 原文件 tester 块，`af3e9590…`）：当前已交付 FIND_IN_SET 候选的未改 `function/func_string_space.test` 基线为 **55 成功/0 失败/2 官方忽略/0 异常**。产品与测试源码无需改动；最终在同一冻结二进制 `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` 完整回放该原文件，结果仍为 **55 成功/0 失败/2 官方忽略/0 异常/0 未执行**，tester exit 0。未报告、上游跳过、超时、解析诊断和基础设施错误均为 0。这是原 34 新增的**含 2 条上游忽略的官方 tester 通过**，零忽略严格完整为 false。
 
 现有 SPACE 复用精确数值计数、结果预算、字符串拼接、列转换和表达式执行，覆盖原 case 的非忽略标量、NULL、极值、INSERT SELECT、HAVING、WHERE、JOIN ON、DISTINCT、中文和 TO_DATE 组合。没有新增用户可见执行语义、依赖、ABI、持久格式或部署变化；本块只新增该官方文件的分类验收。

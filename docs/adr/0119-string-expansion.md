@@ -1,5 +1,11 @@
 # ADR 0119：字符串扩展及共同表达式依赖
 
+## UTF8MB4 声明与 charset errors 原文件（2026-11-14）
+
+表级 `CHARACTER SET <名>` 和无等号 `COLLATE <名>` 在 token 边界规范化到 sqlparser 已有 AST，`supported()` 显式保留 `default_charset` 与 `collation`，避免兼容语法绕过形状校验。schema 只接受 `utf8mb4`、`utf8mb4_bin`、`utf8mb4_general_ci`；查询 `Expr::Collate` 在 bind/eval 使用同一白名单并限定文本表达式。当前 UTF-8 存储与字节比较符合固定 MO 本文件结果，因此无需新增持久排序规则字段。其他名称、列级声明和含新 COLLATE 的持久视图继续明确拒绝。
+
+直接 SELECT 的 1146 在 `engine/view_query.rs` 首次 schema 解析处转换为 MO 的表名诊断；写入和 DROP 保持原路径。官方 `VARCHAR(100) BINARY` 语法错误不改。最终 `3a63a2db…` 上未改 `charset_collation/charset_collation_errors.sql` 为 **158 成功/0 失败/0 官方忽略/0 异常/0 未执行**，属于原 34 新增零忽略严格完整 1 份；另 33 份未执行，字符串整块和通用 collation 未验收。1 项自包含 Rust 守护及 build、严格库 Clippy、fmt、inventory、diff check 通过；未跑 make check、1009、历史长清单或其他 SQL 子块，不跨候选加总，无依赖、ABI、格式或部署变化。[逐文件与审计](../mo-regression.md#2026-11-14-utf8mb4-声明与-charset-errors-原文件)。
+
 ## SPACE 原文件 tester 验收（2026-11-14）
 
 当前 `af3e9590…` 已覆盖未改 `function/func_string_space.test` 的全部非忽略语句，复用既有精确数值计数、结果预算、文本转换、列写入和表达式 owner，无需产品或测试源码变更。基线与最终同一候选均为 **55 成功/0 失败/2 官方忽略/0 异常/0 未执行**，tester exit 0；7 项最小 Rust 守护及 build、严格库 Clippy、fmt、inventory、diff check 通过。

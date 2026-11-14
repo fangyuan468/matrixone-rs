@@ -1,5 +1,29 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 UTF8MB4 声明与 charset errors 原文件
+
+Confirmed（UTF8MB4 声明与 charset errors 原文件，`3a63a2db…`）：当前 SPACE 已交付候选的未改 `charset_collation/charset_collation_errors.sql` 基线为 **31 成功/127 失败/0 官方忽略/0 异常**。失败主要集中在表级 `CHARACTER SET`/`COLLATE` 解析及后续缺表级联。中间候选完成官方回放后，补重新持久视图的 `COLLATE` 拒绝门闩；最终在同一冻结二进制 `3a63a2db7a71334a9cbad67b4e8789d7074fb96a5d39a5d0a90c389442c0e3c5` 上完整回放原文件，达到零忽略严格完整。
+
+| 候选 | 二进制 SHA256 | 成功 | 官方忽略 | 失败 | 异常 | 未执行 | tester / 文件状态 |
+|---|---|---:|---:|---:|---:|---:|---|
+| 基线 | `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` | 31 | 0 | 127 | 0 | 0 | 1 / failed |
+| 中间 | `b17d0d85e7a982d04c1d31eb97b63c9fea01288e68dbfda78d9cf4899dcdecce` | 158 | 0 | 0 | 0 | 0 | 0 / passed；不计最终验收 |
+| 最终 | `3a63a2db7a71334a9cbad67b4e8789d7074fb96a5d39a5d0a90c389442c0e3c5` | 158 | 0 | 0 | 0 | 0 | 0 / passed |
+
+最终另无未报告、上游跳过、超时、结果解析诊断、文件级或全局基础设施错误。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。官方 case/result 联合摘要 `deaf9f7082847f2b2aaf878e13e0719c6badb51e0c977cf2a8d5bc8516d7f199`，独立 SHA256 分别为 `d044e896c8fc8b40d2b6aef1beb9693e3c48553488d70afdb101b192692e8cf8`、`630ee47af4a87b4f349f555ee31b8ec6ae185420e6f3630586bb3370777a43aa`；tester diff `5fa21d78…`、classes/JAR `bbd7ae12…` 与基线一致。[基线](../compatibility/results/2026-11-14-charset-collation-errors-baseline-regression-macos-arm64.json)、[中间候选](../compatibility/results/2026-11-14-charset-collation-errors-candidate-regression-macos-arm64.json)、[最终回归](../compatibility/results/2026-11-14-charset-collation-errors-final-regression-macos-arm64.json)及[机器审计](../compatibility/results/2026-11-14-charset-collation-errors-final-audit-macos-arm64.json)分别留档。
+
+实现沿用现有 parser、schema、表达式及查询 owner。仅在 CREATE TABLE 的顶层选项中，将 MO 的 `CHARACTER SET <名>` 和无等号 `COLLATE <名>` 规范化为 sqlparser 已支持的 AST 形状；`supported()` 同步保留这两个字段，避免形状校验丢 clause。schema 仅接受 `utf8mb4`、`utf8mb4_bin`、`utf8mb4_general_ci`。查询 `Expr::Collate` 在 bind/eval 同步验证排序规则及文本类型，并复用既有 UTF-8 存储和字节比较；固定 MO 本文件的两种排序规则结果与该行为一致。
+
+缺表 SELECT 在 `engine/view_query.rs` 的首次 schema 解析处将 1146 映射为 `SQL parser error: table "…" does not exist`；INSERT、DROP 及既有存储诊断保持。`VARCHAR(100) BINARY` 仍由 parser 返回官方预期语法错误。其他字符集/排序规则、非文本 COLLATE、列级字符集/排序规则声明继续拒绝；含新 COLLATE 的持久视图也由现有旧读取器门闩拒绝。本块没有通用排序规则状态、迁移或新存储格式。
+
+最终 `cargo test -p mors-kernel --test charset_collation` 为 **1 通过/0 失败/0 忽略**，覆盖普通 CREATE TABLE、两种表级排序规则、Unicode 长度、查询 COLLATE、无效声明、ENGINE/列级声明拒绝、持久视图门闩、BINARY 语法错误及 SELECT/DROP 缺表诊断。release build、严格库 Clippy、fmt 和 inventory 通过；inventory 为 **405 个代码文件、97929 物理行**。
+
+开发期失败均保留在机器审计：首次编译的 token 闭包借用冲突通过分离扫描和修改阶段修复；新测试误把 CHAR_LENGTH 的现有 `Cell::UInt` 写成 `Cell::Int`，只修正测试期望；首次缺表诊断落在较晚的 `query.rs`，守护证明前置 `view_query` 已返回错误，随后撤回并改到真实首次解析点。旧 `local_sql rejected_features_nulls_and_exact_integer_parameters` 仍在 `SELECT * FROM t LIMIT 1 OFFSET 1` 的拒绝断言失败；该语句属于已交付 LIMIT/OFFSET 能力，本块未改其路径，未修改旧测试或分页实现，也未将该命令计入最终守护。首次证据脚本误从 `official` 子对象读取顶层二进制哈希并触发 `KeyError`，且未启用 `set -e`；第二次又混用控制台 `*_count` 与 JSON 数组字段。按实际 JSON 修正后重跑全部断言，前两次脚本输出均不计审计通过。
+
+`accepted_charset_collation_errors_file=true`、`selected_scope_accepted=true`、`strict_complete=true` 仅指这一份未改官方原文件。原 34 本次执行 1 份、新增零忽略严格完整 **1** 份、另 **33** 份未执行；其余 **1008** 份 case 未执行且包含这 33 份，不相加。`string_expansion_stage_accepted=false`、`full_collation_support=false`，`metadata_compared=true`、`full_wire_metadata_verified=false`，不与历史候选或其他文件加总。
+
+未跑 make check、1009、历史长清单、已交付 SPACE/FIND_IN_SET/ABS/TEXT/generate_series/JSON/LIMIT/INSERT 等子块、全仓 Go race/vet 或 make experiments。无新增依赖、配置、ABI、持久格式或部署变化，格式保持 v64；未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。统一事务和 Data Branch 继续仅是路线图/ADR 后续边界，本块没有相关实现。
+
 ## 2026-11-14 SPACE 原文件 tester 块
 
 Confirmed（SPACE 原文件 tester 块，`af3e9590…`）：当前 FIND_IN_SET 已交付候选的未改 `function/func_string_space.test` 基线为 **55 成功/0 失败/2 官方忽略/0 异常**。现有实现已覆盖全部非忽略语句，因此没有产品或测试源码变更；最终在同一冻结二进制 `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` 再次完整回放原文件，分类保持一致，tester exit 0。

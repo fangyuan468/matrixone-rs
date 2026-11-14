@@ -1,0 +1,179 @@
+{
+  "date": "2026-11-14",
+  "scope": "charset_collation/charset_collation_errors.sql",
+  "base_commit": "b5ef4fcd747601f1fc67212638c88e3c941745a6",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "final_binary_sha256": "3a63a2db7a71334a9cbad67b4e8789d7074fb96a5d39a5d0a90c389442c0e3c5",
+  "native_archive_sha256": "1b17b56675574f6a9c3f4691b16900dedc062f3632cba052f8c46b89ef2a05e4",
+  "native_header_sha256": "d813a933be3f9a7915d7cfd94e01f33c3b5a195c8487524203a4ff4055a1b514",
+  "product_source_sha256": {
+    "crates/kernel/src/bind.rs": "65222d7813818fa39f619a77e1b381cd52d7491004546e5ee01e81af93ddb06c",
+    "crates/kernel/src/engine/view_query.rs": "80613143d91b17360d40c59723170215c79eee32d31194dfe74f51a74ea7ac86",
+    "crates/kernel/src/expr.rs": "240d0ca3f2250fd249d576540606c5e9d094b569ca136f56e0c292c410888c35",
+    "crates/kernel/src/schema.rs": "56561420db4f5906a7669f1524e1ab36bfaebfcfa9db2c8c3b0e8c578324507e",
+    "crates/kernel/src/sql.rs": "a4f63fa88d5c50153adc694035427f080d68441732a3e538915da04eb3be04c3",
+    "crates/kernel/src/views.rs": "89e65c0ac8b2174fae0e9ed4ef7dcb88045cfaf366a21827ddc14e2fac703887"
+  },
+  "test_source_sha256": {
+    "crates/kernel/tests/charset_collation.rs": "414a5f48119d252ee3a30ca0c0747a1b89ff90002a4800b463f1e0daba22869f"
+  },
+  "official": {
+    "evidence": "2026-11-14-charset-collation-errors-final-regression-macos-arm64.json",
+    "runner_label": "t75-charset-errors-final",
+    "status": "passed",
+    "tester_exit_code": 0,
+    "success": 158,
+    "ignored": 0,
+    "failed": 0,
+    "abnormal": 0,
+    "total": 158,
+    "unexecuted_files": 0,
+    "unreported_files": 0,
+    "upstream_skipped_files": 0,
+    "result_parser_diagnostics": 0,
+    "file_infrastructure_errors": 0,
+    "global_infrastructure_errors": 0,
+    "infrastructure_errors": 0,
+    "timed_out": false,
+    "case_result_sha256": "deaf9f7082847f2b2aaf878e13e0719c6badb51e0c977cf2a8d5bc8516d7f199",
+    "case_sha256": "d044e896c8fc8b40d2b6aef1beb9693e3c48553488d70afdb101b192692e8cf8",
+    "result_sha256": "630ee47af4a87b4f349f555ee31b8ec6ae185420e6f3630586bb3370777a43aa",
+    "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+    "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+    "metadata_compared": true,
+    "official_case_result_unchanged_from_baseline": true
+  },
+  "baseline": {
+    "evidence": "2026-11-14-charset-collation-errors-baseline-regression-macos-arm64.json",
+    "runner_label": "t73-charset-errors-baseline",
+    "binary_sha256": "af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e",
+    "tester_exit_code": 1,
+    "success": 31,
+    "ignored": 0,
+    "failed": 127,
+    "abnormal": 0,
+    "total": 158,
+    "unexecuted_files": 0,
+    "unreported_files": 0,
+    "result_parser_diagnostics": 0,
+    "infrastructure_errors": 0,
+    "root_cause": "Twenty CREATE TABLE charset/collation parse failures caused most subsequent missing-table failures; three SELECT diagnostics also differed"
+  },
+  "intermediate_candidate": {
+    "evidence": "2026-11-14-charset-collation-errors-candidate-regression-macos-arm64.json",
+    "runner_label": "t74-charset-errors-candidate",
+    "binary_sha256": "b17d0d85e7a982d04c1d31eb97b63c9fea01288e68dbfda78d9cf4899dcdecce",
+    "tester_exit_code": 0,
+    "success": 158,
+    "ignored": 0,
+    "failed": 0,
+    "abnormal": 0,
+    "total": 158,
+    "counted_as_final_acceptance": false,
+    "subsequent_change": "Reject new persisted views containing COLLATE before the final build and complete official replay"
+  },
+  "final_rust_guards": {
+    "command": "rtk proxy cargo test -p mors-kernel --test charset_collation",
+    "exit_code": 0,
+    "passed": 1,
+    "failed": 0,
+    "ignored": 0,
+    "filtered_out": 0,
+    "coverage": "Plain and charset CREATE TABLE shapes, utf8mb4 declarations, text COLLATE, Unicode lengths, unsupported declarations, persisted-view gate, BINARY parse error and missing-table diagnostics"
+  },
+  "static_checks": {
+    "kernel_lib_clippy_deny_warnings": "passed",
+    "cargo_fmt_check": "passed",
+    "make_build": "passed",
+    "make_inventory": "passed",
+    "git_diff_check": "passed",
+    "code_files": 405,
+    "physical_lines": 97929
+  },
+  "development_failures": [
+    {
+      "command": "rtk proxy cargo test -p mors-kernel --test charset_collation",
+      "exit_code": 101,
+      "cause": "The token-scan closure held an immutable borrow while CHARACTER SET tokens were rewritten",
+      "resolution": "Separated scanning from token mutation; the final guard compiles and passes"
+    },
+    {
+      "command": "rtk proxy cargo test -p mors-kernel --test charset_collation",
+      "exit_code": 101,
+      "cause": "The new test expected CHAR_LENGTH to use Cell::Int although the existing metadata returns Cell::UInt",
+      "resolution": "Corrected the test expectation without changing product behavior"
+    },
+    {
+      "command": "rtk proxy cargo test -p mors-kernel --test charset_collation",
+      "exit_code": 101,
+      "cause": "The first missing-table diagnostic change targeted query.rs after engine/view_query.rs had already returned the storage error",
+      "resolution": "Reverted query.rs and mapped the 1146 diagnostic at the actual first schema resolution path"
+    },
+    {
+      "command": "rtk proxy cargo test -p mors-kernel --test local_sql rejected_features_nulls_and_exact_integer_parameters",
+      "exit_code": 101,
+      "cause": "The old guard still expects SELECT * FROM t LIMIT 1 OFFSET 1 to fail although LIMIT/OFFSET is already delivered; this block does not change that path",
+      "resolution": "Left the unrelated test and LIMIT/OFFSET implementation unchanged; recorded the failure and used the self-contained charset guard for final acceptance"
+    },
+    {
+      "command": "python3 heredoc evidence-consistency assertions followed by git diff/fmt/status without set -e",
+      "exit_code": "Python raised KeyError; the later status command made the outer shell return 0",
+      "cause": "The script looked for final binary_sha256 inside official instead of the audit top level",
+      "resolution": "Corrected the lookup and enabled set -e for the next audit attempt"
+    },
+    {
+      "command": "python3 heredoc evidence-consistency assertions with set -e",
+      "exit_code": 1,
+      "cause": "The script used console unexecuted_files_count/unreported_files_count names although summary.json stores unexecuted_files/unreported_files arrays",
+      "resolution": "Read the persisted JSON fields and validate the arrays and their lengths directly"
+    }
+  ],
+  "acceptance": {
+    "accepted_charset_collation_errors_file": true,
+    "selected_scope_accepted": true,
+    "strict_complete": true,
+    "passed_with_upstream_ignored": false,
+    "original_34_executed": 1,
+    "original_34_newly_strict_complete": 1,
+    "original_34_unexecuted": 33,
+    "other_case_files_unexecuted": 1008,
+    "other_case_files_unexecuted_includes_original_34_unexecuted": true,
+    "string_expansion_stage_accepted": false,
+    "full_collation_support": false,
+    "full_wire_metadata_verified": false,
+    "semantics": "One unchanged official file in the original 34 passed all 158 statements with zero ignored, failed, abnormal, unexecuted or unreported statements/files and no infrastructure errors on the final binary"
+  },
+  "supported_declaration_boundary": {
+    "charset": [
+      "utf8mb4"
+    ],
+    "collations": [
+      "utf8mb4_bin",
+      "utf8mb4_general_ci"
+    ],
+    "comparison_semantics": "Existing UTF-8 storage and bytewise text comparison match the pinned MO behavior exercised by this file",
+    "column_charset_and_collation_declarations": "rejected",
+    "persisted_views_containing_collate": "rejected",
+    "other_charsets_and_collations": "rejected"
+  },
+  "not_run": [
+    "make check",
+    "1009-file suite",
+    "historical long guard lists",
+    "delivered SPACE, FIND_IN_SET, ABS, TEXT, generate_series, JSON arrow, LIMIT/OFFSET, INSERT function and other SQL blocks",
+    "the other 33 original-34 files",
+    "repository-wide Go race/vet",
+    "make experiments"
+  ],
+  "unchanged": [
+    "official case/result/resources",
+    "tester and result comparator",
+    "C ABI and wire packet structures",
+    "persistent format v64",
+    "transaction/storage architecture and ADR 0122 boundaries",
+    "existing MO containers and data",
+    "target directory was not cleaned"
+  ],
+  "new_dependencies": 0
+}

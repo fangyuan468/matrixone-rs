@@ -351,6 +351,14 @@ fn validate_expr_with(
             crate::temporal_conversion::validate_unary(name, &Kind::Text)
         }
         Expr::Nested(inner) => validate_expr(inner, schema),
+        Expr::Collate { expr, collation } => {
+            crate::schema::validate_collation(collation)?;
+            let kind = validate_expr(expr, schema)?;
+            if !kind.is_text() {
+                return Err(Error::unsupported("COLLATE requires a text expression"));
+            }
+            Ok(kind)
+        }
         Expr::Extract { field, expr, .. } => {
             crate::temporal_extract::validate(field, &validate_expr(expr, schema)?)
         }
