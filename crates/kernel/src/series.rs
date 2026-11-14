@@ -110,17 +110,23 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
     }))
 }
 
+fn uses_table(table: &TableWithJoins) -> bool {
+    fn factor(factor: &TableFactor) -> bool {
+        match factor {
+            TableFactor::NestedJoin {
+                table_with_joins, ..
+            } => uses_table(table_with_joins),
+            factor => function_name(factor).is_some(),
+        }
+    }
+    factor(&table.relation) || table.joins.iter().any(|join| factor(&join.relation))
+}
+
 pub(crate) fn uses(query: &Query) -> bool {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return false;
     };
-    select.from.iter().any(|table| {
-        function_name(&table.relation).is_some()
-            || table
-                .joins
-                .iter()
-                .any(|join| function_name(&join.relation).is_some())
-    })
+    select.from.iter().any(uses_table)
 }
 
 pub(crate) fn is_apply_factor(factor: &TableFactor) -> bool {

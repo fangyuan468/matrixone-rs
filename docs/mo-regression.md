@@ -1,5 +1,43 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 递归 FROM 来源树与逗号/JOIN 统一绑定
+
+Confirmed（有界共同机制，`0ea6a723…`）：固定 MO `pkg/sql/plan/query_builder.go::buildTable/buildJoinTable` 分别建立左右 BindContext，合并当前来源后绑定 ON；`pkg/sql/parsers/dialect/mysql/mysql_sql.y` 的 `table_references/table_factor` 保留括号内部来源树，并将逗号来源组成 CROSS 节点。Rust 复用 sqlparser 0.53 的 `TableWithJoins/NestedJoin`，把该关系改编为私有 Node 树，保存叶来源区间、子树列宽、左右节点和当前 ON，没有移植 MO 计划树或向量算子。
+
+`sql.rs` 递归校验每个叶来源、派生查询和 JOIN 操作，最多 8 个叶来源；`join.rs` 用各节点叶区间建立局部 Binder，子树合成列使用局部偏移，顶层仍按左到右全局列序投影。`execute_node` 递归执行叶扫描和 INNER/LEFT/RIGHT/FULL，按左右子树宽度补 NULL。扁平叶列表继续用于逐对象授权、系统目录可见性、临时对象和派生查询分派；`series.rs` 同步递归识别嵌套表函数。CROSS APPLY 保留专用路径，既有候选对、候选字节、中间结果预算及取消不变。
+
+最终只在同一冻结二进制 `0ea6a723def312504242510fcf015b9f578d79dda21e833a609be4e55012b866` 上串行回放以下未改官方原文件。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`，`metadata_compared=true`；每份均为独立临时引擎/JVM。
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-join-tree-join-final-regression-macos-arm64.json) | 168 | 12 | 0 | 0 | 0 | 1 / failed |
+| [`join/fullouterjoin.sql`](../compatibility/results/2026-11-15-join-tree-fullouterjoin-final-regression-macos-arm64.json) | 74 | 16 | 0 | 0 | 0 | 1 / failed |
+| [`join/leftjoin.sql`](../compatibility/results/2026-11-15-join-tree-leftjoin-final-regression-macos-arm64.json) | 51 | 17 | 0 | 0 | 0 | 1 / failed |
+| [`join/rightjoin.sql`](../compatibility/results/2026-11-15-join-tree-rightjoin-final-regression-macos-arm64.json) | 16 | 0 | 0 | 0 | 0 | 0 / passed |
+| [`subquery/from-subquery.sql`](../compatibility/results/2026-11-15-join-tree-from-subquery-final-regression-macos-arm64.json) | 73 | 2 | 0 | 0 | 0 | 1 / failed |
+
+五份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。rightjoin 整文件零忽略严格完整通过。join 原第 154 行 `SELECT * FROM (t1 JOIN t2 ON ...)` 和第 169 行 `SELECT * FROM t1,t2 JOIN t3 ON a=b` 已进入成功日志；其余 12 条旧失败的行号、SQL、期望和实际结果保持不变。leftjoin 17 条、from-subquery 2 条与各自最近同文件结果一致，rightjoin 的 error.txt 为空。
+
+fullouterjoin 的 16 条失败保持相同行号、SQL 和期望。第 171、186、191、195、211 行的实际诊断由旧的通用多来源拒绝变为 `JOIN operator or constraint is not implemented`，说明括号来源已进入约束校验；这些语句仍因 USING 失败，不计为 USING 或整文件能力收益。
+
+所有剩余失败已逐行读取 `error.txt` 并归类，完整 SQL、期望、实际结果和因果标记见[机器审计](../compatibility/results/2026-11-15-join-tree-final-audit-macos-arm64.json)：
+
+| 官方原文件 | 剩余失败分类 |
+|---|---|
+| join | 数值除法 INSERT 直接失败及空结果/元数据级联；JOIN 候选工作预算；子查询比较预算；完整 mo_indexes 通配投影；CTAS LIMIT 及缺表级联 |
+| fullouterjoin | 一百万候选对预算；USING（含五条已到达约束校验的嵌套来源）；NATURAL FULL JOIN |
+| leftjoin | mo_ctl FLUSH；JOIN EXPLAIN；GROUP_CONCAT ORDER BY/SEPARATOR；CTAS ORDER/LIMIT 及缺表级联 |
+| rightjoin | 无 |
+| from-subquery | 派生聚合查询中的 OR 表达式缺口 |
+
+最终同源集中重跑 **28 项 Rust，0 失败、0 忽略**：`joins` 7、`derived_tables` 4、`generate_series` 6、`insert_select` 4、`relation_catalog` 7。覆盖括号 INNER、左嵌套 LEFT、右嵌套 INNER、RIGHT 包 LEFT、嵌套 FULL、混用逗号、派生及 generate_series 来源、prepare、局部 ON 越界拒绝、逐表授权和撤权、事务、目录及预算。release build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、101382 物理行**。
+
+严格命令 `cargo clippy -p mors-kernel --lib --locked -- -D warnings` 在本块未改的 `sql.rs:900 collapsible_if` 失败。本块新增 `large_enum_variant` 已通过装箱 `condition` 修正；`cargo clippy -p mors-kernel --test joins --locked -- -D warnings -A clippy::collapsible_if` 随后通过。该补充命令不代表严格 Clippy 全通过，未夹带无关清理。开发期 `append_sources` 返回值、循环变量遮蔽和嵌套 helper 捕获编译错误均已修正，记录于审计。
+
+`recursive_from_source_tree_subscope_accepted=true`、`mixed_comma_join_binding_subscope_accepted=true`、`rightjoin_official_file_strict_accepted=true`；`selected_official_files_accepted=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。USING/NATURAL、NestedJoin alias、LATERAL/相关派生表、多来源持久视图、通用 EXPLAIN、预算/大结果、CTAS 和完整 mo_indexes 通配列仍是缺口。五份结果不加总，级联失败不推算独立收益或完成率。
+
+未跑 make check、1009、历史长清单、未选定的已交付 SQL 子块、全仓 Go race/vet 或 make experiments；未修改官方 case/result/tester/comparator，固定 MO 既有 `.worktrees/` 未跟踪目录和 tester 既有 `RSMetaData.java` 补丁保持原状。未清理 target，未触碰现有 MO 容器或数据，统一事务、Data Branch 和分布式协议边界不变。
+
 ## 2026-11-14 DROP/ADD PRIMARY 原子主键替换
 
 Confirmed（有界共同机制，`96ed07b1…`）：固定 MO `pkg/sql/plan/build_alter_add_primarykey.go` 的 `DropPrimaryKey/AddPrimaryKey` 顺序更新 `CopyTableDef`，`pkg/sql/compile/alter.go` 在 copy 前预检 NULL 和重复键。Rust 不复制 MO copy pipeline，而是在现有 redb 单写事务内读取旧行、校验新主键、生成新行键、预建二级索引变化并一次提交；解析、鉴权、临时表分派和持久写入继续共用现有 `AlterAddPrimary` 路径。

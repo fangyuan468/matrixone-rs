@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（递归 FROM 来源树与逗号/JOIN 统一绑定，`0ea6a723…`）：固定 MO 的 buildTable/buildJoinTable 和 MySQL 来源 grammar 已改编为 Rust 私有 Node 树。括号 JOIN、嵌套左右来源、逗号/JOIN 混用按原子树分组执行，各节点 ON 仅绑定其叶区间；外连接按子树列宽补 NULL，既有逐对象授权、事务 View、目录可见性、预算和取消保持。
+
+同一最终候选回放五份未改官方原文件：join 168/12、fullouterjoin 74/16、leftjoin 51/17、rightjoin 16/0、from-subquery 73/2（成功/失败），均为 0 官方忽略、0 异常、0 未执行。rightjoin 整文件严格完整通过；join 的原括号来源和逗号/JOIN 目标语句已进入成功日志。28 项 Rust 守护及 release build、fmt、inventory、diff check 通过，inventory 为 408 个代码文件、101382 行。严格库 Clippy 仍在本块未改的 `sql.rs:900 collapsible_if` 失败，补充测试 Clippy 的既有 lint 允许不代表严格全量通过。
+
+本块接受递归来源树与混用绑定子范围，五文件合范围和完整 JOIN/派生表能力未验收。USING/NATURAL、NestedJoin alias、LATERAL/相关派生表、多来源持久视图、通用 EXPLAIN、预算/大结果、CTAS、完整 mo_indexes 通配列及既有表达式类别保持缺口；五条嵌套 USING 只推进到约束校验诊断。事务隔离与锁、协议、DDL/索引剩余能力和持久恢复继续按各自机制推进。五份结果不加总，未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐文件证据与审计](mo-regression.md#2026-11-15-递归-from-来源树与逗号join-统一绑定)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（DROP/ADD PRIMARY 原子主键替换，`96ed07b1…`）：有序双操作主键替换、复合主键删成员后的剩余主键、类型化 rekey、二级索引和 mo_indexes/SHOW 同源投影已实施。固定 MO 计划重建和 copy 预检改编为现有 redb 事务内预检、写集准备和一次提交；无新依赖或格式版本。
 
 同一最终候选的 `secondary_index_alter.sql` 58/0、`primary_key_transfer.sql` 33/0、`secondary_index_create.sql` 66/0 均零忽略完整通过，`index_metadata.sql` 86/3 仅保留 FULLTEXT 及 statistics/DROP 级联。17 项集成守护和 1 项故障恢复矩阵通过；release build、fmt、inventory 和 diff check 通过。严格 Clippy 在未改基线代码上的两个既有位置失败，未夹带清理。

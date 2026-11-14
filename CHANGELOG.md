@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — 递归 FROM 来源树与逗号/JOIN 统一绑定
+
+- Added/Changed：对照固定 MO `query_builder.go::buildTable/buildJoinTable` 与 MySQL grammar，复用 sqlparser 0.53 的 `TableWithJoins/NestedJoin`，在 `sql.rs` 递归校验和展开叶来源，在 `join.rs` 以带叶区间、子树列宽和局部 ON 的 Node 树执行括号 JOIN、嵌套左右来源及逗号/JOIN 混用。外连接按子树宽度补 NULL，扁平叶列表继续服务逐对象授权、系统目录和派生分派；嵌套表函数识别同步递归化。无新依赖、ABI、wire 或持久格式变化。
+- Validation：同一最终 `0ea6a723…` 串行回放五份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行、0 解析诊断和 0 基础设施错误。`join/join.sql` **168 成功/12 失败**，`join/fullouterjoin.sql` **74/16**，`join/leftjoin.sql` **51/17**，`join/rightjoin.sql` **16/0** 整文件严格完整通过，`subquery/from-subquery.sql` **73/2**。28 项 Rust 守护通过，release build、fmt、inventory 和 diff check 通过；inventory 为 408 个代码文件、101382 物理行。[逐文件结果与审计](docs/mo-regression.md#2026-11-15-递归-from-来源树与逗号join-统一绑定)。
+- Limitations：仅接受递归来源树子范围，五文件合范围、完整 JOIN/派生表和完整 wire 未验收。USING/NATURAL、LATERAL/相关派生表、多来源持久视图、通用 EXPLAIN、预算/大结果、CTAS、完整 mo_indexes 通配列及既有表达式缺口保留；fullouterjoin 五条嵌套 USING 仅推进到约束校验诊断。严格库 Clippy 在本块未改的 `sql.rs:900 collapsible_if` 失败，本块测试在单独允许该既有 lint 后通过，不声明严格 Clippy 全通过。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；五份结果不加总，未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-14 — DROP/ADD PRIMARY 原子主键替换
 
 - Added/Fixed：对照固定 MO `build_alter_add_primarykey.go`、`build_alter_add_column.go` 和 copy 前预检，支持有序 `DROP PRIMARY KEY, ADD PRIMARY KEY (...)`，复用现有主键校验、类型化行键、二级索引重建和 redb 单事务原子提交。DROP COLUMN 删除复合主键成员时保留剩余主键并检查剩余键重复；SHOW/mo_indexes 同源更新。无新依赖或存储字段，最大格式保持 v66，reader gate 不变。

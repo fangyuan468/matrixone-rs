@@ -159,8 +159,131 @@ fn joins_bind_and_preserve_outer_rows_duplicates_and_groups() {
         "SELECT a.id FROM l a JOIN r a ON a.id=a.id",
         "SELECT l.id FROM l JOIN r ON x.id=r.id JOIN x ON x.id=r.id",
         "SELECT * FROM l JOIN r USING(id)",
-        "SELECT * FROM l,r JOIN x ON r.id=x.id",
         "CREATE VIEW v AS SELECT l.id FROM l JOIN r ON l.id=r.id",
+    ] {
+        assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
+        assert!(session.execute(invalid, &[], true).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn nested_join_trees_and_mixed_comma_sources_preserve_grouping_and_scope() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE a(id INT, av VARCHAR(10))",
+        "CREATE TABLE b(id INT, bv VARCHAR(10))",
+        "CREATE TABLE c(id INT, cv VARCHAR(10))",
+        "INSERT INTO a VALUES(1,'a'),(2,'b')",
+        "INSERT INTO b VALUES(1,'x'),(3,'y')",
+        "INSERT INTO c VALUES(1,'p'),(4,'q')",
+    ] {
+        sql(&mut session, statement);
+    }
+
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT * FROM (a JOIN b ON a.id=b.id) ORDER BY a.id"
+        )
+        .rows,
+        vec![vec![
+            Cell::Int(1),
+            Cell::Text("a".into()),
+            Cell::Int(1),
+            Cell::Text("x".into())
+        ]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.id,b.id,c.id FROM (a LEFT JOIN b ON a.id=b.id) JOIN c ON b.id=c.id ORDER BY a.id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(1), Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.id,b.id,c.id FROM a LEFT JOIN (b JOIN c ON b.id=c.id) ON a.id=b.id ORDER BY a.id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Null, Cell::Null],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.id,b.id,c.id FROM a RIGHT JOIN (b LEFT JOIN c ON b.id=c.id) ON a.id=b.id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Null, Cell::Int(3), Cell::Null],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.id,b.id,c.id FROM (a FULL JOIN b ON a.id=b.id) FULL JOIN c ON a.id=c.id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Null, Cell::Null],
+            vec![Cell::Null, Cell::Int(3), Cell::Null],
+            vec![Cell::Null, Cell::Null, Cell::Int(4)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.id,b.id,c.id FROM a,b JOIN c ON b.id=c.id ORDER BY a.id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1), Cell::Int(1)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT x.id,a.id,b.id FROM (SELECT id FROM a WHERE id=2) x,(a JOIN b ON a.id=b.id)"
+        )
+        .rows,
+        vec![vec![Cell::Int(2), Cell::Int(1), Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.id,g.result FROM (a JOIN generate_series(1,1) g ON a.id=g.result)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(1)]]
+    );
+
+    let prepared =
+        "SELECT a.id,b.id FROM a LEFT JOIN (b JOIN c ON b.id=c.id) ON a.id=b.id WHERE a.id>?";
+    assert_eq!(session.execute(prepared, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        session
+            .execute(prepared, &[Cell::Int(0)], false)
+            .unwrap()
+            .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Null],
+        ]
+    );
+
+    for invalid in [
+        "SELECT * FROM a LEFT JOIN (b JOIN c ON b.id=a.id) ON a.id=b.id",
+        "SELECT * FROM a,b JOIN c ON a.id=c.id",
+        "SELECT * FROM (a JOIN b ON a.id=b.id) AS j",
+        "SELECT * FROM (dual JOIN b ON dual.id=b.id)",
     ] {
         assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
         assert!(session.execute(invalid, &[], true).is_err(), "{invalid}");
@@ -197,7 +320,7 @@ fn join_checks_every_source_and_rechecks_after_revoke_including_prepare() {
         .unwrap()
         .session_for_user(identity)
         .unwrap();
-    let query = "SELECT l.id FROM d.l l JOIN d.r r ON l.id=r.id WHERE r.id=?";
+    let query = "SELECT l.id FROM (d.l l JOIN d.r r ON l.id=r.id) WHERE r.id=?";
     assert!(user.execute(query, &[Cell::Int(1)], false).is_err());
     assert!(user.execute(query, &[], true).is_err());
     sql(&mut admin, "GRANT SELECT ON TABLE d.r TO reader");

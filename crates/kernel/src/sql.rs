@@ -1219,7 +1219,15 @@ pub(crate) fn relation(table: &TableWithJoins) -> Result<&ObjectName> {
 const MAX_JOIN_SOURCES: usize = 8;
 
 pub(crate) fn is_multi(query: &Query) -> bool {
-    matches!(query.body.as_ref(), SetExpr::Select(s) if s.from.len() > 1 || s.from.first().is_some_and(|f| !f.joins.is_empty()))
+    fn nested(table: &TableWithJoins) -> bool {
+        !table.joins.is_empty()
+            || matches!(table.relation, TableFactor::NestedJoin { .. })
+            || table
+                .joins
+                .iter()
+                .any(|join| matches!(join.relation, TableFactor::NestedJoin { .. }))
+    }
+    matches!(query.body.as_ref(), SetExpr::Select(s) if s.from.len() > 1 || s.from.iter().any(nested))
 }
 
 pub(crate) fn derived(query: &Query) -> Option<(&Query, Option<&TableAlias>)> {
@@ -1315,46 +1323,86 @@ fn validate_derived_source(table: &TableWithJoins, check_shape: bool) -> Result<
     }
 }
 
-pub(crate) fn validate_from(from: &[TableWithJoins], check_shape: bool) -> Result<()> {
-    if from.len() > 1 && from.iter().any(|table| !table.joins.is_empty()) {
-        return Err(Error::unsupported(
-            "mixing comma sources and JOIN is not implemented",
-        ));
+fn validate_factor(factor: &TableFactor, check_shape: bool, count: &mut usize) -> Result<()> {
+    if let TableFactor::NestedJoin {
+        table_with_joins,
+        alias,
+    } = factor
+    {
+        if alias.is_some() {
+            return Err(Error::unsupported(
+                "aliases on parenthesized JOIN sources are not implemented",
+            ));
+        }
+        return validate_table(table_with_joins, check_shape, count, false);
     }
+    let source = one(factor)?;
+    validate_derived_source(&source, check_shape)?;
+    *count += 1;
+    Ok(())
+}
+
+fn validate_table(
+    table: &TableWithJoins,
+    check_shape: bool,
+    count: &mut usize,
+    allow_apply: bool,
+) -> Result<()> {
+    validate_factor(&table.relation, check_shape, count)?;
+    for join in &table.joins {
+        validate_factor(&join.relation, check_shape, count)?;
+        let cross_apply = allow_apply
+            && matches!(join.join_operator, JoinOperator::CrossApply)
+            && crate::series::is_apply_factor(&join.relation);
+        if join.global
+            || !(cross_apply
+                || matches!(
+                    join.join_operator,
+                    JoinOperator::CrossJoin
+                        | JoinOperator::Inner(JoinConstraint::None)
+                        | JoinOperator::Inner(JoinConstraint::On(_))
+                        | JoinOperator::LeftOuter(JoinConstraint::On(_))
+                        | JoinOperator::RightOuter(JoinConstraint::On(_))
+                        | JoinOperator::FullOuter(JoinConstraint::On(_))
+                ))
+        {
+            return Err(Error::unsupported(
+                "JOIN operator or constraint is not implemented",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_from(from: &[TableWithJoins], check_shape: bool) -> Result<()> {
     let mut count = 0;
     for table in from {
-        let source = one(&table.relation)?;
-        validate_derived_source(&source, check_shape)?;
-        count += 1;
-        for join in &table.joins {
-            let source = one(&join.relation)?;
-            validate_derived_source(&source, check_shape)?;
-            count += 1;
-            let cross_apply = from.len() == 1
-                && table.joins.len() == 1
-                && matches!(table.relation, TableFactor::Table { args: None, .. })
-                && matches!(join.join_operator, JoinOperator::CrossApply)
-                && crate::series::is_apply_factor(&join.relation);
-            if join.global
-                || !(cross_apply
-                    || matches!(
-                        join.join_operator,
-                        JoinOperator::CrossJoin
-                            | JoinOperator::Inner(JoinConstraint::None)
-                            | JoinOperator::Inner(JoinConstraint::On(_))
-                            | JoinOperator::LeftOuter(JoinConstraint::On(_))
-                            | JoinOperator::RightOuter(JoinConstraint::On(_))
-                            | JoinOperator::FullOuter(JoinConstraint::On(_))
-                    ))
-            {
-                return Err(Error::unsupported(
-                    "JOIN operator or constraint is not implemented",
-                ));
-            }
-        }
+        let apply = from.len() == 1
+            && table.joins.len() == 1
+            && matches!(table.relation, TableFactor::Table { args: None, .. });
+        validate_table(table, check_shape, &mut count, apply)?;
     }
     if count > MAX_JOIN_SOURCES {
         return Err(Error::resource("more than 8 join sources"));
+    }
+    Ok(())
+}
+
+fn append_sources(table: &TableWithJoins, result: &mut Vec<TableWithJoins>) -> Result<()> {
+    fn append(factor: &TableFactor, result: &mut Vec<TableWithJoins>) -> Result<()> {
+        if let TableFactor::NestedJoin {
+            table_with_joins,
+            alias: None,
+        } = factor
+        {
+            return append_sources(table_with_joins, result);
+        }
+        result.push(one(factor)?);
+        Ok(())
+    }
+    append(&table.relation, result)?;
+    for join in &table.joins {
+        append(&join.relation, result)?;
     }
     Ok(())
 }
@@ -1364,23 +1412,33 @@ pub(crate) fn sources(query: &Query) -> Result<Vec<TableWithJoins>> {
         unreachable!()
     };
     let mut result = Vec::new();
-    for from in &select.from {
-        result.push(one(&from.relation)?);
-        for join in &from.joins {
-            result.push(one(&join.relation)?);
-        }
+    for table in &select.from {
+        append_sources(table, &mut result)?;
     }
     Ok(result)
+}
+
+fn pseudo_dual(table: &TableFactor) -> bool {
+    matches!(table, TableFactor::Table { name, .. }
+        if name.0.len() == 1 && name.0[0].value.eq_ignore_ascii_case("dual"))
+}
+
+fn contains_dual(table: &TableWithJoins) -> bool {
+    fn factor(factor: &TableFactor) -> bool {
+        match factor {
+            TableFactor::NestedJoin {
+                table_with_joins, ..
+            } => contains_dual(table_with_joins),
+            factor => pseudo_dual(factor),
+        }
+    }
+    factor(&table.relation) || table.joins.iter().any(|join| factor(&join.relation))
 }
 
 // Pinned MO bindTable treats even quoted, unqualified DUAL as a columnless
 // VALUE_SCAN. Normalize only validated live SQL, before source authorization
 // and routing. Qualified db.dual and legacy stored definitions stay relations.
 fn normalize_dual(statement: &mut Statement) -> Result<()> {
-    fn pseudo(table: &TableFactor) -> bool {
-        matches!(table, TableFactor::Table { name, .. }
-            if name.0.len() == 1 && name.0[0].value.eq_ignore_ascii_case("dual"))
-    }
     struct Dual(bool);
     impl VisitorMut for Dual {
         type Break = Error;
@@ -1389,12 +1447,13 @@ fn normalize_dual(statement: &mut Statement) -> Result<()> {
             let SetExpr::Select(select) = query.body.as_mut() else {
                 return ControlFlow::Continue(());
             };
-            if !select.from.iter().any(|from| {
-                pseudo(&from.relation) || from.joins.iter().any(|join| pseudo(&join.relation))
-            }) {
+            if !select.from.iter().any(contains_dual) {
                 return ControlFlow::Continue(());
             }
-            if select.from.len() != 1 || !select.from[0].joins.is_empty() {
+            if select.from.len() != 1
+                || !select.from[0].joins.is_empty()
+                || !pseudo_dual(&select.from[0].relation)
+            {
                 return ControlFlow::Break(Error::unsupported("DUAL joins are not implemented"));
             }
             // Never erase a hint, table function, alias column list or other

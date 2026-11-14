@@ -59,7 +59,7 @@
 | [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 708 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 1259 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 398 |
-| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 738 |
+| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 853 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 590 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 75 |
 | [crates/kernel/src/like.rs](../crates/kernel/src/like.rs) | 96 |
@@ -76,8 +76,8 @@
 | [crates/kernel/src/scalar_math.rs](../crates/kernel/src/scalar_math.rs) | 190 |
 | [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 1085 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 367 |
-| [crates/kernel/src/series.rs](../crates/kernel/src/series.rs) | 813 |
-| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 2691 |
+| [crates/kernel/src/series.rs](../crates/kernel/src/series.rs) | 819 |
+| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 2750 |
 | [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 699 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 366 |
 | [crates/kernel/src/string_codecs.rs](../crates/kernel/src/string_codecs.rs) | 563 |
@@ -142,7 +142,7 @@
 | [crates/kernel/tests/insert_function.rs](../crates/kernel/tests/insert_function.rs) | 275 |
 | [crates/kernel/tests/insert_select.rs](../crates/kernel/tests/insert_select.rs) | 216 |
 | [crates/kernel/tests/integer_32.rs](../crates/kernel/tests/integer_32.rs) | 171 |
-| [crates/kernel/tests/joins.rs](../crates/kernel/tests/joins.rs) | 331 |
+| [crates/kernel/tests/joins.rs](../crates/kernel/tests/joins.rs) | 454 |
 | [crates/kernel/tests/json_arrow.rs](../crates/kernel/tests/json_arrow.rs) | 253 |
 | [crates/kernel/tests/large_cleanup.rs](../crates/kernel/tests/large_cleanup.rs) | 170 |
 | [crates/kernel/tests/like.rs](../crates/kernel/tests/like.rs) | 376 |
@@ -415,6 +415,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 408 个代码文件，101079 行。
+合计 408 个代码文件，101382 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

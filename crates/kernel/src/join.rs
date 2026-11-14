@@ -174,9 +174,118 @@ enum Mode {
     Right,
     Full,
 }
-struct Step {
-    mode: Mode,
-    condition: Option<Expr>,
+
+struct Node {
+    start: usize,
+    end: usize,
+    width: usize,
+    kind: NodeKind,
+}
+
+enum NodeKind {
+    Leaf(usize),
+    Join {
+        left: Box<Node>,
+        right: Box<Node>,
+        mode: Mode,
+        condition: Option<Box<Expr>>,
+    },
+}
+
+fn join_node(
+    left: Node,
+    right: Node,
+    operator: &JoinOperator,
+    sources: &[Source],
+    context: EvalContext<'_>,
+) -> Result<Node> {
+    let (mode, condition) = match operator {
+        JoinOperator::CrossJoin | JoinOperator::Inner(JoinConstraint::None) => (Mode::Inner, None),
+        JoinOperator::Inner(JoinConstraint::On(expr)) => (Mode::Inner, Some(expr.clone())),
+        JoinOperator::LeftOuter(JoinConstraint::On(expr)) => (Mode::Left, Some(expr.clone())),
+        JoinOperator::RightOuter(JoinConstraint::On(expr)) => (Mode::Right, Some(expr.clone())),
+        JoinOperator::FullOuter(JoinConstraint::On(expr)) => (Mode::Full, Some(expr.clone())),
+        _ => unreachable!(),
+    };
+    let start = left.start;
+    let end = right.end;
+    let condition = if let Some(mut expr) = condition {
+        // A nested ON sees only its own left and right subtrees. Its synthetic
+        // column offsets are local to the row produced by those subtrees.
+        Binder {
+            sources: &sources[start..end],
+            aliases: &[],
+            alias_first: false,
+        }
+        .bind(&mut expr)?;
+        crate::bind::validate_predicate_in(&expr, Some(&schema(&sources[start..end])), context)?;
+        Some(expr)
+    } else {
+        None
+    };
+    Ok(Node {
+        start,
+        end,
+        width: left.width + right.width,
+        kind: NodeKind::Join {
+            left: Box::new(left),
+            right: Box::new(right),
+            mode,
+            condition: condition.map(Box::new),
+        },
+    })
+}
+
+fn source_factor(
+    factor: &TableFactor,
+    next: &mut usize,
+    sources: &[Source],
+    context: EvalContext<'_>,
+) -> Result<Node> {
+    if let TableFactor::NestedJoin {
+        table_with_joins,
+        alias: None,
+    } = factor
+    {
+        return source_table(table_with_joins, next, sources, context);
+    }
+    let index = *next;
+    *next += 1;
+    Ok(Node {
+        start: index,
+        end: index + 1,
+        width: sources[index].fields.len(),
+        kind: NodeKind::Leaf(index),
+    })
+}
+
+fn source_table(
+    table: &TableWithJoins,
+    next: &mut usize,
+    sources: &[Source],
+    context: EvalContext<'_>,
+) -> Result<Node> {
+    let mut node = source_factor(&table.relation, next, sources, context)?;
+    for join in &table.joins {
+        let right = source_factor(&join.relation, next, sources, context)?;
+        node = join_node(node, right, &join.join_operator, sources, context)?;
+    }
+    Ok(node)
+}
+
+fn source_tree(
+    from: &[TableWithJoins],
+    sources: &[Source],
+    context: EvalContext<'_>,
+) -> Result<Node> {
+    let mut from = from.iter();
+    let mut next = 0;
+    let mut node = source_table(from.next().unwrap(), &mut next, sources, context)?;
+    for item in from {
+        let right = source_table(item, &mut next, sources, context)?;
+        node = join_node(node, right, &JoinOperator::CrossJoin, sources, context)?;
+    }
+    Ok(node)
 }
 
 fn row_size(row: &Row) -> usize {
@@ -253,6 +362,136 @@ fn scan(
         push(&mut result, row, &mut bytes)?;
     }
     Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_node(
+    node: &Node,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    depth: usize,
+    execute_derived: Option<&DerivedExecutor<'_>>,
+    execute_system: &SystemExecutor<'_>,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    pairs: &mut usize,
+    pair_bytes: &mut usize,
+) -> Result<Vec<Row>> {
+    let NodeKind::Join {
+        left,
+        right,
+        mode,
+        condition,
+    } = &node.kind
+    else {
+        let NodeKind::Leaf(index) = &node.kind else {
+            unreachable!()
+        };
+        return scan(
+            view,
+            &inputs[*index],
+            cancel,
+            depth,
+            execute_derived,
+            execute_system,
+        );
+    };
+    let left_rows = execute_node(
+        left,
+        view,
+        context,
+        cancel,
+        depth,
+        execute_derived,
+        execute_system,
+        inputs,
+        sources,
+        pairs,
+        pair_bytes,
+    )?;
+    let right_rows = execute_node(
+        right,
+        view,
+        context,
+        cancel,
+        depth,
+        execute_derived,
+        execute_system,
+        inputs,
+        sources,
+        pairs,
+        pair_bytes,
+    )?;
+    let mut matched = vec![false; right_rows.len()];
+    let mut output = Vec::new();
+    let mut bytes = 0;
+    let current_schema = schema(&sources[node.start..node.end]);
+    let mut pair = |l: &Row, r: &Row| -> Result<Option<Row>> {
+        check_cancel(cancel)?;
+        *pairs = pairs.saturating_add(1);
+        if *pairs > MAX_PAIRS {
+            return Err(Error::resource("join exceeds 1000000 candidate pairs"));
+        }
+        *pair_bytes = pair_bytes
+            .saturating_add(row_size(l))
+            .saturating_add(row_size(r));
+        if *pair_bytes > MAX_PAIR_BYTES {
+            return Err(Error::resource("join candidate processing exceeds 128 MiB"));
+        }
+        let mut row = l.clone();
+        row.extend(r.iter().cloned());
+        if let Some(condition) = condition
+            && truth(eval(condition, Some(&current_schema), &row, context)?)? != Some(true)
+        {
+            return Ok(None);
+        }
+        Ok(Some(row))
+    };
+    if matches!(mode, Mode::Right) {
+        // RIGHT JOIN preserves the right subtree's outer-loop order.
+        for r in &right_rows {
+            let mut any = false;
+            for l in &left_rows {
+                if let Some(row) = pair(l, r)? {
+                    any = true;
+                    push(&mut output, row, &mut bytes)?;
+                }
+            }
+            if !any {
+                let mut row = vec![Cell::Null; left.width];
+                row.extend(r.iter().cloned());
+                push(&mut output, row, &mut bytes)?;
+            }
+        }
+    } else {
+        for l in &left_rows {
+            let mut any = false;
+            for (i, r) in right_rows.iter().enumerate() {
+                if let Some(row) = pair(l, r)? {
+                    any = true;
+                    matched[i] = true;
+                    push(&mut output, row, &mut bytes)?;
+                }
+            }
+            if !any && matches!(mode, Mode::Left | Mode::Full) {
+                let mut row = l.clone();
+                row.extend(std::iter::repeat_n(Cell::Null, right.width));
+                push(&mut output, row, &mut bytes)?;
+            }
+        }
+    }
+    if matches!(mode, Mode::Full) {
+        for (r, matched) in right_rows.into_iter().zip(matched) {
+            if !matched {
+                check_cancel(cancel)?;
+                let mut row = vec![Cell::Null; left.width];
+                row.extend(r);
+                push(&mut output, row, &mut bytes)?;
+            }
+        }
+    }
+    Ok(output)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -508,56 +747,11 @@ pub(crate) fn select(
     if let Some(limit) = &mut rewritten.limit {
         binder.bind(limit)?;
     }
-    let mut steps = Vec::new();
-    let mut visible = 1;
-    for table in &original.from {
-        if visible > 1 {
-            steps.push(Step {
-                mode: Mode::Inner,
-                condition: None,
-            });
-        }
-        for join in &table.joins {
-            visible += 1;
-            let (mode, condition) = match &join.join_operator {
-                JoinOperator::CrossJoin | JoinOperator::Inner(JoinConstraint::None) => {
-                    (Mode::Inner, None)
-                }
-                JoinOperator::CrossApply if apply => (Mode::Inner, None),
-                JoinOperator::Inner(JoinConstraint::On(expr)) => (Mode::Inner, Some(expr.clone())),
-                JoinOperator::LeftOuter(JoinConstraint::On(expr)) => {
-                    (Mode::Left, Some(expr.clone()))
-                }
-                JoinOperator::RightOuter(JoinConstraint::On(expr)) => {
-                    (Mode::Right, Some(expr.clone()))
-                }
-                JoinOperator::FullOuter(JoinConstraint::On(expr)) => {
-                    (Mode::Full, Some(expr.clone()))
-                }
-                _ => unreachable!(),
-            };
-            let condition = if let Some(mut expr) = condition {
-                Binder {
-                    sources: &sources[..visible],
-                    aliases: &[],
-                    alias_first: false,
-                }
-                .bind(&mut expr)?;
-                crate::bind::validate_predicate_in(
-                    &expr,
-                    Some(&schema(&sources[..visible])),
-                    context,
-                )?;
-                Some(expr)
-            } else {
-                None
-            };
-            steps.push(Step { mode, condition });
-        }
-        if original.from.len() > 1 {
-            visible += 1;
-        }
-    }
+    let tree = if apply {
+        None
+    } else {
+        Some(source_tree(&original.from, &sources, context)?)
+    };
     let input = || -> Result<Vec<(String, Row)>> {
         if apply {
             let left = scan(
@@ -598,101 +792,22 @@ pub(crate) fn select(
             }
             return Ok(output.into_iter().map(|row| (String::new(), row)).collect());
         }
-        let mut left = scan(
+        let mut pairs = 0usize;
+        let mut pair_bytes = 0usize;
+        execute_node(
+            tree.as_ref().unwrap(),
             view,
-            &inputs[0],
+            context,
             cancel,
             depth,
             execute_derived,
             execute_system,
-        )?;
-        let mut width = sources[0].fields.len();
-        let mut pairs = 0usize;
-        let mut pair_bytes = 0usize;
-        for (index, step) in steps.iter().enumerate() {
-            let right = scan(
-                view,
-                &inputs[index + 1],
-                cancel,
-                depth,
-                execute_derived,
-                execute_system,
-            )?;
-            let mut matched = vec![false; right.len()];
-            let mut output = Vec::new();
-            let mut bytes = 0;
-            let current_schema = schema(&sources[..index + 2]);
-            let mut pair = |l: &Row, r: &Row| -> Result<Option<Row>> {
-                check_cancel(cancel)?;
-                pairs = pairs.saturating_add(1);
-                if pairs > MAX_PAIRS {
-                    return Err(Error::resource("join exceeds 1000000 candidate pairs"));
-                }
-                pair_bytes = pair_bytes
-                    .saturating_add(row_size(l))
-                    .saturating_add(row_size(r));
-                if pair_bytes > MAX_PAIR_BYTES {
-                    return Err(Error::resource("join candidate processing exceeds 128 MiB"));
-                }
-                let mut row = l.clone();
-                row.extend(r.iter().cloned());
-                if let Some(condition) = &step.condition
-                    && truth(eval(condition, Some(&current_schema), &row, context)?)? != Some(true)
-                {
-                    return Ok(None);
-                }
-                Ok(Some(row))
-            };
-            if matches!(step.mode, Mode::Right) {
-                // RIGHT JOIN preserves the right source's outer-loop order.
-                for r in &right {
-                    let mut any = false;
-                    for l in &left {
-                        if let Some(row) = pair(l, r)? {
-                            any = true;
-                            push(&mut output, row, &mut bytes)?;
-                        }
-                    }
-                    if !any {
-                        let mut row = vec![Cell::Null; width];
-                        row.extend(r.iter().cloned());
-                        push(&mut output, row, &mut bytes)?;
-                    }
-                }
-            } else {
-                for l in &left {
-                    let mut any = false;
-                    for (i, r) in right.iter().enumerate() {
-                        if let Some(row) = pair(l, r)? {
-                            any = true;
-                            matched[i] = true;
-                            push(&mut output, row, &mut bytes)?;
-                        }
-                    }
-                    if !any && matches!(step.mode, Mode::Left | Mode::Full) {
-                        let mut row = l.clone();
-                        row.extend(std::iter::repeat_n(
-                            Cell::Null,
-                            sources[index + 1].fields.len(),
-                        ));
-                        push(&mut output, row, &mut bytes)?;
-                    }
-                }
-            }
-            if matches!(step.mode, Mode::Full) {
-                for (r, matched) in right.into_iter().zip(matched) {
-                    if !matched {
-                        check_cancel(cancel)?;
-                        let mut row = vec![Cell::Null; width];
-                        row.extend(r);
-                        push(&mut output, row, &mut bytes)?;
-                    }
-                }
-            }
-            width += sources[index + 1].fields.len();
-            left = output;
-        }
-        Ok(left.into_iter().map(|row| (String::new(), row)).collect())
+            &inputs,
+            &sources,
+            &mut pairs,
+            &mut pair_bytes,
+        )
+        .map(|rows| rows.into_iter().map(|row| (String::new(), row)).collect())
     };
     if crate::aggregate::needed(&rewritten) {
         let labels = sources
