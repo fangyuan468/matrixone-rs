@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（DROP/ADD PRIMARY 原子主键替换，`96ed07b1…`）：有序双操作主键替换、复合主键删成员后的剩余主键、类型化 rekey、二级索引和 mo_indexes/SHOW 同源投影已实施。固定 MO 计划重建和 copy 预检改编为现有 redb 事务内预检、写集准备和一次提交；无新依赖或格式版本。
+
+同一最终候选的 `secondary_index_alter.sql` 58/0、`primary_key_transfer.sql` 33/0、`secondary_index_create.sql` 66/0 均零忽略完整通过，`index_metadata.sql` 86/3 仅保留 FULLTEXT 及 statistics/DROP 级联。17 项集成守护和 1 项故障恢复矩阵通过；release build、fmt、inventory 和 diff check 通过。严格 Clippy 在未改基线代码上的两个既有位置失败，未夹带清理。
+
+本块不接受完整 ALTER 或完整主键/索引 DDL。其他多操作、单独 DROP PRIMARY、视图 nullability 全量迁移、FULLTEXT、会话变量/PREPARE、事务隔离与锁、协议和持久恢复仍按共同机制推进。create_index 与 join 未重跑，不更新旧计数；四份结果不加总，级联不算独立收益。未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-14-dropadd-primary-原子主键替换)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（非 LATERAL 派生来源 JOIN 共同机制，`adbc4015…`）：普通表与非 LATERAL 派生查询已共用有界 JOIN/逗号来源绑定、准备和物化，保留独立派生 schema/列别名、合并后 ON 绑定、同事务 View、逐对象鉴权、取消和连接预算。无别名派生输入可参与非限定绑定和通配展开；实现通过回调注入保持内核模块无环。
 
 同一最终候选回放五份未改官方原文件，合计 **429 条、355 成功、74 失败、0 忽略、0 异常、0 未执行**。只有 `join/rightjoin.sql` 以 **16/0/0/0/0** 严格完整通过；from-subquery、join、leftjoin、fullouterjoin 分别为 **57/18**、**161/19**、**47/21**、**74/16** 成功/失败，五文件合范围未验收。24 项最小 Rust 守护及 build/Clippy/fmt/inventory/diff check 通过，inventory 为 405 个代码文件、98197 行。

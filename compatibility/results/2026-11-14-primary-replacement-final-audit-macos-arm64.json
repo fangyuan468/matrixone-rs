@@ -1,0 +1,507 @@
+{
+  "date": "2026-11-14",
+  "scope": "DROP/ADD PRIMARY 原子主键替换，以及同一原 case 暴露的复合主键成员删除",
+  "conclusion": "Confirmed：有序双操作主键替换和复合主键剩余成员重塑由同一最终候选验证；完整 ALTER、完整主键/索引 DDL 和四份合范围未验收。",
+  "base_head": "f63c8ce32a7c84f6ac0585ced077d3b43c7b03a8",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "96ed07b14ebf65c4ce62526e61a84defa88fd0e7bb7bef20a00b0f9a47a56af5",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "maximum_storage_format": 66,
+  "storage_format_change": "无新增字段或格式版本；复用既有 v65 类型化主键行键和伪行键，对象 ID 与 v65/v66 reader gate 未改",
+  "mo_source_functions": {
+    "pkg/sql/plan/build_alter_table.go": "分派 ALTER 操作并构建 CopyTableDef",
+    "pkg/sql/plan/build_alter_add_primarykey.go": "DropPrimaryKey/AddPrimaryKey 顺序更新主键定义",
+    "pkg/sql/compile/alter.go": "alterCopyPkPrecheckColumns/getAlterCopyPkPrecheck 及 NULL/重复键预检",
+    "pkg/sql/plan/build_alter_add_column.go": "handleDropColumnWithPrimaryKey 只删除目标主键成员，剩一列时保留单列主键"
+  },
+  "structural_adaptation": "MO 使用 CopyTableDef 和 copy pipeline；Rust 在现有 redb 单写事务内完成旧行快照预检、类型化 rekey、indexes::prepare_reshape 和一次提交，没有可复制到本仓库的 Go pipeline 或新依赖",
+  "rust_binding_path": [
+    "sqlparser AlterTableOperation::DropPrimaryKey + AddConstraint(PrimaryKey)",
+    "Command::AlterAddPrimary(object, columns, replace)",
+    "Schema.primary 与既有 primary_row_key",
+    "indexes::prepare_reshape/apply",
+    "engine/relation_catalog.rs 与 SHOW 同源投影"
+  ],
+  "accepted_semantics": {
+    "ordered_drop_add_primary_only": true,
+    "single_add_multiple_primary_1068_preserved": true,
+    "replacement_without_primary_1091": true,
+    "null_and_duplicate_precheck_before_mutation": true,
+    "composite_primary_member_drop_preserves_remainder": true,
+    "remaining_primary_duplicate_rejected_atomically": true,
+    "other_multi_operation_alter_remains_rejected": true
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/\n",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java\n",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_class_and_jar_count": 66,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "runner_exit": 0,
+      "status": "passed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 58,
+        "success": 58,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/primary-replacement-secondary-alter-final2-20261114",
+      "record": "compatibility/results/2026-11-14-primary-replacement-secondary-alter-final-regression-macos-arm64.json",
+      "case_sha256": "0a683639ea3711a77247a91ec8a964a36a851e93f23f952d47b90978e76e8684",
+      "result_sha256": "fdeb55249227bf80723e6379c44f7e09b09684e3095523237c333e02df41a225",
+      "case_result_sha256": "04cbfe8c8fd9d67926e010bb6f977ed28c2df4a29b449a7db9e95f0f3f848b2f",
+      "official_input_unchanged_from_previous_candidate": true,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "1f9b7f78bc6f3cfc0ed0ad2cd65facb6114e9e4882b0ee8e3111d5ab4d1c395a",
+        "report.txt": "588cc9581c6b6a4e4e3f2f007fcfd6c9395dd061f477a2e5cc9211fcf2e9887e",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "success.txt": "e1ad88301c82e3b6bf54b7cd75fa6545fb4c7a7fec0f8b5869ce9a22af926d7a",
+        "tester.log": "78cde7ff6e6997962a00036e257cf517d8e8089426141c3a5d6b836c3cbc20fc",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "runner-console.txt": "7cb4ff126fb4ad8ceb23211589bb786f301ea408bb7a95d9b9b633467cd6089c",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "server.log": "6f93aa9bcaf8802879da8dd64994ca9b029a426172098dd4fbe7abab10a1dd0d"
+      }
+    },
+    {
+      "scope": "ddl/primary_key_transfer.sql",
+      "runner_exit": 0,
+      "status": "passed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 33,
+        "success": 33,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/primary-replacement-primary-transfer-final2-20261114",
+      "record": "compatibility/results/2026-11-14-primary-replacement-primary-transfer-final-regression-macos-arm64.json",
+      "case_sha256": "e0f955eb70754a1d5dcf63c5523d316105ebb3836bc1254ed1a05937fa5a26e3",
+      "result_sha256": "823aedb95ccd54f86fdb007a679374025a5fa25f036dee2d92c4addf27a9da3b",
+      "case_result_sha256": "5500dcb9a564bb90bda751e3ada03d89de309d998220389b4087b0f34f7b051c",
+      "official_input_unchanged_from_previous_candidate": true,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "d6067edf53e5649d8b17f7200b459f7dc9388853aad95954f8d1b22cf744368d",
+        "report.txt": "92bbe0a7926e19364c0ff4d2267660bdf375f24c85c3b16b85a5e8f092bad81a",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "success.txt": "f4417bdb0f70695dce2b08149ba92b668bef714173cd0b5014a8c9273c6d81a3",
+        "tester.log": "b432c689cbe0d415c8b41a6cefdd1d3944ad36879ff7f392fe7bd6ab134f5df6",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "runner-console.txt": "3a8cea6b6c1d51f944f35612eb676451a632a197d5bb69d69061501773e8f0a8",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "server.log": "f0a617cbcb8889bc14e0ebbfbeafa1b70b60d8535e2d1584dc58dab4a2ec81fd"
+      }
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "runner_exit": 0,
+      "status": "passed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 66,
+        "success": 66,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/primary-replacement-secondary-create-final2-20261114",
+      "record": "compatibility/results/2026-11-14-primary-replacement-secondary-create-final-regression-macos-arm64.json",
+      "case_sha256": "1bf1a78bee7d1b98d6d207b3e64aafb550f5ec4b6c0b9af9338a508282214c46",
+      "result_sha256": "bef3401422646e1c57cd1b2f026f408312843aa29f3eb573319fdddde83f0451",
+      "case_result_sha256": "721acfa3985d6e0c495dc055dfea290db9ba2002071ffc878182dfe3e9eb751d",
+      "official_input_unchanged_from_previous_candidate": true,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "daba3d016ca3200abf989fbb01e6b6d2a733360acdbf0d66457abcf655d0b5c1",
+        "report.txt": "f4199146fb75821e911f807fe13377ffafdb075700601d21584fdccf336f53ff",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "success.txt": "d9e8021d44070c6ac2379d512d1e9d719187d750ffa95f76ff2c4b4dab563211",
+        "tester.log": "550833729abbe13a4b8d260ac5103347e78dce04ec745cce50731010020cccd3",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "runner-console.txt": "80ee8b8e2592f103e95d83647132957989e23d6fdc4f5984c652a19c66d456f0",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "server.log": "888661eb52b4380df30c717199c8c0ab8eafad556a255e85becbaa1c33b7449f"
+      }
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 86,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/primary-replacement-index-metadata-final2-20261114",
+      "record": "compatibility/results/2026-11-14-primary-replacement-index-metadata-final-regression-macos-arm64.json",
+      "case_sha256": "c29dc221ef3e4290287ebd25410e6186f4b480d8ca1d2bd1e96de32d765cfbc6",
+      "result_sha256": "297a97935fe521b9ecdbdc99e4945a85d310777e4597114ef8f05aaaf28d3626",
+      "case_result_sha256": "2b958e89566677ca24e9a17c0974afaa4439f06a3c307bbc84fc625e34ed3688",
+      "official_input_unchanged_from_previous_candidate": true,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "f69eecd453b0d3dc11b0e1f8de564809884c699a52c7e1376940186fc9368f29",
+        "report.txt": "e8eb07f4747600019f48463adb470a37ea39e5557504a03db45c724629d5d135",
+        "error.txt": "d596ba5a1f6c70ea1579e839d33b1043e5fce6247793d7ff1282dddaed22b17c",
+        "success.txt": "fba452fd91642ad2048cfb05f4ade5b86cecee8ff434401825f899b47190f338",
+        "tester.log": "37a747441d25be7cdbb6379dba1659451b8b5cacfa5c8e260a83d63d89a805ba",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "runner-console.txt": "b537e4fad658f874f1cfc32281318d54865c21fbd18baca310a77139f3a664a7",
+        "first-mismatches.json": "b692fd3c934eca285d4373c2d1f5ffa4b6accfdb3b5e115a2c1f840cf832cbb4",
+        "server.log": "899b68f95e0cd59528890430b85f477647fa22d8c8a9a39c29ff19f8cb756298"
+      }
+    }
+  ],
+  "resolved_previous_failures": [
+    {
+      "row": 13,
+      "sql": "ALTER TABLE t1 DROP PRIMARY KEY, ADD PRIMARY KEY (id, id2);",
+      "actual_result": "SQL statement is not implemented",
+      "final_status": "success",
+      "classification": "DROP/ADD PRIMARY 直接语句"
+    },
+    {
+      "row": 14,
+      "sql": "show index from t1;",
+      "actual_result": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt1  ¦  1  ¦  idx1  ¦  1  ¦  name  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦  YES  ¦    ¦    ¦    ¦    ¦  YES  ¦  name  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  id  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  id",
+      "final_status": "success",
+      "classification": "前置 ALTER 成功后的 SHOW/目录状态，不作独立收益"
+    },
+    {
+      "row": 15,
+      "sql": "show create table t1;",
+      "actual_result": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt1  ¦  CREATE TABLE `t1` (\\n  `id` varchar(20) NOT NULL,\\n  `name` varchar(255) DEFAULT NULL,\\n  `age` int DEFAULT NULL,\\n  `id2` varchar(20) DEFAULT NULL,\\n  PRIMARY KEY (`id`),\\n  KEY `idx1` (`name`)\\n)",
+      "final_status": "success",
+      "classification": "前置 ALTER 成功后的 SHOW/目录状态，不作独立收益"
+    },
+    {
+      "row": 16,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx1\";",
+      "actual_result": "➤ name[12,-1,0]  ¦  type[12,-1,0]  ¦  column_name[12,-1,0]  𝄀\nidx1  ¦  MULTIPLE  ¦  name  𝄀\nidx1  ¦  MULTIPLE  ¦  __mo_alias_id",
+      "final_status": "success",
+      "classification": "前置 ALTER 成功后的 SHOW/目录状态，不作独立收益"
+    }
+  ],
+  "resolved_rows_note": "仅对照上一候选 secondary_index_alter 的第 13–16 行；一条直接 ALTER 与其三条 SHOW/目录状态，不将级联行算独立收益，不推算完成率",
+  "preserved_followup_rows": [
+    {
+      "row": 17,
+      "sql": "insert into t1 values(\"d\",\"Abby\", 24,\"d2\");",
+      "previous_candidate_status": "success",
+      "final_status": "success"
+    },
+    {
+      "row": 18,
+      "sql": "alter table t1 drop column id2;",
+      "previous_candidate_status": "success",
+      "final_status": "success"
+    },
+    {
+      "row": 19,
+      "sql": "desc t1;",
+      "previous_candidate_status": "success",
+      "final_status": "success"
+    },
+    {
+      "row": 20,
+      "sql": "show index from t1;",
+      "previous_candidate_status": "success",
+      "final_status": "success"
+    },
+    {
+      "row": 21,
+      "sql": "show create table t1;",
+      "previous_candidate_status": "success",
+      "final_status": "success"
+    },
+    {
+      "row": 22,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx1\";",
+      "previous_candidate_status": "success",
+      "final_status": "success"
+    }
+  ],
+  "intermediate_candidate": {
+    "binary_sha256": "a0190957681ad6d08917364f4745b49d881fa588f098f6021e59f2400ba299d0",
+    "summary": {
+      "file": "SUMMARY",
+      "total": 58,
+      "success": 54,
+      "failed": 4,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "failure_rows": [
+      19,
+      20,
+      21,
+      22
+    ],
+    "finding": "双操作 ALTER 通过后暴露 DROP COLUMN 清空复合主键的问题；最终候选已修复并完整重跑，中间结果不计入验收",
+    "final_candidate": false
+  },
+  "remaining_failures": [
+    {
+      "row": 594,
+      "sql": "create table t13(\na int primary key,\nb varchar(100),\nc varchar(100),\nd int,\nunique key uk_d(d),\nkey idx_b(b),\nfulltext index ftidx(b, c)\n);",
+      "actual_result": "table constraint is not implemented",
+      "category": "FULLTEXT INDEX 未实现"
+    },
+    {
+      "row": 601,
+      "sql": "select\nindex_name,\ncolumn_name,\nif(index_type = '', '<empty>', index_type) as index_type\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't13'\norder by index_name, seq_in_index;",
+      "actual_result": "➤ index_name[12,-1,0]  ¦  column_name[12,-1,0]  ¦  index_type[12,-1,0]",
+      "category": "FULLTEXT 建表失败后的 statistics 空结果级联"
+    },
+    {
+      "row": 602,
+      "sql": "drop table t13;",
+      "actual_result": "no such table db6.t13",
+      "category": "FULLTEXT 建表失败后的 DROP TABLE 级联"
+    }
+  ],
+  "remaining_failure_comparison": "index_metadata 三行的行号、SQL 和实际结果经空白归一比较与上一候选一致；其余三份最终无失败",
+  "unrun_previous_scopes": [
+    {
+      "scope": "ddl/create_index.sql",
+      "previous_record": "compatibility/results/2026-11-14-index-options-create-index-final-regression-macos-arm64.json",
+      "previous_summary": {
+        "file": "SUMMARY",
+        "total": 103,
+        "success": 98,
+        "failed": 5,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "note": "本块未重跑，不将该计数称为当前候选实测结果"
+    },
+    {
+      "scope": "join/join.sql",
+      "previous_record": "compatibility/results/2026-11-14-index-options-join-final-regression-macos-arm64.json",
+      "previous_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 166,
+        "failed": 14,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "note": "本块未重跑，不将该计数称为当前候选实测结果"
+    }
+  ],
+  "previous_candidate": {
+    "binary_sha256": "3785ef0b4a2dbc0968fef4daf6453e772fa54cacaab5fd68741083c1518ad227",
+    "audit": "compatibility/results/2026-11-14-index-options-final-audit-macos-arm64.json",
+    "results": [
+      {
+        "scope": "ddl/secondary_index_alter.sql",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 58,
+          "success": 54,
+          "failed": 4,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "record": "compatibility/results/2026-11-14-index-options-secondary-alter-final-regression-macos-arm64.json"
+      },
+      {
+        "scope": "ddl/primary_key_transfer.sql",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 33,
+          "success": 33,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "record": "compatibility/results/2026-11-14-index-options-primary-transfer-final-regression-macos-arm64.json"
+      },
+      {
+        "scope": "ddl/secondary_index_create.sql",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 66,
+          "success": 66,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "record": "compatibility/results/2026-11-14-index-options-secondary-create-final-regression-macos-arm64.json"
+      },
+      {
+        "scope": "ddl/index_metadata.sql",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 89,
+          "success": 86,
+          "failed": 3,
+          "ignored": 0,
+          "abnormal": 0
+        },
+        "record": "compatibility/results/2026-11-14-index-options-index-metadata-final-regression-macos-arm64.json"
+      }
+    ],
+    "note": "仅作同文件前后对照，不加总结果，不把状态级联当独立收益"
+  },
+  "rust_validation": {
+    "integration_suites": [
+      {
+        "target": "alter_column_reshape",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "composite_primary_key",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "relation_catalog",
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      }
+    ],
+    "integration_passed": 17,
+    "fault_matrix": {
+      "test": "write::tests::alter_reshape_recovers_schema_rows_indexes_views_and_slots",
+      "passed": 1,
+      "failed": 0,
+      "replacement_fail_or_kill_scenarios": 10,
+      "stages": [
+        "alter_catalog_written",
+        "alter_rows_written",
+        "alter_indexes_written",
+        "alter_before_commit",
+        "alter_after_commit"
+      ]
+    },
+    "conditional_ignore": "v58_reader_refuses_slots_created_by_drop 需要 MORS_OLD_BINARY，未运行",
+    "format_check": "cargo fmt --all -- --check 通过",
+    "release_build": "make build 通过",
+    "inventory": {
+      "code_files": 408,
+      "physical_lines": 101079,
+      "status": "passed"
+    },
+    "diff_check": true,
+    "clippy": {
+      "status": "failed",
+      "commands": [
+        "cargo clippy -p mors-kernel --lib --locked -- -D warnings",
+        "cargo clippy -p mors-kernel --all-targets --locked -- -D warnings"
+      ],
+      "diagnostics": [
+        {
+          "location": "crates/kernel/src/sql.rs:900",
+          "lint": "collapsible_if",
+          "line_changed_by_this_block": false
+        },
+        {
+          "location": "crates/kernel/src/string_functions.rs:116",
+          "lint": "items_after_test_module",
+          "line_changed_by_this_block": false,
+          "all_targets_only": true
+        }
+      ],
+      "note": "未夹带无关清理，未添加 lint 抑制；不声明严格 Clippy 通过"
+    }
+  },
+  "source_and_test_sha256": {
+    "crates/kernel/src/sql.rs": "4c891305dbdf4194897fa6732726bf49e7cac362607ff127d9935e73ea4acdf0",
+    "crates/kernel/src/write.rs": "238eb493a093dcdc99a45ec5fd0cd1d8737ebdfddc59987c9377aac607c6dfea",
+    "crates/kernel/src/write_tests.rs": "23ced6ef5888077e3ef4ec31212020f1103c3fc02e157b2a3ea29adc2a3eb869",
+    "crates/kernel/tests/alter_column_reshape.rs": "09e49343fb15d2106d94aaa32670fe7742e8cf094d0a1d6a87c1c0198f7f7f9b",
+    "crates/kernel/tests/composite_primary_key.rs": "1e750faf80b9005f8662e2407d3d9919c354e60962b9074e06a44ad400065dc5"
+  },
+  "documentation_sha256": {
+    "CHANGELOG.md": "4b2b56675ffd6f9ace8f6c3cfa21e9343b4c19efb9dd2f07a18744ca64671dcd",
+    "docs/compatibility.md": "00aef32d3989bc6c16e2e63373f3c793e59bf6e133e1e86ea279f6b14ffc2224",
+    "docs/mo-regression.md": "6a0e22809c3bd33c15e112cbb7cec22031621c62928eac2d35493127e3d0cd7a",
+    "docs/full-capability-gaps.md": "7a009281df1641ed0a110050c6ee995a9f3297a3c7fb52773a44d7c8e22222b5",
+    "docs/roadmap.md": "1dcbe4a2189c9c71a27e5747caadf5ac55c157a7cc88a1cb6cc49e0bf6c12b0c",
+    "docs/adr/0071-relation-catalog.md": "85baf98a37061f92655ebd89d21832f01b4b7a4ea0bb00bb889b64f7996e2f2c",
+    "docs/adr/0108-alter-column-reshape.md": "0c5b4d1c19944ec1272355a7342056e7b69df79baf7ecd204873d35a54cd5618",
+    "docs/adr/0111-primary-key-update.md": "b3a53c9509cefafeee4b81234507946be184def9daa25ebbd95c1fc33c6cbe35",
+    "docs/code-size-report.md": "fee83605494a11c58e1b96ab5cb083e2af52674898ebb8a1c7d22672547054f1"
+  },
+  "acceptance": {
+    "atomic_primary_replacement_subscope_accepted": true,
+    "composite_primary_member_drop_subscope_accepted": true,
+    "secondary_index_alter_official_file_strict_accepted": true,
+    "selected_official_files_accepted": false,
+    "full_alter_table_accepted": false,
+    "full_primary_key_index_ddl_accepted": false,
+    "full_system_catalog_accepted": false
+  },
+  "not_run": [
+    "make check",
+    "1009",
+    "历史长清单",
+    "未选定的已交付 SQL 子块",
+    "全仓 Go race/vet",
+    "make experiments"
+  ],
+  "safety": "未修改官方 case/result/tester/comparator，未清理 target，未触碰现有 MO 容器或数据；统一事务、Data Branch 和分布式协议边界不变",
+  "documentation_links": {
+    "checked_local_links": 2283,
+    "missing_in_changed_documents": [],
+    "preexisting_missing_outside_changed_documents": [
+      {
+        "file": "docs/adr/0084-date-columns.md",
+        "target": "../compatibility/results/2026-11-12-date-columns-macos-arm64.json"
+      }
+    ]
+  }
+}

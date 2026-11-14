@@ -1,5 +1,35 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 DROP/ADD PRIMARY 原子主键替换
+
+Confirmed（有界共同机制，`96ed07b1…`）：固定 MO `pkg/sql/plan/build_alter_add_primarykey.go` 的 `DropPrimaryKey/AddPrimaryKey` 顺序更新 `CopyTableDef`，`pkg/sql/compile/alter.go` 在 copy 前预检 NULL 和重复键。Rust 不复制 MO copy pipeline，而是在现有 redb 单写事务内读取旧行、校验新主键、生成新行键、预建二级索引变化并一次提交；解析、鉴权、临时表分派和持久写入继续共用现有 `AlterAddPrimary` 路径。
+
+本块只开放 `DROP PRIMARY KEY, ADD PRIMARY KEY (...)` 的有序双操作 ALTER。单独 ADD 已有主键仍返回 1068，无主键表的 DROP/ADD 返回 1091，其他操作顺序和三项以上操作继续拒绝。旧主键列的 NOT NULL 按 MO 保留，新主键列强制非空；NULL、未知/重复列及重复新键在任何持久写入前失败。SHOW CREATE/SHOW INDEX 和 mo_indexes 的隐藏主键 alias 随同一 `Schema.primary` 更新，无独立目录副本。
+
+固定 MO `pkg/sql/plan/build_alter_add_column.go::handleDropColumnWithPrimaryKey` 还规定：DROP COLUMN 只移除目标主键成员，剩一列时保留该单列主键。Rust 原先清空整个主键，在本目标前置语句通过后会被原 case 后续行暴露；最终改为重映射剩余列、生成既有类型化行键并检查剩余键重复。没有新增存储字段或格式版本，最大格式保持 v66，v65/v66 reader gate 和对象 ID 不变。
+
+最终只在同一冻结二进制 `96ed07b14ebf65c4ce62526e61a84defa88fd0e7bb7bef20a00b0f9a47a56af5` 上串行回放以下未改官方原文件。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`，`metadata_compared=true`；每份均为独立临时引擎/JVM。
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`ddl/secondary_index_alter.sql`](../compatibility/results/2026-11-14-primary-replacement-secondary-alter-final-regression-macos-arm64.json) | 58 | 0 | 0 | 0 | 0 | 0 / passed |
+| [`ddl/primary_key_transfer.sql`](../compatibility/results/2026-11-14-primary-replacement-primary-transfer-final-regression-macos-arm64.json) | 33 | 0 | 0 | 0 | 0 | 0 / passed |
+| [`ddl/secondary_index_create.sql`](../compatibility/results/2026-11-14-primary-replacement-secondary-create-final-regression-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 / passed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-14-primary-replacement-index-metadata-final-regression-macos-arm64.json) | 86 | 3 | 0 | 0 | 0 | 1 / failed |
+
+四份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。secondary_index_alter 的成功日志直接覆盖原第 13 行双操作 ALTER、第 14–16 行 SHOW/目录状态，以及第 17–22 行删除复合主键成员后的剩余主键和 alias。上一候选只有第 13–16 行失败；后续行不计新增成功或独立收益。中间候选曾暴露第 19–22 行的剩余主键缺失，已在最终候选修复并完整重跑，未混用二进制。
+
+| 官方原文件 | 剩余失败分类 |
+|---|---|
+| secondary_index_alter | 无 |
+| primary_key_transfer | 无 |
+| secondary_index_create | 无 |
+| index_metadata | 第 594 行 FULLTEXT INDEX 未实现；第 601 行 statistics 空结果级联；第 602 行 DROP TABLE 级联。三行 SQL 和实际结果与上一候选一致 |
+
+最终 `composite_primary_key`、`alter_column_reshape`、`relation_catalog` 共 **17 项通过、1 个 v58 reader 条件忽略**，另有 **1 项 ALTER 故障恢复矩阵通过**；覆盖替换、剩余主键、重复/NULL 预检、事务回滚、重启、目录和二级索引。release build、fmt、inventory 和 diff check 通过，inventory 为 **408 个代码文件、101079 物理行**。`cargo clippy -p mors-kernel --lib --locked -- -D warnings` 在未改基线 `sql.rs:900` 报 `collapsible_if`；`--all-targets` 另在未改 `string_functions.rs` 报 `items_after_test_module`。两项均保留为验证缺口，未做无关清理或 lint 抑制。
+
+`atomic_primary_replacement_subscope_accepted=true`、`composite_primary_member_drop_subscope_accepted=true`、`secondary_index_alter_official_file_strict_accepted=true`；`selected_official_files_accepted=false`、`full_alter_table_accepted=false`、`full_primary_key_index_ddl_accepted=false`。create_index 与 join 未在本候选重跑，不沿用为当前实测结果；四份结果不加总成完成率。其他多操作 ALTER、单独 DROP PRIMARY、视图 nullability 全量迁移、FULLTEXT、会话变量/PREPARE 和既有 JOIN/CTAS/预算类别保持缺口。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/tester/comparator，固定 MO 既有 `.worktrees/` 未跟踪目录保持原状。未清理 target，未触碰现有 MO 容器或数据，统一事务、Data Branch 和分布式协议边界不变。[机器审计](../compatibility/results/2026-11-14-primary-replacement-final-audit-macos-arm64.json)。
+
 ## 2026-11-14 索引选项共同绑定（COMMENT / USING BTREE）
 
 Confirmed（有界索引选项共同机制，`3785ef0b…`）：固定 MO `pkg/sql/parsers/tree/create.go` 的 `Index`、`IndexOption.Comment` 和 `KeyType/USING`，`pkg/sql/plan/build_ddl.go::buildRegularSecondaryIndexDef` 将 `IndexOption.Comment` 与 `KeyType.ToString()` 分别绑定到 `IndexDef.Comment/IndexAlgo`；`pkg/sql/compile/util.go::genInsertMOIndexesSql` 将注释写入 `mo_indexes` 第 11 列，`pkg/sql/plan/build_show_util.go::ConstructCreateTableSQL` 输出 USING 和索引 COMMENT，`pkg/frontend/predefined.go` 定义 `comment varchar(2048) NOT NULL`。

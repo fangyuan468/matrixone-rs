@@ -49,3 +49,7 @@ Rust 的 `Schema.primary/indexes` 已是主键和二级索引定义 owner。`eng
 Rust 继续以 `Schema.indexes` 为唯一索引定义来源。`sql.rs` 的词法 sidecar 只补足 sqlparser 0.53 未保存的明确选项位置，`schema.rs` 统一绑定 CREATE INDEX、表内 INDEX/UNIQUE 和单操作 ALTER ADD；`Index` JSON 新增可缺省 `algorithm/comment`，旧目录读取为空字符串，最大格式保持 v66。`relation_catalog.rs` 的 `visit_index_columns` 同时提供 mo_indexes 和有界 statistics，`catalog_query.rs` 提供 SHOW CREATE/SHOW INDEX；索引 COMMENT 与 `Field.comment` 的列 COMMENT 分离。BTREE 统一为小写 `btree`，未声明算法为空，注释限制为 2048 个 Unicode 字符并支持 SHOW CREATE 转义重放。
 
 最终同一 `3785ef0b…` 候选完成 41 项 Rust 守护及六份未改官方原文件回放；`secondary_index_create.sql` 与 `primary_key_transfer.sql` 整文件严格完整通过，其余失败保留。接受的是 COMMENT/USING BTREE 及其目录、statistics、SHOW 投影子范围，完整索引选项和系统目录未接受。FULLTEXT、其他算法、PRIMARY KEY COMMENT、INVISIBLE、多操作 ALTER、会话变量/PREPARE 及既有 JOIN/CTAS/预算缺口不变。[逐文件结果与验证限制](../mo-regression.md#2026-11-14-索引选项共同绑定comment--using-btree)；[机器审计](../../compatibility/results/2026-11-14-index-options-final-audit-macos-arm64.json)。
+
+## 2026-11-14 后续扩展：主键替换的目录投影
+
+有序 DROP/ADD PRIMARY 和 DROP COLUMN 删除复合主键成员继续只改 `Schema.primary`；`visit_index_columns` 因同一来源自动把普通二级索引的隐藏 alias 在 `__mo_alias_<pk>`、`__mo_alias___mo_cpkey_col` 与伪主键形式间切换，无需目录迁移或第二份状态。最终 `96ed07b1…` 候选的 `secondary_index_alter.sql` 以 58/0 零忽略通过，直接覆盖替换及后续删列的 mo_indexes 行；完整系统目录和完整 ALTER 仍未验收。[逐行证据与审计](../mo-regression.md#2026-11-14-dropadd-primary-原子主键替换)。

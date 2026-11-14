@@ -272,7 +272,7 @@ pub(crate) enum Command {
     CreateIndex(ObjectName, String, Vec<String>, bool, IndexOptions),
     DropIndex(ObjectName, String, bool),
     AlterAddColumn(ObjectName, Field, Option<MySQLColumnPosition>),
-    AlterAddPrimary(ObjectName, Vec<String>),
+    AlterAddPrimary(ObjectName, Vec<String>, bool),
     AlterDropColumn(ObjectName, String),
     AlterRenameColumn(ObjectName, String, String),
     CreateView(ObjectName, Query),
@@ -2251,6 +2251,42 @@ fn classify_with_index_options(
             operations,
             location: None,
             on_cluster: None,
+        } if operations.len() == 2 && count == 0 => {
+            let [
+                AlterTableOperation::DropPrimaryKey,
+                AlterTableOperation::AddConstraint(TableConstraint::PrimaryKey {
+                    columns,
+                    index_type: None,
+                    index_options,
+                    characteristics: None,
+                    ..
+                }),
+            ] = operations.as_slice()
+            else {
+                return Err(Error::unsupported(
+                    "ALTER TABLE operation is not implemented",
+                ));
+            };
+            if !index_options.is_empty() {
+                return Err(Error::unsupported(
+                    "ALTER TABLE primary key options are not implemented",
+                ));
+            }
+            let canonical = format!("ALTER TABLE {name} {}, {}", operations[0], operations[1]);
+            supported(&statement, canonical)?;
+            Ok(Command::AlterAddPrimary(
+                name.clone(),
+                columns.iter().map(|column| column.value.clone()).collect(),
+                true,
+            ))
+        }
+        Statement::AlterTable {
+            name,
+            if_exists: false,
+            only: false,
+            operations,
+            location: None,
+            on_cluster: None,
         } if operations.len() == 1 && count == 0 => {
             // As for CREATE, only the cloned shape may lose COMMENT values.
             // The original column definition below retains its actual text.
@@ -2273,6 +2309,7 @@ fn classify_with_index_options(
                     return Ok(Command::AlterAddPrimary(
                         name.clone(),
                         columns.iter().map(|column| column.value.clone()).collect(),
+                        false,
                     ));
                 }
                 AlterTableOperation::AddConstraint(TableConstraint::Index {

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — DROP/ADD PRIMARY 原子主键替换
+
+- Added/Fixed：对照固定 MO `build_alter_add_primarykey.go`、`build_alter_add_column.go` 和 copy 前预检，支持有序 `DROP PRIMARY KEY, ADD PRIMARY KEY (...)`，复用现有主键校验、类型化行键、二级索引重建和 redb 单事务原子提交。DROP COLUMN 删除复合主键成员时保留剩余主键并检查剩余键重复；SHOW/mo_indexes 同源更新。无新依赖或存储字段，最大格式保持 v66，reader gate 不变。
+- Validation：同一最终 `96ed07b1…` 串行回放四份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行、0 解析诊断和 0 基础设施错误。`secondary_index_alter.sql` **58 成功/0 失败**，`primary_key_transfer.sql` **33/0**，`secondary_index_create.sql` **66/0**，三份整文件严格完整通过；`index_metadata.sql` **86/3**，仅剩 FULLTEXT 及级联。17 项 Rust 集成守护和 1 项故障恢复矩阵通过，1 个 v58 reader 条件测试未运行；release build、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、101079 物理行。[逐文件结果与审计](docs/mo-regression.md#2026-11-14-dropadd-primary-原子主键替换)。
+- Limitations：仅接受上述有序双操作，完整 ALTER 和主键/索引 DDL 未验收。create_index 与 join 未重跑，四份结果不加总，SHOW/目录级联不计独立收益。严格 Clippy 在本块未改的 `sql.rs:900` 和 `string_functions.rs` 测试模块布局上失败，未做无关清理或抑制。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-14 — 索引选项共同绑定（COMMENT / USING BTREE）
 
 - Added/Changed：对照固定 MO `tree.Index/IndexOption`、`buildRegularSecondaryIndexDef`、`genInsertMOIndexesSql` 和 `ConstructCreateTableSQL`，将 CREATE INDEX、表内 INDEX/UNIQUE 及单操作 ALTER ADD 的索引 COMMENT 和 USING BTREE 沿同一 sidecar → Command → `Schema.indexes` 路径绑定。现有 `mo_indexes`、statistics、SHOW CREATE 和 SHOW INDEX 复用该来源；COMMENT 与列注释分离，BTREE 持久化为 `btree`，非法算法及未知选项继续拒绝。Index JSON 新字段可缺省，最大格式保持 v66，行键、对象 ID 和 v65/v66 reader gate 不变。

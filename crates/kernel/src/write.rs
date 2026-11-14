@@ -846,7 +846,7 @@ pub(crate) fn execute(
             crate::ownership::checkpoint("index_drop_catalog_written")?;
             Ok(Reply::default())
         }
-        Command::AlterAddPrimary(object, columns) => {
+        Command::AlterAddPrimary(object, columns, replace) => {
             let name = table_name(&object, database)?;
             protect_system_table(&view, &name)?;
             view.database_exists(name.split('.').next().unwrap())?;
@@ -858,7 +858,14 @@ pub(crate) fn execute(
                     "internal error: do not have privilege to execute the statement",
                 ));
             }
-            if !old_schema.primary.is_empty() {
+            if replace && old_schema.primary.is_empty() {
+                return Err(Error::new(
+                    1091,
+                    "42000",
+                    "Can't DROP 'PRIMARY'; check that column/key exists",
+                ));
+            }
+            if !replace && !old_schema.primary.is_empty() {
                 return Err(crate::schema::multiple_primary());
             }
             let primary = crate::schema::primary_columns(&old_schema.fields, &columns)?;
@@ -1150,13 +1157,10 @@ pub(crate) fn execute(
                 schema.sequence = None;
             }
             let rekey = schema.primary.contains(&index);
-            if rekey {
-                schema.primary.clear();
-            } else {
-                for primary in &mut schema.primary {
-                    if *primary > index {
-                        *primary -= 1;
-                    }
+            schema.primary.retain(|&column| column != index);
+            for primary in &mut schema.primary {
+                if *primary > index {
+                    *primary -= 1;
                 }
             }
             for secondary in &mut schema.indexes {
@@ -1173,6 +1177,7 @@ pub(crate) fn execute(
 
             let old_rows = view.rows(&name, cancel, None)?;
             let mut new_rows = Vec::with_capacity(old_rows.len());
+            let mut keys = HashSet::new();
             let mut size = 0usize;
             for (position, (key, old)) in old_rows.iter().enumerate() {
                 check_cancel(cancel)?;
@@ -1181,11 +1186,17 @@ pub(crate) fn execute(
                 }
                 let mut row = old.clone();
                 row.remove(index);
-                let new_key = if rekey {
+                let new_key = if rekey && schema.primary.is_empty() {
                     row_key(
                         &view.key(&name),
                         i64::try_from(position + 1).map_err(storage)?,
                     )
+                } else if rekey {
+                    let new_key = primary_row_key(&view.key(&name), &schema, &row)?;
+                    if !keys.insert(new_key.clone()) {
+                        return Err(duplicate_primary(&schema, &row)?);
+                    }
+                    new_key
                 } else {
                     key.clone()
                 };

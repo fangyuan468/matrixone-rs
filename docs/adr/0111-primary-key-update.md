@@ -17,3 +17,9 @@
 ## 2026-11-14 后续目录补充
 
 `mo_indexes` 已由 [ADR 0071](0071-relation-catalog.md) 的单来源虚拟目录补充，只解除上一节对应的目录缺口。DROP PRIMARY、索引 COMMENT、多操作 ALTER 和视图 nullability 同步迁移仍未实现，完整主键/索引 DDL 仍未验收。v65 主键行键及最低格式不变；只有持久化 `mo_indexes` 表级授权使用独立的 v66 reader gate。[实现边界与同候选验证](../mo-regression.md#2026-11-14-mo_indexes-单来源只读虚拟目录)。
+
+## 2026-11-14 后续扩展：原子主键替换
+
+固定 MO `build_alter_add_primarykey.go` 在目标 `CopyTableDef` 上依次执行 DROP/ADD PRIMARY，`compile/alter.go` 在 copy 前检查 NULL 和重复键。Rust 保留同一主键 owner，仅接受有序 `DROP PRIMARY KEY, ADD PRIMARY KEY (...)`，在现有 redb 事务内完成旧行预检、类型化 rekey、二级索引重建和目录提交。单独 ADD 的 1068 及无主键表替换的 1091 保持明确语义，其他多操作顺序继续拒绝。
+
+最终 `96ed07b1…` 候选的 `secondary_index_alter.sql` 以 58/0 零忽略通过，两份主键/索引守护保持通过；17 项集成守护和故障矩阵覆盖回滚、重启及提交前后失败。最大格式保持 v66，完整 ALTER、单独 DROP PRIMARY 和视图 nullability 全量迁移仍未验收。[逐行证据与验证限制](../mo-regression.md#2026-11-14-dropadd-primary-原子主键替换)。

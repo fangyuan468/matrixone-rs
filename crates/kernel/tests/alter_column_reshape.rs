@@ -174,6 +174,85 @@ fn dropping_primary_rekeys_rows_and_rename_errors_are_precise() {
 }
 
 #[test]
+fn dropping_one_composite_primary_member_rekeys_the_remaining_primary() {
+    let mut f = Fixture::new();
+    let mut s = f.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id VARCHAR(20),part INT,u INT,PRIMARY KEY(id,part),KEY ku(u))",
+    );
+    sql(&mut s, "INSERT INTO t VALUES('a',1,10),('b',2,20)");
+    sql(&mut s, "ALTER TABLE t DROP COLUMN part");
+    assert_eq!(
+        sql(&mut s, "SELECT id,u FROM t ORDER BY id").rows,
+        vec![
+            vec![Cell::Text("a".into()), Cell::Int(10)],
+            vec![Cell::Text("b".into()), Cell::Int(20)],
+        ]
+    );
+    let primary = sql(&mut s, "SHOW INDEX FROM t")
+        .rows
+        .into_iter()
+        .filter(|row| row[2] == Cell::Text("PRIMARY".into()))
+        .collect::<Vec<_>>();
+    assert_eq!(primary.len(), 1);
+    assert_eq!(primary[0][4], Cell::Text("id".into()));
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT column_name FROM mo_catalog.mo_indexes WHERE name='ku' ORDER BY ordinal_position",
+        )
+        .rows,
+        vec![
+            vec![Cell::Text("u".into())],
+            vec![Cell::Text("__mo_alias_id".into())],
+        ]
+    );
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES('a',30)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+
+    sql(&mut s, "CREATE TABLE pair(a INT,b INT,PRIMARY KEY(a,b))");
+    sql(&mut s, "INSERT INTO pair VALUES(1,1),(1,2)");
+    sql(&mut s, "BEGIN");
+    assert_eq!(
+        s.execute("ALTER TABLE pair DROP COLUMN b", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT count(*) FROM pair").rows[0][0],
+        Cell::Int(2)
+    );
+    sql(&mut s, "ROLLBACK");
+    sql(&mut s, "DELETE FROM pair WHERE b=2");
+    sql(&mut s, "ALTER TABLE pair DROP COLUMN b");
+    assert_eq!(
+        s.execute("INSERT INTO pair VALUES(1)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+
+    drop(s);
+    f.engine.take();
+    f.engine = Some(Engine::open(&f.path).unwrap());
+    let mut s = f.session();
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES('b',40)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "INSERT INTO t VALUES('c',40)");
+    sql(&mut s, "INSERT INTO pair VALUES(2)");
+}
+
+#[test]
 fn drop_upgrades_sequence_slots_only_on_commit() {
     let mut f = Fixture::new();
     let mut s = f.session();

@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（DROP/ADD PRIMARY 原子主键替换，`96ed07b1…`）：固定 MO `pkg/sql/plan/build_alter_add_primarykey.go` 的 `DropPrimaryKey/AddPrimaryKey` 顺序改写目标表定义，`pkg/sql/compile/alter.go` 在 copy 前检查 NULL 和重复键；`pkg/sql/plan/build_alter_add_column.go::handleDropColumnWithPrimaryKey` 只移除被删主键成员，并在剩一列时保留单列主键。Rust 复用 sqlparser、现有 redb 单写事务、类型化行键和 `indexes::prepare_reshape`，以同事务预检和提交替代 MO copy pipeline，没有新增依赖或 ALTER 框架。
+
+当前仅接受有序操作对 `ALTER TABLE ... DROP PRIMARY KEY, ADD PRIMARY KEY (...)`。单独 ADD 的 1068 多主键诊断保持不变，无主键表的替换返回 1091；旧行 NULL/重复新键在写入前拒绝。目录、行键和二级索引原子切换，SHOW 与 mo_indexes 从同一 `Schema.primary` 投影。DROP COLUMN 删除复合主键成员时保留并重映射剩余主键，剩余键重复则整条失败；全部主键成员删除后沿用原伪行键。最大存储格式保持 v66，复用既有 v65 主键编码和伪行键，reader gate 未改。
+
+最终同一冻结二进制 `96ed07b14ebf65c4ce62526e61a84defa88fd0e7bb7bef20a00b0f9a47a56af5` 串行回放四份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | tester / 文件状态 |
+|---|---:|---:|---|
+| [`ddl/secondary_index_alter.sql`](../compatibility/results/2026-11-14-primary-replacement-secondary-alter-final-regression-macos-arm64.json) | 58 | 0 | 0 / passed |
+| [`ddl/primary_key_transfer.sql`](../compatibility/results/2026-11-14-primary-replacement-primary-transfer-final-regression-macos-arm64.json) | 33 | 0 | 0 / passed |
+| [`ddl/secondary_index_create.sql`](../compatibility/results/2026-11-14-primary-replacement-secondary-create-final-regression-macos-arm64.json) | 66 | 0 | 0 / passed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-14-primary-replacement-index-metadata-final-regression-macos-arm64.json) | 86 | 3 | 1 / failed |
+
+前三份整文件零忽略严格完整通过；index_metadata 的三条剩余失败仍是 FULLTEXT 及其 statistics/DROP 级联。最终 **17 项 Rust 集成守护和 1 项故障恢复矩阵通过**，另有 1 个 v58 reader 条件测试未运行。release build、fmt、inventory 和 diff check 通过，inventory 为 **408 个代码文件、101079 物理行**。严格 Clippy 在本块未改的 `sql.rs:900` 与 `string_functions.rs` 测试模块布局上报错，未为通过检查夹带无关清理。
+
+`atomic_primary_replacement_subscope_accepted=true`、`composite_primary_member_drop_subscope_accepted=true`、`secondary_index_alter_official_file_strict_accepted=true`；`selected_official_files_accepted=false`，完整 ALTER、主键/索引 DDL 和系统目录未验收。create_index 与 join 本块未重跑，不更新其上一候选计数；四份结果不加总，SHOW/目录级联不算独立收益。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。[逐行证据与审计](../compatibility/results/2026-11-14-primary-replacement-final-audit-macos-arm64.json)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（索引选项共同绑定：COMMENT / USING BTREE，`3785ef0b…`）：固定 MO `pkg/sql/parsers/tree/create.go` 的 `Index/IndexOption/KeyType`、`pkg/sql/plan/build_ddl.go::buildRegularSecondaryIndexDef`、`pkg/sql/compile/util.go::genInsertMOIndexesSql` 和 `pkg/sql/plan/build_show_util.go::ConstructCreateTableSQL` 已核对。Rust 针对 sqlparser 0.53 未保存 trailing COMMENT/USING 及普通表内 INDEX 选项的 AST 缺口，用词法 sidecar 保留真实值，经 Command 和 `schema::index_definitions` 写入现有 `Schema.indexes`，没有另建目录或类型系统。
 
 CREATE INDEX、表内 INDEX/UNIQUE 和单操作 ALTER ADD 共用该绑定。`mo_indexes.algo/comment`、statistics 的 `INDEX_TYPE/INDEX_COMMENT`、SHOW INDEX 的 `Index_type/Index_comment` 及 SHOW CREATE 复用同一元数据；statistics 的普通 `COMMENT` 仍为空，隐藏 alias 不进入 statistics。索引 COMMENT 与 `Field.comment` 的列 COMMENT 分离，最多 2048 个 Unicode 字符并支持安全转义及 DDL 重放；USING BTREE 统一为小写 `btree`，未声明算法为空，HASH/其他算法、PRIMARY KEY COMMENT 和未知选项明确拒绝。

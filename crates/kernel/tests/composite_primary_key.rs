@@ -178,6 +178,164 @@ fn alter_add_primary_key_rekeys_existing_rows_and_preserves_indexes() {
     sql(&mut s, "ALTER TABLE null_rows ADD PRIMARY KEY(id)");
 }
 
+#[test]
+fn alter_drop_add_primary_key_replaces_rows_indexes_and_catalog_atomically() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id VARCHAR(20) PRIMARY KEY,id2 VARCHAR(20),u INT,KEY ku(u))",
+    );
+    sql(&mut s, "INSERT INTO t VALUES('a','a',10),('b','b',20)");
+    sql(
+        &mut s,
+        "ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY(id,id2)",
+    );
+
+    let primary = sql(&mut s, "SHOW INDEX FROM t")
+        .rows
+        .into_iter()
+        .filter(|row| row[2] == Cell::Text("PRIMARY".into()))
+        .map(|row| (row[3].clone(), row[4].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        primary,
+        vec![
+            (Cell::Int(1), Cell::Text("id".into())),
+            (Cell::Int(2), Cell::Text("id2".into())),
+        ]
+    );
+    let show_create = sql(&mut s, "SHOW CREATE TABLE t");
+    let Cell::Text(ddl) = &show_create.rows[0][1] else {
+        panic!("expected CREATE TABLE text")
+    };
+    assert!(ddl.contains("`id2` varchar(20) NOT NULL"));
+    assert!(ddl.contains("PRIMARY KEY (`id`,`id2`)"));
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT column_name FROM mo_catalog.mo_indexes WHERE name='ku' ORDER BY ordinal_position",
+        )
+        .rows,
+        vec![
+            vec![Cell::Text("u".into())],
+            vec![Cell::Text("__mo_alias___mo_cpkey_col".into())],
+        ]
+    );
+
+    sql(&mut s, "INSERT INTO t VALUES('a','a2',30)");
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES('a','a2',40)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES('c',NULL,50)", &[], false)
+            .unwrap_err()
+            .code,
+        3819
+    );
+    sql(&mut s, "UPDATE t SET id2='b2' WHERE id='b'");
+    assert_eq!(
+        sql(&mut s, "SELECT id,id2,u FROM t ORDER BY u").rows,
+        vec![
+            vec![
+                Cell::Text("a".into()),
+                Cell::Text("a".into()),
+                Cell::Int(10),
+            ],
+            vec![
+                Cell::Text("b".into()),
+                Cell::Text("b2".into()),
+                Cell::Int(20),
+            ],
+            vec![
+                Cell::Text("a".into()),
+                Cell::Text("a2".into()),
+                Cell::Int(30),
+            ],
+        ]
+    );
+
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY(u)");
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES('a','a2',40)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    drop(s);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    assert_eq!(
+        s.execute("INSERT INTO t VALUES('b','b2',60)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+
+    sql(
+        &mut s,
+        "CREATE TABLE rejected(old INT PRIMARY KEY,k INT,n INT,KEY kn(n))",
+    );
+    sql(&mut s, "INSERT INTO rejected VALUES(1,7,100),(2,7,200)");
+    assert_eq!(
+        s.execute(
+            "ALTER TABLE rejected DROP PRIMARY KEY, ADD PRIMARY KEY(k)",
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .code,
+        1062
+    );
+    sql(&mut s, "INSERT INTO rejected VALUES(3,8,300)");
+    assert_eq!(
+        s.execute("INSERT INTO rejected VALUES(3,9,400)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+
+    sql(
+        &mut s,
+        "CREATE TABLE null_replacement(old INT PRIMARY KEY,k INT)",
+    );
+    sql(&mut s, "INSERT INTO null_replacement VALUES(1,NULL)");
+    assert_eq!(
+        s.execute(
+            "ALTER TABLE null_replacement DROP PRIMARY KEY, ADD PRIMARY KEY(k)",
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .code,
+        3819
+    );
+    sql(&mut s, "CREATE TABLE no_primary(k INT)");
+    assert_eq!(
+        s.execute(
+            "ALTER TABLE no_primary DROP PRIMARY KEY, ADD PRIMARY KEY(k)",
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .code,
+        1091
+    );
+    for statement in [
+        "ALTER TABLE t DROP PRIMARY KEY",
+        "ALTER TABLE t ADD PRIMARY KEY(u), DROP PRIMARY KEY",
+        "ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY(u), ADD KEY extra(u)",
+    ] {
+        assert!(s.execute(statement, &[], false).is_err(), "{statement}");
+    }
+}
+
 fn version(fixture: &mut Fixture) -> u64 {
     fixture.engine.take();
     let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
