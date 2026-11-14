@@ -1,5 +1,17 @@
 # MO 全功能缺口账本
 
+Confirmed（有界 OCT/IS UNKNOWN 与 LOCATE 验收，`e8c0e2dd…`）：当前头先复现 OCT **39/6/1/0**、LOCATE **95/0/0/0** 与 encode_decode **46/61/0/0**。修复后在同一冻结二进制串行回放 **42** 份未改官方原文件，严格完整 **41** 份；OCT 为 **45/0/1/0**，六处真实失败已消除，但保留一条上游忽略，**不算严格完整**。仅新增 LOCATE 一份严格完整验收（基线已通过，未重做实现）；此前 40 份在本候选重跑保持，不计新增、不跨候选加总。原 34 本次仍执行 **12** 份、新增严格完整 **0** 份，另 **22** 份未在最终范围执行；全部其余 **967** 份未在最终 42 范围执行，包含那 22 份，不相加。
+
+用户可见变化：OCT 文本按 DATETIME(6)、DATE、signed i64 顺序解析；日期取年份，TIMESTAMP 按执行会话时区取年份。浮点采用与固定 MO printf 后 ParseInt/ParseUint 相同的取整与范围诊断，包含负零拒绝；输出保持 DECIMAL(38,0)。文本输入上限 64 字节，超预算明确拒绝；日期时间词法只扩展现有 parser 与固定 HH:MM:SS[.digits] 回退，未宣称覆盖 MO 全部宽松日期语法。IS UNKNOWN/IS NOT UNKNOWN 分别检查 NULL/非 NULL，返回 BOOL，保留子表达式错误，不做 truth 转换；普通/预处理、条件、聚合及 DML 共用 owner。新持久 OCT 与 UNKNOWN 视图仍拒绝，未改持久格式。
+
+402 项构建输入冻结。336 组输入在固定 MO 摘取的 oct/octFloat/OctString、原日期 parser/decimal formatter 与 Rust 原型一致；生产 SQL 中 328 组相同，另 8 组由既有非有限参数或 FLOAT32 越界入口提前拒绝，**不是 336 组全路径一致**。源码实验未运行完整 MO 引擎/优化器。54 项不同 Rust 窄测、1 项普通/预处理真实客户端，以及 build、库 Clippy、fmt、inventory 通过；1 项要求 v60 reader 的既有条件测试未运行。
+
+`accepted_locate_file=true` 仅指 LOCATE；`accepted_oct_file=false`、`selected_scope_accepted=false`（42 文件合范围含 OCT 忽略）、`prior29_scope_accepted=false`、`string_expansion_stage_accepted=false`。本轮 encode_decode 基线仍 **46/61/0/0**（BASE64/SERIAL 缺口），未在新二进制重跑，不提升；此前 CONV/BIN/FIND_IN_SET/REGEXP_REPLACE 四份失败和更早登记缺口未重跑、不提升。原 34、历史失败合范围和字符串整块继续未验收。
+
+[逐文件、来源与审计](mo-regression.md#2026-11-14-有界-octunknown-与-locate-验收)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（DATE LIKE 与四份原文件，`64826fd3…`）：当前头先复现五份原文件，其中 LPAD/RPAD **110/0/0/0**、CONCAT_WS **53/0/0/0**、UPPER/LOWER **28/0/0/0** 已严格完整，本次只补验收、不重做实现；LEFT 为 **99/1/0/0**，行 98 的 DATE 列 LIKE 被类型检查拒绝。修复后同一冻结二进制串行回放 **40** 份未改官方原文件，全部严格完整，失败/忽略/异常/infra 为 0。新增验收四份（LEFT **100/0/0/0**），其余 36 份在本候选重跑保持，不计新增、不跨候选加总。原 34 本次执行 **12** 份、新增验收 **2** 份（LPAD/RPAD、CONCAT_WS）、另 **22** 份未在最终范围执行；全部其余 **969** 份未在最终 40 范围执行，包含那 22 份，不相加。
 
 用户可见变化：普通 LIKE/NOT LIKE 的任一参数支持 DATE，复用现有 DATE 规范 YYYY-MM-DD 值和类型化字符串转换；NULL 传播。固定 MO 的 LIKE 使用 fixedTypeMatch，DATE 可隐式转字符串；ILIKE 的 checkFn 不同，DATE ILIKE 仍明确拒绝，DATETIME/TIMESTAMP/TIME 也不扩展。本次只改 Rust 绑定和 LIKE 参数转换，不重做 LEFT、padding、CONCAT_WS、大小写转换；保留匹配器、标签、预算/取消及新增持久 LIKE 视图 gate。

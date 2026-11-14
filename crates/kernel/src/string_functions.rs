@@ -574,8 +574,11 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
         return Ok(Kind::Varchar(65535));
     }
     if name == "oct" {
+        let kind = numeric_kind(values[0], &kinds[0])?;
         if !crate::conditional::null_literal(values[0])
-            && !numeric_kind(values[0], &kinds[0])?.is_number()
+            && !kind.is_number()
+            && !kind.is_text()
+            && !matches!(kind, Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_))
         {
             return Err(Error::unsupported(
                 "OCT for this input type is not implemented",
@@ -2035,12 +2038,30 @@ where
             Cell::Null => return Ok(Cell::Null),
             Cell::Int(value) => value as u64,
             Cell::UInt(value) => value,
-            Cell::Float(value) => {
-                let rounded = if name == "oct" {
-                    value.round_ties_even()
+            Cell::Float(value) if name == "oct" => {
+                // Match Go's printf + ParseInt/ParseUint, including signed zero
+                // and exact rounding near the signed/unsigned boundaries.
+                let rounded = format!("{value:.0}");
+                if value < 0.0 {
+                    rounded.parse::<i64>().map(|n| n as u64)
                 } else {
-                    value.round()
-                };
+                    rounded.parse::<u64>()
+                }
+                .map_err(|_| {
+                    Error::new(
+                        20101,
+                        "HY000",
+                        "internal error: the input value is out of integer range",
+                    )
+                })?
+            }
+            Cell::Text(value) if name == "oct" => oct_text(&value)?,
+            Cell::Date(value) | Cell::DateTime(value) if name == "oct" => oct_year(&value)?,
+            Cell::Timestamp(value) if name == "oct" => {
+                oct_year(&crate::timestamp::display(&value, zone)?)?
+            }
+            Cell::Float(value) => {
+                let rounded = value.round();
                 if !rounded.is_finite() || rounded < i64::MIN as f64 || rounded >= u64::MAX as f64 {
                     return Err(bad(format!("{label} input is out of integer range")));
                 }
@@ -2276,7 +2297,65 @@ where
     }
 }
 
+fn oct_year(value: &str) -> Result<u64> {
+    value
+        .get(..4)
+        .and_then(|year| year.parse().ok())
+        .ok_or_else(|| Error::unsupported("invalid OCT temporal value"))
+}
+
+fn oct_text(value: &str) -> Result<u64> {
+    // All supported integers and calendar forms fit this bound. It also
+    // bounds parsing work and the source-preserving invalid-input diagnostic.
+    if value.len() > 64 {
+        return Err(Error::resource("OCT text input exceeds 64-byte budget"));
+    }
+    if let Ok(Cell::DateTime(date)) = crate::datetime::cast(Cell::Text(value.into()), 6) {
+        return oct_year(&date);
+    }
+    if let Some(date) = crate::date::parse(value) {
+        return oct_year(&date);
+    }
+    // MO ParseDateCast validates the date but only the lexical shape of the
+    // time suffix. Retain that fallback for fixed HH:MM:SS[.digits] forms.
+    if let Some((date, time)) = value.trim().split_once(' ') {
+        let parts: Vec<_> = time.split(':').collect();
+        let digits = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit());
+        if let [hour, minute, second] = parts.as_slice() {
+            let (second, fraction) = second
+                .split_once('.')
+                .map_or((*second, None), |(s, f)| (s, Some(f)));
+            if digits(hour)
+                && digits(minute)
+                && digits(second)
+                && fraction.is_none_or(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                && let Some(date) = crate::date::parse(date)
+            {
+                return oct_year(&date);
+            }
+        }
+    }
+    value.trim().parse::<i64>().map(|n| n as u64).map_err(|_| {
+        Error::new(
+            20203,
+            "HY000",
+            format!("invalid argument function oct, bad value {value}"),
+        )
+    })
+}
+
 pub(crate) fn label(expr: &Expr) -> Option<String> {
+    if let Expr::IsUnknown(value) | Expr::IsNotUnknown(value) = expr {
+        return Some(format!(
+            "{} is {}unknown",
+            string_function_argument(value),
+            if matches!(expr, Expr::IsNotUnknown(_)) {
+                "not "
+            } else {
+                ""
+            }
+        ));
+    }
     if let Expr::InList {
         expr,
         list,

@@ -357,7 +357,7 @@ pub(crate) fn eval(
                 crate::vector::cast(recurse(expr)?, &vector_kind(data_type)?)
             }
         }
-        Expr::IsNull(e) => Ok(Cell::Int(i64::from(recurse(e)? == Cell::Null))),
+        Expr::IsNull(e) | Expr::IsUnknown(e) => Ok(Cell::Int(i64::from(recurse(e)? == Cell::Null))),
         Expr::IsTrue(e) | Expr::IsFalse(e) | Expr::IsNotTrue(e) | Expr::IsNotFalse(e) => {
             let value = crate::boolean::comparison(recurse(e)?)?;
             let negated = matches!(expr, Expr::IsNotTrue(_) | Expr::IsNotFalse(_));
@@ -368,7 +368,9 @@ pub(crate) fn eval(
                 (value == Cell::Int(1)) == require
             })))
         }
-        Expr::IsNotNull(e) => Ok(Cell::Int(i64::from(recurse(e)? != Cell::Null))),
+        Expr::IsNotNull(e) | Expr::IsNotUnknown(e) => {
+            Ok(Cell::Int(i64::from(recurse(e)? != Cell::Null)))
+        }
         Expr::Like {
             expr: value_expr,
             pattern,

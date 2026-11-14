@@ -160,6 +160,8 @@ fn boolean_expression(expr: &Expr) -> bool {
         Expr::Value(Value::Boolean(_))
         | Expr::IsNull(_)
         | Expr::IsNotNull(_)
+        | Expr::IsUnknown(_)
+        | Expr::IsNotUnknown(_)
         | Expr::InList { .. }
         | Expr::UnaryOp {
             op: UnaryOperator::Not,

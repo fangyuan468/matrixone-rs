@@ -456,6 +456,10 @@ fn validate_expr_with(
             validate_expr(e, schema)?;
             Ok(Kind::Int)
         }
+        Expr::IsUnknown(e) | Expr::IsNotUnknown(e) => {
+            validate_expr(e, schema)?;
+            Ok(Kind::Bool)
+        }
         Expr::IsTrue(e) | Expr::IsFalse(e) | Expr::IsNotTrue(e) | Expr::IsNotFalse(e) => {
             let kind = validate_expr(e, schema)?;
             if !kind.is_integer()

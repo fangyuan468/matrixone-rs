@@ -392,6 +392,8 @@ pub(crate) fn schema(
                         | Expr::IsFalse(_)
                         | Expr::IsNotTrue(_)
                         | Expr::IsNotFalse(_)
+                        | Expr::IsUnknown(_)
+                        | Expr::IsNotUnknown(_)
                         | Expr::BinaryOp {
                             op: sqlparser::ast::BinaryOperator::BitwiseAnd
                                 | sqlparser::ast::BinaryOperator::BitwiseOr

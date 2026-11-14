@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — 有界 OCT/UNKNOWN 与 LOCATE 验收
+
+- Fixed/Added：OCT 有界文本与日期年份转换、浮点取整/越界诊断；IS UNKNOWN/IS NOT UNKNOWN 共用 NULL 检查，返回 BOOL、传播错误，持久视图继续拒绝。文本上限 64 字节；不宣称完整宽松日期转换。
+- Validation：同一 `e8c0e2dd…` 串行 42 份原文件，41 份严格完整，OCT **45/0/1/0** 含上游忽略、不算严格完整；仅 LOCATE 新增验收 **95/0/0/0**（已有实现），旧 40 份保持。336 组源码/原型一致，生产 SQL 328 同义与 8 处既有入口拒绝；54 Rust/1 客户端及 build/Clippy/fmt/inventory 通过，1 项旧 reader 条件测试未运行。
+- Limitations：42 文件合范围、原 34 和字符串整块仍未接受；BASE64/SERIAL 与历史失败不提升。完整 wire 未核；未跑 make check/1009/历史守护。无新依赖、ABI、持久格式或部署。原型差异、命令与测试假设修正留证，重复回放不相加。[逐文件与审计](docs/mo-regression.md#2026-11-14-有界-octunknown-与-locate-验收)。
+
 ### 2026-11-14 — DATE LIKE 与四份字符串原文件验收
 
 - Fixed：普通 LIKE/NOT LIKE 的 DATE 两侧参数复用 YYYY-MM-DD 规范文本转换，消除 LEFT 原文件行 98 的真实绑定拒绝；DATE ILIKE、其他时间类型及新增持久 LIKE 视图仍拒绝。LPAD/RPAD、CONCAT_WS、UPPER/LOWER 基线已完整，未重做实现。

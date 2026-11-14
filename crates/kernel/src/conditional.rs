@@ -45,7 +45,11 @@ pub(crate) fn boolean_expr(expr: &Expr) -> bool {
     match expr {
         Expr::Value(Value::Boolean(_)) => true,
         Expr::Nested(inner) => boolean_expr(inner),
-        Expr::IsNull(_) | Expr::IsNotNull(_) | Expr::InList { .. } => true,
+        Expr::IsNull(_)
+        | Expr::IsNotNull(_)
+        | Expr::IsUnknown(_)
+        | Expr::IsNotUnknown(_)
+        | Expr::InList { .. } => true,
         Expr::UnaryOp {
             op: UnaryOperator::Not,
             ..
