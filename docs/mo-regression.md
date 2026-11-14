@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 JOIN 等值哈希候选工作路径
+
+Confirmed（有界共同机制，`85e5a953…`）：固定 MO `pkg/sql/compile/operator.go::extraJoinConditions/constructHashJoin`、`pkg/sql/colexec/hashbuild/{build.go,hashmap.go}` 与 `pkg/sql/colexec/hashjoin/join.go` 已核对。MO 从 ON 分离等值键和残差，经 Build→Probe→Finalize 执行，FULL 保存右侧匹配位图，RIGHT 探测右侧并保持外行序，非等值 FULL 使用 loopjoin。
+
+Rust 保留行式 Node 树，以标准库 `HashMap<Vec<aggregate::Key>, Vec<usize>>` 保存 typed key 和原始行号。仅 AND 下的跨侧直接列等值且键表示可证明兼容时启用；RIGHT 建左探右，其余建右探左，bucket 保持原始行序。NULL 键跳过，每个 bucket 候选仍由既有 `pair` 闭包复验完整 ON，残差、三值逻辑和 FULL 补行不由哈希等值判断替代。混合数值、DECIMAL、BOOL、JSON、向量、不同精度时间及其他不安全共键表达式保留原有界嵌套循环。哈希构建另有 4 MiB 估算预算；候选对和候选字节按实际 bucket 候选计费，4 MiB 输出限制与取消保持，无 spill。
+
+最终同一冻结二进制 `85e5a9534891e7d49dfb0cbdd98713748ae9cd8be1ea0677bfae81b7162a15aa` 串行回放三份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`join/fullouterjoin.sql`](../compatibility/results/2026-11-15-join-hash-fullouterjoin-final-regression-macos-arm64.json) | 90 | 0 | 0 | 0 | 0 | 0 / passed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-join-hash-join-final-regression-macos-arm64.json) | 170 | 10 | 0 | 0 | 0 | 1 / failed |
+| [`join/rightjoin.sql`](../compatibility/results/2026-11-15-join-hash-rightjoin-final-regression-macos-arm64.json) | 16 | 0 | 0 | 0 | 0 | 0 / passed |
+
+三份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。fullouterjoin 原第 **109** 行 5000×5000 FULL 等值连接进入成功日志第 34 行，整文件零忽略严格完整通过。join 原第 **185、186** 行 10000 行 LEFT/RIGHT 等值连接进入成功日志第 153–154 行；rightjoin 整文件保持严格完整通过。移除上述新增成功行后，三份成功日志与上一候选逐项一致。
+
+join 剩余 10 条逐行分类：第 176 行数值除法 INSERT 直接失败，第 177–178 行空结果及元数据级联；第 187–188 行子查询比较预算；第 192 行完整 `mo_indexes` 通配投影；第 199 行 CTAS LIMIT，第 200–201、203 行缺表级联。其行号、SQL、期望和实际结果均与上一候选相同，详见[机器审计](../compatibility/results/2026-11-15-join-hash-final-audit-macos-arm64.json)。
+
+最终 `joins` **9 项 Rust，0 失败、0 忽略**，覆盖 1001×1001 复合等值四种 JOIN、重复 bucket 行序、NULL、残差、混合符号整数回退及既有绑定、权限、事务和非等值预算。release build、fmt、inventory、定向 Clippy 和 diff check 通过；inventory 为 **408 个代码文件、102206 物理行**。严格库 Clippy 仍只在未改的 `sql.rs:900 collapsible_if` 退出 101。首次错误 Rust bin 构建命令和审计辅助路径错误已留档，修正后分别完成构建与全部审计断言。
+
+`bounded_equi_hash_join_subscope_accepted=true`、`fullouterjoin_official_file_strict_accepted=true`、`rightjoin_official_file_strict_accepted=true`；`selected_official_files_accepted=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。三份结果不加总，leftjoin 和 from-subquery 未在本候选重跑。一般大结果、spill、NestedJoin alias、LATERAL/相关派生表、多来源持久视图、通用 EXPLAIN、子查询预算、CTAS、完整 mo_indexes 通配列及其他表达式类别保持缺口。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 USING/NATURAL 列合并与绑定
 
 Confirmed（有界共同机制，`c24515fc…`）：固定 MO `mysql_sql.y::natural_join/join_condition`、`tree/select.go`、`query_builder.go::buildJoinTable` 和 `bind_context.go::addUsingCol/doUnfoldStar` 已核对。USING 分别在左右子树检查列存在与歧义；NATURAL 以左侧物理列集合和右侧物理列顺序收集公共列后复用同一绑定。sqlparser 0.53 用各 JOIN 类型下的 `JoinConstraint::Using/Natural` 表达这些语法，没有独立 NaturalFull operator。

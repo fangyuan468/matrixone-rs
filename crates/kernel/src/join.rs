@@ -5,7 +5,7 @@ use crate::schema::table_name;
 use crate::storage::View;
 use crate::types::*;
 use sqlparser::ast::*;
-use std::{ops::ControlFlow, sync::atomic::AtomicBool};
+use std::{collections::HashMap, ops::ControlFlow, sync::atomic::AtomicBool};
 
 const MAX_PAIRS: usize = 1_000_000;
 const MAX_PAIR_BYTES: usize = 128 * 1024 * 1024;
@@ -632,6 +632,151 @@ fn scan(
     Ok(result)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HashKind {
+    Signed,
+    Unsigned,
+    Float,
+    Date,
+    DateTime,
+    Timestamp,
+    Time,
+    Text,
+    Binary,
+}
+
+fn hash_kind(kind: &Kind) -> Option<HashKind> {
+    match kind {
+        Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32 => Some(HashKind::Signed),
+        Kind::Uint8 | Kind::Uint16 | Kind::Uint24 | Kind::Uint32 | Kind::Uint64 => {
+            Some(HashKind::Unsigned)
+        }
+        Kind::Float | Kind::Float32 => Some(HashKind::Float),
+        Kind::Date => Some(HashKind::Date),
+        Kind::DateTime(_) => Some(HashKind::DateTime),
+        Kind::Timestamp(_) => Some(HashKind::Timestamp),
+        Kind::Time(_) => Some(HashKind::Time),
+        kind if kind.is_text() => Some(HashKind::Text),
+        kind if kind.is_binary() => Some(HashKind::Binary),
+        _ => None,
+    }
+}
+
+fn hash_compatible(left: &Kind, right: &Kind) -> bool {
+    let (Some(left_family), Some(right_family)) = (hash_kind(left), hash_kind(right)) else {
+        return false;
+    };
+    if matches!(
+        left_family,
+        HashKind::DateTime | HashKind::Timestamp | HashKind::Time
+    ) {
+        left == right
+    } else {
+        left_family == right_family
+    }
+}
+
+#[derive(Default)]
+struct HashPlan {
+    left: Vec<usize>,
+    right: Vec<usize>,
+}
+
+fn joined_column(expr: &Expr) -> Option<usize> {
+    let Expr::Identifier(name) = expr else {
+        return None;
+    };
+    name.value.strip_prefix("__mors_join_")?.parse().ok()
+}
+
+fn collect_hash_plan(expr: &Expr, left_width: usize, schema: &Schema, plan: &mut HashPlan) {
+    match expr {
+        Expr::Nested(inner) => collect_hash_plan(inner, left_width, schema, plan),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And,
+            right,
+        } => {
+            collect_hash_plan(left, left_width, schema, plan);
+            collect_hash_plan(right, left_width, schema, plan);
+        }
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } => {
+            let (Some(left), Some(right)) = (joined_column(left), joined_column(right)) else {
+                return;
+            };
+            let (left, right) =
+                if left < left_width && (left_width..schema.fields.len()).contains(&right) {
+                    (left, right - left_width)
+                } else if right < left_width && (left_width..schema.fields.len()).contains(&left) {
+                    (right, left - left_width)
+                } else {
+                    return;
+                };
+            if hash_compatible(
+                &schema.fields[left].kind,
+                &schema.fields[left_width + right].kind,
+            ) {
+                plan.left.push(left);
+                plan.right.push(right);
+            }
+        }
+        _ => (),
+    }
+}
+
+fn hash_plan(condition: Option<&Expr>, left_width: usize, schema: &Schema) -> Option<HashPlan> {
+    let mut plan = HashPlan::default();
+    collect_hash_plan(condition?, left_width, schema, &mut plan);
+    (!plan.left.is_empty()).then_some(plan)
+}
+
+fn hash_key(row: &Row, columns: &[usize]) -> Result<Option<Vec<crate::aggregate::Key>>> {
+    let mut key = Vec::with_capacity(columns.len());
+    for &column in columns {
+        let cell = &row[column];
+        if *cell == Cell::Null {
+            return Ok(None);
+        }
+        key.push(crate::aggregate::key(cell)?);
+    }
+    Ok(Some(key))
+}
+
+fn build_hash(
+    rows: &[Row],
+    columns: &[usize],
+    cancel: &AtomicBool,
+) -> Result<HashMap<Vec<crate::aggregate::Key>, Vec<usize>>> {
+    let mut table = HashMap::new();
+    let mut bytes = 0usize;
+    for (index, row) in rows.iter().enumerate() {
+        check_cancel(cancel)?;
+        let Some(key) = hash_key(row, columns)? else {
+            continue;
+        };
+        // Charge an upper bound for each entry and bucket index. Duplicate keys
+        // conservatively retain the charge for their transient lookup key.
+        bytes = bytes
+            .saturating_add(std::mem::size_of::<Vec<crate::aggregate::Key>>())
+            .saturating_add(std::mem::size_of::<Vec<usize>>())
+            .saturating_add(std::mem::size_of::<usize>());
+        for &column in columns {
+            bytes = bytes
+                .saturating_add(std::mem::size_of::<crate::aggregate::Key>())
+                .saturating_add(crate::aggregate::payload(&row[column]));
+        }
+        if bytes > MAX_RESULT {
+            return Err(Error::resource("join hash build exceeds 4 MiB"));
+        }
+        table.entry(key).or_insert_with(Vec::new).push(index);
+    }
+    Ok(table)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_node(
     node: &Node,
@@ -716,8 +861,58 @@ fn execute_node(
         }
         Ok(Some(row))
     };
-    if matches!(mode, Mode::Right) {
-        // RIGHT JOIN preserves the right subtree's outer-loop order.
+    if let Some(plan) = hash_plan(condition.as_deref(), left.width, &current_schema) {
+        // RIGHT builds the left side so its probe retains right outer-row order.
+        // Other modes build the right side; FULL can then mark matched right rows.
+        let build_right = !matches!(mode, Mode::Right);
+        let (build_rows, probe_rows, build_columns, probe_columns) = if build_right {
+            (&right_rows, &left_rows, &plan.right, &plan.left)
+        } else {
+            (&left_rows, &right_rows, &plan.left, &plan.right)
+        };
+        let table = build_hash(build_rows, build_columns, cancel)?;
+        for probe in probe_rows {
+            check_cancel(cancel)?;
+            let mut any = false;
+            if let Some(key) = hash_key(probe, probe_columns)?
+                && let Some(bucket) = table.get(&key)
+            {
+                for &index in bucket {
+                    let build = &build_rows[index];
+                    let (l, r) = if build_right {
+                        (probe, build)
+                    } else {
+                        (build, probe)
+                    };
+                    if let Some(row) = pair(l, r)? {
+                        any = true;
+                        if build_right {
+                            matched[index] = true;
+                        }
+                        push(&mut output, row, &mut bytes)?;
+                    }
+                }
+            }
+            let unmatched = if build_right {
+                matches!(mode, Mode::Left | Mode::Full)
+            } else {
+                matches!(mode, Mode::Right)
+            };
+            if !any && unmatched {
+                let row = if build_right {
+                    let mut row = probe.clone();
+                    row.extend(std::iter::repeat_n(Cell::Null, right.width));
+                    row
+                } else {
+                    let mut row = vec![Cell::Null; left.width];
+                    row.extend(probe.iter().cloned());
+                    row
+                };
+                push(&mut output, row, &mut bytes)?;
+            }
+        }
+    } else if matches!(mode, Mode::Right) {
+        // Non-equi RIGHT JOIN preserves the right subtree's outer-loop order.
         for r in &right_rows {
             let mut any = false;
             for l in &left_rows {

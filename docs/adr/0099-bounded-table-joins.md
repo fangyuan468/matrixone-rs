@@ -4,17 +4,20 @@
 
 在现有事务视图和标量执行器上，支持普通表及非 LATERAL 派生查询的逗号来源、CROSS JOIN、带 ON、USING 或 NATURAL 的 INNER/LEFT/RIGHT/FULL JOIN、括号嵌套来源及逗号与 JOIN 混用。派生查询复用 ADR 0103 的递归准备、执行和输出列别名，无别名派生来源不暴露限定名。每个 JOIN 节点分别绑定左右子树，合并可见列后绑定本节点 ON；嵌套 ON 不能读取所在子树之外的来源，绑定拒绝歧义。执行器保留语法树分组，按左右子树宽度进行 NULL 扩展，不再把括号来源压平。连接后的过滤、投影、排序、LIMIT 及已有聚合子集复用现有执行器。执行或预处理时逐来源检查 SELECT 权限；不使用单表 SELECT 权限缓存，所有目录、权限和数据读取使用同一个租户事务视图。撤权、事务读己之写及回滚由定向测试验证。
 
-USING 在左右子树分别检查列存在和歧义，并生成等值条件。NATURAL 按左侧物理列集合与右侧物理列顺序收集公共列，复用同一 USING 绑定。节点保存合并列的物理列臂：FULL 以左右顺序拼接并用既有 COALESCE 求值，RIGHT 选右侧，INNER/LEFT 选左侧，非 FULL 保留选定侧已有的嵌套合并臂。未限定列读取该节点合并表达式，限定列仍读取物理侧；未限定 `*` 先输出当前节点 USING 列，再递归左右并以栈式隐藏集合跳过对应叶列，退出分支时恢复，隔离 sibling 子树。物理行继续保留全部叶列，执行器、预算和取消路径不变。
+USING 在左右子树分别检查列存在和歧义，并生成等值条件。NATURAL 按左侧物理列集合与右侧物理列顺序收集公共列，复用同一 USING 绑定。节点保存合并列的物理列臂：FULL 以左右顺序拼接并用既有 COALESCE 求值，RIGHT 选右侧，INNER/LEFT 选左侧，非 FULL 保留选定侧已有的嵌套合并臂。未限定列读取该节点合并表达式，限定列仍读取物理侧；未限定 `*` 先输出当前节点 USING 列，再递归左右并以栈式隐藏集合跳过对应叶列，退出分支时恢复，隔离 sibling 子树。物理行继续保留全部叶列。
+
+ON 的 AND 条件中，可证明同键表示的跨侧直接列等值使用标准库 `HashMap` 和既有 `aggregate::Key` 构建哈希表。RIGHT 建左探右，其余建右探左，bucket 保存原始行号顺序；NULL 键跳过。哈希仅缩减候选，既有 `pair` 闭包仍复验完整 ON 并负责残差、三值逻辑和外连接匹配。混合数值、DECIMAL、BOOL、JSON、向量、不同精度时间及其他不安全共键表达式保留嵌套循环，避免原始 key 不同但值比较相等时漏行。
 
 - 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`pkg/sql/plan/query_builder.go::buildJoinTable`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/query_builder.go#L5285) 分别构建左右绑定上下文、合并后绑定 ON，并区分内外连接；`buildTable` 递归处理 JoinTableExpr/ParenTableExpr。`pkg/sql/parsers/dialect/mysql/mysql_sql.y` 的 `table_references` 将逗号来源构造成 CROSS 节点，`table_factor` 保留括号内的来源树。Rust 复用 sqlparser 0.53 的 TableWithJoins/NestedJoin，将其改编为带叶来源区间、列宽和本节点 ON 的私有 Node 树；叶行和中间行使用子树局部列偏移，顶层投影仍使用全局左到右列序。本实现适配这些对外关系与 NULL 语义，不移植 MO 的计划树及向量算子。未修改的 `test/distributed/cases/join/` 原文件及原 result 是主要验收依据。
 - 同一 MO 的 `mysql_sql.y::natural_join/join_condition`、`tree/select.go::UsingJoinCond/NaturalJoinCond`、`query_builder.go::buildJoinTable` 与 `bind_context.go::addUsingCol/doUnfoldStar` 定义 USING/NATURAL 的公共列、合并臂和通配隐藏。sqlparser 0.53 以各 JOIN operator 下的 `JoinConstraint::Using(Vec<Ident>)` 或 `Natural` 表达这些语法，没有独立的 NaturalFull operator；Rust 在该 AST 与现有 Node 树之间增加节点级合并元数据，并复用既有 COALESCE 表达式。
+- 同一 MO 的 `pkg/sql/compile/operator.go::extraJoinConditions/constructHashJoin` 分离等值键与残差并选择 HashJoin；`pkg/sql/colexec/hashbuild/{build.go,hashmap.go}` 构建键和行选择列表，`pkg/sql/colexec/hashjoin/join.go` 执行 Build→Probe→Finalize、残差复验和 FULL 右侧匹配位图。Rust 保留行式 Node 执行，仅改编 typed key、原始行序、探测方向与补行语义，不移植 MO 向量算子、消息板或 spill 协议。
 - 实验运行了 [Apache DataFusion 46.0.1 的 `NestedLoopJoinExec`](https://github.com/apache/datafusion/blob/46.0.1/datafusion/physical-plan/src/joins/nested_loop_join.rs) 与 `MemTable` 示例；内连接、左连接、全外连接和计数有结果，但默认升序 NULL 顺序与隔离 MO 参考不同。其生产接入需要额外验证 redb 事务快照、每来源授权、取消与全路径内存计费，且该版本使用 sqlparser 0.54、本项目锁定 0.53；因此本阶段不引入 DataFusion 依赖，也不认为样例验证了生产适配。该次独立 debug 构建测得 2 分 59 秒、产物约 3.1 GiB，仅是这次实验值，不能作为工期或产品性能结论。
 - 使用隔离无挂载的 `matrixorigin/matrixone:4.2.8` 和 Connector/J 辅助比较多表重复行、NULL、内外连接、聚合、列歧义、别名及预处理。镜像与固定源码是否同版 **Unverified**；实测输入和逐步输出见[差分证据](../../compatibility/results/2026-11-12-join-probe-macos-arm64.json)，不能代替官方原文件。
 - 该镜像在所测 JOIN 中接受 `missing.l.id` 和 `missing.l.*`，即便 `missing` 不是来源所在数据库，也按 `l` 绑定；本实现复现此有限行为。未将此实测外推到所有限定名或 MO 版本。
 
 ## 限制和安全边界
 
-执行器使用有界嵌套循环，不做 hash join、优化或 spill。最多 8 个来源；每个来源与每阶段中间结果按行大小估算超过 4 MiB 即拒绝，最多计算一百万候选对、累计候选行估算超过 128 MiB 也拒绝，并在扫描和候选循环检查取消。来源由现有扫描实现先受 16 MiB 编码数据/10 万行上限约束后返回，再执行 4 MiB 估算；这些是逻辑工作预算，**不是**总 RSS 或精确分配上限。LIMIT 不能使连接提前停止，溢出不 spill，不能声称适合大表或与 MO 性能一致。
+执行器对兼容等值键使用有界哈希 Build/Probe，其余条件保留有界嵌套循环，不做通用优化或 spill。最多 8 个来源；每个来源、每阶段中间结果和每次哈希构建按行/key 大小估算超过 4 MiB 即拒绝。哈希路径按实际同 key bucket 候选最多计算一百万对、累计候选行估算超过 128 MiB 也拒绝；嵌套路径保留原笛卡尔候选预算。扫描、构建、探测和候选循环检查取消。来源由现有扫描实现先受 16 MiB 编码数据/10 万行上限约束后返回，再执行 4 MiB 估算；这些是逻辑工作预算，**不是**总 RSS 或精确分配上限。LIMIT 不能使连接提前停止，溢出不 spill，不能声称适合大表或与 MO 性能一致。
 
 普通持久视图直接作为连接来源、多来源持久视图、LATERAL/相关派生表、半连接和子查询均明确拒绝；已接入的虚拟系统目录沿用各自的投影和逐来源授权边界。USING/NATURAL 仍受现有表达式类型、聚合、排序和执行边界约束，不代表完整 JOIN 或全部 MO 类型组合已验收。sqlparser 带 alias 的 NestedJoin 也明确拒绝，固定 MO 的对应 table_factor 语法本身不在括号 JOIN 后接受该 alias。独立单表视图仍走原有定义者/调用者路径；存储的视图定义也在校验时拒绝多来源，防止绕过授权。各来源通过已有角色路径独立授权；多个副角色分别覆盖不同表时与 MO 的细节仍未做差分。JOIN 继续继承已有类型转换、字符排序、数值聚合、预处理元数据和错误文本限制；特别是字符串列与数值参数比较不支持。没有改变持久化格式、ABI 或依赖；完整连接语义、执行器与资源治理仍待完成。
 

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — JOIN 等值哈希候选工作路径
+
+- Added/Changed：对照固定 MO `extraJoinConditions/constructHashJoin`、hashbuild 和 hashjoin，在现有行式 Node 树为可证明同键表示的 AND 跨侧直接列等值增加有界哈希 Build/Probe。RIGHT 建左探右，其余建右探左，bucket 保持原始行序，NULL 键跳过，完整 ON 逐候选复验；不兼容类型及非等值条件保留嵌套循环。复用 typed `aggregate::Key`、标准库 `HashMap`、候选/输出预算、取消和 FULL 补行，无新依赖、ABI、wire、spill 或持久格式变化。
+- Validation：同一最终 `85e5a953…` 串行回放三份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行、0 解析诊断和 0 基础设施错误。`join/fullouterjoin.sql` **90 成功/0 失败**、整文件严格完整通过；`join/join.sql` **170/10**，原第 185–186 行 LEFT/RIGHT 大表等值连接成功，其余失败分类不变；`join/rightjoin.sql` **16/0** 保持严格完整通过。9 项 Rust 守护通过，release build、fmt、inventory、定向 Clippy 和 diff check 通过；inventory 为 408 个代码文件、102206 物理行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-join-等值哈希候选工作路径)。
+- Limitations：`bounded_equi_hash_join_subscope_accepted=true`，三文件合范围、完整 JOIN/派生表和完整 wire 未验收。一般大结果、spill、子查询预算、CTAS、完整 mo_indexes 通配列、NestedJoin alias、LATERAL/相关派生表和其他表达式类别保持缺口。严格库 Clippy 仍只在未改的 `sql.rs:900 collapsible_if` 退出 101。未跑 make check、1009、历史长清单、leftjoin、from-subquery 或其他已交付 SQL 子块；三份结果不加总，未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — USING/NATURAL 列合并与绑定
 
 - Added/Changed：对照固定 MO `mysql_sql.y`、`tree/select.go`、`buildJoinTable` 和 `addUsingCol/doUnfoldStar`，在现有递归 Node 树实现 USING 左右存在/歧义检查及 NATURAL 公共列复用。FULL 以 COALESCE 顺序合并并传播嵌套臂，RIGHT 选右侧，INNER/LEFT 选左侧并保留选定侧既有臂；未限定列、过滤、分组、排序和 `*` 共用节点绑定，限定列保留物理侧，通配递归恢复 sibling 分支。复用既有 View、逐对象授权、预算、取消和 `execute_node`，无新依赖、ABI、wire 或持久格式变化。

@@ -1,22 +1,22 @@
 # MO 替代能力矩阵
 
-Confirmed（USING/NATURAL 列合并与绑定，`c24515fc…`）：固定 MO `mysql_sql.y::natural_join/join_condition`、`tree/select.go`、`query_builder.go::buildJoinTable` 与 `bind_context.go::addUsingCol/doUnfoldStar` 已核对。sqlparser 0.53 以各 JOIN 类型下的 `JoinConstraint::Using/Natural` 表达对应语法；Rust 在现有 `join.rs` Node 树增加节点级合并列及物理列臂，复用既有 COALESCE、局部 Binder、投影和 `execute_node`，没有另建来源树或移植 MO 计划树。
+Confirmed（JOIN 等值哈希候选工作路径，`85e5a953…`）：固定 MO `operator.go::extraJoinConditions/constructHashJoin`、`hashbuild` 与 `hashjoin` 的等值键、残差复验、外连接顺序和 FULL 匹配位图已核对。Rust 在现有 `join.rs` Node 树以标准库 `HashMap` 和既有 typed `aggregate::Key` 实现有界 Build/Probe，保留行式执行，没有移植 MO 向量算子、消息板或 spill 协议。
 
-USING 分别检查左右列存在与歧义；NATURAL 按左侧物理列集合和右侧顺序收集公共列后复用 USING。FULL 拼接左右臂并 COALESCE，RIGHT 选右侧，INNER/LEFT 选左侧，非 FULL 保留选定侧嵌套臂。未限定列、过滤、分组、排序和 `*` 使用同一合并绑定，限定列保留物理侧及 NULL 扩展；通配递归按节点隐藏 USING 叶列并恢复 sibling 分支。既有 View、逐对象授权、预算、取消和物理行布局不变。
+仅 AND 下可证明同键表示的跨侧直接列等值进入哈希路径。RIGHT 建左探右，其余建右探左，bucket 保持原始行序；NULL 键跳过，完整 ON 对每个候选复验。混合数值、DECIMAL、BOOL、JSON、向量、不同精度时间及其他不安全共键表达式保留嵌套循环。哈希构建有 4 MiB 估算预算，实际 bucket 候选继续受一百万对和 128 MiB 候选处理字节限制，中间结果与取消边界不变。
 
-最终同一冻结二进制 `c24515fc54528860c80a09bd3149bc6c0b449e0bb23910a9fc133947bb79d362` 串行回放三份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`：
+最终同一冻结二进制 `85e5a9534891e7d49dfb0cbdd98713748ae9cd8be1ea0677bfae81b7162a15aa` 串行回放三份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`：
 
 | 官方原文件 | 成功 | 失败 | tester / 文件状态 |
 |---|---:|---:|---|
-| [`join/fullouterjoin.sql`](../compatibility/results/2026-11-15-using-natural-fullouterjoin-final-regression-macos-arm64.json) | 89 | 1 | 1 / failed |
-| [`join/join.sql`](../compatibility/results/2026-11-15-using-natural-join-final-regression-macos-arm64.json) | 168 | 12 | 1 / failed |
-| [`join/rightjoin.sql`](../compatibility/results/2026-11-15-using-natural-rightjoin-final-regression-macos-arm64.json) | 16 | 0 | 0 / passed |
+| [`join/fullouterjoin.sql`](../compatibility/results/2026-11-15-join-hash-fullouterjoin-final-regression-macos-arm64.json) | 90 | 0 | 0 / passed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-join-hash-join-final-regression-macos-arm64.json) | 170 | 10 | 1 / failed |
+| [`join/rightjoin.sql`](../compatibility/results/2026-11-15-join-hash-rightjoin-final-regression-macos-arm64.json) | 16 | 0 | 0 / passed |
 
-fullouterjoin 的 15 条 USING/NATURAL 目标全部进入成功日志，含五条嵌套来源和三条 NATURAL FULL；仅剩第 109 行既有候选对预算。join 的 12 条错误与上一候选逐字节相同，rightjoin 整文件零忽略严格完整通过。逐行证据见[回归记录](mo-regression.md#2026-11-15-usingnatural-列合并与绑定)和[机器审计](../compatibility/results/2026-11-15-using-natural-final-audit-macos-arm64.json)。
+fullouterjoin 原第 109 行及 join 原第 185–186 行已进入成功日志；fullouterjoin 与 rightjoin 整文件零忽略严格完整通过。join 剩余 10 条为数值除法 INSERT 及级联、子查询比较预算、完整 `mo_indexes` 通配、CTAS LIMIT 及缺表级联，SQL、期望和实际结果均与上一候选相同。逐行证据见[回归记录](mo-regression.md#2026-11-15-join-等值哈希候选工作路径)和[机器审计](../compatibility/results/2026-11-15-join-hash-final-audit-macos-arm64.json)。
 
-最终 **8 项 Rust 守护通过、0 失败、0 忽略**，release build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、101919 物理行**。严格库 Clippy 仍只在未改的 `sql.rs:900 collapsible_if` 失败；`joins` 测试 Clippy 在单独允许该既有 lint 后通过。
+最终 **9 项 Rust 守护通过、0 失败、0 忽略**，release build、fmt、inventory、定向 Clippy 和 diff check 通过；inventory 为 **408 个代码文件、102206 物理行**。严格库 Clippy 仍只在未改的 `sql.rs:900 collapsible_if` 失败。
 
-`using_natural_column_binding_subscope_accepted=true`、`rightjoin_official_file_strict_accepted=true`；`selected_official_files_accepted=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。三份结果不加总，leftjoin 和 from-subquery 未在本候选重跑。预算/大结果、NestedJoin alias、LATERAL/相关派生表、多来源持久视图、通用 EXPLAIN、CTAS、完整 mo_indexes 通配列及其他表达式类别保留。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+`bounded_equi_hash_join_subscope_accepted=true`、`fullouterjoin_official_file_strict_accepted=true`、`rightjoin_official_file_strict_accepted=true`；`selected_official_files_accepted=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。三份结果不加总，leftjoin 和 from-subquery 未在本候选重跑。一般大结果、spill、NestedJoin alias、LATERAL/相关派生表、多来源持久视图、通用 EXPLAIN、子查询预算、CTAS、完整 mo_indexes 通配列及其他表达式类别保留。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
 
 以下为各自历史候选记录，不覆盖本次验收。
 

@@ -638,6 +638,98 @@ fn join_tenants_and_views_remain_isolated() {
 }
 
 #[test]
+fn equi_join_hashes_composite_keys_without_enumerating_the_cartesian_product() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE l(k INT, v INT)",
+        "CREATE TABLE r(k INT, v INT)",
+        "INSERT INTO l SELECT result,result%7 FROM generate_series(1,1001) g",
+        "INSERT INTO r SELECT result,result%7 FROM generate_series(1001,2001) g",
+    ] {
+        sql(&mut session, statement);
+    }
+    for (mode, expected) in [
+        ("JOIN", 1),
+        ("LEFT JOIN", 1001),
+        ("RIGHT JOIN", 1001),
+        ("FULL JOIN", 2001),
+    ] {
+        let query = format!("SELECT COUNT(*) FROM l {mode} r ON l.k=r.k AND l.v=r.v");
+        assert_eq!(
+            sql(&mut session, &query).rows,
+            vec![vec![Cell::Int(expected)]],
+            "{query}"
+        );
+    }
+
+    // Residual predicates still run for every same-key candidate.
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT l.k,r.k FROM l FULL JOIN r ON l.k=r.k AND l.v=1 ORDER BY l.k,r.k"
+        )
+        .rows
+        .len(),
+        2002
+    );
+
+    for statement in [
+        "CREATE TABLE duplicate_l(k INT, v INT)",
+        "CREATE TABLE duplicate_r(k INT, v INT)",
+        "INSERT INTO duplicate_l VALUES(1,10),(1,11)",
+        "INSERT INTO duplicate_r VALUES(1,20),(1,21)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT duplicate_l.v,duplicate_r.v FROM duplicate_l JOIN duplicate_r ON duplicate_l.k=duplicate_r.k"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(10), Cell::Int(20)],
+            vec![Cell::Int(10), Cell::Int(21)],
+            vec![Cell::Int(11), Cell::Int(20)],
+            vec![Cell::Int(11), Cell::Int(21)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT duplicate_l.v,duplicate_r.v FROM duplicate_l RIGHT JOIN duplicate_r ON duplicate_l.k=duplicate_r.k"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(10), Cell::Int(20)],
+            vec![Cell::Int(11), Cell::Int(20)],
+            vec![Cell::Int(10), Cell::Int(21)],
+            vec![Cell::Int(11), Cell::Int(21)],
+        ]
+    );
+
+    // Signed/unsigned equality has a compatible value domain but distinct key
+    // representations, so it retains the nested-loop fallback.
+    for statement in [
+        "CREATE TABLE signed_values(v INT)",
+        "CREATE TABLE unsigned_values(v BIGINT UNSIGNED)",
+        "INSERT INTO signed_values VALUES(1),(-1)",
+        "INSERT INTO unsigned_values VALUES(1),(2)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT signed_values.v FROM signed_values JOIN unsigned_values ON signed_values.v=unsigned_values.v"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
 fn join_enforces_work_budget_even_when_no_pairs_match() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

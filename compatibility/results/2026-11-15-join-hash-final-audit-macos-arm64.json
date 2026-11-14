@@ -1,0 +1,481 @@
+{
+  "date": "2026-11-15",
+  "scope": "JOIN 等值连接的候选工作预算共同路径",
+  "conclusion": "Confirmed：可证明同键表示的 AND 跨侧列等值条件已由有界哈希 Build/Probe 执行，完整 ON 残差复验和四种外连接语义由同一最终候选验证；fullouterjoin 与 rightjoin 整文件严格通过，join 尚有 10 条其他类别失败，完整 JOIN/派生表和完整 wire 未验收。",
+  "base_head": "57ec52b2f96ed93cc42d54525de85e3d8f7e83fc",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "85e5a9534891e7d49dfb0cbdd98713748ae9cd8be1ea0677bfae81b7162a15aa",
+  "binary_mtime": "2026-11-15 01:24:51 +0800",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "无新增依赖、ABI、wire、存储字段或格式版本；最大存储格式保持 v66",
+  "mo_source_functions": {
+    "pkg/sql/compile/operator.go::extraJoinConditions": "从 ON 分离等值键与非等值残差",
+    "pkg/sql/compile/operator.go::constructHashJoin": "将可等值连接构造为 HashJoin，非等值 FULL 保留 loopjoin",
+    "pkg/sql/colexec/hashbuild/build.go、hashmap.go": "按键表达式和原始行选择列表构建哈希表",
+    "pkg/sql/colexec/hashjoin/join.go、types.go": "Build→Probe→Finalize；复验残差，FULL 保存右侧匹配位图，RIGHT 以右侧探测保持顺序"
+  },
+  "rust_adaptation": "MO 使用向量算子、消息板和 spill 状态机；本仓库保留行式 Node 执行，以 std HashMap<Vec<aggregate::Key>, Vec<usize>> 保存 typed key 与原始行号。RIGHT 建左探右，其余建右探左；bucket 保留输入行序。仅提取 AND 下可证明同键表示的跨侧直接列等值，NULL 键跳过，完整原始 ON 对每个 bucket 候选复验。混合数值、DECIMAL、BOOL、JSON、向量、不同精度时间及其他不安全共键表达式保留有界嵌套循环。",
+  "rust_execution_path": [
+    "crates/kernel/src/join.rs::hash_kind/hash_compatible/collect_hash_plan",
+    "crates/kernel/src/join.rs::hash_key/build_hash/execute_node",
+    "crates/kernel/src/aggregate.rs::Key/key/payload 既有 typed key",
+    "既有 pair 闭包、MAX_PAIRS/MAX_PAIR_BYTES、4 MiB 输出预算、取消及 FULL 补行"
+  ],
+  "resource_boundaries": "哈希构建状态另按 4 MiB 估算拒绝；候选对与 128 MiB 候选处理字节按实际同 key bucket 候选计费，完整 ON 复验不变。非等值和不兼容键仍按旧笛卡尔候选预算执行；所有路径保留 4 MiB 中间结果限制和逐行取消，无 spill。",
+  "accepted_semantics": {
+    "bounded_equi_hash_join_subscope_accepted": true,
+    "full_on_residual_recheck": true,
+    "inner_left_right_full_and_duplicate_key_order": true,
+    "null_keys_and_incompatible_type_fallback": true,
+    "fullouterjoin_official_file_strict_accepted": true,
+    "rightjoin_official_file_strict_accepted": true,
+    "join_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_join_support": false,
+    "full_derived_table_support": false,
+    "full_wire_metadata_verified": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_class_and_jar_count": 66,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "join/fullouterjoin.sql",
+      "runner_exit": 0,
+      "status": "passed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 90,
+        "success": 90,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-join-hash-final-fullouterjoin-20261115",
+      "runner_console": "target/mo-regression/join-hash-final-20261115-console/fullouterjoin.txt",
+      "runner_console_sha256": "7360475c4a324adb691806a24a78df030cbececafbaebc7d49a81ff45410e7b7",
+      "record": "compatibility/results/2026-11-15-join-hash-fullouterjoin-final-regression-macos-arm64.json",
+      "case_sha256": "edc9ee6ef05aeaeaa9ca5a1173a5d831f8b0fb076ee20b0525923e76d512c2a8",
+      "result_sha256": "3da4576de8f6dd088fd4f2f5e031893f7672aaeb7df19ec424035cb599646a88",
+      "case_result_sha256": "1965febf6a4c77bedd6741c428202050302e8fdb81769706f2cbe8e8e70520d1",
+      "official_input_unchanged_from_previous_candidate": true,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "e705f42681ee24ac1f483b7313fd474be9546fecdc059311aea966a66a5f022a",
+        "server.log": "30261decc9195298e2a1b70638a4ca9f474623f952298c54bebaf0ffe2dea0f0",
+        "success.txt": "25d67978e1834f4cc8d222c4ae4cee173bc92efe822cecb6239b75e0e4e5490f",
+        "summary.json": "4b4a95bb5d5c654429b88803b9c92f3d43006271e757c1b4ccd64c2649546457",
+        "tester.log": "982e4069ef19927e54aeb8b034e44e2a7a11d250149401400b2798b1c9eb3094",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "join/join.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 170,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-join-hash-final-join-20261115",
+      "runner_console": "target/mo-regression/join-hash-final-20261115-console/join.txt",
+      "runner_console_sha256": "36c0551bd7489881405983c8e80273231e31bc441657ae14ed9813fa117fcc23",
+      "record": "compatibility/results/2026-11-15-join-hash-join-final-regression-macos-arm64.json",
+      "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+      "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1",
+      "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+      "official_input_unchanged_from_previous_candidate": true,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "f8b8a3bff76d0dcc099d515fad5bde482cd031531e0f4d320fbbe6278d999215",
+        "first-mismatches.json": "84c0f4ae60b64cd4f99e1b41354a03e33b647062da6aa8b148c68dc16f11d285",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "2972d9a7db0239a8a203b843b81a9f22034165da58e8bbb957ed84521b63b278",
+        "server.log": "4d03c166b08eb0963ecbe0815e1299fffc958b4ad954ce1d8903dd78192b251c",
+        "success.txt": "bcb581f12c818ce0a737841b6874b32ab21a887a1a7e6b7a4bf41ee67ab4c23a",
+        "summary.json": "927abe80ab39269b4610286ff7396d8c6aba7fa63f87446fdd51d9b0e1b4c369",
+        "tester.log": "b4a76144e89d5516cf2527775a8ae8c30dd3e4aa4adfd8a7f6700123e3c0c9b5",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "join/rightjoin.sql",
+      "runner_exit": 0,
+      "status": "passed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 16,
+        "success": 16,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-join-hash-final-rightjoin-20261115",
+      "runner_console": "target/mo-regression/join-hash-final-20261115-console/rightjoin.txt",
+      "runner_console_sha256": "993b78f521e16eba16b303d25dfe9b3f683b94bb012a72f62ab7219d40e7b9f4",
+      "record": "compatibility/results/2026-11-15-join-hash-rightjoin-final-regression-macos-arm64.json",
+      "case_sha256": "4f251a248ac88eb39ef6fd62910c1fc5df1abfedab6b6c7cdf2d23c1924dc7cf",
+      "result_sha256": "87cf19102efefa9ce3e17eeb1dbef9b3563829491ef98edbdd90e7f7c0188659",
+      "case_result_sha256": "4fe32d1b9831aa62470fc5290bfa2261ed04e3f03cfed64e525bcb86dfe1be5c",
+      "official_input_unchanged_from_previous_candidate": true,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "08e4b954f0fddc14f06199f184c5b93bbcf9b72ecdea61840d5877db04d30966",
+        "server.log": "20b8226e0c9aa9f4417716991005fc81c93df1d6c3baa5ebea6e4bd9a9324d8c",
+        "success.txt": "5848abead5ae82e80b1a6eb6b38f864e712af258b22484ead37ef0d53b3cafc3",
+        "summary.json": "e63aea710dd8e4a3a743caebf3e8a833609b2d184484e2dc80b69e58d57f591e",
+        "tester.log": "691c784b82630f8495a9d219ac2f9f134ff4174dc6f1b8f3bf18030eccf43c6b",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "official_success_observations": [
+    {
+      "scope": "join/fullouterjoin.sql",
+      "case_row": 109,
+      "sql": "select count(*) as total,\nsum(case when big_l.k is not null and big_r.k is not null then 1 else 0 end) as matched,\nsum(case when big_l.k is null then 1 else 0 end) as unmatched_right,\nsum(case when big_r.k is null then 1 else 0 end) as unmatched_left\nfrom big_l full outer join big_r on big_l.k = big_r.k;",
+      "previous_actual": "join exceeds 1000000 candidate pairs",
+      "final_status": "success",
+      "success_log_line": 34,
+      "classification": "bounded equi hash JOIN build/probe"
+    },
+    {
+      "scope": "join/join.sql",
+      "case_row": 185,
+      "sql": "select t1.a,t1.b,t2.a,t2.b from t1 left join t2 on t1.b=t2.b order by t1.b desc limit 4;",
+      "previous_actual": "join candidate processing exceeds 128 MiB",
+      "final_status": "success",
+      "success_log_line": 153,
+      "classification": "bounded equi hash JOIN build/probe"
+    },
+    {
+      "scope": "join/join.sql",
+      "case_row": 186,
+      "sql": "select t1.a,t1.b,t2.a,t2.b from t1 right join t2 on t1.b=t2.b order by t1.b desc limit 4;",
+      "previous_actual": "join candidate processing exceeds 128 MiB",
+      "final_status": "success",
+      "success_log_line": 154,
+      "classification": "bounded equi hash JOIN build/probe"
+    }
+  ],
+  "file_comparisons": [
+    {
+      "scope": "join/fullouterjoin.sql",
+      "previous_record": "compatibility/results/2026-11-15-using-natural-fullouterjoin-final-regression-macos-arm64.json",
+      "previous_summary": {
+        "file": "SUMMARY",
+        "total": 90,
+        "success": 89,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_record": "compatibility/results/2026-11-15-join-hash-fullouterjoin-final-regression-macos-arm64.json",
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 90,
+        "success": 90,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "comparison": "同一未改官方输入的逐文件前后对照；不组成跨文件完成率"
+    },
+    {
+      "scope": "join/join.sql",
+      "previous_record": "compatibility/results/2026-11-15-using-natural-join-final-regression-macos-arm64.json",
+      "previous_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 168,
+        "failed": 12,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_record": "compatibility/results/2026-11-15-join-hash-join-final-regression-macos-arm64.json",
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 170,
+        "failed": 10,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "comparison": "同一未改官方输入的逐文件前后对照；不组成跨文件完成率"
+    },
+    {
+      "scope": "join/rightjoin.sql",
+      "previous_record": "compatibility/results/2026-11-15-using-natural-rightjoin-final-regression-macos-arm64.json",
+      "previous_summary": {
+        "file": "SUMMARY",
+        "total": 16,
+        "success": 16,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_record": "compatibility/results/2026-11-15-join-hash-rightjoin-final-regression-macos-arm64.json",
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 16,
+        "success": 16,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "comparison": "同一未改官方输入的逐文件前后对照；不组成跨文件完成率"
+    }
+  ],
+  "remaining_failure_comparison": {
+    "join/fullouterjoin.sql": "上一候选仅剩的第 109 行候选对预算已进入最终 success.txt；移除该新增行后，成功日志与上一候选逐项一致；最终 error.txt 为空",
+    "join/join.sql": "第 185–186 行 LEFT/RIGHT 候选字节预算已进入最终 success.txt；移除这两条后，成功日志与上一候选逐项一致；其余 10 条的行号、SQL、expected 和 actual 均未变",
+    "join/rightjoin.sql": "最终 success.txt 与上一候选逐项一致，error.txt 均为空，16/0 严格完整通过"
+  },
+  "remaining_failure_classification": [
+    {
+      "scope": "join/join.sql",
+      "failed": 10,
+      "direct_rows": [
+        176,
+        187,
+        188,
+        192,
+        199
+      ],
+      "cascaded_rows": [
+        177,
+        178,
+        200,
+        201,
+        203
+      ],
+      "categories": [
+        {
+          "category": "numeric division INSERT result",
+          "count": 1,
+          "rows": [
+            176
+          ],
+          "direct_rows": [
+            176
+          ],
+          "cascaded_rows": []
+        },
+        {
+          "category": "empty result and metadata after failed numeric INSERT",
+          "count": 2,
+          "rows": [
+            177,
+            178
+          ],
+          "direct_rows": [],
+          "cascaded_rows": [
+            177,
+            178
+          ]
+        },
+        {
+          "category": "predicate subquery comparison budget",
+          "count": 2,
+          "rows": [
+            187,
+            188
+          ],
+          "direct_rows": [
+            187,
+            188
+          ],
+          "cascaded_rows": []
+        },
+        {
+          "category": "complete mo_indexes wildcard projection",
+          "count": 1,
+          "rows": [
+            192
+          ],
+          "direct_rows": [
+            192
+          ],
+          "cascaded_rows": []
+        },
+        {
+          "category": "CTAS with LIMIT",
+          "count": 1,
+          "rows": [
+            199
+          ],
+          "direct_rows": [
+            199
+          ],
+          "cascaded_rows": []
+        },
+        {
+          "category": "missing table after failed CTAS",
+          "count": 3,
+          "rows": [
+            200,
+            201,
+            203
+          ],
+          "direct_rows": [],
+          "cascaded_rows": [
+            200,
+            201,
+            203
+          ]
+        }
+      ]
+    }
+  ],
+  "classification_method": "逐条解析最终 error.txt 并与上一候选比较；三个新增成功行同时核对 success.txt。移除新增成功后逐项比较其余成功日志，保留剩余失败的 scope、原行号、SQL、expected、actual 和因果分类，不推算完成率。",
+  "remaining_failures": [
+    {
+      "scope": "join/join.sql",
+      "row": 176,
+      "sql": "insert into t2 select result/100,result%100 from generate_series(1,10000,1) g;",
+      "expected": "null",
+      "actual": "Data truncation: value is out of range or has wrong type for a",
+      "causality": "direct",
+      "category": "numeric division INSERT result"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 177,
+      "sql": "select t1.a,t1.b from t1 join t2 on t1.b=t2.a and t1.b=t2.b order by t1.a desc limit 4;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n49  ¦  99  𝄀\n49  ¦  49  𝄀\n48  ¦  48  𝄀\n48  ¦  98",
+      "actual": "➤ a[4,32,0]  ¦  b[4,32,0]",
+      "causality": "cascaded",
+      "category": "empty result and metadata after failed numeric INSERT"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 178,
+      "sql": "select t2.a,t2.b from t2 join t1 on t2.a=t1.b and t2.b=t1.a order by t2.a desc limit 4;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n100  ¦  0  𝄀\n99  ¦  49  𝄀\n98  ¦  48  𝄀\n97  ¦  47",
+      "actual": "➤ a[4,32,0]  ¦  b[4,32,0]",
+      "causality": "cascaded",
+      "category": "empty result and metadata after failed numeric INSERT"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 187,
+      "sql": "select * from t1 where t1.b in (select b from t2) order by t1.b desc limit 4;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n0  ¦  10000  𝄀\n2  ¦  9998  𝄀\n4  ¦  9996  𝄀\n6  ¦  9994",
+      "actual": "subqueries exceed 1000000 comparison budget",
+      "causality": "direct",
+      "category": "predicate subquery comparison budget"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 188,
+      "sql": "select * from t1 where t1.b not in (select b from t2) order by t1.b desc limit 4;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  9999  𝄀\n3  ¦  9997  𝄀\n5  ¦  9995  𝄀\n7  ¦  9993",
+      "actual": "subqueries exceed 1000000 comparison budget",
+      "causality": "direct",
+      "category": "predicate subquery comparison budget"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 192,
+      "sql": "select * from mo_catalog.mo_indexes where name = 'idx1' and table_id = (select rel_id from mo_catalog.mo_tables where relname = 't1');",
+      "expected": "➤ id[12,0,0]  ¦  table_id[12,0,0]  ¦  database_id[12,0,0]  ¦  name[12,0,0]  ¦  type[12,0,0]  ¦  algo[12,0,0]  ¦  algo_table_type[12,0,0]  ¦  algo_params[12,0,0]  ¦  is_visible[12,0,0]  ¦  hidden[12,0,0]  ¦  comment[12,0,0]  ¦  column_name[12,0,0]  ¦  ordinal_position[12,0,0]  ¦  options[12,0,0]  ¦  index_table_name[12,0,0]",
+      "actual": "complete system table columns are not implemented",
+      "causality": "direct",
+      "category": "complete mo_indexes wildcard projection"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 199,
+      "sql": "create table x2 as select * from x1 limit 10;",
+      "expected": "null",
+      "actual": "statement contains unsupported clauses",
+      "causality": "direct",
+      "category": "CTAS with LIMIT"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 200,
+      "sql": "select count(*) from x2 inner join x1 on x1.a = x2.a;",
+      "expected": "➤ count(*)[12,0,0]  𝄀\n100005",
+      "actual": "no such table join.x2",
+      "causality": "cascaded",
+      "category": "missing table after failed CTAS"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 201,
+      "sql": "select * from x2 inner join x1 on x1.a = x2.a order by x1.a limit 10;",
+      "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  1  ¦  1  ¦  1  𝄀\n2  ¦  2  ¦  2  ¦  2  𝄀\n3  ¦  3  ¦  3  ¦  3  𝄀\n10  ¦  10  ¦  10  ¦  10  𝄀\n20  ¦  20  ¦  20  ¦  20  𝄀\n42  ¦  2  ¦  42  ¦  1  𝄀\n42  ¦  1  ¦  42  ¦  1  𝄀\n42  ¦  5  ¦  42  ¦  1  𝄀\n42  ¦  4  ¦  42  ¦  1  𝄀\n42  ¦  3  ¦  42  ¦  1",
+      "actual": "no such table join.x2",
+      "causality": "cascaded",
+      "category": "missing table after failed CTAS"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 203,
+      "sql": "drop table x2;",
+      "expected": "null",
+      "actual": "no such table join.x2",
+      "causality": "cascaded",
+      "category": "missing table after failed CTAS"
+    }
+  ],
+  "rust_validation": {
+    "command": "cargo test -p mors-kernel --test joins",
+    "passed": 9,
+    "failed": 0,
+    "ignored": 0,
+    "coverage": "1001×1001 复合等值 INNER/LEFT/RIGHT/FULL、重复 bucket 物理行序、NULL、残差复验、混合符号整数回退，以及既有 USING/NATURAL、递归来源、权限、事务、视图和非等值预算",
+    "strict_clippy": "cargo clippy -p mors-kernel --lib --locked -- -D warnings 退出 101，仅命中未改 sql.rs:900 collapsible_if",
+    "targeted_clippy": "cargo clippy -p mors-kernel --lib --test joins --locked -- -A clippy::collapsible_if -D warnings 通过",
+    "format": "cargo fmt --all -- --check 通过",
+    "release_build": "make build 通过",
+    "inventory": "make inventory 通过；408 个代码文件、102206 物理行",
+    "diff_check": "git diff --check 通过"
+  },
+  "validation_command_errors": [
+    "首次误用 cargo build --release --locked --bin mors，因仓库没有该 Rust bin target 退出 101；核对 Makefile 后使用 make build 成功，未产生或混用该失败命令的候选。",
+    "首次审计辅助脚本重复拼接 target/mo-regression，读取上一候选 success.txt 时 FileNotFoundError；修正路径后重跑全部断言。失败发生在审计 JSON 写入前，三份结果副本仅为最终 summary.json 的逐字节复制。"
+  ],
+  "not_run": "make check、1009、历史长清单、leftjoin、from-subquery、其他已交付 SQL 子块、全仓 Go race/vet、make experiments 均未运行；阶段稳定里程碑未触发。",
+  "safety": "未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰 MO 容器或数据；未实现统一事务、Data Branch、分布式协议、事务隔离与锁、DDL/索引或持久恢复等其他硬域。"
+}
