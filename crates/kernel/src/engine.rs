@@ -863,6 +863,15 @@ impl Session {
                     }
                     let command = crate::relation_bind::write(command)?;
                     self.with_view(|view| {
+                        let subqueries = subquery::Execution::new(self, &view, context);
+                        let context = EvalContext {
+                            subqueries: matches!(
+                                command,
+                                crate::sql::Command::Update(..) | crate::sql::Command::Delete(..)
+                            )
+                            .then_some(&subqueries as &dyn crate::context::Subqueries),
+                            ..context
+                        };
                         crate::write::validate_prepare(&command, &view, context)?;
                         if insert_select::source(&command).is_some() {
                             insert_select::materialize(self, &command, &view, context, true)?;
@@ -896,6 +905,15 @@ impl Session {
                                 &self.cancel,
                             )?;
                         }
+                        let subqueries = subquery::Execution::new(self, &view, context);
+                        let context = EvalContext {
+                            subqueries: matches!(
+                                command,
+                                crate::sql::Command::Update(..) | crate::sql::Command::Delete(..)
+                            )
+                            .then_some(&subqueries as &dyn crate::context::Subqueries),
+                            ..context
+                        };
                         let selected_rows =
                             insert_select::materialize(self, &command, &view, context, false)?;
                         self.temporary
@@ -928,6 +946,15 @@ impl Session {
                         )?;
                     }
                     let view = View::Write(tx, self.tenant, temporary.as_ref());
+                    let subqueries = subquery::Execution::new(self, &view, context);
+                    let context = EvalContext {
+                        subqueries: matches!(
+                            command,
+                            crate::sql::Command::Update(..) | crate::sql::Command::Delete(..)
+                        )
+                        .then_some(&subqueries as &dyn crate::context::Subqueries),
+                        ..context
+                    };
                     let selected_rows =
                         insert_select::materialize(self, &command, &view, context, false)?;
                     crate::write::execute(
@@ -966,6 +993,15 @@ impl Session {
                             &self.cancel,
                         )?;
                     }
+                    let subqueries = subquery::Execution::new(self, &view, context);
+                    let context = EvalContext {
+                        subqueries: matches!(
+                            command,
+                            crate::sql::Command::Update(..) | crate::sql::Command::Delete(..)
+                        )
+                        .then_some(&subqueries as &dyn crate::context::Subqueries),
+                        ..context
+                    };
                     let selected_rows =
                         insert_select::materialize(self, &command, &view, context, false)?;
                     #[cfg(test)]

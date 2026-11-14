@@ -1,4 +1,4 @@
-use crate::context::EvalContext;
+use crate::context::{EvalContext, OuterColumn};
 use crate::expr::{eval, truth};
 use crate::schema::{coerce, field_index, has_variable_vector, schema, table_name};
 use crate::sql::{Command, relation};
@@ -240,7 +240,7 @@ fn dml_schema<'a>(
     command: &'a Command,
     view: &View<'_>,
     context: EvalContext<'_>,
-) -> Result<(String, Schema, Option<&'a Expr>)> {
+) -> Result<(String, Schema, Option<&'a Expr>, Vec<OuterColumn>)> {
     let (name, selection) = match command {
         Command::Insert(insert, _) => (table_name(&insert.table_name, context.database)?, None),
         Command::Update(
@@ -271,10 +271,8 @@ fn dml_schema<'a>(
             "writes through views are not implemented",
         ));
     }
-    if let Some(selection) = selection {
-        crate::bind::validate_predicate_in(selection, Some(&schema), context)?;
-    }
-    Ok((name, schema, selection))
+    let scope_columns = crate::relation_bind::write_scope_columns(command, &schema)?;
+    Ok((name, schema, selection, scope_columns))
 }
 
 fn insert_assignments(
@@ -318,7 +316,14 @@ pub(crate) fn validate_prepare(
         return Ok(());
     }
     check_cancel(context.cancel)?;
-    let (_, schema, _) = dml_schema(command, view, context)?;
+    let (_, schema, selection, scope_columns) = dml_schema(command, view, context)?;
+    let context = EvalContext {
+        scope_columns: Some(&scope_columns),
+        ..context
+    };
+    if let Some(selection) = selection {
+        crate::bind::validate_predicate_in(selection, Some(&schema), context)?;
+    }
     match command {
         Command::Insert(insert, _) => {
             insert_assignments(insert, &schema, context)?;
@@ -1547,7 +1552,14 @@ pub(crate) fn execute(
         }
         command => {
             let command = crate::relation_bind::write(command)?;
-            let (name, schema, selection) = dml_schema(&command, &view, context)?;
+            let (name, schema, selection, scope_columns) = dml_schema(&command, &view, context)?;
+            let context = EvalContext {
+                scope_columns: Some(&scope_columns),
+                ..context
+            };
+            if let Some(selection) = selection {
+                crate::bind::validate_predicate_in(selection, Some(&schema), context)?;
+            }
             let mut changes: Vec<(String, Option<Vec<u8>>)> = Vec::new();
             let mut changed_bytes = 0;
             let mut insert_id = 0;

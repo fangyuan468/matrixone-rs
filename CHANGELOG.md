@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-15 — UPDATE/DELETE IN/NOT IN 子查询共同机制
+
+- Added/Changed：对照固定 MO `bind_update.go::bindUpdate`、`bind_delete.go::bindDelete` 将目标列和原 WHERE 交给 SELECT 绑定的机制，在既有行式写入上开放 UPDATE/DELETE 外层谓词中的独立及相关 IN/NOT IN 子查询。`relation_bind.rs` 将目标表名/别名映射成 `OuterColumn`，visitor 仅放行 IN 子查询；`write.rs` 共用 prepare/execute 校验，`engine.rs` 在持久 prepare、临时目标、显式事务和自动提交路径注入同一 `engine/subquery.rs` 执行器。复用物化缓存、OuterScope、MARK 三态、独立哈希、事务 View、鉴权、取消和预算；SET 标量子查询、外层 EXISTS/标量子查询、INSERT VALUES 及 LIMIT 边界不变。无新依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `e22f2639…` 串行回放未改 `subquery/subquery-with-in.sql` **675 成功/39 失败/21 官方忽略**，相对紧邻候选第 651、653 行 UPDATE/DELETE 直接成功，第 652、654 行结果级联恢复，新增成功 4 条、新增失败 0 条，其余失败字段逐字一致。`join/join.sql` **172/8/0**，成功/失败日志逐字不变，第 187–188 行共享 IN 保持；两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。新增 DML IN 2 项、JOIN 9 项和 relation binding 2 项守护通过；完整 `predicate_subqueries` 为 **14 通过、3 失败**，失败为 EXISTS UNION 列数错误及两处 `rows_v1` 嵌套打开，本块未扩围修复。release build、fmt、inventory、定向 Clippy 和 diff check 通过，inventory 为 408 个代码文件、103880 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-updatedelete-innot-in-子查询共同机制)。
+- Limitations：`bounded_update_delete_in_subquery_subscope_accepted=true`，既有 UNION 对齐、独立单列/行值 IN 和相关外层引用子范围保持接受；两文件合范围、完整 DML/子查询/JOIN/派生表和完整 wire 未验收。IN 比较类型扩展、ANY/SOME、REAL、诊断、双重括号标量 IN、CTAS、完整 mo_indexes、spill、事务隔离与锁、协议及持久恢复保持缺口。rightjoin/fullouterjoin 未重跑；定向 lib/test 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets` 严格门禁。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
+
 ### 2026-11-15 — UNION 分支共同类型对齐
 
 - Added/Changed：对照固定 MO `query_builder.go::buildUnion`、`utils.go::getUnionSelects`、`coalesceCheck/coalesceDecimalResult` 和 `colexec/unionall`，在既有 `engine/derived_query.rs` 行式递归 UNION 中检查分支列数、推导共同 `Kind` 并按列转换值。相同类型、NULL、既有整数/浮点、DECIMAL+整数及文本/数值子范围复用原转换 owner；首分支列名保持，nullable 合并。`sql.rs::bare_query` 展开括号 SELECT 并保留其内部 ORDER/LIMIT。未移植 MO 计划树或向量算子，未改相关/独立 IN 的 OuterScope、MARK 或哈希缓存；无新依赖、ABI、wire、spill 或格式变化，最大格式 v66。

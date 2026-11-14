@@ -73,10 +73,24 @@ impl Source {
     }
 
     fn expression(&self, expression: &mut Expr, allow_subqueries: bool) -> Result<bool> {
+        self.expression_with_policy(expression, allow_subqueries, false)
+    }
+
+    fn write_selection(&self, expression: &mut Expr) -> Result<bool> {
+        self.expression_with_policy(expression, true, true)
+    }
+
+    fn expression_with_policy(
+        &self,
+        expression: &mut Expr,
+        allow_subqueries: bool,
+        in_subqueries_only: bool,
+    ) -> Result<bool> {
         struct Binder<'a> {
             source: &'a Source,
             changed: bool,
             allow_subqueries: bool,
+            in_subqueries_only: bool,
             depth: usize,
         }
         impl VisitorMut for Binder<'_> {
@@ -98,6 +112,14 @@ impl Source {
             }
 
             fn pre_visit_expr(&mut self, expression: &mut Expr) -> ControlFlow<Error> {
+                if self.depth == 0
+                    && self.in_subqueries_only
+                    && matches!(expression, Expr::Subquery(_) | Expr::Exists { .. })
+                {
+                    return ControlFlow::Break(Error::unsupported(
+                        "subqueries are not implemented",
+                    ));
+                }
                 if self.depth == 0
                     && let Expr::CompoundIdentifier(parts) = expression
                     && !parts.first().is_some_and(|part| {
@@ -125,12 +147,27 @@ impl Source {
             source: self,
             changed: false,
             allow_subqueries,
+            in_subqueries_only,
             depth: 0,
         };
         if let ControlFlow::Break(error) = expression.visit(&mut binder) {
             return Err(error);
         }
         Ok(binder.changed)
+    }
+
+    fn columns(&self, schema: &crate::types::Schema) -> Vec<OuterColumn> {
+        schema
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| OuterColumn {
+                qualifier: self.name.clone(),
+                name: field.name.clone(),
+                storage_name: field.name.clone(),
+                index,
+            })
+            .collect()
     }
 
     fn wildcard(&self, qualifier: &ObjectName) -> Result<()> {
@@ -164,17 +201,24 @@ pub(crate) fn scope_columns(
         return Err(Error::unsupported("only SELECT is implemented"));
     };
     let source = Source::new(select.from.first())?;
-    Ok(schema
-        .fields
-        .iter()
-        .enumerate()
-        .map(|(index, field)| OuterColumn {
-            qualifier: source.name.clone(),
-            name: field.name.clone(),
-            storage_name: field.name.clone(),
-            index,
-        })
-        .collect())
+    Ok(source.columns(schema))
+}
+
+pub(crate) fn write_scope_columns(
+    command: &Command,
+    schema: &crate::types::Schema,
+) -> Result<Vec<OuterColumn>> {
+    let source = match command {
+        Command::Update(Statement::Update { table, .. }, _, _) => Source::new(Some(table))?,
+        Command::Delete(delete, _) => {
+            let FromTable::WithFromKeyword(from) = &delete.from else {
+                return Err(Error::unsupported("DELETE requires FROM"));
+            };
+            Source::new(from.first())?
+        }
+        _ => return Ok(Vec::new()),
+    };
+    Ok(source.columns(schema))
 }
 
 /// For stored views, remove the alias after binding so older readers can parse
@@ -293,7 +337,7 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
                 source.expression(&mut assignment.value, false)?;
             }
             if let Some(selection) = selection {
-                source.expression(selection, false)?;
+                source.write_selection(selection)?;
             }
         }
         Command::Delete(delete, _) => {
@@ -302,7 +346,7 @@ pub(crate) fn write(mut command: Command) -> Result<Command> {
             };
             let source = Source::new(from.first())?;
             if let Some(selection) = &mut delete.selection {
-                source.expression(selection, false)?;
+                source.write_selection(selection)?;
             }
         }
         _ => (),

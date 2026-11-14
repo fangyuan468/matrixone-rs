@@ -1,5 +1,25 @@
 # MO 替代能力矩阵
 
+Confirmed（UPDATE/DELETE IN/NOT IN 子查询共同机制，`e22f2639…`）：固定 MO `bind_update.go::bindUpdate` 与 `bind_delete.go::bindDelete` 将目标列和原 WHERE 组成 SELECT 后绑定，使写入谓词复用普通查询的子查询绑定与执行语义；`compile.go::compileMultiUpdate/compileDelete` 消费已绑定计划。Rust 保留行式 staged write，不移植计划树或向量算子。
+
+`relation_bind.rs` 的 DML 专用 visitor 仅在外层 WHERE 放行 IN/NOT IN 子查询，目标表名/别名及 schema 复用现有 `OuterColumn` 映射。`write.rs` 在 prepare/execute 共用 selection 校验；`engine.rs` 在持久 prepare、临时目标、显式事务和自动提交路径注入同一 `engine/subquery.rs` 执行器。目标行先物化并释放 redb 扫描句柄，子查询自读与 staged write 使用调用方 View。独立条目保留单列/行值哈希缓存，相关条目按目标行重绑定，MARK 三态、事务 View、逐来源鉴权、取消及预算不变。SET、外层 EXISTS/标量子查询和其他写入形状保持原边界，最大格式 v66。
+
+最终同一冻结二进制 `e22f2639407fb8cf327b5ec400bae9a13f49a4b8c304630e90026d46748b77c3` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-dml-in-subquery-with-in-final-regression-macos-arm64.json) | 675 | 39 | 21 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-dml-in-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 1 / failed |
+
+相对紧邻候选，subquery **4 条新增成功、0 条新增失败**：第 651、653 行 UPDATE/DELETE 直接成功，第 652、654 行结果级联恢复；其余 39 条 SQL、expected、actual 逐字一致，分类为 REAL 及缺表级联 12、其他表达式/子查询类型边界 13、诊断 10、结果/元数据 1、二级索引写预算 1、`mo_ctl FLUSH` 1、UNION 解析 1。join 第 187–188 行共享 IN/NOT IN 保持成功，8 条失败及整个成功日志逐字一致。完整证据见[回归记录](mo-regression.md#2026-11-15-updatedelete-innot-in-子查询共同机制)和[机器审计](../compatibility/results/2026-11-15-dml-in-final-audit-macos-arm64.json)。
+
+新增 DML IN **2 项**、JOIN **9 项**和 relation binding **2 项**守护通过；完整 `predicate_subqueries` 为 **14 通过、3 失败**，实际失败为 `EXISTS(SELECT id FROM b UNION SELECT id FROM a)` 的 UNION 列数错误、INSERT SELECT 标量子查询及显式事务 SELECT EXISTS 的 `rows_v1` 嵌套打开。本块未扩围修复这些失败。release build、fmt、inventory、定向 Clippy 和 diff check 通过；inventory 为 **408 个代码文件、103880 物理行**。定向检查使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets` 严格门禁。
+
+`bounded_update_delete_in_subquery_subscope_accepted=true`，既有 UNION 对齐、独立单列/行值 IN 和相关外层引用子范围保持接受；`selected_official_files_accepted=false`、`full_dml_support=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。IN 比较类型扩展、ANY/SOME、REAL、诊断、双重括号标量 IN 和其他写入子查询形状保持缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
+
 Confirmed（UNION 分支共同类型对齐，`444a0177…`）：固定 MO `query_builder.go::buildUnion` 逐分支绑定并检查投影列数，以 `coalesce` 隐式转换规则逐列推导目标类型并插入 CAST，输出名取首分支；`utils.go::getUnionSelects` 展开括号分支。实际执行目录为 `pkg/sql/colexec/unionall`，`UnionAll.Call` 转发子批次，共同类型不在该算子中推导。
 
 Rust 保留 `engine/derived_query.rs` 的递归行式 UNION，在分支 schema 和行已取得的现有边界上检查列数、推导共同 `Kind`、转换两分支值，再进入原 DISTINCT、ORDER/LIMIT 和子查询路径。相同类型与 NULL 直接对齐，文本/数值、整数/浮点和 DECIMAL 子范围复用既有 `string_cast`、`numeric_cast`、`decimal`；`sql.rs::bare_query` 展开括号 SELECT 并保留内部 ORDER/LIMIT。该改编对应当前 Rust 没有 MO 投影计划节点的行式物化边界，没有另起集合运算引擎，也未改 `engine/subquery.rs`、OuterScope、MARK 或单列/行值哈希。取消、事务 View、逐来源鉴权和资源预算保持，最大格式 v66。

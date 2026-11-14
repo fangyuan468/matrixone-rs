@@ -259,6 +259,179 @@ fn independent_subqueries_use_the_transaction_and_recheck_privileges() {
 }
 
 #[test]
+fn dml_in_subqueries_bind_target_rows_and_share_transaction_views() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE a(id INT PRIMARY KEY,k INT,v INT)",
+        "INSERT INTO a VALUES (1,1,10),(2,1,20),(3,2,30),(4,2,NULL)",
+        "CREATE TABLE b(id INT,k INT)",
+        "INSERT INTO b VALUES (1,1),(NULL,1),(3,9)",
+    ] {
+        sql(&mut session, statement);
+    }
+
+    let independent_update = "UPDATE a SET v=100 WHERE id IN (SELECT id FROM b WHERE k=1 AND id>?)";
+    assert_eq!(
+        session
+            .execute(independent_update, &[], true)
+            .unwrap()
+            .parameters,
+        1
+    );
+    assert_eq!(
+        session
+            .execute(independent_update, &[Cell::Int(0)], false)
+            .unwrap()
+            .affected,
+        1
+    );
+
+    let correlated_update =
+        "UPDATE a AS target SET v=v+1 WHERE target.k IN (SELECT b.k FROM b WHERE b.id=target.id)";
+    assert!(session.execute(correlated_update, &[], true).is_ok());
+    assert_eq!(sql(&mut session, correlated_update).affected, 1);
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM a WHERE id<=2 ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(101)],
+            vec![Cell::Int(2), Cell::Int(20)]
+        ]
+    );
+
+    let correlated_delete =
+        "DELETE FROM a AS target WHERE target.id NOT IN (SELECT b.id FROM b WHERE b.k=target.k)";
+    assert!(session.execute(correlated_delete, &[], true).is_ok());
+    assert_eq!(sql(&mut session, correlated_delete).affected, 2);
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM a ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+
+    let independent_delete = "DELETE FROM a WHERE id IN (SELECT id FROM b WHERE id=1)";
+    assert!(session.execute(independent_delete, &[], true).is_ok());
+    assert_eq!(sql(&mut session, independent_delete).affected, 1);
+    assert_eq!(
+        sql(&mut session, "SELECT id,v FROM a").rows,
+        vec![vec![Cell::Int(2), Cell::Int(20)]]
+    );
+
+    sql(&mut session, "BEGIN");
+    sql(&mut session, "INSERT INTO b VALUES(2,1)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "UPDATE a SET v=200 WHERE id IN (SELECT id FROM b WHERE id=2)"
+        )
+        .affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM a").rows,
+        vec![vec![Cell::Int(200)]]
+    );
+    sql(&mut session, "ROLLBACK");
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM a").rows,
+        vec![vec![Cell::Int(20)]]
+    );
+
+    for statement in [
+        "CREATE TEMPORARY TABLE temp_target(id INT PRIMARY KEY,k INT)",
+        "INSERT INTO temp_target VALUES(1,1),(2,2)",
+        "CREATE TEMPORARY TABLE temp_source(id INT)",
+        "INSERT INTO temp_source VALUES(2)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "UPDATE temp_target AS target SET k=k+10 WHERE target.id IN (SELECT b.id FROM b WHERE b.k=target.k)"
+        )
+        .affected,
+        1
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "DELETE FROM temp_target WHERE id IN (SELECT id FROM temp_source)"
+        )
+        .affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id,k FROM temp_target").rows,
+        vec![vec![Cell::Int(1), Cell::Int(11)]]
+    );
+}
+
+#[test]
+fn dml_in_subqueries_recheck_source_privileges() {
+    let fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut admin = engine.session();
+    for statement in [
+        "CREATE TABLE dml_target(id INT PRIMARY KEY,v INT)",
+        "INSERT INTO dml_target VALUES(1,1),(2,2)",
+        "CREATE TABLE dml_source(id INT)",
+        "INSERT INTO dml_source VALUES(1)",
+        "CREATE ROLE dml_writer",
+        "CREATE USER dml_user IDENTIFIED BY 'synthetic' DEFAULT ROLE dml_writer",
+        "GRANT UPDATE ON TABLE default.dml_target TO dml_writer",
+        "GRANT DELETE ON TABLE default.dml_target TO dml_writer",
+    ] {
+        sql(&mut admin, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "dml_user", None)
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    let update = "UPDATE dml_target SET v=9 WHERE id IN (SELECT id FROM dml_source)";
+    let delete = "DELETE FROM dml_target WHERE id IN (SELECT id FROM dml_source)";
+    for statement in [update, delete] {
+        for prepare in [false, true] {
+            assert!(user.execute(statement, &[], prepare).is_err());
+        }
+    }
+
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE default.dml_source TO dml_writer",
+    );
+    assert!(user.execute(update, &[], true).is_ok());
+    assert_eq!(sql(&mut user, update).affected, 1);
+    sql(
+        &mut admin,
+        "REVOKE SELECT ON TABLE default.dml_source FROM dml_writer",
+    );
+    for prepare in [false, true] {
+        assert!(user.execute(update, &[], prepare).is_err());
+        assert!(user.execute(delete, &[], prepare).is_err());
+    }
+    assert_eq!(
+        sql(&mut admin, "SELECT id,v FROM dml_target ORDER BY id").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(9)],
+            vec![Cell::Int(2), Cell::Int(2)]
+        ]
+    );
+
+    sql(
+        &mut admin,
+        "GRANT SELECT ON TABLE default.dml_source TO dml_writer",
+    );
+    assert!(user.execute(delete, &[], true).is_ok());
+    assert_eq!(sql(&mut user, delete).affected, 1);
+    assert_eq!(
+        sql(&mut admin, "SELECT id FROM dml_target").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+}
+
+#[test]
 fn independent_in_hash_probe_avoids_quadratic_comparisons() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

@@ -1,5 +1,14 @@
 # MO 全功能缺口账本
 
+Confirmed（UPDATE/DELETE IN/NOT IN 子查询共同机制，`e22f2639…`）：固定 MO 将 UPDATE/DELETE 目标列和原 WHERE 交给 SELECT 绑定；Rust 在行式写入路径复用既有子查询执行器，支持外层谓词中的独立及相关 IN/NOT IN。目标名/别名映射为 OuterColumn，持久 prepare、临时目标、显式事务和自动提交共用 selection 校验及执行器。独立哈希、相关按行求值、MARK 三态、事务 View、鉴权、取消和预算保持，无新引擎、依赖、wire、spill 或格式变化。
+
+同一最终候选回放两份未改官方原文件：`subquery/subquery-with-in.sql` **675 成功/39 失败/21 官方忽略**，`join/join.sql` **172/8/0**，均为 0 异常、0 未执行。相对紧邻候选，subquery 第 651/653 行直接成功，第 652/654 行结果级联恢复，新增成功 4 条、新增失败 0 条，其余失败字段不变；join 成功/失败日志逐字不变。新增 DML IN 2 项、JOIN 9 项和 relation binding 2 项守护通过；完整 `predicate_subqueries` 为 14 通过、3 失败，保留 EXISTS UNION 列数错误及两处 `rows_v1` 嵌套打开。release build、fmt、inventory、定向 Clippy 和 diff check 通过，inventory 为 408 个代码文件、103880 行。
+
+本块接受 `bounded_update_delete_in_subquery_subscope_accepted=true`，既有 UNION、独立/相关 IN 子范围保持接受；两文件合范围和完整 DML、子查询、JOIN、派生表及 wire 未验收。外层 EXISTS/标量子查询、SET 标量子查询、INSERT VALUES、LIMIT、IN 类型扩展、ANY/SOME、REAL、诊断、双重括号标量 IN、CTAS、完整 mo_indexes、spill、事务隔离与锁、协议及持久恢复仍是缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-updatedelete-innot-in-子查询共同机制)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
+
 Confirmed（UNION 分支共同类型对齐，`444a0177…`）：固定 MO 的 `buildUnion` 列数检查、`coalesce` 类型推导及 CAST 对齐已改编到现有 Rust 行式递归 UNION。分支先按原事务 View 和鉴权执行，再在 DISTINCT/ORDER/LIMIT 与子查询消费前转换两分支行；相同类型、NULL、既有整数/浮点、DECIMAL 和文本/数值子范围复用原转换 owner。括号 SELECT 分支展开，首分支列名保持；OuterScope、MARK、独立/相关 IN 缓存未改，无新集合运算引擎、依赖、wire、spill 或格式变化。
 
 同一最终候选回放两份未改官方原文件：`subquery/subquery-with-in.sql` **671 成功/43 失败/21 官方忽略**，`join/join.sql` **172/8/0**，均为 0 异常、0 未执行。相对紧邻候选，subquery 10 条新增成功、0 条新增失败；原 UNION 类别仅保留第 553 行双重括号解析边界，其余 43 条失败字段不变。join 日志逐字不变。新增 UNION 2 项、相关 2 项、独立行值 2 项、单列 IN 3 项和 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 12 通过、3 失败，保留未改的 EXISTS/写事务存储失败。release build、fmt、inventory、定向 Clippy 和 diff check 通过，inventory 为 408 个代码文件、103615 行。

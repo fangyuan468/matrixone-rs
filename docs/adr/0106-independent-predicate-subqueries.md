@@ -54,6 +54,16 @@ Rust 在既有 `engine/subquery.rs` 缓存上增加行值逐列比较和 `HashMa
 
 最终候选 `444a0177…` 的 `subquery/subquery-with-in.sql` 为 **671 成功、43 失败、21 官方忽略**，相对上一候选 10 条新增成功、0 条新增失败；原 11 条 UNION 类别仅保留第 553 行双重括号解析边界，其余失败字段不变。`join/join.sql` 保持 **172 成功、8 失败**，失败字段和成功日志逐字不变。新增 2 项 UNION 窄测、相关 2 项、独立行值 2 项、单列 IN 3 项和 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 **12 通过、3 失败**，仍是未改的 EXISTS/写事务存储失败。详见[机器审计](../../compatibility/results/2026-11-15-union-final-audit-macos-arm64.json)。本接续接受 `bounded_union_branch_type_alignment_subscope_accepted=true` 和 `parenthesized_select_union_branch_accepted=true`，两份官方文件、完整 UNION、子查询、JOIN、派生表和完整 wire 未验收。
 
+## 2026-11-15 UPDATE/DELETE IN/NOT IN 子查询接续
+
+上文历史记录中的“子查询写入不属于本阶段”仅描述各自候选。本接续在现有行式写入上接受 UPDATE/DELETE 外层 WHERE 的独立及相关 IN/NOT IN；外层 EXISTS/标量子查询、SET 标量子查询、INSERT VALUES、LIMIT 和完整 DML 仍不在接受范围。
+
+固定 MO `bind_update.go::bindUpdate` 与 `bind_delete.go::bindDelete` 将目标列和原 WHERE 组成 SELECT 后调用 `bindSelect`，使写入谓词复用普通查询的子查询绑定；`compile.go::compileMultiUpdate/compileDelete` 消费已绑定计划。Rust 没有对应计划树，因此在 `relation_bind.rs` 用 DML 专用 visitor 限制可写谓词形状，并把目标表名/别名和 schema 映射为 `OuterColumn`。`write.rs` 共用 prepare/execute 校验，`engine.rs` 在持久 prepare、临时目标、显式事务和自动提交路径注入同一 `engine/subquery.rs` 执行器。
+
+目标行先物化并释放 redb 扫描句柄，子查询自读与 staged write 使用调用方 View。独立条目保留物化及单列/行值哈希缓存，相关条目按目标行重绑定，MARK 三态、逐来源鉴权、取消、4 MiB 物化/哈希、8 层、32 个子查询和比较预算保持，无新依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终候选 `e22f2639…` 的 `subquery/subquery-with-in.sql` 为 **675 成功、39 失败、21 官方忽略**，相对上一候选第 651/653 行直接成功、第 652/654 行结果级联恢复，新增成功 4 条、新增失败 0 条，其余失败字段逐字不变。`join/join.sql` 保持 **172 成功、8 失败**，成功/失败日志逐字不变。新增 DML IN 2 项、JOIN 9 项和 relation binding 2 项守护通过；完整 `predicate_subqueries` 为 **14 通过、3 失败**，实际失败为 EXISTS UNION 列数错误及两处 `rows_v1` 嵌套打开。详见[机器审计](../../compatibility/results/2026-11-15-dml-in-final-audit-macos-arm64.json)。本接续只接受 `bounded_update_delete_in_subquery_subscope_accepted=true`，两份官方文件、完整 DML、子查询、JOIN、派生表和完整 wire 未验收。
+
 ## 依据
 
 - 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`base_binder.go::baseBindSubquery`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L516) 为子查询建立嵌套绑定范围并保留输出列数和类型；[`flatten_subquery.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L74) 区分 EXISTS、IN、相关引用及其他量词。本实现适配现有事务与表达式执行器，不复制其计划树。

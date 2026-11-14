@@ -1,5 +1,31 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 UPDATE/DELETE IN/NOT IN 子查询共同机制
+
+Confirmed（有界共同机制，`e22f2639…`）：固定 MO `pkg/sql/plan/bind_update.go::bindUpdate` 以 `DMLContext.ResolveUpdateTables` 解析目标，将旧列、更新表达式和原 WHERE 组成 SELECT 后调用 `bindSelect`；`bind_delete.go::bindDelete` 同样以目标别名和原 FROM/WHERE 建立 SELECT。`compile.go::compileMultiUpdate/compileDelete` 消费已绑定计划。Rust 保留行式写入，不移植 MO 计划树、向量算子或删除管道。
+
+`relation_bind.rs` 为 UPDATE/DELETE WHERE 增加仅放行 IN/NOT IN 子查询的 visitor policy，并将目标表名/别名和 schema 映射成现有 `OuterColumn`；SET 继续禁止子查询。`write.rs` 在 prepare/execute 共用目标 selection 校验，`engine.rs` 在持久 prepare、临时目标、显式事务、自动提交四条路径注入同一 `engine/subquery.rs` 执行器。目标行先物化并释放 redb 扫描句柄，子查询自读和 staged write 不与目标扫描重叠。独立条目保留物化及单列/行值哈希缓存，相关条目按目标行重绑定；MARK 三态、事务 View、逐来源鉴权、取消和原预算不改，最大格式 v66。
+
+只开放 UPDATE/DELETE 外层 WHERE 的 IN/NOT IN 子查询；外层 EXISTS、外层标量子查询、SET 标量子查询、INSERT VALUES、LIMIT 和一般写入子查询继续原边界。IN 内部 SELECT 保持既有能力，未扩展 IN 比较类型、ANY/SOME、REAL、诊断或 UNION。
+
+最终同一冻结二进制 `e22f2639407fb8cf327b5ec400bae9a13f49a4b8c304630e90026d46748b77c3`（mtime `2026-11-15 04:23:37 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-dml-in-subquery-with-in-final-regression-macos-arm64.json) | 675 | 39 | 21 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-dml-in-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。相对紧邻候选 `444a0177…`，subquery **4 条新增成功、0 条新增失败**：第 651 行 UPDATE 和第 653 行 DELETE 原 `subqueries are not implemented` 直接转为成功，第 652、654 行是紧随其后 SELECT 的结果级联恢复。其余 39 条的 SQL、expected、actual 与上一候选全部一致，没有其他级联收益。完整行号、SQL、旧分类、成功日志位置及产物哈希见[机器审计](../compatibility/results/2026-11-15-dml-in-final-audit-macos-arm64.json)。
+
+join 第 187–188 行共享单列 IN/NOT IN 保持成功，8 条失败及整个成功日志与上一候选逐字一致。subquery 剩余 **39** 条逐行归类为：REAL 及缺表级联 **12**、其他表达式或子查询类型边界 **13**、诊断差异 **10**、结果或元数据差异 **1**、二级索引写预算 **1**、`mo_ctl FLUSH` **1**、UNION 解析 **1**。IN 类型、ANY/SOME、REAL、诊断和其他 JOIN 类别均未扩围修复。
+
+新增 **2 项** DML IN 窄测通过，覆盖独立/相关 UPDATE/DELETE、别名、参数 prepare/execute、NOT IN NULL 三态、显式事务自读与 ROLLBACK、临时目标读持久/临时源、来源 grant/revoke 及失败后数据不变。既有 JOIN **9 项**和 relation binding **2 项**守护通过。完整 `predicate_subqueries` 最终为 **14 通过、3 失败、0 忽略**：`independent_predicates_preserve_nulls_scopes_and_nested_queries` 在 `SELECT EXISTS(SELECT id FROM b UNION SELECT id FROM a)` 返回 `UNION branch row has a different number of columns`；`independent_scalar_subqueries_preserve_types_cardinality_and_query_scopes` 在 INSERT SELECT 标量子查询遇到 `storage.rs:583 Table rows_v1 already opened`；`independent_subqueries_use_the_transaction_and_recheck_privileges` 在显式事务 SELECT EXISTS 遇到同一 `rows_v1` 冲突。本块未扩围修复这三项，不能宣称该测试二进制全通过。
+
+release build、fmt、inventory、定向库/测试 Clippy 和 diff check 通过；inventory 为 **408 个代码文件、103880 物理行**。定向 lib/test 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets` 严格门禁。开发期独立 UPDATE 夹虫命中范围和临时目标注入遗漏已修正；最终验收只使用上述冻结二进制。
+
+`bounded_update_delete_in_subquery_subscope_accepted=true`，既有 `bounded_union_branch_type_alignment_subscope_accepted=true`、独立单列/行值与相关子查询子范围保持接受；`selected_official_files_accepted=false`、`full_dml_support=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。两份结果不加总。rightjoin/fullouterjoin 未重跑。IN 类型扩展、ANY/SOME、REAL、完整诊断、双重括号标量 IN、LATERAL/相关派生表、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议和持久恢复保持缺口。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+
 ## 2026-11-15 UNION 分支共同类型对齐
 
 Confirmed（有界共同机制，`444a0177…`）：固定 MO `pkg/sql/plan/query_builder.go::buildUnion` 逐分支 `bindSelect`，检查 ProjectList 列数，逐列收集类型并以 `coalesce` 的函数匹配和隐式转换规则插入 CAST，输出名来自首分支；`utils.go::getUnionSelects` 展开 UnionClause/ParenSelect。`function/func_binary.go::coalesceCheck/coalesceDecimalResult` 与 `type_check.go` 决定文本/数值及 DECIMAL 对齐。固定源码实际执行目录为 `pkg/sql/colexec/unionall`，`UnionAll.Call` 只转发子批次；先前猜测的 `colexec/union` 不存在。
