@@ -94,7 +94,7 @@ fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
     );
     for statement in [
         "SELECT id FROM a WHERE EXISTS(SELECT id FROM b WHERE b.id=a.id)",
-        "SELECT (1,2) IN (SELECT id,id FROM b)",
+        "SELECT (1,2) IN (SELECT id FROM b)",
         "SELECT 1 IN (SELECT id,v FROM b)",
         "SELECT id FROM a WHERE id IN (SELECT v FROM b)",
         "SELECT id FROM a WHERE 1=0 AND EXISTS(SELECT id FROM missing)",
@@ -288,6 +288,99 @@ fn independent_in_hash_probe_avoids_quadratic_comparisons() {
 }
 
 #[test]
+fn independent_row_in_preserves_mark_nulls_and_comparison_types() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE r(a INT,b INT)",
+        "INSERT INTO r VALUES (1,2),(NULL,2),(3,NULL)",
+        "CREATE TABLE empty(a INT,b INT)",
+        "CREATE TABLE n(r FLOAT,i INT,c VARCHAR(5),d DECIMAL(9,2))",
+        "INSERT INTO n VALUES (1,1,'a',1.00)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT (1,2) IN (SELECT a,b FROM r),(1,2) NOT IN (SELECT a,b FROM r),(2,2) IN (SELECT a,b FROM r),(4,3) IN (SELECT a,b FROM r)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(0), Cell::Null, Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT (NULL,1) IN (SELECT 2,3),(NULL,1) NOT IN (SELECT 2,3),(NULL,1) IN (SELECT 2,1),(1,NULL) IN (SELECT 2,NULL),(1,2) IN (SELECT NULL,NULL)"
+        )
+        .rows,
+        vec![vec![Cell::Int(0), Cell::Int(1), Cell::Null, Cell::Int(0), Cell::Null]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT (NULL,NULL) IN (SELECT a,b FROM empty),(NULL,NULL) NOT IN (SELECT a,b FROM empty),(1,1,'a') IN (SELECT r,i,c FROM n)"
+        )
+        .rows,
+        vec![vec![Cell::Int(0), Cell::Int(1), Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT (d,i) IN (SELECT d,i FROM n) FROM n").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    let statement = "SELECT (1,2) IN (SELECT a,b FROM r WHERE a>?)";
+    assert_eq!(session.execute(statement, &[], true).unwrap().parameters, 1);
+    for (parameter, expected) in [(Cell::Int(0), 1), (Cell::Int(1), 0)] {
+        assert_eq!(
+            session
+                .execute(statement, &[parameter], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(expected)]]
+        );
+    }
+}
+
+#[test]
+fn independent_row_in_hash_probe_avoids_quadratic_comparisons() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE a(i INT,j INT)");
+    sql(&mut session, "CREATE TABLE b(i INT,j INT)");
+    let a = (0..1001).map(|_| "(0,0)").collect::<Vec<_>>().join(",");
+    let b = (0..1001).map(|_| "(1,1)").collect::<Vec<_>>().join(",");
+    sql(&mut session, &format!("INSERT INTO a VALUES {a}"));
+    sql(&mut session, &format!("INSERT INTO b VALUES {b}"));
+    assert!(
+        sql(
+            &mut session,
+            "SELECT i FROM a WHERE (i,j) IN (SELECT i,j FROM b)"
+        )
+        .rows
+        .is_empty()
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT i FROM a WHERE (i,j) NOT IN (SELECT i,j FROM b)"
+        )
+        .rows
+        .len(),
+        1001
+    );
+
+    sql(&mut session, "INSERT INTO b VALUES (0,NULL)");
+    for statement in [
+        "SELECT (i,j) IN (SELECT i,j FROM b) FROM a",
+        "SELECT (i,j) NOT IN (SELECT i,j FROM b) FROM a",
+    ] {
+        let result = sql(&mut session, statement);
+        assert_eq!(result.rows.len(), 1001);
+        assert!(result.rows.iter().all(|row| row == &[Cell::Null]));
+    }
+}
+
+#[test]
 fn independent_in_scan_comparison_budget_remains_bounded() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -305,6 +398,14 @@ fn independent_in_scan_comparison_budget_remains_bounded() {
         )
         .unwrap_err();
     assert_eq!(error.code, 1037);
+    let row_error = session
+        .execute(
+            "SELECT id FROM a WHERE (id,id) IN (SELECT id,id FROM b)",
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(row_error.code, 1037);
 }
 
 #[test]

@@ -8,7 +8,7 @@ pub(crate) trait Subqueries {
     fn schema(&self, query: &Query) -> Result<Schema>;
     fn rows(&self, query: &Query) -> Result<Rc<Vec<Row>>>;
     fn exists(&self, query: &Query) -> Result<bool>;
-    fn in_subquery(&self, query: &Query, value: &Cell, negated: bool) -> Result<Cell>;
+    fn in_subquery(&self, query: &Query, values: &[Cell], negated: bool) -> Result<Cell>;
 }
 
 #[derive(Clone, Copy)]

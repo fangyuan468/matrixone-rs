@@ -575,36 +575,25 @@ fn validate_expr_with(
             Ok(Kind::Bool)
         }
         Expr::InSubquery { expr, subquery, .. } => {
-            if matches!(expr.as_ref(), Expr::Tuple(_)) {
-                return Err(Error::unsupported(
-                    "row-valued subqueries are not implemented",
-                ));
-            }
-            let left = validate_expr(expr, schema)?;
+            let left = row_values(expr);
+            let kinds = left
+                .iter()
+                .map(|value| validate_expr(value, schema))
+                .collect::<Result<Vec<_>>>()?;
             let right = subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
                 .schema(subquery)?;
-            let [field] = right.fields.as_slice() else {
-                return Err(bad("IN subquery must return one column"));
-            };
+            if left.len() != right.fields.len() {
+                if left.len() == 1 {
+                    return Err(bad("IN subquery must return one column"));
+                }
+                return Err(Error::new(
+                    1241,
+                    "21000",
+                    format!("Operand should contain {} column(s)", left.len()),
+                ));
+            }
             let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
-            let exact = (left.is_integer() && field.kind.is_integer())
-                || (left == Kind::Bool && field.kind == Kind::Bool)
-                || (text(&left) && text(&field.kind))
-                || matches!(
-                    (&left, &field.kind),
-                    (Kind::Float | Kind::Float32, Kind::Float | Kind::Float32)
-                )
-                || matches!((&left, &field.kind), (Kind::Decimal(..), Kind::Decimal(..)))
-                || matches!(
-                    (&left, &field.kind),
-                    (Kind::Date, Kind::Date)
-                        | (Kind::DateTime(_), Kind::DateTime(_))
-                        | (Kind::Timestamp(_), Kind::Timestamp(_))
-                        | (Kind::Time(_), Kind::Time(_))
-                );
-            let null_subquery = matches!(subquery.body.as_ref(), SetExpr::Select(select)
-                if matches!(select.projection.as_slice(), [SelectItem::UnnamedExpr(value) | SelectItem::ExprWithAlias { expr: value, .. }] if null_literal(value)));
             let scalar = |kind: &Kind| {
                 kind.is_number()
                     || text(kind)
@@ -617,13 +606,55 @@ fn validate_expr_with(
                             | Kind::Time(_)
                     )
             };
-            if !scalar(&left)
-                || !scalar(&field.kind)
-                || (!null_literal(expr) && !null_subquery && !exact)
+            let signed = |kind: &Kind| {
+                matches!(
+                    kind,
+                    Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32
+                )
+            };
+            let row_valued = left.len() > 1;
+            for (index, ((left_expr, left), field)) in
+                left.iter().zip(&kinds).zip(&right.fields).enumerate()
             {
-                return Err(Error::unsupported(
-                    "IN subquery comparison between these types is not implemented",
-                ));
+                let exact = (left.is_integer() && field.kind.is_integer())
+                    || (left == &Kind::Bool && field.kind == Kind::Bool)
+                    || (text(left) && text(&field.kind))
+                    || matches!(
+                        (left, &field.kind),
+                        (Kind::Float | Kind::Float32, Kind::Float | Kind::Float32)
+                    )
+                    || matches!((left, &field.kind), (Kind::Decimal(..), Kind::Decimal(..)))
+                    || matches!(
+                        (left, &field.kind),
+                        (Kind::Date, Kind::Date)
+                            | (Kind::DateTime(_), Kind::DateTime(_))
+                            | (Kind::Timestamp(_), Kind::Timestamp(_))
+                            | (Kind::Time(_), Kind::Time(_))
+                    );
+                let direct_numeric = row_valued
+                    && (matches!(
+                        (left, &field.kind),
+                        (Kind::Float | Kind::Float32, right) if signed(right)
+                    ) || matches!(
+                        (left, &field.kind),
+                        (left, Kind::Float | Kind::Float32) if signed(left)
+                    ) || matches!(
+                        (left, &field.kind),
+                        (Kind::Decimal(..), right) if right.is_integer()
+                    ) || matches!(
+                        (left, &field.kind),
+                        (left, Kind::Decimal(..)) if left.is_integer()
+                    ));
+                let null_subquery = matches!(subquery.body.as_ref(), SetExpr::Select(select)
+                    if matches!(select.projection.get(index), Some(SelectItem::UnnamedExpr(value) | SelectItem::ExprWithAlias { expr: value, .. }) if null_literal(value)));
+                if !scalar(left)
+                    || !scalar(&field.kind)
+                    || (!null_literal(left_expr) && !null_subquery && !exact && !direct_numeric)
+                {
+                    return Err(Error::unsupported(
+                        "IN subquery comparison between these types is not implemented",
+                    ));
+                }
             }
             Ok(Kind::Bool)
         }

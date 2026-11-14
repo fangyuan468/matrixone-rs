@@ -20,6 +20,18 @@
 
 最终候选 `52fa6603…` 的 `join/join.sql` 为 172 成功、8 失败，原第 187–188 行进入成功日志；`subquery/subquery-with-in.sql` 为 566 成功、148 失败、21 官方忽略，仍有行值、相关、UNION 及其他类别，整文件未通过。新增 3 项窄测及 JOIN 9 项守护通过；完整 `predicate_subqueries` 测试另有 3 个未改的 EXISTS/写事务存储失败，详见[机器审计](../../compatibility/results/2026-11-15-in-mark-final-audit-macos-arm64.json)。本接续只接受 `bounded_independent_single_column_in_mark_hash_subscope_accepted=true`，完整子查询和完整 wire 未验收。
 
+## 2026-11-15 独立行值 MARK 与复合键接续
+
+上文原始范围中的“多列行值不属于本阶段”仅描述初始交付。本接续支持不引用外层列的行值 `IN/NOT IN`；相关行值仍受外层引用边界限制，标量、量词、写入、LIMIT 和持久视图的既有边界不因本接续扩大。
+
+固定 MO `flatten_subquery.go::generateRowComparison("=")` 将行值等值展开为逐列 `=` 的 `AND`，IN/NOT IN 共用该 MARK 谓词，NOT IN 对最终 mark 取反；loopjoin 以 `hasTrue/hasNull` 保留三态。hashjoin 的 Build/Probe 只作生命周期参照，apply 属于 table-function 状态机，本块没有移植 MO 计划树、向量算子或相关外层绑定。
+
+Rust 在既有 `engine/subquery.rs` 缓存上增加行值逐列比较和 `HashMap<Vec<aggregate::Key>, Vec<usize>>`。任一列确定不等优先于其他列 NULL；没有确定不等且至少一个比较 UNKNOWN 时整行为 UNKNOWN。非空可哈希行进入复合键 bucket，含 NULL 右行保存位置作残差复验；左行含 NULL、左键不兼容或任一非空右值不具备一致键表示时回退原扫描。桶内与残差仍调用 `expr::compare`，单列 typed-key、null-only 和 `has_null` 路径不变。
+
+多列复合键、payload、bucket、重复索引和 NULL 残差位置共享原 4 MiB 哈希累计预算，Build 两阶段检查取消；DECIMAL 等类型保留逐行比较和一百万次预算。原物化、深度、数量、事务 View 和逐来源鉴权不变，无新依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终候选 `72955c7c…` 的 `subquery/subquery-with-in.sql` 为 **602 成功、112 失败、21 官方忽略**，相对上一候选 36 条原行值拒绝转为成功、0 条新增失败，另 27 条仍由相关、REAL 级联、名称绑定或类型边界阻断；`join/join.sql` 保持 **172 成功、8 失败**，失败字段与成功日志不变。新增 2 项行值窄测、单列 IN 3 项和 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 **8 通过、3 失败**，仍是未改的 EXISTS/写事务存储失败。详见[机器审计](../../compatibility/results/2026-11-15-row-in-final-audit-macos-arm64.json)。本接续只接受 `bounded_independent_row_valued_in_mark_hash_subscope_accepted=true`，完整子查询、相关外层引用和完整 wire 未验收。
+
 ## 依据
 
 - 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`base_binder.go::baseBindSubquery`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L516) 为子查询建立嵌套绑定范围并保留输出列数和类型；[`flatten_subquery.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L74) 区分 EXISTS、IN、相关引用及其他量词。本实现适配现有事务与表达式执行器，不复制其计划树。

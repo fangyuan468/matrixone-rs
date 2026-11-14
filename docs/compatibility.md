@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（独立行值 IN/NOT IN 共同机制，`72955c7c…`）：固定 MO `generateRowComparison("=")` 将行值等值展开为逐列 `=` 的 `AND`，IN/NOT IN 共用 MARK 谓词，NOT IN 对 MARK 结果取反；loopjoin 以 `hasTrue/hasNull` 保留三态。Rust 复用 `engine/subquery.rs` 的物化缓存和单列 MARK 路径，增加逐列求值、arity/类型绑定和复合键 `HashMap<Vec<aggregate::Key>, Vec<usize>>`，没有移植 MO 计划树、向量算子或 table-function APPLY。
+
+行值比较中任一列确定不等即为 FALSE，即使其他列为 NULL；没有确定不等且至少一个比较 UNKNOWN 时整行为 UNKNOWN。非空可哈希行进入复合键 bucket，含 NULL 右行保留位置作残差复验，桶内和残差仍调用原 `expr::compare`。左行含 NULL、左键不兼容或任一非空右值不具备一致键表示时回退原扫描与比较预算。单列 typed-key、null-only 和 `has_null` 快路径保持；4 MiB 物化/哈希累计限制、取消、事务 View 和逐来源鉴权不变，最大格式 v66。
+
+最终同一冻结二进制 `72955c7ca218a62cacd8cfa7fdbc6478159a3833becac3395e6763a815b4628a` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-row-in-subquery-with-in-final-regression-macos-arm64.json) | 602 | 112 | 21 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-row-in-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 1 / failed |
+
+相对紧邻候选，subquery 原 63 条行值拒绝有 **36 条转为成功、27 条进入其他既有失败类别、0 条新增失败**；27 条未通过案例不计收益。join 第 187–188 行共享单列 IN/NOT IN 保持成功，8 条失败的行号、SQL、expected、actual 以及成功日志均与上一候选一致。subquery 剩余 112 条为相关外层引用 58、名称绑定 15、REAL 及缺表级联 12、UNION 9、其他表达式/类型边界 9、诊断 4、结果/元数据 3、二级索引写预算 1、`mo_ctl FLUSH` 1。完整逐行证据见[回归记录](mo-regression.md#2026-11-15-独立行值-innot-in-共同机制)和[机器审计](../compatibility/results/2026-11-15-row-in-final-audit-macos-arm64.json)。
+
+新增 **2 项**行值窄测、单列 IN **3 项**及 JOIN **9 项**守护通过；完整 `predicate_subqueries` 为 **8 通过、3 失败**，失败仍是未改的 EXISTS LIMIT/OFFSET 断言及两处写事务 redb 嵌套表句柄冲突。release build、fmt、inventory、定向库/测试 Clippy 和 diff check 通过；inventory 为 **408 个代码文件、102756 物理行**。严格 `-D warnings` 未重跑，定向 Clippy 仅允许未改的 `sql.rs:900 collapsible_if`。
+
+`bounded_independent_row_valued_in_mark_hash_subscope_accepted=true`；`correlated_outer_reference_accepted=false`、`selected_official_files_accepted=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（独立单列 IN/NOT IN 子查询有界哈希 MARK Probe，`52fa6603…`）：固定 MO `flatten_subquery.go` 将子查询 IN/NOT IN 改写为 MARK JOIN；hashjoin/loopjoin 的 Build/Probe、SEMI/ANTI 短路和空 build 仅作执行参照，`join_order.go::pushdownSemiAntiJoins` 是节点放置优化。Rust 保留行式执行，在 `engine/subquery.rs` 的既有每查询物化缓存上建立一次标准库 `HashMap<aggregate::Key, Vec<usize>>`，`expr.rs` 只接左值和否定标志，没有移植 MO 向量 MARK JOIN、消息板或 spill。
 
 非空键进入 bucket，`has_null` 单独记录；空集返回确定结果，匹配优先于 NULL，未命中且右集含 NULL 返回 UNKNOWN，null-only 右集直接返回 UNKNOWN。桶内仍调用原 `expr::compare` 复验。整数统一有符号/非负无符号键，有限浮点复用正负零归一，文本、二进制和同表示时间类型使用 typed key；DECIMAL、JSON、向量、非有限浮点、混合运行时键及不兼容左值保留原逐行路径和比较预算。哈希构建另有 4 MiB 累计估算上限并逐行检查取消，原物化、深度、数量、事务 View 和逐来源鉴权不变。
@@ -522,7 +541,7 @@ MO 与 MySQL 并非所有行为一致，见
 
 数据库和表目录查询支持 `LIKE`、有限 `WHERE`，以及 `SHOW TABLES FROM/IN` 指定库；复用租户事务视图和指定库的权限检查。`SHOW FULL TABLES`、参数化过滤、快照和发布订阅等仍未实现，结果元数据与隔离 MO 参考仍不同；范围、参考及原始回归见 [ADR 0105](adr/0105-show-catalog-filters.md)。
 
-SELECT 中不引用外层列的 `EXISTS` / `NOT EXISTS` 和单列 `IN` / `NOT IN` 有有限实现，复用事务视图并在预处理及执行时检查底层对象权限。普通 `EXISTS` 跳过未使用的投影；含聚合和 HAVING 的表达式消除、数字序号排序等仍有已知求值差异。相关、行值和标量子查询、UPDATE/DELETE 谓词及持久视图、完整类型转换及资源溢写仍未完成；预算、参考和差异见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。
+SELECT 中不引用外层列的 `EXISTS` / `NOT EXISTS` 和独立单列、行值 `IN` / `NOT IN` 有有限实现，复用事务视图并在预处理及执行时检查底层对象权限。行值 IN 使用逐列三态比较和有界复合键探测，含 NULL 右行残差复验，不兼容类型回退原扫描预算。普通 `EXISTS` 跳过未使用的投影；含聚合和 HAVING 的表达式消除、数字序号排序等仍有已知求值差异。相关子查询、标量子查询完整能力、UPDATE/DELETE 谓词及持久视图、完整类型转换及资源溢写仍未完成；预算、参考和差异见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。
 
 `INSERT ... SELECT` 有有限实现：复用既有查询能力，在写入前于同一事务视图物化来源，预处理和执行时检查目标与来源权限。自读、失败原子性、空结果列数和事务回滚有定向覆盖；大于 4 MiB 的来源结果拒绝，CTE、UNION、完整表函数、IGNORE、冲突更新和完整类型转换仍未实现。非相关整数 `generate_series` 来源支持已有过滤、聚合、JOIN、预处理及写入路径；日期时间系列、相关 APPLY、其他表函数、流式大结果和部分参数类型仍是缺口，详见 [ADR 0115](adr/0115-integer-series.md)。多次插入可使表超过既有查询扫描预算；删表和删库已改为事务内范围清理，限制见 [ADR 0114](adr/0114-range-cleanup.md)。单写者事务与 MO 并发重试不同。NULL 与列数错误码、元数据同隔离 MO 参考有差异；范围和参考见 [ADR 0113](adr/0113-insert-select.md)。
 

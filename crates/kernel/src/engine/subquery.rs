@@ -51,11 +51,22 @@ impl KeyKind {
     }
 }
 
-struct InIndex {
+enum InIndex {
+    Scalar(ScalarInIndex),
+    Row(RowInIndex),
+}
+
+struct ScalarInIndex {
     // A null-only build needs no key representation and always probes UNKNOWN.
     kind: Option<KeyKind>,
     buckets: HashMap<Key, Vec<usize>>,
     has_null: bool,
+}
+
+struct RowInIndex {
+    kinds: Vec<Option<KeyKind>>,
+    buckets: HashMap<Vec<Key>, Vec<usize>>,
+    null_rows: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -161,17 +172,32 @@ impl<'a, 'v> Execution<'a, 'v> {
         Ok(())
     }
 
-    fn scan_in(&self, rows: &[Row], value: &Cell, negated: bool) -> Result<Cell> {
+    fn compare_in_row(values: &[Cell], row: &[Cell]) -> Result<Option<bool>> {
+        if values.len() != row.len() {
+            return Err(bad("IN row values have different lengths"));
+        }
+        let mut unknown = false;
+        for (value, other) in values.iter().zip(row) {
+            if *value == Cell::Null || *other == Cell::Null {
+                unknown = true;
+            } else if !crate::expr::compare(value, other)?.is_eq() {
+                return Ok(Some(false));
+            }
+        }
+        Ok(if unknown { None } else { Some(true) })
+    }
+
+    fn scan_in(&self, rows: &[Row], values: &[Cell], negated: bool) -> Result<Cell> {
         let mut unknown = false;
         for row in rows {
             self.compare_row()?;
-            let [other] = row.as_slice() else {
+            if values.len() == 1 && row.len() != 1 {
                 return Err(bad("IN subquery must return one column"));
-            };
-            if *value == Cell::Null || *other == Cell::Null {
-                unknown = true;
-            } else if crate::expr::compare(value, other)?.is_eq() {
-                return Ok(Cell::Int(i64::from(!negated)));
+            }
+            match Self::compare_in_row(values, row)? {
+                Some(true) => return Ok(Cell::Int(i64::from(!negated))),
+                Some(false) => {}
+                None => unknown = true,
             }
         }
         if unknown {
@@ -203,6 +229,14 @@ impl<'a, 'v> Execution<'a, 'v> {
     }
 
     fn build_membership(&self, rows: &[Row]) -> Result<Membership> {
+        if rows.first().is_none_or(|row| row.len() == 1) {
+            self.build_scalar_membership(rows)
+        } else {
+            self.build_row_membership(rows)
+        }
+    }
+
+    fn build_scalar_membership(&self, rows: &[Row]) -> Result<Membership> {
         let mut kind = None;
         let mut has_null = false;
         for row in rows {
@@ -246,11 +280,84 @@ impl<'a, 'v> Execution<'a, 'v> {
             self.hash_bytes.set(bytes);
             buckets.entry(key).or_insert_with(Vec::new).push(position);
         }
-        Ok(Membership::Indexed(Rc::new(InIndex {
-            kind,
+        Ok(Membership::Indexed(Rc::new(InIndex::Scalar(
+            ScalarInIndex {
+                kind,
+                buckets,
+                has_null,
+            },
+        ))))
+    }
+
+    fn build_row_membership(&self, rows: &[Row]) -> Result<Membership> {
+        let width = rows.first().map_or(0, Vec::len);
+        let mut kinds = vec![None; width];
+        for row in rows {
+            check_cancel(&self.session.cancel)?;
+            if row.len() != width {
+                return Err(bad("IN row values have different lengths"));
+            }
+            for (other, kind) in row.iter().zip(&mut kinds) {
+                if *other == Cell::Null {
+                    continue;
+                }
+                let Some(current) = KeyKind::of(other) else {
+                    return Ok(Membership::Scan);
+                };
+                if kind.is_some_and(|kind| kind != current) {
+                    return Ok(Membership::Scan);
+                }
+                *kind = Some(current);
+            }
+        }
+        let mut buckets = HashMap::new();
+        let mut null_rows = Vec::new();
+        for (position, row) in rows.iter().enumerate() {
+            check_cancel(&self.session.cancel)?;
+            if row.contains(&Cell::Null) {
+                let bytes = self
+                    .hash_bytes
+                    .get()
+                    .saturating_add(std::mem::size_of::<usize>());
+                if bytes > MAX_RESULT {
+                    return Err(Error::resource("subquery hash build exceeds 4 MiB"));
+                }
+                self.hash_bytes.set(bytes);
+                null_rows.push(position);
+                continue;
+            }
+            let key = row
+                .iter()
+                .zip(&kinds)
+                .map(|(other, kind)| {
+                    kind.and_then(|kind| kind.key(other))
+                        .ok_or_else(|| bad("invalid IN subquery hash key"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            // Composite keys and residual NULL-row positions share the scalar budget.
+            let bytes = self
+                .hash_bytes
+                .get()
+                .saturating_add(std::mem::size_of::<Vec<Key>>())
+                .saturating_add(std::mem::size_of::<Key>().saturating_mul(width))
+                .saturating_add(std::mem::size_of::<Vec<usize>>())
+                .saturating_add(std::mem::size_of::<usize>())
+                .saturating_add(
+                    row.iter()
+                        .map(crate::aggregate::payload)
+                        .fold(0usize, usize::saturating_add),
+                );
+            if bytes > MAX_RESULT {
+                return Err(Error::resource("subquery hash build exceeds 4 MiB"));
+            }
+            self.hash_bytes.set(bytes);
+            buckets.entry(key).or_insert_with(Vec::new).push(position);
+        }
+        Ok(Membership::Indexed(Rc::new(InIndex::Row(RowInIndex {
+            kinds,
             buckets,
-            has_null,
-        })))
+            null_rows,
+        }))))
     }
 }
 
@@ -300,36 +407,84 @@ impl Subqueries for Execution<'_, '_> {
         Ok(rows)
     }
 
-    fn in_subquery(&self, query: &Query, value: &Cell, negated: bool) -> Result<Cell> {
+    fn in_subquery(&self, query: &Query, values: &[Cell], negated: bool) -> Result<Cell> {
         let (rows, membership) = self.membership(query)?;
         if rows.is_empty() {
             return Ok(Cell::Int(i64::from(negated)));
         }
         if let Membership::Indexed(index) = membership {
             check_cancel(&self.session.cancel)?;
-            if *value == Cell::Null {
-                return Ok(Cell::Null);
-            }
-            let Some(kind) = index.kind else {
-                return Ok(Cell::Null);
-            };
-            if let Some(key) = kind.key(value) {
-                if let Some(bucket) = index.buckets.get(&key) {
-                    for &position in bucket {
-                        self.compare_row()?;
-                        if crate::expr::compare(value, &rows[position][0])?.is_eq() {
-                            return Ok(Cell::Int(i64::from(!negated)));
+            match index.as_ref() {
+                InIndex::Scalar(index) => {
+                    let [value] = values else {
+                        return Err(bad("IN row values have different lengths"));
+                    };
+                    if *value == Cell::Null {
+                        return Ok(Cell::Null);
+                    }
+                    let Some(kind) = index.kind else {
+                        return Ok(Cell::Null);
+                    };
+                    if let Some(key) = kind.key(value) {
+                        if let Some(bucket) = index.buckets.get(&key) {
+                            for &position in bucket {
+                                self.compare_row()?;
+                                if crate::expr::compare(value, &rows[position][0])?.is_eq() {
+                                    return Ok(Cell::Int(i64::from(!negated)));
+                                }
+                            }
                         }
+                        return if index.has_null {
+                            Ok(Cell::Null)
+                        } else {
+                            Ok(Cell::Int(i64::from(negated)))
+                        };
                     }
                 }
-                return if index.has_null {
-                    Ok(Cell::Null)
-                } else {
-                    Ok(Cell::Int(i64::from(negated)))
-                };
+                InIndex::Row(index) => {
+                    if values.len() != index.kinds.len() {
+                        return Err(bad("IN row values have different lengths"));
+                    }
+                    if values.contains(&Cell::Null) {
+                        return self.scan_in(&rows, values, negated);
+                    }
+                    let key = values
+                        .iter()
+                        .zip(&index.kinds)
+                        .map(|(value, kind)| kind.and_then(|kind| kind.key(value)))
+                        .collect::<Option<Vec<_>>>();
+                    if let Some(key) = key {
+                        let mut unknown = false;
+                        if let Some(bucket) = index.buckets.get(&key) {
+                            for &position in bucket {
+                                self.compare_row()?;
+                                match Self::compare_in_row(values, &rows[position])? {
+                                    Some(true) => {
+                                        return Ok(Cell::Int(i64::from(!negated)));
+                                    }
+                                    Some(false) => {}
+                                    None => unknown = true,
+                                }
+                            }
+                        }
+                        for &position in &index.null_rows {
+                            self.compare_row()?;
+                            match Self::compare_in_row(values, &rows[position])? {
+                                Some(true) => return Ok(Cell::Int(i64::from(!negated))),
+                                Some(false) => {}
+                                None => unknown = true,
+                            }
+                        }
+                        return if unknown {
+                            Ok(Cell::Null)
+                        } else {
+                            Ok(Cell::Int(i64::from(negated)))
+                        };
+                    }
+                }
             }
         }
-        self.scan_in(&rows, value, negated)
+        self.scan_in(&rows, values, negated)
     }
 
     fn exists(&self, query: &Query) -> Result<bool> {

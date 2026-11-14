@@ -488,8 +488,11 @@ pub(crate) fn eval(
             let executor = context
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
-            let value = recurse(expr)?;
-            executor.in_subquery(subquery, &value, *negated)
+            let values = crate::bind::row_values(expr)
+                .iter()
+                .map(recurse)
+                .collect::<Result<Vec<_>>>()?;
+            executor.in_subquery(subquery, &values, *negated)
         }
         Expr::InList {
             expr,

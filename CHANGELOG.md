@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — 独立行值 IN/NOT IN 共同机制
+
+- Added/Changed：对照固定 MO `flatten_subquery.go::generateRowComparison/insertMarkJoin` 与 loopjoin MARK 三态，在既有子查询物化缓存上增加独立行值逐列比较和 `HashMap<Vec<aggregate::Key>, Vec<usize>>` 复合键探测。任一列确定不等优先于其他列 NULL；无确定不等且存在 UNKNOWN 比较时整行为 UNKNOWN，匹配优先于 NULL，NOT IN 只否定最终非 NULL MARK。含 NULL 右行保留残差复验，不兼容类型回退原扫描和比较预算；单列键路径、4 MiB 物化/哈希累计上限、取消、事务 View 和逐来源鉴权保持。无新依赖、ABI、wire、spill 或存储格式变化，最大格式 v66。
+- Validation：同一最终 `72955c7c…` 串行回放未改 `subquery/subquery-with-in.sql` **602 成功/112 失败/21 官方忽略**，相对紧邻候选 36 条原行值拒绝转为成功、0 条新增失败，另 27 条仍由相关引用、REAL 级联、名称绑定或类型边界阻断；`join/join.sql` **172/8/0** 保持，8 条失败字段及成功日志与上一候选一致。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。新增 2 项行值窄测、单列 IN 3 项及 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 **8 通过、3 失败**，保留未改的 EXISTS/写事务存储失败。release build、fmt、inventory、定向 Clippy 和 diff check 通过，inventory 为 408 个代码文件、102756 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-独立行值-innot-in-共同机制)。
+- Limitations：`bounded_independent_row_valued_in_mark_hash_subscope_accepted=true`，两文件合范围、相关外层引用、完整子查询/JOIN/派生表和完整 wire 未验收。通用 UNION、REAL、名称绑定扩展、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议及持久恢复保持缺口。rightjoin/fullouterjoin 未重跑，严格 `-D warnings` 未重跑，定向 Clippy 仅允许未改的 `sql.rs:900 collapsible_if`。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — 独立单列 IN/NOT IN 子查询有界哈希 MARK Probe
 
 - Added/Changed：对照固定 MO 子查询 MARK 改写及 hashjoin/loopjoin Build/Probe，在既有每查询物化缓存上建立一次 `HashMap<aggregate::Key, Vec<usize>>`，记录 `has_null`，桶内继续原比较复验。空集、匹配优先于 NULL、未命中 UNKNOWN 和 null-only 语义保持；整数、有限浮点、文本、二进制和同表示时间类型使用可证明兼容的 typed key，DECIMAL 等不安全表示保留原扫描及比较预算。哈希构建另有 4 MiB 累计上限和取消检查，无新依赖、ABI、wire、spill 或持久格式变化。

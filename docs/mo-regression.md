@@ -1,5 +1,32 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 独立行值 IN/NOT IN 共同机制
+
+Confirmed（有界共同机制，`72955c7c…`）：固定 MO `pkg/sql/plan/flatten_subquery.go::generateRowComparison("=")` 将行值等值展开为逐列 `=` 并以 `AND` 连接，IN/NOT IN 都使用该等值 MARK 谓词，`insertMarkJoin` 仅对 NOT IN 的最终 mark 取反。`pkg/sql/colexec/loopjoin/join.go` 以 `hasTrue/hasNull` 实现匹配短路和 UNKNOWN；`hashjoin/join.go` 的 Build→Probe 生命周期作为缓存参照。`apply` 是 CROSS/OUTER table-function 的逐行状态机，与独立行值 IN 无直接对应，本块未移植；`query_builder.go/bind_context.go` 的外层绑定机制也未扩成相关子查询。
+
+Rust 复用 `engine/subquery.rs` 的每查询物化缓存和单列 MARK 路径。`bind.rs` 校验行值 arity、逐列类型及 NULL 投影，`expr.rs` 逐列求左值，`context.rs` 以 `&[Cell]` 传入现有 executor。单列继续使用原 `HashMap<aggregate::Key, Vec<usize>>` 和 null-only/`has_null` 快路径；多列使用 `HashMap<Vec<aggregate::Key>, Vec<usize>>`，要求每列非空值具有一致 typed key。任一非空列不兼容或键表示混合时回退完整扫描。
+
+逐行三态比较保留 MO 的逐列 AND：任一列确定不等即为 FALSE，即使其他列为 NULL；没有确定不等且至少一个比较 UNKNOWN 时整行为 UNKNOWN。非空可哈希行进入复合键 bucket，含 NULL 右行保存位置作残差复验；左行含 NULL 或左键不兼容时回退原扫描。桶内和残差仍调用 `expr::compare`，匹配优先于 NULL，空集返回确定结果，NOT IN 只否定最终非 NULL MARK。
+
+原 4 MiB 物化、8 层、32 个子查询和一百万次逐行比较限制保持。多列 Build 按复合键、逐列 payload、bucket、重复索引及 NULL 残差位置累计计费，超过 4 MiB 拒绝，两个阶段逐行检查取消；DECIMAL 等不支持键表示的类型完整保留扫描和比较预算。无新依赖、ABI、wire、spill 或存储格式变化，最大格式 v66。
+
+最终同一冻结二进制 `72955c7ca218a62cacd8cfa7fdbc6478159a3833becac3395e6763a815b4628a`（mtime `2026-11-15 02:32:22 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-row-in-subquery-with-in-final-regression-macos-arm64.json) | 602 | 112 | 21 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-row-in-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。相对紧邻候选 `52fa6603…`，subquery 原 **63** 条 `row-valued subqueries are not implemented` 中 **36** 条进入成功日志、**27** 条仍由其他既有类别阻断，**0** 条新增失败；新增成功行号、SQL 和成功日志位置全部保存在机器审计中，27 条未通过案例不计为本块收益。join 第 187–188 行共享单列 IN/NOT IN 保持成功，**8** 条失败的行号、SQL、expected、actual 及整个成功日志均与上一候选一致。
+
+subquery 剩余 **112** 条逐行归类为：相关外层引用 **58**、名称绑定/列解析 **15**、REAL 及缺表级联 **12**、UNION 类型/形状/解析 **9**、其他表达式或子查询类型边界 **9**、诊断差异 **4**、结果或元数据差异 **3**、二级索引写预算 **1**、`mo_ctl FLUSH` **1**。REAL 建表后续缺表、相关行值和其他类别均未扩围修复。完整行号、SQL、expected、actual、分类和级联关系见[机器审计](../compatibility/results/2026-11-15-row-in-final-audit-macos-arm64.json)。
+
+新增 **2 项**行值窄测通过，覆盖 1001×1001 复合键 IN/NOT IN、NULL 残差、空集、匹配优先、逐列 FALSE 优先、参数和直接数值比较；原 DECIMAL 预算测试增加行值回退断言。单列 IN **3 项**及既有 `joins` **9 项**通过。完整 `predicate_subqueries` 最终为 **8 通过、3 失败、0 忽略**：未改的 EXISTS LIMIT/OFFSET 预期拒绝断言 1 个，以及未改的 redb Write View 嵌套打开 `rows_v1` 冲突 2 个。本块未扩围修复这些 EXISTS/存储问题，不能宣称该测试二进制全通过。
+
+release build、fmt、inventory、定向库/测试 Clippy 和 diff check 通过；inventory 为 **408 个代码文件、102756 物理行**。严格 `-D warnings` 未重跑，定向 Clippy 仅允许未改的 `sql.rs:900 collapsible_if`。开发期 REAL 合成夹具、字面量类型假设及审计多行 SQL 解析修正已留档；最终验收只使用上述冻结二进制。
+
+`bounded_independent_row_valued_in_mark_hash_subscope_accepted=true`、`bounded_independent_single_column_in_mark_hash_subscope_accepted=true`；`correlated_outer_reference_accepted=false`、`selected_official_files_accepted=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。两份结果不加总，级联失败不算独立收益。rightjoin/fullouterjoin 未在本候选重跑。通用 UNION、REAL、名称绑定扩展、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议和持久恢复保持缺口。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 独立单列 IN/NOT IN 子查询有界哈希 MARK Probe
 
 Confirmed（有界共同机制，`52fa6603…`）：固定 MO `pkg/sql/plan/flatten_subquery.go` 将子查询 IN/NOT IN 改写为 MARK JOIN，NOT IN 对 mark 结果取反；`pkg/sql/colexec/hashjoin/{join.go,types.go}` 的 Build→Probe→SyncBitmap→Finalize→End，以及 `loopjoin/join.go` 的 SEMI/ANTI 短路、未命中补行和空 build 作为执行参照。`operator_in.go` 的普通 IN 列表 map 和 `join_order.go::pushdownSemiAntiJoins` 的节点放置优化均不单独决定子查询 NULL 求值。
