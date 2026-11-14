@@ -1,5 +1,66 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 DATE LIKE 与 padding 拼接大小写四文件验收
+
+Confirmed（DATE LIKE 与四份原文件，`64826fd3…`）：当前头先复现五份原文件，其中 LPAD/RPAD **110/0/0/0**、CONCAT_WS **53/0/0/0**、UPPER/LOWER **28/0/0/0** 已严格完整，本次只补验收、不重做实现；LEFT 为 **99/1/0/0**，行 98 的 DATE 列 LIKE 被类型检查拒绝。修复后同一冻结二进制串行回放 **40** 份未改官方原文件，全部严格完整，失败/忽略/异常/infra 为 0。新增验收四份（LEFT **100/0/0/0**），其余 36 份在本候选重跑保持，不计新增、不跨候选加总。原 34 本次执行 **12** 份、新增验收 **2** 份（LPAD/RPAD、CONCAT_WS）、另 **22** 份未在最终范围执行；全部其余 **969** 份未在最终 40 范围执行，包含那 22 份，不相加。
+
+最终 SHA256 `64826fd3a1747a545fcc24f20a053f4ceb949f83752752a6f79ee641e0ff5e5d`，执行时 HEAD `31332323a0157bfd98b68f5e9b755b451239cf6f`，记录时间 `2026-11-14T02:28:36.140580+00:00`。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。
+
+| 官方原文件 | 成功/失败/忽略/异常 | 本轮结论 |
+|---|---:|---|
+| `function/func_ascii.sql` | 41/0/0/0 | 保持；不计新增 |
+| `function/func_crc32.sql` | 68/0/0/0 | 保持；不计新增 |
+| `function/func_decode_encode.sql` | 13/0/0/0 | 保持；不计新增 |
+| `function/func_md5.sql` | 19/0/0/0 | 保持；不计新增 |
+| `function/func_other_conv.test` | 27/0/0/0 | 保持；不计新增 |
+| `function/func_regular_instr.test` | 101/0/0/0 | 保持；不计新增 |
+| `function/func_regular_like.test` | 60/0/0/0 | 保持；不计新增 |
+| `function/func_regular_substr.test` | 52/0/0/0 | 保持；不计新增 |
+| `function/func_sha1.sql` | 28/0/0/0 | 保持；不计新增 |
+| `function/func_string_aes.test` | 32/0/0/0 | 保持；不计新增 |
+| `function/func_string_char.test` | 21/0/0/0 | 保持；不计新增 |
+| `function/func_string_concat_ws.test` | 53/0/0/0 | 新增验收；基线已完整，未重做实现 |
+| `function/func_string_elt.test` | 52/0/0/0 | 保持；不计新增 |
+| `function/func_string_empty.test` | 11/0/0/0 | 保持；不计新增 |
+| `function/func_string_export_set.test` | 37/0/0/0 | 保持；不计新增 |
+| `function/func_string_format.test` | 219/0/0/0 | 保持；不计新增 |
+| `function/func_string_insert.test` | 22/0/0/0 | 保持；不计新增 |
+| `function/func_string_left.sql` | 100/0/0/0 | 新增验收；DATE LIKE 修复 |
+| `function/func_string_length.test` | 55/0/0/0 | 保持；不计新增 |
+| `function/func_string_lpad_rpad.test` | 110/0/0/0 | 新增验收；基线已完整，未重做实现 |
+| `function/func_string_make_set.test` | 33/0/0/0 | 保持；不计新增 |
+| `function/func_string_octet_length.test` | 23/0/0/0 | 保持；不计新增 |
+| `function/func_string_ord.test` | 16/0/0/0 | 保持；不计新增 |
+| `function/func_string_position.test` | 19/0/0/0 | 保持；不计新增 |
+| `function/func_string_quote.test` | 18/0/0/0 | 保持；不计新增 |
+| `function/func_string_replace.test` | 119/0/0/0 | 保持；不计新增 |
+| `function/func_string_reverse.test` | 79/0/0/0 | 保持；不计新增 |
+| `function/func_string_right.test` | 28/0/0/0 | 保持；不计新增 |
+| `function/func_string_soundex.test` | 21/0/0/0 | 保持；不计新增 |
+| `function/func_string_startsWith_endsWith.test` | 31/0/0/0 | 保持；不计新增 |
+| `function/func_string_strcmp.test` | 50/0/0/0 | 保持；不计新增 |
+| `function/func_string_uuid2.test` | 61/0/0/0 | 保持；不计新增 |
+| `function/func_substr.sql` | 89/0/0/0 | 保持；不计新增 |
+| `function/func_unhex.sql` | 7/0/0/0 | 保持；不计新增 |
+| `function/func_upper_lower.sql` | 28/0/0/0 | 新增验收；基线已完整，未重做实现 |
+| `function/function_instr.sql` | 91/0/0/0 | 保持；不计新增 |
+| `function/function_mid.sql` | 91/0/0/0 | 保持；不计新增 |
+| `function/function_sha2.sql` | 12/0/0/0 | 保持；不计新增 |
+| `function/function_split_part.sql` | 102/0/0/0 | 保持；不计新增 |
+| `function/function_substring_index.sql` | 97/0/0/0 | 保持；不计新增 |
+
+用户可见变化：普通 LIKE/NOT LIKE 的任一参数支持 DATE，复用现有 DATE 规范 YYYY-MM-DD 值和类型化字符串转换；NULL 传播。固定 MO 的 LIKE 使用 fixedTypeMatch，DATE 可隐式转字符串；ILIKE 的 checkFn 不同，DATE ILIKE 仍明确拒绝，DATETIME/TIMESTAMP/TIME 也不扩展。本次只改 Rust 绑定和 LIKE 参数转换，不重做 LEFT、padding、CONCAT_WS、大小写转换；保留匹配器、标签、预算/取消及新增持久 LIKE 视图 gate。
+
+400 项构建输入冻结。404 组日期/模式/两侧方向/NULL 在固定 MO 原 Date parser/formatter 与摘取的 regularMatchForLikeOp、Rust 原型和生产 SQL 参数路径逐项一致；这是源码对照实验，未运行完整 MO 引擎/优化器或全部常量优化路径。18 项不同 Rust 窄测通过，另 1 项要求 v50 reader 的既有条件测试未运行；1 项普通/预处理真实客户端，以及 build、库 Clippy、fmt、inventory 通过。首次 Rust 命令误写 date 测试目标、冻结后的编排脚本误读不存在的报告路径均已修正留证，后者在官方 SQL 开始前退出；没有重复编译或替换冻结候选来混算。
+
+探索失败保留：`function/func_string_oct.test` 在本轮实现前已交付二进制上为 **39/6/1/0**，含 1 条上游忽略；六失败涉及越界诊断、文本/CHAR 来源和 IS UNKNOWN。未在最终候选重跑，不算严格完整，不提升状态；五份探索合范围仍未接受。encode_decode（BASE64/SERIAL）与此前 CONV/BIN/FIND_IN_SET/REGEXP_REPLACE 四失败本轮未重跑、不提升；更早已登记缺口保持。
+
+官方 case/result/resources、固定 tester、比较器和 wire 均未改。每份文件串行独立引擎/JVM，不是跨领域端到端；metadata_compared=true 不能证明完整 wire 元数据一致，full_wire_metadata_verified=false。按用户本轮要求未跑 make check、1009、历史守护、全仓 Go race/vet、旧读取器或 make experiments；target 内独立源码实验不启用产品实验 feature。无新依赖、ABI、持久格式、配置或部署变化，未触碰现有 MO 容器。
+
+`selected_scope_accepted=true` 仅指 DATE LIKE 与四份新验收、36 份直接回归的 **40 文件子范围**，`accepted_date_like_subscope=true`；`round_exploratory_scope_accepted=false`、`prior29_scope_accepted=false`、`string_expansion_stage_accepted=false`。旧失败合范围与字符串整块仍未通过，不将新四份与旧二进制结果相加。
+
+机器证据：[当前头五文件基线](../compatibility/results/2026-11-14-string-padding-casing-baseline-regression-macos-arm64.json)、[最终 40 文件](../compatibility/results/2026-11-14-string-date-like-padding-final-regression-macos-arm64.json)、[审计与源码实验](../compatibility/results/2026-11-14-string-date-like-padding-audit-macos-arm64.json)。
+
 ## 2026-11-14 POSITION 与有界标量 EXPLAIN 子范围验收
 
 Confirmed（POSITION 与有界标量 EXPLAIN，`b7fc8fc2…`）：当前已交付头上先复现 POSITION 原文件 **6/13/0/0**；实现后同一冻结二进制串行回放 **36** 份未改官方原文件，全部严格完整，失败/忽略/异常/infra 为 0。仅新增 `function/func_string_position.test` **19/0/0/0** 一份（原 34 外），此前 35 份在本候选重新回放保持，不计新增、不跨候选加总。原 34 本次执行 **10** 份、新增 **0**、另 **24** 份未在最终范围执行；全部其余 **973** 份未在最终 36 范围执行，包含那 24 份，不相加。

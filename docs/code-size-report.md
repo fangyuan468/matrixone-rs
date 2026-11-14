@@ -21,7 +21,7 @@
 | [crates/kernel/src/bin/storage_lab.rs](../crates/kernel/src/bin/storage_lab.rs) | 299 |
 | [crates/kernel/src/bin/vector_lab.rs](../crates/kernel/src/bin/vector_lab.rs) | 247 |
 | [crates/kernel/src/binary_storage_tests.rs](../crates/kernel/src/binary_storage_tests.rs) | 218 |
-| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 960 |
+| [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 961 |
 | [crates/kernel/src/boolean.rs](../crates/kernel/src/boolean.rs) | 47 |
 | [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 390 |
 | [crates/kernel/src/comment_storage_tests.rs](../crates/kernel/src/comment_storage_tests.rs) | 178 |
@@ -136,7 +136,7 @@
 | [crates/kernel/tests/integer_32.rs](../crates/kernel/tests/integer_32.rs) | 171 |
 | [crates/kernel/tests/joins.rs](../crates/kernel/tests/joins.rs) | 331 |
 | [crates/kernel/tests/large_cleanup.rs](../crates/kernel/tests/large_cleanup.rs) | 170 |
-| [crates/kernel/tests/like.rs](../crates/kernel/tests/like.rs) | 260 |
+| [crates/kernel/tests/like.rs](../crates/kernel/tests/like.rs) | 376 |
 | [crates/kernel/tests/local_sql.rs](../crates/kernel/tests/local_sql.rs) | 905 |
 | [crates/kernel/tests/manage_grants.rs](../crates/kernel/tests/manage_grants.rs) | 214 |
 | [crates/kernel/tests/mixed_account_grants.rs](../crates/kernel/tests/mixed_account_grants.rs) | 146 |
@@ -224,6 +224,7 @@
 | [internal/gateway/char_test.go](../internal/gateway/char_test.go) | 108 |
 | [internal/gateway/conditional_test.go](../internal/gateway/conditional_test.go) | 52 |
 | [internal/gateway/connection_limit_test.go](../internal/gateway/connection_limit_test.go) | 68 |
+| [internal/gateway/date_like_test.go](../internal/gateway/date_like_test.go) | 77 |
 | [internal/gateway/date_test.go](../internal/gateway/date_test.go) | 120 |
 | [internal/gateway/datetime_test.go](../internal/gateway/datetime_test.go) | 113 |
 | [internal/gateway/decimal_test.go](../internal/gateway/decimal_test.go) | 73 |
@@ -397,6 +398,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 390 个代码文件，89536 行。
+合计 391 个代码文件，89730 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

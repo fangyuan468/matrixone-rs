@@ -20,9 +20,9 @@ pub(crate) fn operand(
         Cell::Text(value) => Ok(value),
         Cell::Binary(value) => String::from_utf8(value)
             .map_err(|_| Error::unsupported("LIKE with non-UTF-8 bytes is not implemented")),
-        value if kind.is_number() => {
-            // MO fixedTypeMatch selects a string overload for numeric LIKE.
-            // Keep FLOAT's own precision and DECIMAL's exact coefficient/scale.
+        value if kind.is_number() || matches!(kind, Kind::Date) => {
+            // MO fixedTypeMatch selects a string overload for numeric/DATE LIKE.
+            // Preserve numeric precision and DATE's canonical YYYY-MM-DD value.
             crate::string_functions::expansion_text(value, kind, zone)?
                 .ok_or_else(|| Error::unsupported("unexpected NULL LIKE operand"))
         }

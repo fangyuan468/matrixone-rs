@@ -476,14 +476,14 @@ fn validate_expr_with(
             Ok(Kind::Bool)
         }
         Expr::Like {
-            expr,
+            expr: value_expr,
             pattern,
             any,
             escape_char,
             ..
         }
         | Expr::ILike {
-            expr,
+            expr: value_expr,
             pattern,
             any,
             escape_char,
@@ -492,10 +492,11 @@ fn validate_expr_with(
             if *any || escape_char.is_some() {
                 return Err(Error::unsupported("LIKE modifier is not implemented"));
             }
-            for value in [expr, pattern] {
+            for value in [value_expr, pattern] {
                 let kind = validate_expr(value, schema)?;
+                let date_like = matches!(expr, Expr::Like { .. }) && matches!(kind, Kind::Date);
                 if crate::arithmetic::boolean_literal(value)
-                    || (!kind.is_text() && !kind.is_binary() && !kind.is_number())
+                    || (!kind.is_text() && !kind.is_binary() && !kind.is_number() && !date_like)
                 {
                     return Err(Error::unsupported("LIKE requires string operands"));
                 }

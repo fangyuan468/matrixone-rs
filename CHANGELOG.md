@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — DATE LIKE 与四份字符串原文件验收
+
+- Fixed：普通 LIKE/NOT LIKE 的 DATE 两侧参数复用 YYYY-MM-DD 规范文本转换，消除 LEFT 原文件行 98 的真实绑定拒绝；DATE ILIKE、其他时间类型及新增持久 LIKE 视图仍拒绝。LPAD/RPAD、CONCAT_WS、UPPER/LOWER 基线已完整，未重做实现。
+- Validation：同一 `64826fd3…` 串行 40 份未改官方原文件全部严格完整；四份新增验收，36 份保持；原 34 执行 12、新增 2、另 22 未在最终范围执行。404 组源码/原型/生产 SQL 一致，18 Rust/1 客户端及 build/Clippy/fmt/inventory 通过；1 项旧读取器条件测试未运行。
+- Limitations：OCT 探索 **39/6/1/0** 保留，历史失败不提升；只接受 40 文件子范围，字符串整块仍未通过。完整 wire 未核；未跑 make check/1009/历史守护。无新依赖、ABI、持久格式或部署；两处编排/命令错误已留证。[逐文件与审计](docs/mo-regression.md#2026-11-14-date-like-与-padding-拼接大小写四文件验收)。
+
 ### 2026-11-14 — POSITION 与有界标量 EXPLAIN
 
 - Added：POSITION 的 IN 语法复用 LOCATE 转换/搜索/预算；无来源、无额外子句的标量 EXPLAIN 走真实准备绑定，输出实际 Project/Values Scan，不求投影值。逗号调用、其余 EXPLAIN 形状和新持久表达式明确拒绝；无新依赖、ABI、格式或部署。

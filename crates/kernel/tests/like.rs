@@ -110,7 +110,6 @@ fn numeric_like_uses_exact_type_aware_strings_for_both_operands() {
     );
     for invalid in [
         "SELECT CAST(1 AS BOOL) LIKE '1'",
-        "SELECT CAST('2024-01-01' AS DATE) LIKE '2024%'",
         "SELECT CAST('[1]' AS JSON) LIKE '%'",
         "SELECT (1.2/2) LIKE '%'",
     ] {
@@ -140,6 +139,123 @@ fn numeric_like_uses_exact_type_aware_strings_for_both_operands() {
     assert_eq!(
         sql(&mut s, "SELECT hit FROM output").rows,
         vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn date_like_uses_canonical_strings_without_expanding_ilike_or_other_temporal_types() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    for (query, expected) in [
+        (
+            "SELECT CAST('0001-01-01' AS DATE) LIKE '0001%'",
+            Cell::Int(1),
+        ),
+        (
+            "SELECT CAST('2024-02-29' AS DATE) NOT LIKE '2024-02-__'",
+            Cell::Int(0),
+        ),
+        (
+            "SELECT '2024-02-29' LIKE CAST('2024-02-29' AS DATE)",
+            Cell::Int(1),
+        ),
+        (
+            "SELECT CAST('9999-12-31' AS DATE) LIKE CAST('9999-12-31' AS DATE)",
+            Cell::Int(1),
+        ),
+        ("SELECT CAST(NULL AS DATE) LIKE '%'", Cell::Null),
+        (
+            "SELECT CAST('2024-02-29' AS DATE) NOT LIKE NULL",
+            Cell::Null,
+        ),
+    ] {
+        let reply = sql(&mut s, query);
+        assert_eq!(reply.rows, vec![vec![expected]], "{query}");
+        assert_eq!(reply.columns[0].kind, "boolean", "{query}");
+    }
+    for invalid in [
+        "SELECT CAST('2024-02-29' AS DATE) ILIKE '2024%'",
+        "SELECT '2024-02-29' ILIKE CAST('2024-02-29' AS DATE)",
+        "SELECT CAST('2024-02-29 00:00:00' AS DATETIME) LIKE '%'",
+        "SELECT CAST('2024-02-29 00:00:00' AS TIMESTAMP) LIKE '%'",
+        "SELECT CAST('12:00:00' AS TIME) LIKE '%'",
+    ] {
+        assert!(s.execute(invalid, &[], false).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn date_like_columns_parameters_and_writes_keep_nulls_and_failure_atomicity() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE dates(id INT PRIMARY KEY,d DATE,hit BOOL)",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO dates VALUES(1,'0001-01-01',false),(2,'2024-02-29',false),(3,NULL,NULL)",
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT COUNT(*) FROM dates WHERE d LIKE '0001-01-01'"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(sql(&mut s, "SELECT a.id FROM dates a JOIN dates b ON a.id=b.id WHERE b.d LIKE '2024%' ORDER BY a.id").rows, vec![vec![Cell::Int(2)]]);
+    let query = "SELECT d LIKE ?,? LIKE d,d LIKE CAST(? AS DATE) FROM dates ORDER BY id";
+    assert_eq!(s.execute(query, &[], true).unwrap().parameters, 3);
+    assert_eq!(
+        s.execute(
+            query,
+            &[
+                Cell::Text("2024%".into()),
+                Cell::Text("0001-01-01".into()),
+                Cell::Text("2024-02-29".into())
+            ],
+            false
+        )
+        .unwrap()
+        .rows,
+        vec![
+            vec![Cell::Int(0), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(1), Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Null, Cell::Null, Cell::Null]
+        ]
+    );
+    assert_eq!(
+        sql(&mut s, "UPDATE dates SET hit=true WHERE d LIKE '2024%'").affected,
+        1
+    );
+    let error = s
+        .execute(
+            "UPDATE dates SET hit=false WHERE d LIKE ?",
+            &[Cell::Text("_".repeat(4097))],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 1037);
+    assert_eq!(
+        sql(&mut s, "SELECT hit FROM dates WHERE id=2").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert!(
+        s.execute(
+            "CREATE VIEW date_matches AS SELECT d LIKE '2024%' AS hit FROM dates",
+            &[],
+            false
+        )
+        .is_err()
+    );
+    assert_eq!(
+        sql(&mut s, "DELETE FROM dates WHERE d NOT LIKE '2024%'").affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT COUNT(*) FROM dates").rows,
+        vec![vec![Cell::Int(2)]]
     );
 }
 
