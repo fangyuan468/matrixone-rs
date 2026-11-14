@@ -5,24 +5,59 @@ use crate::types::Row;
 use sqlparser::ast::{SelectItem, SetExpr};
 
 pub(super) fn source(command: &Command) -> Option<&sqlparser::ast::Query> {
-    let Command::Insert(insert, _) = command else {
-        return None;
+    let query = match command {
+        Command::Insert(insert, _) => insert.source.as_deref()?,
+        Command::Create(create, ..) => create.query.as_deref()?,
+        _ => return None,
     };
-    let query = insert.source.as_deref()?;
     matches!(query.body.as_ref(), SetExpr::Select(_)).then_some(query)
 }
 
 pub(super) fn materialize(
     session: &Session,
-    command: &Command,
+    mut command: Command,
     view: &View<'_>,
     context: EvalContext<'_>,
     prepare: bool,
-) -> Result<Option<Vec<Row>>> {
-    let Some(query) = source(command) else {
-        return Ok(None);
+) -> Result<(Command, Option<Vec<Row>>)> {
+    let Some(query) = source(&command).cloned() else {
+        return Ok((command, None));
     };
-    let Command::Insert(insert, _) = command else {
+    if matches!(command, Command::Create(..)) {
+        let subqueries = subquery::Execution::new(session, view, context);
+        let context = EvalContext {
+            subqueries: Some(&subqueries),
+            ..context
+        };
+        // CTAS derives its table from the complete source query. LIMIT and
+        // OFFSET therefore remain query clauses, including for empty input.
+        let (_, schema) = derived_query::select(session, &query, view, context, true)?;
+        let schema = crate::schema::ctas_schema(schema)?;
+        let Command::Create(_, _, inferred) = &mut command else {
+            unreachable!();
+        };
+        *inferred = Some(schema.clone());
+        if prepare {
+            return Ok((command, Some(Vec::new())));
+        }
+        let (reply, actual) =
+            derived_query::select_unbounded(session, &query, view, context, false)?;
+        if schema.fields.len() != actual.fields.len()
+            || schema
+                .fields
+                .iter()
+                .zip(&actual.fields)
+                .any(|(expected, actual)| {
+                    expected.kind != actual.kind || expected.float_display != actual.float_display
+                })
+        {
+            return Err(storage(
+                "CREATE TABLE AS source schema changed during execution",
+            ));
+        }
+        return Ok((command, Some(reply.rows)));
+    }
+    let Command::Insert(insert, _) = &command else {
         unreachable!();
     };
     let target = crate::schema::table_name(&insert.table_name, context.database)?;
@@ -41,7 +76,7 @@ pub(super) fn materialize(
     };
     // Bind and authorize even for an empty source. A zero-row SELECT must not
     // hide an invalid column count or a revoked source privilege.
-    let (_, schema) = derived_query::select(session, query, view, context, true)?;
+    let (_, schema) = derived_query::select(session, &query, view, context, true)?;
     if columns.len() != schema.fields.len() {
         return Err(crate::write::value_count(1));
     }
@@ -122,9 +157,9 @@ pub(super) fn materialize(
         }
     }
     if prepare {
-        return Ok(Some(Vec::new()));
+        return Ok((command, Some(Vec::new())));
     }
-    let (reply, actual) = derived_query::select_unbounded(session, query, view, context, false)?;
+    let (reply, actual) = derived_query::select_unbounded(session, &query, view, context, false)?;
     if schema.fields.len() != actual.fields.len()
         || schema
             .fields
@@ -159,5 +194,5 @@ pub(super) fn materialize(
             }
         }
     }
-    Ok(Some(rows))
+    Ok((command, Some(rows)))
 }

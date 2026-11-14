@@ -623,7 +623,7 @@ pub(crate) fn execute(
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
-        Command::Create(create, extracted_index_options) => {
+        Command::Create(mut create, extracted_index_options, inferred_schema) => {
             let name = table_name(&create.name, database)?;
             protect_system_table(&view, &name)?;
             view.database_exists(name.split('.').next().unwrap())?;
@@ -639,7 +639,10 @@ pub(crate) fn execute(
                     format!("table {} already exists", name.rsplit('.').next().unwrap()),
                 ));
             }
-            let mut schema = schema(&create, true, &extracted_index_options)?;
+            let mut schema = match inferred_schema {
+                Some(schema) => schema,
+                None => schema(&create, true, &extracted_index_options)?,
+            };
             for field in &mut schema.fields {
                 bind_timestamp_default(field, context)?;
             }
@@ -752,6 +755,38 @@ pub(crate) fn execute(
                 crate::ownership::checkpoint("column_comment_catalog_written")?;
             }
             crate::ownership::record(tx, context.tenant, &name, role)?;
+            if let Some(query) = create.query.take() {
+                let insert = Insert {
+                    or: None,
+                    ignore: false,
+                    into: true,
+                    table_name: create.name.clone(),
+                    table_alias: None,
+                    columns: Vec::new(),
+                    overwrite: false,
+                    source: Some(query),
+                    partitioned: None,
+                    after_columns: Vec::new(),
+                    table: false,
+                    on: None,
+                    returning: None,
+                    replace_into: false,
+                    priority: None,
+                    insert_alias: None,
+                };
+                // The catalog mutation has started. Finish the bounded insert
+                // just as other multi-step DDL finishes its related cleanup.
+                let finish = AtomicBool::new(false);
+                execute(
+                    (Command::Insert(insert, 0), selected_rows),
+                    tx,
+                    context,
+                    &finish,
+                    sequences,
+                    role,
+                    initialize_format,
+                )?;
+            }
             Ok(Reply::default())
         }
         Command::CreateIndex(object, name, columns, unique, options) => {

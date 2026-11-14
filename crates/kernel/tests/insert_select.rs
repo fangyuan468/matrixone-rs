@@ -214,3 +214,126 @@ fn insert_select_source_rows_are_not_client_result() {
         vec![vec![Cell::Int(145)]]
     );
 }
+
+#[test]
+fn create_table_as_preserves_query_clauses_and_infers_schema() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE x1(a INT, b INT)");
+    sql(&mut session, "INSERT INTO x1 VALUES(1,10),(2,20),(3,30)");
+
+    sql(&mut session, "CREATE TABLE x2 AS SELECT * FROM x1 LIMIT 10");
+    assert_eq!(
+        sql(&mut session, "SELECT a,b FROM x2 ORDER BY a").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(10)],
+            vec![Cell::Int(2), Cell::Int(20)],
+            vec![Cell::Int(3), Cell::Int(30)],
+        ]
+    );
+
+    let statement = "CREATE TABLE limited AS SELECT a AS id,b+1 AS value FROM x1 WHERE a>1 ORDER BY a DESC LIMIT 1 OFFSET 1";
+    session.execute(statement, &[], true).unwrap();
+    assert!(
+        session
+            .execute("SELECT * FROM limited", &[], false)
+            .is_err()
+    );
+    sql(&mut session, statement);
+    assert_eq!(
+        sql(&mut session, "SELECT id,value FROM limited").rows,
+        vec![vec![Cell::Int(2), Cell::Int(21)]]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE empty_copy AS SELECT a,b FROM x1 WHERE a<0 LIMIT 1",
+    );
+    assert!(
+        sql(&mut session, "SELECT * FROM empty_copy")
+            .rows
+            .is_empty()
+    );
+    sql(&mut session, "INSERT INTO empty_copy VALUES(4,40)");
+    assert_eq!(
+        sql(&mut session, "SELECT a,b FROM empty_copy").rows,
+        vec![vec![Cell::Int(4), Cell::Int(40)]]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE defaults(a INT NOT NULL DEFAULT 7,b INT)",
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE default_copy AS SELECT a AS id FROM defaults WHERE FALSE",
+    );
+    sql(&mut session, "INSERT INTO default_copy VALUES()");
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM default_copy").rows,
+        vec![vec![Cell::Int(7)]]
+    );
+    assert!(
+        session
+            .execute("INSERT INTO default_copy VALUES(NULL)", &[], false)
+            .is_err()
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE default_star AS SELECT * FROM defaults WHERE FALSE",
+    );
+    sql(&mut session, "INSERT INTO default_star(b) VALUES(1)");
+    assert_eq!(
+        sql(&mut session, "SELECT a,b FROM default_star").rows,
+        vec![vec![Cell::Int(7), Cell::Int(1)]]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TEMPORARY TABLE temporary_copy AS SELECT a,b FROM x1 ORDER BY a LIMIT 1",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT a,b FROM temporary_copy").rows,
+        vec![vec![Cell::Int(1), Cell::Int(10)]]
+    );
+}
+
+#[test]
+fn create_table_as_validates_before_create_and_rolls_back() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE source(a INT, b INT)");
+    sql(&mut session, "INSERT INTO source VALUES(1,10)");
+
+    for statement in [
+        "CREATE TABLE invalid AS SELECT missing FROM source LIMIT 1",
+        "CREATE TABLE invalid AS SELECT a AS same,b AS same FROM source",
+        "CREATE TABLE invalid(a INT) AS SELECT a FROM source",
+    ] {
+        assert!(
+            session.execute(statement, &[], false).is_err(),
+            "{statement}"
+        );
+        assert!(
+            session
+                .execute("SELECT * FROM invalid", &[], false)
+                .is_err()
+        );
+    }
+
+    sql(&mut session, "BEGIN");
+    sql(
+        &mut session,
+        "CREATE TABLE rolled_back AS SELECT a,b FROM source LIMIT 1",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT a,b FROM rolled_back").rows,
+        vec![vec![Cell::Int(1), Cell::Int(10)]]
+    );
+    sql(&mut session, "ROLLBACK");
+    assert!(
+        session
+            .execute("SELECT * FROM rolled_back", &[], false)
+            .is_err()
+    );
+}

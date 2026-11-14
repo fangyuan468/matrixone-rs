@@ -268,7 +268,7 @@ pub(crate) enum Command {
     Describe(ObjectName, bool),
     ShowCreate(ObjectName),
     ShowIndex(ObjectName),
-    Create(CreateTable, Vec<IndexOptions>),
+    Create(CreateTable, Vec<IndexOptions>, Option<Schema>),
     CreateIndex(ObjectName, String, Vec<String>, bool, IndexOptions),
     DropIndex(ObjectName, String, bool),
     AlterAddColumn(ObjectName, Field, Option<MySQLColumnPosition>),
@@ -2246,6 +2246,26 @@ fn classify_with_index_options(
                     "parameters in CREATE TABLE are not implemented",
                 ));
             }
+            let source = create
+                .query
+                .as_ref()
+                .map(|query| {
+                    if !create.columns.is_empty() || !create.constraints.is_empty() {
+                        return Err(Error::unsupported(
+                            "CREATE TABLE AS with explicit column definitions is not implemented",
+                        ));
+                    }
+                    if !matches!(query.body.as_ref(), SetExpr::Select(_)) {
+                        return Err(Error::unsupported(
+                            "CREATE TABLE AS source is not implemented",
+                        ));
+                    }
+                    match classify(Statement::Query(query.clone()), 0, check_shape)? {
+                        Command::Select(..) => Ok(format!(" AS {query}")),
+                        _ => unreachable!(),
+                    }
+                })
+                .transpose()?;
             // Comments are validated and retained by schema(), not by this
             // clause-shape comparison. AST Display is not a lossless MySQL
             // string serializer (notably for a backslash before a quote).
@@ -2259,10 +2279,15 @@ fn classify_with_index_options(
                 .map(ToString::to_string)
                 .collect::<Vec<_>>();
             definitions.extend(create.constraints.iter().map(ToString::to_string));
+            let definitions = if source.is_some() {
+                String::new()
+            } else {
+                format!(" ({})", definitions.join(", "))
+            };
             supported(
                 &Statement::CreateTable(shape),
                 format!(
-                    "CREATE {}TABLE {}{} ({}){}{}{}",
+                    "CREATE {}TABLE {}{}{}{}{}{}{}",
                     if create.temporary { "TEMPORARY " } else { "" },
                     if create.if_not_exists {
                         "IF NOT EXISTS "
@@ -2270,7 +2295,7 @@ fn classify_with_index_options(
                         ""
                     },
                     create.name,
-                    definitions.join(", "),
+                    definitions,
                     create
                         .auto_increment_offset
                         .map(|v| format!(" AUTO_INCREMENT {v}"))
@@ -2284,13 +2309,15 @@ fn classify_with_index_options(
                         .collation
                         .as_ref()
                         .map(|v| format!(" COLLATE={v}"))
-                        .unwrap_or_default()
+                        .unwrap_or_default(),
+                    source.unwrap_or_default()
                 ),
             )?;
             schema(create, !check_shape, extracted_index_options)?;
             Ok(Command::Create(
                 create.clone(),
                 extracted_index_options.to_vec(),
+                None,
             ))
         }
         Statement::CreateIndex(create) if count == 0 => {

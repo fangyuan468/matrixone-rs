@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — CTAS SELECT 子句（含 LIMIT/OFFSET）与 Schema 推导
+
+- Added/Changed：对照固定 MO `tree/create.go::CreateTable`、`build_ddl.go::{genAsSelectCols,buildTableDefs}` 和 `compile/ddl.go::Scope.CreateTable`，在 `sql.rs` 保留 CTAS 的完整 AS 查询并复用 SELECT 形状校验；`insert_select.rs` 在同一事务 View 推导 Schema、绑定并物化来源，`schema.rs` 校验列数和重名，`Command::Create` 仅携带执行期 Schema。`write.rs` 建表后构造内部 INSERT，复用现有类型转换、索引、约束和原子提交；`query.rs` 为通配及未限定直接列传播 nullable/default/float display。覆盖 WHERE/ORDER BY/LIMIT/OFFSET、空结果、prepare、临时表及事务回滚，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `11e77ad7…` 串行回放未改 `join/join.sql` **174 成功/6 失败/0 官方忽略**，第 199 行 CTAS 和第 203 行 DROP 成功，新增成功 2 条、丢失成功 0 条、新增失败 0 条；第 176–178、192 行失败字段逐字不变，第 200/201 行仍由既有 JOIN 4 MiB 中间物化预算拒绝。`subquery/subquery-with-in.sql` **706/8/21**，成功及失败日志逐字一致。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。`insert_select` **6/6**、定向 Clippy、make build、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、104709 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-ctas-select-子句含-limitoffset与-schema-推导)。
+- Limitations：`bounded_ctas_query_clause_subscope_accepted=true`、`ctas_limit_offset_query_clause_accepted=true`、`ctas_schema_inference_subscope_accepted=true`、`ctas_direct_column_default_inheritance_subscope_accepted=true` 仅指现有直接 SELECT 能力内的 CTAS 子范围。显式列定义/约束、集合操作来源、限定直接列默认值继承、完整 CTAS 类型/约束、无序扫描物理行序一致和后续大结果 JOIN 未验收；`full_ctas_support=false`、`ctas_follow_on_join_accepted=false`，完整 JOIN、子查询和 wire 未验收。既有 SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 语义保持。数值 INSERT、完整 mo_indexes、诊断、括号 UNION、spill、事务隔离与锁、协议及持久恢复保持缺口。未跑 make check、1009、历史长清单、rightjoin/fullouterjoin 或其他已交付 SQL 子块；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — SOME/ANY 量化比较与 WHERE/HAVING 聚合语义前置校验
 
 - Added/Changed：对照固定 MO `flatten_subquery.go::{flattenSubquery,generateRowComparison}`、`where_binder.go::BindAggFunc` 和 `having_binder.go::BindColRef`，在 `bind.rs`/`expr.rs` 接入标量 SOME/ANY 的六种比较及三态 NULL、空集、NOT、独立/相关子查询和 prepare/execute。`context.rs` 复用现有 Subqueries 边界，`engine/subquery.rs` 的等值 ANY 直接走 IN 哈希/MARK，其余比较复用物化 rows 和原比较预算；`aggregate.rs` 在当前查询 WHERE 上先于参数及相关列绑定拒绝聚合，嵌套子查询各自校验，HAVING 继续复用既有 GROUP BY 列检查。无新执行器、依赖、ABI、wire、spill 或格式变化，最大格式 v66。

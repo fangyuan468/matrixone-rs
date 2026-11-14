@@ -239,7 +239,7 @@ pub(crate) fn schema(
     if let Some(name) = &create.collation {
         validate_collation_name(name)?;
     }
-    if create.columns.is_empty() || create.columns.len() > 64 {
+    if (create.columns.is_empty() && create.query.is_none()) || create.columns.len() > 64 {
         return Err(Error::unsupported("table requires 1..64 columns"));
     }
     let mut fields = Vec::new();
@@ -522,6 +522,20 @@ pub(crate) fn schema(
         sequence: None,
         view: false,
     })
+}
+
+pub(crate) fn ctas_schema(mut schema: Schema) -> Result<Schema> {
+    if schema.fields.is_empty() || schema.fields.len() > 64 {
+        return Err(Error::unsupported("table requires 1..64 columns"));
+    }
+    let mut names = HashSet::new();
+    for field in &mut schema.fields {
+        field.name = ident(&field.name)?;
+        if !names.insert(field.name.clone()) {
+            return Err(Error::new(1060, "42S21", "duplicate column"));
+        }
+    }
+    Ok(schema)
 }
 
 pub(crate) fn multiple_primary() -> Error {

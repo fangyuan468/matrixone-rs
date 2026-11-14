@@ -1,0 +1,330 @@
+{
+  "date": "2026-11-15",
+  "scope": "CTAS 完整 SELECT 子句、查询 Schema 推导与既有 INSERT SELECT 写入",
+  "conclusion": "Confirmed（有界共同机制）：CTAS 保留现有支持的 SELECT 及 LIMIT/OFFSET，推导持久 Schema 并在同一写事务复用 INSERT SELECT。官方 join 第199、203行直接恢复，新增成功2、丢失成功0、新增失败0；200/201仍由JOIN中间物化预算拒绝。完整CTAS、JOIN和wire未验收。",
+  "base_head": "fa63808b9d6f6ace93bc5f091eb1c4e56871d0d9",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "11e77ad703de71cd345cca91b49111a240a4d29e94289cb92d719274a2dfd3eb",
+  "binary_mtime": "2026-11-15 05:59:26 +0800",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "无新增依赖、执行器、ABI、wire、spill、持久字段或格式版本；Command仅携带执行期Schema，最大存储格式保持v66",
+  "mo_source_functions": {
+    "pkg/sql/parsers/tree/create.go::CreateTable": "AsSource/IsAsSelect保存完整SELECT，LIMIT属于查询。",
+    "pkg/sql/plan/build_ddl.go::genAsSelectCols": "绑定完整Select，从ProjectList推导列名、类型、nullable及直接源列默认值。",
+    "pkg/sql/plan/build_ddl.go::buildTableDefs": "生成INSERT INTO new_table SELECT ... FROM (<完整AsSource>)，不在DDL层单独截断。",
+    "pkg/sql/compile/ddl.go::Scope.CreateTable": "建表后执行CreateAsSelectSql。"
+  },
+  "rust_adaptation": "sql.rs保留AS查询并复用SELECT子句校验；insert_select.rs在同一事务View绑定和物化来源，schema.rs校验推导列，Command::Create携带执行期Schema。write.rs建表后构造内部Insert并复用现有写入、索引、默认值和原子提交。query.rs为通配及未限定直接列保留nullable/default。Rust行式路径没有MO计划树，因此直接传递Schema和AST，不移植向量算子。",
+  "scope_boundaries": "接受无显式列定义/约束的CREATE [TEMPORARY] TABLE AS直接SELECT，源查询沿用现有能力并保留WHERE/ORDER BY/LIMIT/OFFSET；覆盖空结果、prepare、事务回滚及通配/未限定直接列的默认值和NOT NULL继承。显式列定义、集合操作来源、限定直接列默认值继承、完整CTAS类型/约束、无序扫描行集与MO物理顺序一致、后续大结果JOIN不在接受范围。",
+  "resource_boundaries": "复用现有查询、INSERT SELECT、事务View、鉴权、取消和写预算。JOIN候选及4 MiB中间物化限制未放宽；没有新增线程、缓存、spill或执行器。",
+  "accepted_semantics": {
+    "bounded_ctas_query_clause_subscope_accepted": true,
+    "ctas_limit_offset_query_clause_accepted": true,
+    "ctas_schema_inference_subscope_accepted": true,
+    "ctas_direct_column_default_inheritance_subscope_accepted": true,
+    "full_ctas_support": false,
+    "ctas_follow_on_join_accepted": false,
+    "any_some_quantified_comparison_accepted": true,
+    "bounded_any_some_scalar_quantified_comparison_accepted": true,
+    "where_aggregate_semantic_validation_accepted": true,
+    "having_group_column_semantics_subscope_accepted": true,
+    "quantified_in_left_operand_shape_accepted": true,
+    "in_epoch_temporal_numeric_comparison_accepted": true,
+    "nested_parenthesized_scalar_in_shape_accepted": true,
+    "nested_parenthesized_union_parser_accepted": false,
+    "real_double_alias_subscope_accepted": true,
+    "bounded_update_delete_in_subquery_subscope_accepted": true,
+    "bounded_union_branch_type_alignment_subscope_accepted": true,
+    "bounded_correlated_outer_reference_subscope_accepted": true,
+    "bounded_independent_row_valued_in_mark_hash_subscope_accepted": true,
+    "bounded_independent_single_column_in_mark_hash_subscope_accepted": true,
+    "join_official_file_strict_accepted": false,
+    "subquery_with_in_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_subquery_support": false,
+    "full_join_support": false,
+    "full_dml_support": false,
+    "full_wire_metadata_verified": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "join/join.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 174,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-ctas-final-join-20261115",
+      "runner_console": "target/mo-regression/ctas-final-20261115-console/join.txt",
+      "runner_console_sha256": "1d3437f9b956a0ef582d46784d8ef8ab06ac95b1e306a439d13b860c13e86b27",
+      "record": "compatibility/results/2026-11-15-ctas-join-final-regression-macos-arm64.json",
+      "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+      "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1",
+      "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "aa561213686ea22a3c0059452277e1ece830a71ec366ffe3aeedb80df1697c9d",
+        "first-mismatches.json": "84c0f4ae60b64cd4f99e1b41354a03e33b647062da6aa8b148c68dc16f11d285",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "1e2ba1c0a15ceeffdb6ca796e705d3bc92493f89895ac3eaccd5deed511bff82",
+        "server.log": "57fe3bdf26910c38013215ccc8dae83dea0f2e7ac457b69d4744a84ad533506d",
+        "success.txt": "2c692fdd2aca146a71932a4737ce584c6ccfb402c9ca2fd1fefbc3d828af3655",
+        "summary.json": "f00d6c867c267235b7d94e1e3b181cc6e51d23658092d4e249a616d517d8e135",
+        "tester.log": "40e9193be84d1a1e67feee4749826e9ce0c48f08337d781d174bd702841c0673",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "subquery/subquery-with-in.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 706,
+        "failed": 8,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-ctas-final-subquery-with-in-20261115",
+      "runner_console": "target/mo-regression/ctas-final-20261115-console/subquery-with-in.txt",
+      "runner_console_sha256": "8c4eb7260c5a0da7afe46661c4d65811d0dd14ed85c0e5d1be115883a57ee2a1",
+      "record": "compatibility/results/2026-11-15-ctas-subquery-with-in-final-regression-macos-arm64.json",
+      "case_sha256": "55b306ad718695766b0d383f67e223c0ab5db926999d2f11603f8e615f9bf4f5",
+      "result_sha256": "b297078d7d5f0031adc2979553658fbe010f1c0968ffcc146bc58685220f68d8",
+      "case_result_sha256": "56d558172242617d1c5ab880adbf5ecd6e497451d95fff3bf950a98006a1b686",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "199c6f67e77d1f85ecac59b91be6df00aafad8e38d6b0fb342b344ae6a9e4c33",
+        "first-mismatches.json": "7d658b56559c62e134781fd35fef831c61c74b49d402b62a238249ead10ae2e0",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "3f3eb34d9d8e6d070b834ac51efefd0f6df6b675710ccbacf9d6ed37f88109ed",
+        "server.log": "37cf96a7c47f63f820576262786f926a033f2940b76792a25d97af74b4cb1396",
+        "success.txt": "6fcd9bcbd8a923ce0ad190216e35a00dc73feafbb1846d523536ec753cce43c8",
+        "summary.json": "4dabec30521986deb74d8de1736352616f727aadf2f354c54c5fcf142f204c8d",
+        "tester.log": "b18e9e3c21949a43179186cf6d2638e45a3ba0ffb1395540d171f88df483ca76",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "line_comparison": {
+    "join/join.sql": {
+      "baseline_evidence": "target/mo-regression/gg-any-some-final-join-20261115",
+      "final_evidence": "target/mo-regression/gg-ctas-final-join-20261115",
+      "baseline_summary": {
+        "success": 172,
+        "failed": 8,
+        "ignored": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 174,
+        "failed": 6,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "recovered_failures": [
+        {
+          "row": 199,
+          "sql": "create table x2 as select * from x1 limit 10;",
+          "baseline_actual": "statement contains unsupported clauses"
+        },
+        {
+          "row": 203,
+          "sql": "drop table x2;",
+          "baseline_actual": "no such table join.x2"
+        }
+      ],
+      "new_failure_rows": [],
+      "lost_successes": [],
+      "added_successes": [
+        "[cases/join/join.sql]:create table x2 as select * from x1 limit 10;",
+        "[cases/join/join.sql]:drop table x2;"
+      ],
+      "unchanged_failure_rows": [
+        176,
+        177,
+        178,
+        192
+      ],
+      "reclassified_failures": [
+        {
+          "row": 200,
+          "sql": "select count(*) from x2 inner join x1 on x1.a = x2.a;",
+          "baseline_actual": "no such table join.x2",
+          "final_actual": "join intermediate exceeds 4 MiB"
+        },
+        {
+          "row": 201,
+          "sql": "select * from x2 inner join x1 on x1.a = x2.a order by x1.a limit 10;",
+          "baseline_actual": "no such table join.x2",
+          "final_actual": "join intermediate exceeds 4 MiB"
+        }
+      ],
+      "old_success_is_strict_subsequence": true,
+      "success_log_byte_identical": false,
+      "error_log_byte_identical": false
+    },
+    "subquery/subquery-with-in.sql": {
+      "baseline_evidence": "target/mo-regression/gg-any-some-final-subquery-with-in-20261115",
+      "final_evidence": "target/mo-regression/gg-ctas-final-subquery-with-in-20261115",
+      "baseline_summary": {
+        "success": 706,
+        "failed": 8,
+        "ignored": 21
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 706,
+        "failed": 8,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "recovered_failures": [],
+      "new_failure_rows": [],
+      "lost_successes": [],
+      "added_successes": [],
+      "unchanged_failure_rows": [
+        10,
+        11,
+        33,
+        34,
+        553,
+        1123,
+        1124,
+        1186
+      ],
+      "reclassified_failures": [],
+      "old_success_is_strict_subsequence": false,
+      "success_log_byte_identical": true,
+      "error_log_byte_identical": true
+    }
+  },
+  "ctas_wire_probe": {
+    "scope": "与官方194–201行同形的合成数据，使用一次性本地服务和MySQL客户端，只读取新建x2",
+    "actual_group_counts": [
+      {
+        "a": 1,
+        "count": 1
+      },
+      {
+        "a": 2,
+        "count": 1
+      },
+      {
+        "a": 3,
+        "count": 1
+      },
+      {
+        "a": 42,
+        "count": 7
+      }
+    ],
+    "actual_rows": [
+      [
+        1,
+        1
+      ],
+      [
+        2,
+        2
+      ],
+      [
+        3,
+        3
+      ],
+      [
+        42,
+        1
+      ],
+      [
+        42,
+        2
+      ],
+      [
+        42,
+        3
+      ],
+      [
+        42,
+        4
+      ],
+      [
+        42,
+        5
+      ],
+      [
+        42,
+        6
+      ],
+      [
+        42,
+        7
+      ]
+    ],
+    "limit_row_count_verified": true,
+    "unordered_source_matches_mo_physical_order": false,
+    "follow_on_join_verified": false
+  },
+  "tests": [
+    {
+      "command": "cargo test -p mors-kernel --test insert_select",
+      "passed": 6,
+      "failed": 0,
+      "ignored": 0,
+      "console": "target/mo-regression/ctas-final-20261115-console/insert_select.txt",
+      "console_sha256": "4393a4a470bf359af711c7a9e37ac993ec83bc4e91e3dd38fbce1ebf274fcf39"
+    },
+    {
+      "command": "cargo clippy -p mors-kernel --lib --test insert_select --locked -- -D warnings -A clippy::collapsible_if",
+      "passed": true,
+      "console": "target/mo-regression/ctas-final-20261115-console/clippy.txt",
+      "console_sha256": "99f71393b9903dca098310bb446022a4bdee195ea9996f351a787195555210a6"
+    }
+  ],
+  "verification": {
+    "make_build": true,
+    "cargo_fmt": true,
+    "make_inventory": true,
+    "inventory": {
+      "code_files": 408,
+      "physical_lines": 104709
+    },
+    "git_diff_check": true,
+    "make_check": false,
+    "suite_1009": false,
+    "rightjoin_fullouterjoin": false
+  },
+  "development_notes": "首轮Clippy完整日志发现query.rs新增map_or触发unnecessary_map_or，改为is_none_or后Clippy及6项测试通过。rtk摘要曾显示No issues found但命令退出101，以rtk proxy完整日志为准。首轮官方JOIN即得到最终174/6；未为200/201扩做JOIN流式或Top-N。"
+}

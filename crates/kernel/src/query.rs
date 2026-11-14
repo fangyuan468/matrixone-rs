@@ -468,7 +468,7 @@ where
                         auto_increment: false,
                         float_display: field.float_display,
                         sequence_slot: None,
-                        default: None,
+                        default: field.default.clone(),
                         comment: String::new(),
                     });
                 }
@@ -515,21 +515,21 @@ where
                         })
                         .unwrap_or_else(|| heading.to_string()),
                 };
-                let float_display = match heading {
+                let source_field = match heading {
                     Expr::Identifier(name) => schema.as_ref().and_then(|schema| {
                         let index = crate::schema::field_index(schema, &name.value).ok()?;
-                        schema.fields[index].float_display
+                        schema.fields.get(index)
                     }),
                     _ => None,
                 };
                 let field = Field {
                     name: name.clone(),
                     kind: kind.clone(),
-                    nullable: true,
+                    nullable: source_field.is_none_or(|field| field.nullable),
                     auto_increment: false,
-                    float_display,
+                    float_display: source_field.and_then(|field| field.float_display),
                     sequence_slot: None,
-                    default: None,
+                    default: source_field.and_then(|field| field.default.clone()),
                     comment: String::new(),
                 };
                 let mut column = match heading {

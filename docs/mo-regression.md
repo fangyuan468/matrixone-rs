@@ -1,5 +1,35 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 CTAS SELECT 子句（含 LIMIT/OFFSET）与 Schema 推导
+
+Confirmed（有界共同机制，`11e77ad7…`）：固定 MO `pkg/sql/parsers/tree/create.go::CreateTable` 以 `AsSource/IsAsSelect` 保存完整 SELECT，LIMIT/OFFSET 属于来源查询；`pkg/sql/plan/build_ddl.go::genAsSelectCols` 绑定完整 Select 并从 `ProjectList` 推导列名、类型、nullable 及直接源列默认值，`buildTableDefs` 生成 `INSERT INTO new_table SELECT ... FROM (<AsSource>)`；`pkg/sql/compile/ddl.go::Scope.CreateTable` 建表后执行 `CreateAsSelectSql`。
+
+Rust 没有 MO 的计划树和向量算子，因此在现有 AST、行式 Schema 和 staged write 边界改编。`sql.rs` 保留 AS 查询，递归复用 SELECT 形状校验并在 canonical SQL 中保留来源；显式列定义/约束及非直接 SELECT 来源明确拒绝。`insert_select.rs` 同时识别 INSERT SELECT 和 CTAS，在同一事务 View 绑定并物化完整来源；prepare 也推导和校验 Schema，空输入不会隐藏无效列或权限错误。`schema.rs::ctas_schema` 校验 1..64 列、标识符和重名，`Command::Create` 仅携带执行期推导的 `Option<Schema>`。
+
+`write.rs` 使用推导 Schema 建表，随后构造内部 INSERT，复用现有类型转换、默认值、约束、索引、行键、格式 gate 和同一事务原子提交。`query.rs` 为通配列及未限定直接列传播 nullable/default/float display；表达式和限定直接列不继承完整默认值元数据。来源执行继续复用 `derived_query` 的绑定、逐来源鉴权、子查询、OuterScope、取消和预算。无新依赖、执行器、线程、ABI、wire、spill、持久字段或格式变化，最大格式 v66。
+
+只接受无显式列定义/约束的 `CREATE [TEMPORARY] TABLE AS` 直接 SELECT 子范围，保留现有来源能力内的 WHERE/ORDER BY/LIMIT/OFFSET，覆盖空结果、prepare、事务回滚及通配/未限定直接列的默认值和 NOT NULL 继承。显式列定义、集合操作来源、限定直接列默认值继承、完整 CTAS 类型/约束和无序扫描物理行序一致不在本块；后续 JOIN 仍走原预算。
+
+最终同一冻结二进制 `11e77ad703de71cd345cca91b49111a240a4d29e94289cb92d719274a2dfd3eb`（mtime `2026-11-15 05:59:26 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-ctas-join-final-regression-macos-arm64.json) | 174 | 6 | 0 | 0 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-ctas-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误；tester exit 1 对应文件内真实剩余失败。相对紧邻候选 `03b99395…`，join **2 条新增成功、0 条丢失成功、0 条新增失败**：第 **199** 行 `create table x2 as select * from x1 limit 10;` 从 `statement contains unsupported clauses` 转为成功，第 **203** 行 `drop table x2;` 从缺表转为成功。旧成功日志是最终成功日志的严格子序列，仅插入这两条。
+
+join 第 **176、177、178、192** 行的 SQL、expected、actual 逐字不变，分别保留数值除法 INSERT 及级联、完整 `mo_indexes` 通配边界。第 **200/201** 行仍是失败，actual 从 `no such table join.x2` 改为 `join intermediate exceeds 4 MiB`，不计新增成功；本块未放宽 JOIN 候选或中间物化预算。subquery 第 **10、11、33、34、553、1123、1124、1186** 行及整个成功/失败日志与上一候选逐字一致。完整行号、SQL、旧/新 actual、成功日志和产物哈希见[机器审计](../compatibility/results/2026-11-15-ctas-final-audit-macos-arm64.json)。
+
+一次性本地服务与 MySQL 客户端探针使用官方第 194–201 行同形合成数据，确认 CTAS 的 LIMIT 写入 **10 行**：`a=1、2、3` 各一行，`a=42` 七行。源查询没有 ORDER BY，本块不保证与 MO 物理扫描顺序相同，也不为后续 JOIN 的结果期望调整扫描顺序。探针仅读取新建 `x2`，未把第 200/201 行记为通过；临时服务和数据已清理。
+
+`insert_select` 完整测试二进制 **6 通过、0 失败、0 忽略**。新增 `create_table_as_preserves_query_clauses_and_infers_schema` 覆盖官方同形 LIMIT、WHERE/ORDER BY/LIMIT/OFFSET、prepare 不建表、空结果 Schema、临时 CTAS、直接列和通配的 NOT NULL DEFAULT；新增 `create_table_as_validates_before_create_and_rolls_back` 覆盖缺失列、重名、显式列定义原子失败及显式事务回滚后无表。四个既有 INSERT SELECT 守护保持通过。
+
+make build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、104709 物理行**。lib+insert_select 的定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets` 严格门禁。开发期完整日志发现 `query.rs` 新增 `map_or` 触发 `unnecessary_map_or`，改为 `is_none_or` 后 Clippy 和六项测试通过；最终官方验收只使用上述冻结二进制。
+
+`bounded_ctas_query_clause_subscope_accepted=true`、`ctas_limit_offset_query_clause_accepted=true`、`ctas_schema_inference_subscope_accepted=true`、`ctas_direct_column_default_inheritance_subscope_accepted=true` 仅指上述子范围；`full_ctas_support=false`、`ctas_follow_on_join_accepted=false`、`join_official_file_strict_accepted=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_join_support=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`。既有 SOME/ANY、WHERE 聚合拒绝、HAVING 分组列、量化 IN 左操作数、epoch 时间数值比较、括号 IN、REAL 声明、DML IN、UNION 对齐、独立单列/行值 IN 与相关外层引用子范围保持接受。数值 INSERT、完整 mo_indexes、诊断、括号 UNION、spill、事务隔离与锁、协议和持久恢复保持缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+
 ## 2026-11-15 SOME/ANY 量化比较与 WHERE/HAVING 聚合语义前置校验
 
 Confirmed（有界共同机制，`03b99395…`）：固定 MO `pkg/sql/plan/flatten_subquery.go::flattenSubquery` 对 `SubqueryRef_ANY` 以原比较操作数生成 MARK 谓词，`generateRowComparison` 处理标量比较；`where_binder.go::BindAggFunc` 在绑定聚合参数前拒绝 WHERE 聚合，`having_binder.go::BindColRef` 对未匹配 GROUP BY 的 HAVING 列执行共同约束。ANY/SOME 使用 SQL 三态：空集为 FALSE，TRUE 短路，无 TRUE 且存在 UNKNOWN 时为 UNKNOWN。

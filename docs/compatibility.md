@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（CTAS SELECT 子句与 Schema 推导，`11e77ad7…`）：固定 MO `pkg/sql/parsers/tree/create.go::CreateTable` 以 `AsSource/IsAsSelect` 保存完整 SELECT；`pkg/sql/plan/build_ddl.go::genAsSelectCols` 从查询 `ProjectList` 推导列，`buildTableDefs` 生成保留完整来源的 INSERT SELECT；`pkg/sql/compile/ddl.go::Scope.CreateTable` 建表后执行该插入。
+
+`sql.rs` 保留 AS 查询并复用 SELECT 形状校验；`insert_select.rs` 在同一事务 View 绑定、推导 Schema 并物化完整来源，`schema.rs` 校验 1..64 列及重名，`Command::Create` 携带执行期 Schema。`write.rs` 建表后构造内部 INSERT，复用现有写入、类型转换、索引、约束和原子提交。`query.rs` 为通配及未限定直接列传播 nullable/default/float display。Rust 行式路径直接传递 AST 和 Schema，没有移植 MO 计划树或向量算子；无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终同一冻结二进制 `11e77ad703de71cd345cca91b49111a240a4d29e94289cb92d719274a2dfd3eb` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-ctas-join-final-regression-macos-arm64.json) | 174 | 6 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-ctas-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 1 / failed |
+
+相对紧邻候选，join **2 条新增成功、0 条丢失成功、0 条新增失败**：第 199 行 `CREATE TABLE x2 AS SELECT * FROM x1 LIMIT 10` 成功，第 203 行 DROP 因表已存在而成功。第 176–178、192 行的 SQL、expected、actual 逐字不变；第 200/201 行仍失败，actual 从缺表改为 `join intermediate exceeds 4 MiB`，不计新增成功。subquery 的成功和失败日志均逐字一致。完整证据见[回归记录](mo-regression.md#2026-11-15-ctas-select-子句含-limitoffset与-schema-推导)和[机器审计](../compatibility/results/2026-11-15-ctas-final-audit-macos-arm64.json)。
+
+`insert_select` **6 通过/0 失败/0 忽略**，其中两项新增 CTAS 守护覆盖 WHERE/ORDER BY/LIMIT/OFFSET、prepare、空结果、临时表、默认值/NOT NULL、非法来源原子失败和事务回滚。make build、fmt、inventory、diff check 和定向 Clippy 通过；inventory 为 **408 个代码文件、104709 物理行**。lib+insert_select 的 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。
+
+`bounded_ctas_query_clause_subscope_accepted=true`、`ctas_limit_offset_query_clause_accepted=true`、`ctas_schema_inference_subscope_accepted=true`、`ctas_direct_column_default_inheritance_subscope_accepted=true` 仅接受无显式列定义/约束的 CREATE [TEMPORARY] TABLE AS 直接 SELECT 子范围，来源能力沿用现有限制。显式列定义、集合操作来源、限定直接列默认值继承、完整 CTAS 类型/约束和无序扫描物理行序一致保持边界。一次性 MySQL 探针确认 LIMIT 写入 10 行；源查询无 ORDER BY，第 200/201 行后续 JOIN 仍受既有 4 MiB 中间物化预算限制，本块未扩做流式 JOIN 或 Top-N。`full_ctas_support=false`、`ctas_follow_on_join_accepted=false`、`selected_official_files_accepted=false`、`full_join_support=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`。既有 SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围保持接受。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（SOME/ANY 量化比较与 WHERE/HAVING 聚合语义前置校验，`03b99395…`）：固定 MO `plan/flatten_subquery.go::{flattenSubquery,generateRowComparison}` 以原操作数生成 ANY/MARK 比较，`plan/where_binder.go::BindAggFunc` 在参数绑定前拒绝 WHERE 聚合，`plan/having_binder.go::BindColRef` 执行 HAVING 分组列约束。
 
 `bind.rs`/`expr.rs` 绑定并执行标量 SOME/ANY 的六种比较，`context.rs` 沿用现有 Subqueries 边界。`engine/subquery.rs` 的等值 ANY 直接复用 IN 哈希/MARK，其余比较复用物化 rows、OuterScope、事务 View、鉴权、取消和原比较预算。`aggregate.rs` 在当前查询 WHERE 上前置拒绝聚合并跳过嵌套查询，使最内层违规 WHERE 独立报错；HAVING 继续使用既有 GROUP BY 列检查。无新执行器、依赖、ABI、wire、spill 或格式变化，最大格式 v66。

@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（CTAS SELECT 子句与 Schema 推导，`11e77ad7…`）：固定 MO 的 `CreateTable.AsSource`、`genAsSelectCols/buildTableDefs` 和 `Scope.CreateTable` 已改编到现有 Rust 查询与写入路径。CTAS 保留现有直接 SELECT 的 WHERE/ORDER BY/LIMIT/OFFSET，从查询推导持久 Schema，建表后在同一事务复用 INSERT SELECT；通配及未限定直接列保留 nullable/default/float display。原事务 View、鉴权、取消、写入和 JOIN 预算保持，无新执行器、依赖、wire、spill 或格式变化。
+
+同一最终候选回放两份未改官方原文件：`join/join.sql` **174 成功/6 失败/0 官方忽略**，`subquery/subquery-with-in.sql` **706/8/21**，均为 0 异常、0 未执行。相对紧邻候选，join 第 199、203 行恢复，新增成功 2 条、丢失成功 0 条、新增失败 0 条；第 176–178、192 行失败字段不变，第 200/201 行仍由 JOIN 4 MiB 中间物化预算拒绝。subquery 成功/失败日志逐字不变。`insert_select` **6/6**、make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104709 行。
+
+本块接受 `bounded_ctas_query_clause_subscope_accepted=true`、`ctas_limit_offset_query_clause_accepted=true`、`ctas_schema_inference_subscope_accepted=true` 和 `ctas_direct_column_default_inheritance_subscope_accepted=true`；既有 SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围保持接受。显式列定义/约束、集合操作来源、限定直接列默认值继承、完整 CTAS 类型/约束、无序扫描物理行序一致和后续大结果 JOIN 未验收。`full_ctas_support=false`、`ctas_follow_on_join_accepted=false`，完整 JOIN、子查询和 wire 未验收。数值 INSERT、完整 mo_indexes、诊断、括号 UNION、spill、事务隔离与锁、协议及持久恢复仍是缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-ctas-select-子句含-limitoffset与-schema-推导)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（SOME/ANY 量化比较与 WHERE/HAVING 聚合语义前置校验，`03b99395…`）：固定 MO 的 ANY/MARK 比较、WhereBinder 聚合拒绝和 HavingBinder 分组列约束已改编到现有 Rust AST 与子查询路径。等值 ANY 复用 IN 哈希/MARK，其余比较复用物化 rows 和比较预算；各查询自身的 WHERE 在参数与相关列绑定前拒绝聚合，HAVING 沿用既有 GROUP BY 检查。原 OuterScope、事务 View、鉴权、取消与预算保持，无新执行器、依赖、wire、spill 或格式变化。
 
 同一最终候选回放两份未改官方原文件：`subquery/subquery-with-in.sql` **706 成功/8 失败/21 官方忽略**，`join/join.sql` **172/8/0**，均为 0 异常、0 未执行。相对紧邻候选，subquery 第 746–753、944、952 行直接恢复，新增成功 10 条、丢失成功 0 条、新增失败 0 条，其余失败字段不变；join 成功/失败日志逐字不变。两项新增及八项既有 IN 守护、REAL 各 1 项通过，`aggregate` **10/10**；make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104476 行。完整 `predicate_subqueries` 未重跑，上一候选 14 通过/3 失败不转写为本块结果。

@@ -862,7 +862,7 @@ impl Session {
                         })?;
                     }
                     let command = crate::relation_bind::write(command)?;
-                    self.with_view(|view| {
+                    let command = self.with_view(|view| {
                         let subqueries = subquery::Execution::new(self, &view, context);
                         let context = EvalContext {
                             subqueries: matches!(
@@ -873,10 +873,9 @@ impl Session {
                             ..context
                         };
                         crate::write::validate_prepare(&command, &view, context)?;
-                        if insert_select::source(&command).is_some() {
-                            insert_select::materialize(self, &command, &view, context, true)?;
-                        }
-                        Ok(())
+                        let (command, _) =
+                            insert_select::materialize(self, command, &view, context, true)?;
+                        Ok(command)
                     })?;
                     return Ok(Reply {
                         parameters: command.parameters(),
@@ -914,8 +913,8 @@ impl Session {
                             .then_some(&subqueries as &dyn crate::context::Subqueries),
                             ..context
                         };
-                        let selected_rows =
-                            insert_select::materialize(self, &command, &view, context, false)?;
+                        let (command, selected_rows) =
+                            insert_select::materialize(self, command, &view, context, false)?;
                         self.temporary
                             .as_ref()
                             .expect("temporary create initializes session storage")
@@ -955,8 +954,8 @@ impl Session {
                         .then_some(&subqueries as &dyn crate::context::Subqueries),
                         ..context
                     };
-                    let selected_rows =
-                        insert_select::materialize(self, &command, &view, context, false)?;
+                    let (command, selected_rows) =
+                        insert_select::materialize(self, command, &view, context, false)?;
                     crate::write::execute(
                         (command, selected_rows),
                         tx,
@@ -1002,8 +1001,8 @@ impl Session {
                         .then_some(&subqueries as &dyn crate::context::Subqueries),
                         ..context
                     };
-                    let selected_rows =
-                        insert_select::materialize(self, &command, &view, context, false)?;
+                    let (command, selected_rows) =
+                        insert_select::materialize(self, command, &view, context, false)?;
                     #[cfg(test)]
                     let owned_ddl = self.principal.is_some()
                         && matches!(
