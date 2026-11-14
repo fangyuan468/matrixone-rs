@@ -51,13 +51,13 @@
 | [crates/kernel/src/engine/session_prepare.rs](../crates/kernel/src/engine/session_prepare.rs) | 292 |
 | [crates/kernel/src/engine/session_roles.rs](../crates/kernel/src/engine/session_roles.rs) | 97 |
 | [crates/kernel/src/engine/session_vars.rs](../crates/kernel/src/engine/session_vars.rs) | 229 |
-| [crates/kernel/src/engine/subquery.rs](../crates/kernel/src/engine/subquery.rs) | 173 |
+| [crates/kernel/src/engine/subquery.rs](../crates/kernel/src/engine/subquery.rs) | 360 |
 | [crates/kernel/src/engine/sync_commit.rs](../crates/kernel/src/engine/sync_commit.rs) | 108 |
 | [crates/kernel/src/engine/system_catalog.rs](../crates/kernel/src/engine/system_catalog.rs) | 252 |
 | [crates/kernel/src/engine/temporary.rs](../crates/kernel/src/engine/temporary.rs) | 245 |
 | [crates/kernel/src/engine/user_locks.rs](../crates/kernel/src/engine/user_locks.rs) | 159 |
 | [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 708 |
-| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 1259 |
+| [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 1242 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 398 |
 | [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 1332 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 590 |
@@ -156,7 +156,7 @@
 | [crates/kernel/tests/ownership.rs](../crates/kernel/tests/ownership.rs) | 199 |
 | [crates/kernel/tests/ownership_grants.rs](../crates/kernel/tests/ownership_grants.rs) | 224 |
 | [crates/kernel/tests/password_reuse.rs](../crates/kernel/tests/password_reuse.rs) | 277 |
-| [crates/kernel/tests/predicate_subqueries.rs](../crates/kernel/tests/predicate_subqueries.rs) | 475 |
+| [crates/kernel/tests/predicate_subqueries.rs](../crates/kernel/tests/predicate_subqueries.rs) | 565 |
 | [crates/kernel/tests/primary_key_update.rs](../crates/kernel/tests/primary_key_update.rs) | 250 |
 | [crates/kernel/tests/privilege_cache.rs](../crates/kernel/tests/privilege_cache.rs) | 132 |
 | [crates/kernel/tests/quoted_roles.rs](../crates/kernel/tests/quoted_roles.rs) | 92 |
@@ -415,6 +415,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 408 个代码文件，102206 行。
+合计 408 个代码文件，102466 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

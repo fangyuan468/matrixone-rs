@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（独立单列 IN/NOT IN 子查询有界哈希 MARK Probe，`52fa6603…`）：固定 MO `flatten_subquery.go` 将子查询 IN/NOT IN 改写为 MARK JOIN；hashjoin/loopjoin 的 Build/Probe、SEMI/ANTI 短路和空 build 仅作执行参照，`join_order.go::pushdownSemiAntiJoins` 是节点放置优化。Rust 保留行式执行，在 `engine/subquery.rs` 的既有每查询物化缓存上建立一次标准库 `HashMap<aggregate::Key, Vec<usize>>`，`expr.rs` 只接左值和否定标志，没有移植 MO 向量 MARK JOIN、消息板或 spill。
+
+非空键进入 bucket，`has_null` 单独记录；空集返回确定结果，匹配优先于 NULL，未命中且右集含 NULL 返回 UNKNOWN，null-only 右集直接返回 UNKNOWN。桶内仍调用原 `expr::compare` 复验。整数统一有符号/非负无符号键，有限浮点复用正负零归一，文本、二进制和同表示时间类型使用 typed key；DECIMAL、JSON、向量、非有限浮点、混合运行时键及不兼容左值保留原逐行路径和比较预算。哈希构建另有 4 MiB 累计估算上限并逐行检查取消，原物化、深度、数量、事务 View 和逐来源鉴权不变。
+
+最终同一冻结二进制 `52fa6603a5373f3d9a153f54900bd97e80fafa68d2249bf8cbd467f69063f369` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-in-mark-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-in-mark-subquery-with-in-final-regression-macos-arm64.json) | 566 | 148 | 21 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。join 原第 187–188 行 IN/NOT IN 已进入成功日志第 155–156 行；其余 8 条仍是数值除法 INSERT 及级联、完整 `mo_indexes` 通配、CTAS LIMIT 及缺表级联，SQL、expected、actual 与上一候选一致。subquery 剩余失败逐行分为行值、相关引用、名称绑定、UNION、表达式/类型、诊断和结果差异等类别，当前没有子查询比较预算失败。与 11 月 13 日历史日志相比成功 SQL 多重集新增 13、丢失 0；该对照跨多个交付块，不归因于本块。详见[回归记录](mo-regression.md#2026-11-15-独立单列-innot-in-子查询有界哈希-mark-probe)和[机器审计](../compatibility/results/2026-11-15-in-mark-final-audit-macos-arm64.json)。
+
+新增 **3 项** IN 窄测及既有 **9 项** JOIN 守护通过；完整 `predicate_subqueries` 为 **6 通过、3 失败**，失败是未改的 EXISTS LIMIT/OFFSET 断言及两处写事务 redb 嵌套表句柄冲突，本块未扩围修复。release build、fmt、inventory、定向库/测试 Clippy 和 diff check 通过；inventory 为 **408 个代码文件、102466 物理行**。严格 `-D warnings` 未重跑，定向 Clippy 仅允许未改的 `sql.rs:900 collapsible_if`。
+
+`bounded_independent_single_column_in_mark_hash_subscope_accepted=true`；`selected_official_files_accepted=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。两份结果不加总，级联失败不算独立收益；JOIN 哈希与绑定未改，rightjoin/fullouterjoin 未在本候选重跑。相关/行值/多列子查询、通用 UNION、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议及持久恢复保持缺口。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（JOIN 等值哈希候选工作路径，`85e5a953…`）：固定 MO `operator.go::extraJoinConditions/constructHashJoin`、`hashbuild` 与 `hashjoin` 的等值键、残差复验、外连接顺序和 FULL 匹配位图已核对。Rust 在现有 `join.rs` Node 树以标准库 `HashMap` 和既有 typed `aggregate::Key` 实现有界 Build/Probe，保留行式执行，没有移植 MO 向量算子、消息板或 spill 协议。
 
 仅 AND 下可证明同键表示的跨侧直接列等值进入哈希路径。RIGHT 建左探右，其余建右探左，bucket 保持原始行序；NULL 键跳过，完整 ON 对每个候选复验。混合数值、DECIMAL、BOOL、JSON、向量、不同精度时间及其他不安全共键表达式保留嵌套循环。哈希构建有 4 MiB 估算预算，实际 bucket 候选继续受一百万对和 128 MiB 候选处理字节限制，中间结果与取消边界不变。

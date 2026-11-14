@@ -1,0 +1,1731 @@
+{
+  "date": "2026-11-15",
+  "scope": "独立单列 IN/NOT IN 子查询的有界哈希 Build/MARK Probe 共同路径",
+  "conclusion": "Confirmed：独立单列 IN/NOT IN 子查询在同一物化缓存生命周期内构建一次有界键索引，保留 MARK 三态、桶内原比较复验和不兼容类型原预算回退。join 原第 187–188 行进入成功日志；两份官方文件均仍有其他类别失败，完整子查询、JOIN、派生表和 wire 未验收。",
+  "base_head": "7fe2d64fb6173ea90dad198f25b08e035c9965c3",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "52fa6603a5373f3d9a153f54900bd97e80fafa68d2249bf8cbd467f69063f369",
+  "binary_mtime": "2026-11-15 02:00:27 +0800",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "无新增依赖、ABI、wire、存储字段或格式版本；最大存储格式保持 v66",
+  "mo_source_functions": {
+    "pkg/sql/plan/function/operator_in.go": "普通 IN 列表一次初始化 typed map；该函数不单独决定子查询 NULL 语义",
+    "pkg/sql/plan/flatten_subquery.go": "子查询 IN/NOT IN 改写为 MARK JOIN，NOT IN 对 mark 结果取反；无 FROM 时改写成行比较",
+    "pkg/sql/colexec/hashjoin/join.go、types.go": "Build→Probe→SyncBitmap→Finalize→End；SEMI/ANTI 首次命中和未命中输出机制作为参照",
+    "pkg/sql/colexec/loopjoin/join.go": "Build 后 Probe，SEMI 短路、ANTI 未命中补左行及空 build 行为作为参照",
+    "pkg/sql/plan/join_order.go::pushdownSemiAntiJoins": "仅 SEMI/ANTI 节点放置优化，不是 NULL 求值算法"
+  },
+  "rust_adaptation": "MO 使用计划改写、向量 MARK JOIN 和消息状态机；本仓库保留行式表达式及派生执行，在 engine/subquery.rs 的每查询行缓存上建立一次 HashMap<aggregate::Key, Vec<usize>>。非空键进入 bucket，has_null 单独记录；命中桶仍调用原 expr::compare。空集返回确定结果，匹配优先于 NULL，未命中且 has_null 返回 UNKNOWN；null-only build 不需要键表示。整数统一有符号/非负无符号表示，有限浮点复用正负零归一，文本、二进制及同表示时间类型使用 typed key。DECIMAL、JSON、向量、非有限浮点、混合运行时键和不兼容左值回退原逐行路径。",
+  "rust_execution_path": [
+    "crates/kernel/src/expr.rs::eval::InSubquery 仅求左值并传入 negated",
+    "crates/kernel/src/context.rs::Subqueries::in_subquery",
+    "crates/kernel/src/engine/subquery.rs::membership/build_membership/in_subquery/scan_in",
+    "crates/kernel/src/aggregate.rs::Key/key/payload 既有 typed key",
+    "既有 execute/materialize/schema/rows/exists 缓存、调用方 View、逐来源鉴权和取消"
+  ],
+  "resource_boundaries": "原 4 MiB 总物化、8 层、32 个子查询及一百万次逐行比较限制保持；哈希构建另按每行 typed key、bucket 和重复索引保守计费，累计超过 4 MiB 拒绝，Build 两阶段逐行检查取消。哈希 bucket 复验仍计比较预算；不兼容类型完整保留原扫描与预算。无 spill。",
+  "accepted_semantics": {
+    "bounded_independent_single_column_in_mark_hash_subscope_accepted": true,
+    "null_empty_duplicate_and_signed_unsigned_keys": true,
+    "incompatible_type_scan_budget_fallback": true,
+    "join_official_file_strict_accepted": false,
+    "subquery_with_in_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_subquery_support": false,
+    "full_join_support": false,
+    "full_derived_table_support": false,
+    "full_wire_metadata_verified": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "join/join.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 172,
+        "failed": 8,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-in-mark-final-join-20261115",
+      "runner_console": "target/mo-regression/in-mark-final-20261115-console/join.txt",
+      "runner_console_sha256": "e5fadfd8c190c9323c80c7d3f6c71887d97567950e0a8881070a833098a761fa",
+      "record": "compatibility/results/2026-11-15-in-mark-join-final-regression-macos-arm64.json",
+      "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+      "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1",
+      "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "4e1961ab6858593c2d83a9a9e42f55faed6adbf856a74f2b5e5e96fd73c0065d",
+        "report.txt": "75594d1a155d7885011a0b2da9fe17ac6a123ac389e099a6eb9974872213bf61",
+        "error.txt": "d50f855fd31413b7fbada45bd29b8a1895faccf94121694e9b59de58bd1fbe3c",
+        "success.txt": "eb5db3c0f56c58fb53c88c60257fd037a7f5a7e28cec01ea8b212233db8a5213",
+        "tester.log": "a9fec7afb454a0add1725441805d7960f757c5aa14ddbabfb01c38c4f485888c",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "first-mismatches.json": "84c0f4ae60b64cd4f99e1b41354a03e33b647062da6aa8b148c68dc16f11d285",
+        "server.log": "b83f7bfb0f9dbf3ae7dfb928abc578edc2778c8ad14f83414a38f7647ce18714"
+      }
+    },
+    {
+      "scope": "subquery/subquery-with-in.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 566,
+        "failed": 148,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-in-mark-final-subquery-with-in-20261115",
+      "runner_console": "target/mo-regression/in-mark-final-20261115-console/subquery-with-in.txt",
+      "runner_console_sha256": "7034e2bbec02dfdf111cce0a0b95d289c3ac1b15c19175cf5b66ee031b05a237",
+      "record": "compatibility/results/2026-11-15-in-mark-subquery-with-in-final-regression-macos-arm64.json",
+      "case_sha256": "55b306ad718695766b0d383f67e223c0ab5db926999d2f11603f8e615f9bf4f5",
+      "result_sha256": "b297078d7d5f0031adc2979553658fbe010f1c0968ffcc146bc58685220f68d8",
+      "case_result_sha256": "56d558172242617d1c5ab880adbf5ecd6e497451d95fff3bf950a98006a1b686",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "a5760c557fc42c2bb2baac4966ae9be54438d741a077a60ef115b94fb6f7cb94",
+        "report.txt": "3b33cdfaa7acc79951ed1ada5fe31dc2e85d23f9747eb97926c57679e743ad80",
+        "error.txt": "65b3d163bcbba7e606f91ca81530d8a625704854c495ffe8392ff66fb5cd2dac",
+        "success.txt": "bd1ab5edfbbc0bbc35a1e75b5274c28ba9f07c127770ea72d378e6d7fa43fdda",
+        "tester.log": "f36e87a213858e83a7780df16f64f510565d8df057912ed373883b91e38a84f5",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "first-mismatches.json": "7992c141c6b48b5047ccdf671be14ea733841a6f0122dd7d25af000f90ca1b76",
+        "server.log": "22661c0c626b122de4b4b1e550b4191750d20af1c953a41e6c0eee17942b532d"
+      }
+    }
+  ],
+  "official_success_observations": [
+    {
+      "scope": "join/join.sql",
+      "case_row": 187,
+      "sql": "select * from t1 where t1.b in (select b from t2) order by t1.b desc limit 4;",
+      "previous_actual": "subqueries exceed 1000000 comparison budget",
+      "final_status": "success",
+      "success_log_line": 155,
+      "classification": "bounded independent single-column IN/NOT IN hash MARK probe"
+    },
+    {
+      "scope": "join/join.sql",
+      "case_row": 188,
+      "sql": "select * from t1 where t1.b not in (select b from t2) order by t1.b desc limit 4;",
+      "previous_actual": "subqueries exceed 1000000 comparison budget",
+      "final_status": "success",
+      "success_log_line": 156,
+      "classification": "bounded independent single-column IN/NOT IN hash MARK probe"
+    }
+  ],
+  "join_previous_candidate_comparison": {
+    "previous_audit": "compatibility/results/2026-11-15-join-hash-final-audit-macos-arm64.json",
+    "previous_binary_sha256": "85e5a9534891e7d49dfb0cbdd98713748ae9cd8be1ea0677bfae81b7162a15aa",
+    "previous_summary": {
+      "file": "SUMMARY",
+      "total": 180,
+      "success": 170,
+      "failed": 10,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 180,
+      "success": 172,
+      "failed": 8,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "added_success_sql": [
+      "select * from t1 where t1.b in (select b from t2) order by t1.b desc limit 4;",
+      "select * from t1 where t1.b not in (select b from t2) order by t1.b desc limit 4;"
+    ],
+    "lost_success_sql": [],
+    "removed_failure_rows": [
+      187,
+      188
+    ],
+    "remaining_failures_byte_for_byte_fields_equal": true,
+    "official_input_unchanged": true
+  },
+  "subquery_historical_comparison_not_same_candidate": {
+    "previous_record": "compatibility/results/2026-11-13-insert-select-targeted-macos-arm64.json",
+    "previous_binary_sha256": "0ad3f8d67f97743b8eb4c8afddf0b8b1c3753fd4ddc48624a557f12ed7fb6eae",
+    "previous_summary": {
+      "file": "SUMMARY",
+      "total": 735,
+      "success": 553,
+      "failed": 161,
+      "ignored": 21,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 735,
+      "success": 566,
+      "failed": 148,
+      "ignored": 21,
+      "abnormal": 0
+    },
+    "added_success_sql": [
+      "INSERT INTO t2 (mot,topic,dt,pseudo) VALUES ('joce','40143','2002-10-22','joce'), ('joce','43506','2002-10-22','joce');",
+      "SELECT * from t2 where topic IN (SELECT topic FROM t2 GROUP BY topic);",
+      "SELECT * from t2 where topic IN (SELECT topic FROM t2 GROUP BY topic HAVING topic < 41000);",
+      "SELECT * from t2 where topic NOT IN (SELECT topic FROM t2 GROUP BY topic HAVING topic < 41000);",
+      "SELECT * FROM t2 WHERE mot IN (SELECT 'joce');",
+      "select a from t2 having a in (select a from t1);",
+      "SELECT * FROM t2 WHERE id IN (SELECT 1+(select 1));",
+      "select 10.5 IN (SELECT * from t1 LIMIT 1 UNION SELECT 1.5);",
+      "select * from t2, t3 where t2.a < 10 and t3.a+1 = 2 and t3.a in (select t1.b from t1 where t1.a+1=t1.a+1 and t1.a < (select t4.a+10 from t4, t5 limit 2));",
+      "SELECT * FROM t1 WHERE t1.i NOT IN ( SELECT t2s.i FROM t1s LEFT OUTER JOIN t2s ON t2s.i = t1s.i HAVING t2s.i = 999 );",
+      "SELECT * FROM t1 WHERE t1.I IN ( SELECT t2s.i FROM t1s LEFT OUTER JOIN t2s ON t2s.i = t1s.i HAVING t2s.i = 999 );",
+      "insert into task select * from generate_series(1,10000) g;",
+      "insert into task_detail select *,* from generate_series(1,100000) g;"
+    ],
+    "lost_success_sql": [],
+    "attribution": "历史对照跨越多个后续交付块，只记录成功 SQL 多重集新增 13、丢失 0；不归因于本块，不代替同候选前后验证",
+    "official_input_unchanged": true
+  },
+  "remaining_failure_categories": {
+    "join/join.sql": {
+      "numeric_division_insert_direct": [
+        176
+      ],
+      "numeric_division_insert_cascade": [
+        177,
+        178
+      ],
+      "complete_mo_indexes_wildcard": [
+        192
+      ],
+      "ctas_limit_direct": [
+        199
+      ],
+      "ctas_missing_table_cascade": [
+        200,
+        201,
+        203
+      ]
+    },
+    "subquery/subquery-with-in.sql": {
+      "row_valued_subquery_not_implemented": [
+        12,
+        292,
+        293,
+        294,
+        295,
+        296,
+        297,
+        298,
+        299,
+        300,
+        302,
+        322,
+        339,
+        348,
+        350,
+        389,
+        394,
+        399,
+        404,
+        409,
+        414,
+        419,
+        423,
+        427,
+        431,
+        435,
+        439,
+        443,
+        448,
+        452,
+        456,
+        460,
+        464,
+        468,
+        472,
+        476,
+        480,
+        484,
+        488,
+        492,
+        496,
+        501,
+        505,
+        509,
+        513,
+        533,
+        550,
+        602,
+        607,
+        634,
+        815,
+        825,
+        828,
+        856,
+        857,
+        858,
+        859,
+        860,
+        861,
+        1099,
+        1100,
+        1106,
+        1107
+      ],
+      "correlated_outer_reference_not_implemented": [
+        182,
+        183,
+        187,
+        197,
+        198,
+        202,
+        682,
+        683,
+        770,
+        782,
+        791,
+        799,
+        800,
+        836,
+        837,
+        838,
+        839,
+        840,
+        841,
+        843,
+        844,
+        845,
+        846,
+        847,
+        848,
+        869,
+        870,
+        871,
+        872,
+        1067,
+        1068,
+        1069,
+        1070,
+        1071,
+        1072,
+        1074,
+        1075,
+        1076,
+        1077,
+        1078,
+        1079,
+        1081,
+        1082,
+        1083,
+        1084,
+        1085,
+        1086,
+        1207,
+        1212
+      ],
+      "name_binding_or_column_resolution": [
+        7,
+        8,
+        102,
+        746,
+        747,
+        748,
+        750,
+        752,
+        753
+      ],
+      "union_type_shape_or_parser": [
+        214,
+        216,
+        217,
+        218,
+        284,
+        552,
+        553,
+        554,
+        1114
+      ],
+      "other_expression_or_subquery_type_boundary": [
+        624,
+        651,
+        653,
+        749,
+        751,
+        944,
+        952
+      ],
+      "error_diagnostic_difference": [
+        10,
+        11,
+        33,
+        34
+      ],
+      "real_type_and_missing_table_cascade": [
+        290,
+        291
+      ],
+      "secondary_index_write_budget": [
+        1123
+      ],
+      "result_or_metadata_mismatch": [
+        652,
+        654,
+        1124
+      ],
+      "mo_ctl_flush_not_supported": [
+        1186
+      ]
+    }
+  },
+  "remaining_failures": {
+    "join/join.sql": [
+      {
+        "row": 176,
+        "sql": "insert into t2 select result/100,result%100 from generate_series(1,10000,1) g;",
+        "expected": "null",
+        "actual": "Data truncation: value is out of range or has wrong type for a",
+        "classification": "numeric_division_insert_direct",
+        "caused_by": []
+      },
+      {
+        "row": 177,
+        "sql": "select t1.a,t1.b from t1 join t2 on t1.b=t2.a and t1.b=t2.b order by t1.a desc limit 4;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n49  ¦  99  𝄀\n49  ¦  49  𝄀\n48  ¦  48  𝄀\n48  ¦  98",
+        "actual": "➤ a[4,32,0]  ¦  b[4,32,0]",
+        "classification": "numeric_division_insert_cascade",
+        "caused_by": [
+          176
+        ]
+      },
+      {
+        "row": 178,
+        "sql": "select t2.a,t2.b from t2 join t1 on t2.a=t1.b and t2.b=t1.a order by t2.a desc limit 4;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n100  ¦  0  𝄀\n99  ¦  49  𝄀\n98  ¦  48  𝄀\n97  ¦  47",
+        "actual": "➤ a[4,32,0]  ¦  b[4,32,0]",
+        "classification": "numeric_division_insert_cascade",
+        "caused_by": [
+          176
+        ]
+      },
+      {
+        "row": 192,
+        "sql": "select * from mo_catalog.mo_indexes where name = 'idx1' and table_id = (select rel_id from mo_catalog.mo_tables where relname = 't1');",
+        "expected": "➤ id[12,0,0]  ¦  table_id[12,0,0]  ¦  database_id[12,0,0]  ¦  name[12,0,0]  ¦  type[12,0,0]  ¦  algo[12,0,0]  ¦  algo_table_type[12,0,0]  ¦  algo_params[12,0,0]  ¦  is_visible[12,0,0]  ¦  hidden[12,0,0]  ¦  comment[12,0,0]  ¦  column_name[12,0,0]  ¦  ordinal_position[12,0,0]  ¦  options[12,0,0]  ¦  index_table_name[12,0,0]",
+        "actual": "complete system table columns are not implemented",
+        "classification": "complete_mo_indexes_wildcard",
+        "caused_by": []
+      },
+      {
+        "row": 199,
+        "sql": "create table x2 as select * from x1 limit 10;",
+        "expected": "null",
+        "actual": "statement contains unsupported clauses",
+        "classification": "ctas_limit_direct",
+        "caused_by": []
+      },
+      {
+        "row": 200,
+        "sql": "select count(*) from x2 inner join x1 on x1.a = x2.a;",
+        "expected": "➤ count(*)[12,0,0]  𝄀\n100005",
+        "actual": "no such table join.x2",
+        "classification": "ctas_missing_table_cascade",
+        "caused_by": [
+          199
+        ]
+      },
+      {
+        "row": 201,
+        "sql": "select * from x2 inner join x1 on x1.a = x2.a order by x1.a limit 10;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  1  ¦  1  ¦  1  𝄀\n2  ¦  2  ¦  2  ¦  2  𝄀\n3  ¦  3  ¦  3  ¦  3  𝄀\n10  ¦  10  ¦  10  ¦  10  𝄀\n20  ¦  20  ¦  20  ¦  20  𝄀\n42  ¦  2  ¦  42  ¦  1  𝄀\n42  ¦  1  ¦  42  ¦  1  𝄀\n42  ¦  5  ¦  42  ¦  1  𝄀\n42  ¦  4  ¦  42  ¦  1  𝄀\n42  ¦  3  ¦  42  ¦  1",
+        "actual": "no such table join.x2",
+        "classification": "ctas_missing_table_cascade",
+        "caused_by": [
+          199
+        ]
+      },
+      {
+        "row": 203,
+        "sql": "drop table x2;",
+        "expected": "null",
+        "actual": "no such table join.x2",
+        "classification": "ctas_missing_table_cascade",
+        "caused_by": [
+          199
+        ]
+      }
+    ],
+    "subquery/subquery-with-in.sql": [
+      {
+        "row": 7,
+        "sql": "SELECT 1 FROM (SELECT 1 as a) b WHERE 1 IN (SELECT (SELECT a));",
+        "expected": "➤ 1[12,0,0]  𝄀\n1",
+        "actual": "invalid input: column a does not exist",
+        "classification": "name_binding_or_column_resolution",
+        "caused_by": []
+      },
+      {
+        "row": 8,
+        "sql": "SELECT 1 FROM (SELECT 1 as a) b WHERE 1 not IN (SELECT (SELECT a));",
+        "expected": "➤ 1[12,0,0]",
+        "actual": "invalid input: column a does not exist",
+        "classification": "name_binding_or_column_resolution",
+        "caused_by": []
+      },
+      {
+        "row": 10,
+        "sql": "SELECT * FROM (SELECT 1) a  WHERE 1 IN (SELECT 1,1);",
+        "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+        "actual": "IN subquery must return one column",
+        "classification": "error_diagnostic_difference",
+        "caused_by": []
+      },
+      {
+        "row": 11,
+        "sql": "SELECT * FROM (SELECT 1) b WHERE 1 IN (SELECT *);",
+        "expected": "➤ SQL parser error: No tables used[12,0,0]",
+        "actual": "wildcard requires a table",
+        "classification": "error_diagnostic_difference",
+        "caused_by": []
+      },
+      {
+        "row": 12,
+        "sql": "SELECT ((0,1) NOT IN (SELECT NULL,1)) IS NULL;",
+        "expected": "➤ ((0,1) NOT IN (SELECT NULL,1)) IS NULL[12,0,0]  𝄀\n1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 33,
+        "sql": "select * from t3 where a in (select a,b from t2);",
+        "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+        "actual": "IN subquery must return one column",
+        "classification": "error_diagnostic_difference",
+        "caused_by": []
+      },
+      {
+        "row": 34,
+        "sql": "select * from t3 where a in (select * from t2);",
+        "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+        "actual": "IN subquery must return one column",
+        "classification": "error_diagnostic_difference",
+        "caused_by": []
+      },
+      {
+        "row": 102,
+        "sql": "SELECT * FROM c WHERE `int_key` IN (SELECT `int_nokey`);",
+        "expected": "➤ int_nokey[12,0,0]  ¦  int_key[12,0,0]  𝄀\n9  ¦  9  𝄀\n0  ¦  0  𝄀\n5  ¦  5  𝄀\n0  ¦  0",
+        "actual": "invalid input: column int_nokey does not exist",
+        "classification": "name_binding_or_column_resolution",
+        "caused_by": []
+      },
+      {
+        "row": 182,
+        "sql": "select a, oref, a in (select max(ie) from t1 where oref=t2.oref group by grp) Z from t2;",
+        "expected": "➤ a[12,0,0]  ¦  oref[12,0,0]  ¦  Z[12,0,0]  𝄀\n1  ¦  1  ¦  1  𝄀\n2  ¦  2  ¦  0  𝄀\n3  ¦  3  ¦  null  𝄀\nnull  ¦  4  ¦  0  𝄀\nnull  ¦  2  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 183,
+        "sql": "select a, oref from t2 where a in (select max(ie) from t1 where oref=t2.oref group by grp);",
+        "expected": "➤ a[12,0,0]  ¦  oref[12,0,0]  𝄀\n1  ¦  1",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 187,
+        "sql": "select a, oref, a in (\nselect max(ie) from t1 where oref=t2.oref group by grp union\nselect max(ie) from t1 where oref=t2.oref group by grp\n) Z from t2;",
+        "expected": "➤ a[12,0,0]  ¦  oref[12,0,0]  ¦  z[12,0,0]  𝄀\n1  ¦  1  ¦  1  𝄀\n2  ¦  2  ¦  0  𝄀\n3  ¦  3  ¦  null  𝄀\nnull  ¦  4  ¦  0  𝄀\nnull  ¦  2  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 197,
+        "sql": "select oref, a, a in (select a from t1 where oref=t2.oref) Z from t2;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  Z[12,0,0]  𝄀\n1  ¦  1  ¦  1  𝄀\n2  ¦  2  ¦  0  𝄀\n3  ¦  null  ¦  null  𝄀\n4  ¦  null  ¦  0",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 198,
+        "sql": "select oref, a from t2 where a in (select a from t1 where oref=t2.oref);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  𝄀\n1  ¦  1",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 202,
+        "sql": "select oref, a, a in (select a from t1 where oref=t2.oref) Z from t2;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  Z[12,0,0]  𝄀\n0  ¦  null  ¦  0  𝄀\n0  ¦  null  ¦  0  𝄀\n0  ¦  null  ¦  0  𝄀\n0  ¦  null  ¦  0",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 214,
+        "sql": "SELECT * FROM t2 WHERE id IN (SELECT 1 UNION SELECT 3);",
+        "expected": "➤ id[12,0,0]  𝄀\n1",
+        "actual": "UNION requires the same number of TEXT columns in each branch",
+        "classification": "union_type_shape_or_parser",
+        "caused_by": []
+      },
+      {
+        "row": 216,
+        "sql": "SELECT * FROM t2 WHERE id IN (SELECT 5 UNION SELECT 3);",
+        "expected": "➤ id[12,0,0]",
+        "actual": "UNION requires the same number of TEXT columns in each branch",
+        "classification": "union_type_shape_or_parser",
+        "caused_by": []
+      },
+      {
+        "row": 217,
+        "sql": "SELECT * FROM t2 WHERE id IN (SELECT 5 UNION SELECT 2);",
+        "expected": "➤ id[12,0,0]  𝄀\n2",
+        "actual": "UNION requires the same number of TEXT columns in each branch",
+        "classification": "union_type_shape_or_parser",
+        "caused_by": []
+      },
+      {
+        "row": 218,
+        "sql": "SELECT * FROM t2 WHERE id NOT IN (SELECT 5 UNION SELECT 2);",
+        "expected": "➤ id[12,0,0]  𝄀\n1",
+        "actual": "UNION requires the same number of TEXT columns in each branch",
+        "classification": "union_type_shape_or_parser",
+        "caused_by": []
+      },
+      {
+        "row": 284,
+        "sql": "select 10.5 IN (SELECT * from t1 UNION SELECT 1.5 LIMIT 1);",
+        "expected": "➤ 10.5 in (select * from t1 union select 1.5 limit 1)[12,0,0]  𝄀\n0",
+        "actual": "UNION requires the same number of TEXT columns in each branch",
+        "classification": "union_type_shape_or_parser",
+        "caused_by": []
+      },
+      {
+        "row": 290,
+        "sql": "create table t1 (a int, b real, c varchar(10));",
+        "expected": "null",
+        "actual": "type REAL is not implemented",
+        "classification": "real_type_and_missing_table_cascade",
+        "caused_by": []
+      },
+      {
+        "row": 291,
+        "sql": "insert into t1 values (1, 1, 'a'), (2,2,'b'), (NULL, 2, 'b');",
+        "expected": "null",
+        "actual": "no such table subquery-with-in.t1",
+        "classification": "real_type_and_missing_table_cascade",
+        "caused_by": [
+          290
+        ]
+      },
+      {
+        "row": 292,
+        "sql": "select (1, 1, 'a') IN (select a,b,c from t1);",
+        "expected": "➤ (1, 1, 'a') IN (select a,b,c from t1)[12,0,0]  𝄀\n1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 293,
+        "sql": "select (1, 2, 'a') IN (select a,b,c from t1);",
+        "expected": "➤ (1, 2, 'a') IN (select a,b,c from t1)[12,0,0]  𝄀\n0",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 294,
+        "sql": "select (1, 1, 'a') IN (select b,a,c from t1);",
+        "expected": "➤ (1, 1, 'a') IN (select b,a,c from t1)[12,0,0]  𝄀\n1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 295,
+        "sql": "select (1, 1, 'a') IN (select a,b,c from t1 where a is not null);",
+        "expected": "➤ (1, 1, 'a') IN (select a,b,c from t1 where a is not null)[12,0,0]  𝄀\n1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 296,
+        "sql": "select (1, 2, 'a') IN (select a,b,c from t1 where a is not null);",
+        "expected": "➤ (1, 2, 'a') IN (select a,b,c from t1 where a is not null)[12,0,0]  𝄀\n0",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 297,
+        "sql": "select (1, 1, 'a') IN (select b,a,c from t1 where a is not null);",
+        "expected": "➤ (1, 1, 'a') IN (select b,a,c from t1 where a is not null)[12,0,0]  𝄀\n1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 298,
+        "sql": "select (1, 1, 'a') IN (select a,b,c from t1 where c='b' or c='a');",
+        "expected": "➤ (1, 1, 'a') IN (select a,b,c from t1 where c='b' or c='a')[12,0,0]  𝄀\n1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 299,
+        "sql": "select (1, 2, 'a') IN (select a,b,c from t1 where c='b' or c='a');",
+        "expected": "➤ (1, 2, 'a') IN (select a,b,c from t1 where c='b' or c='a')[12,0,0]  𝄀\n0",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 300,
+        "sql": "select (1, 1, 'a') IN (select b,a,c from t1 where c='b' or c='a');",
+        "expected": "➤ (1, 1, 'a') IN (select b,a,c from t1 where c='b' or c='a')[12,0,0]  𝄀\n1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 302,
+        "sql": "select (1, 1, 'a') IN (select b,a,c from t1 limit 2);",
+        "expected": "➤ (1, 1, a) in (select b, a, c from t1 limit 2)[12,0,0]  𝄀\n1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 322,
+        "sql": "SELECT ((a1,a2) IN (SELECT * FROM t2 WHERE b2 > 0)) IS NULL FROM t1;",
+        "expected": "➤ ((a1,a2) IN (SELECT * FROM t2 WHERE b2 > 0)) IS NULL[12,0,0]  𝄀\n0  𝄀\n0",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 339,
+        "sql": "SELECT * FROM t2 WHERE (field1, field2) IN (\nSELECT MAX(col_datetime_key), col_int_key\nFROM t1\nWHERE col_int_key > col_int_nokey\nGROUP BY col_int_key);",
+        "expected": "➤ field1[12,0,0]  ¦  field2[12,0,0]",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 348,
+        "sql": "select a, b, (a,b) in (select a, min(b) from t2 group by a) Z from t1;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  Z[12,0,0]  𝄀\n0  ¦  0  ¦  0  𝄀\n2  ¦  2  ¦  0  𝄀\n3  ¦  3  ¦  1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 350,
+        "sql": "select a, b, (a,b) in (select a, min(b) from t2 group by a) Z from t1;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  Z[12,0,0]  𝄀\n0  ¦  0  ¦  0  𝄀\n2  ¦  2  ¦  0  𝄀\n3  ¦  3  ¦  1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 389,
+        "sql": "select subcase,\n(a1, b1, c1)     IN (select * from t_in where a2 = 'no_match') pred_in,\n(a1, b1, c1) NOT IN (select * from t_in where a2 = 'no_match') pred_not_in\nfrom t_out where subcase = 'A.1';",
+        "expected": "➤ subcase[12,0,0]  ¦  pred_in[12,0,0]  ¦  pred_not_in[12,0,0]  𝄀\nA.1  ¦  0  ¦  1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 394,
+        "sql": "select subcase,\n(a1, b1, c1)     IN (select * from t_in) pred_in,\n(a1, b1, c1) NOT IN (select * from t_in) pred_not_in\nfrom t_out where subcase = 'A.3';",
+        "expected": "➤ subcase[12,0,0]  ¦  pred_in[12,0,0]  ¦  pred_not_in[12,0,0]  𝄀\nA.3  ¦  null  ¦  null",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 399,
+        "sql": "select subcase,\n(a1, b1, c1)     IN (select * from t_in) pred_in,\n(a1, b1, c1) NOT IN (select * from t_in) pred_not_in\nfrom t_out where subcase = 'A.4';",
+        "expected": "➤ subcase[12,0,0]  ¦  pred_in[12,0,0]  ¦  pred_not_in[12,0,0]  𝄀\nA.4  ¦  0  ¦  1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 404,
+        "sql": "select subcase,\n(a1, b1, c1)     IN (select * from t_in where a2 = 'no_match') pred_in,\n(a1, b1, c1) NOT IN (select * from t_in where a2 = 'no_match') pred_not_in\nfrom t_out where subcase = 'B.1';",
+        "expected": "➤ subcase[12,0,0]  ¦  pred_in[12,0,0]  ¦  pred_not_in[12,0,0]  𝄀\nB.1  ¦  0  ¦  1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 409,
+        "sql": "select subcase,\n(a1, b1, c1)     IN (select * from t_in) pred_in,\n(a1, b1, c1) NOT IN (select * from t_in) pred_not_in\nfrom t_out where subcase = 'B.2';",
+        "expected": "➤ subcase[12,0,0]  ¦  pred_in[12,0,0]  ¦  pred_not_in[12,0,0]  𝄀\nB.2  ¦  1  ¦  0",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 414,
+        "sql": "select subcase,\n(a1, b1, c1)     IN (select * from t_in) pred_in,\n(a1, b1, c1) NOT IN (select * from t_in) pred_not_in\nfrom t_out where subcase = 'B.3';",
+        "expected": "➤ subcase[12,0,0]  ¦  pred_in[12,0,0]  ¦  pred_not_in[12,0,0]  𝄀\nB.3  ¦  null  ¦  null",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 419,
+        "sql": "select subcase,\n(a1, b1, c1)     IN (select * from t_in) pred_in,\n(a1, b1, c1) NOT IN (select * from t_in) pred_not_in\nfrom t_out where subcase = 'B.4';",
+        "expected": "➤ subcase[12,0,0]  ¦  pred_in[12,0,0]  ¦  pred_not_in[12,0,0]  𝄀\nB.4  ¦  0  ¦  1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 423,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_in from t_out\nwhere subcase = 'A.1' and\n(a1, b1, c1) IN (select * from t_in where a1 = 'no_match');",
+        "expected": "➤ pred_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 427,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_not_in from t_out\nwhere subcase = 'A.1' and\n(a1, b1, c1) NOT IN (select * from t_in where a1 = 'no_match');",
+        "expected": "➤ pred_not_in[12,0,0]  𝄀\nT",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 431,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as not_pred_in from t_out\nwhere subcase = 'A.1' and\nNOT((a1, b1, c1) IN (select * from t_in where a1 = 'no_match'));",
+        "expected": "➤ not_pred_in[12,0,0]  𝄀\nT",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 435,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_in from t_out\nwhere subcase = 'A.3' and\n(a1, b1, c1) IN (select * from t_in);",
+        "expected": "➤ pred_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 439,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_not_in from t_out\nwhere subcase = 'A.3' and\n(a1, b1, c1) NOT IN (select * from t_in);",
+        "expected": "➤ pred_not_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 443,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as not_pred_in from t_out\nwhere subcase = 'A.3' and\nNOT((a1, b1, c1) IN (select * from t_in));",
+        "expected": "➤ not_pred_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 448,
+        "sql": "select case when count(*) > 0 then 'N' else 'wrong result' end as pred_in from t_out\nwhere subcase = 'A.3' and\n((a1, b1, c1) IN (select * from t_in)) is NULL and\n((a1, b1, c1) NOT IN (select * from t_in)) is NULL;",
+        "expected": "➤ pred_in[12,0,0]  𝄀\nN",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 452,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_in from t_out\nwhere subcase = 'A.4' and\n(a1, b1, c1) IN (select * from t_in);",
+        "expected": "➤ pred_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 456,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_not_in from t_out\nwhere subcase = 'A.4' and\n(a1, b1, c1) NOT IN (select * from t_in);",
+        "expected": "➤ pred_not_in[12,0,0]  𝄀\nT",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 460,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as not_pred_in from t_out\nwhere subcase = 'A.4' and\nNOT((a1, b1, c1) IN (select * from t_in));",
+        "expected": "➤ not_pred_in[12,0,0]  𝄀\nT",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 464,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_in from t_out\nwhere subcase = 'B.1' and\n(a1, b1, c1) IN (select * from t_in where a1 = 'no_match');",
+        "expected": "➤ pred_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 468,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_not_in from t_out\nwhere subcase = 'B.1' and\n(a1, b1, c1) NOT IN (select * from t_in where a1 = 'no_match');",
+        "expected": "➤ pred_not_in[12,0,0]  𝄀\nT",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 472,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as not_pred_in from t_out\nwhere subcase = 'B.1' and\nNOT((a1, b1, c1) IN (select * from t_in where a1 = 'no_match'));",
+        "expected": "➤ not_pred_in[12,0,0]  𝄀\nT",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 476,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_in from t_out\nwhere subcase = 'B.2' and\n(a1, b1, c1) IN (select * from t_in);",
+        "expected": "➤ pred_in[12,0,0]  𝄀\nT",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 480,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_not_in from t_out\nwhere subcase = 'B.2' and\n(a1, b1, c1) NOT IN (select * from t_in);",
+        "expected": "➤ pred_not_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 484,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as not_pred_in from t_out\nwhere subcase = 'B.2' and\nNOT((a1, b1, c1) IN (select * from t_in));",
+        "expected": "➤ not_pred_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 488,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_in from t_out\nwhere subcase = 'B.3' and\n(a1, b1, c1) IN (select * from t_in);",
+        "expected": "➤ pred_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 492,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_not_in from t_out\nwhere subcase = 'B.3' and\n(a1, b1, c1) NOT IN (select * from t_in);",
+        "expected": "➤ pred_not_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 496,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as not_pred_in from t_out\nwhere subcase = 'B.3' and\nNOT((a1, b1, c1) IN (select * from t_in));",
+        "expected": "➤ not_pred_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 501,
+        "sql": "select case when count(*) > 0 then 'N' else 'wrong result' end as pred_in from t_out\nwhere subcase = 'B.3' and\n((a1, b1, c1) IN (select * from t_in)) is NULL and\n((a1, b1, c1) NOT IN (select * from t_in)) is NULL;",
+        "expected": "➤ pred_in[12,0,0]  𝄀\nN",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 505,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_in from t_out\nwhere subcase = 'B.4' and\n(a1, b1, c1) IN (select * from t_in);",
+        "expected": "➤ pred_in[12,0,0]  𝄀\nF",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 509,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as pred_not_in from t_out\nwhere subcase = 'B.4' and\n(a1, b1, c1) NOT IN (select * from t_in);",
+        "expected": "➤ pred_not_in[12,0,0]  𝄀\nT",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 513,
+        "sql": "select case when count(*) > 0 then 'T' else 'F' end as not_pred_in from t_out\nwhere subcase = 'B.4' and\nNOT((a1, b1, c1) IN (select * from t_in));",
+        "expected": "➤ not_pred_in[12,0,0]  𝄀\nT",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 533,
+        "sql": "select * from t1 where (a,b) in (select a,b from t2);",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 550,
+        "sql": "SELECT * FROM t2 WHERE (a, b) IN (SELECT a, b FROM t2);",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 552,
+        "sql": "SELECT * FROM t1 WHERE a IN    ( SELECT 1 UNION ( SELECT 1 UNION SELECT 1 ) );",
+        "expected": "➤ a[12,0,0]  𝄀\n1",
+        "actual": "parenthesized or non-SELECT UNION branches are not implemented",
+        "classification": "union_type_shape_or_parser",
+        "caused_by": []
+      },
+      {
+        "row": 553,
+        "sql": "SELECT * FROM t1 WHERE a IN    ( ( SELECT 1 UNION SELECT 1 )  UNION SELECT 1 );",
+        "expected": "➤ a[12,0,0]  𝄀\n1",
+        "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 67 near \"  UNION SELECT 1 );\";",
+        "classification": "union_type_shape_or_parser",
+        "caused_by": []
+      },
+      {
+        "row": 554,
+        "sql": "SELECT * FROM t1 WHERE a IN    ( SELECT 1 UNION SELECT 1 UNION SELECT 1 );",
+        "expected": "➤ a[12,0,0]  𝄀\n1",
+        "actual": "UNION requires the same number of TEXT columns in each branch",
+        "classification": "union_type_shape_or_parser",
+        "caused_by": []
+      },
+      {
+        "row": 602,
+        "sql": "SELECT i1, i2\nFROM t1\nWHERE (i1, i2)\nNOT IN (SELECT i1, i2 FROM t2);",
+        "expected": "➤ i1[12,0,0]  ¦  i2[12,0,0]  𝄀\n1  ¦  null  𝄀\n2  ¦  3",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 607,
+        "sql": "SELECT i1, i2\nFROM t1\nWHERE (i1, i2)\nNOT IN (SELECT i1, i2 FROM t2);",
+        "expected": "➤ i1[12,0,0]  ¦  i2[12,0,0]  𝄀\n1  ¦  null  𝄀\n2  ¦  3",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 624,
+        "sql": "SELECT\n(\n(SELECT 1 IN (SELECT 1 FROM t1 AS x1))\nIN\n(\nSELECT 1 FROM t2\nWHERE a IN (SELECT 4 FROM t1 AS x2)\n)\n) AS result\nFROM t1 AS x3;",
+        "expected": "➤ not supported: a quantified subquery's left operand can't contain subquery[12,0,0]",
+        "actual": "IN subquery comparison between these types is not implemented",
+        "classification": "other_expression_or_subquery_type_boundary",
+        "caused_by": []
+      },
+      {
+        "row": 634,
+        "sql": "SELECT\n(\n(36, (SELECT 1 IN (SELECT 1 FROM t1 AS x1)))\nIN\n(\nSELECT 36, 1 FROM t2\nWHERE a IN (SELECT 4 FROM t1 AS x2)\n)\n) AS result\nFROM t1 AS x3;",
+        "expected": "➤ not supported: a quantified subquery's left operand can't contain subquery[12,0,0]",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 651,
+        "sql": "update t2 set t2.name='lenka' where t2.id in (select id from t1);",
+        "expected": "null",
+        "actual": "subqueries are not implemented",
+        "classification": "other_expression_or_subquery_type_boundary",
+        "caused_by": []
+      },
+      {
+        "row": 652,
+        "sql": "select * from t2;",
+        "expected": "➤ id[12,0,0]  ¦  name[12,0,0]  𝄀\n4  ¦  vita  𝄀\n1  ¦  lenka  𝄀\n2  ¦  lenka  𝄀\n1  ¦  lenka",
+        "actual": "➤ id[4,32,0]  ¦  name[12,-1,0]  𝄀\n4  ¦  vita  𝄀\n1  ¦  vita  𝄀\n2  ¦  vita  𝄀\n1  ¦  vita",
+        "classification": "result_or_metadata_mismatch",
+        "caused_by": []
+      },
+      {
+        "row": 653,
+        "sql": "delete from t1 where t1.id in  (select id from t2);",
+        "expected": "null",
+        "actual": "subqueries are not implemented",
+        "classification": "other_expression_or_subquery_type_boundary",
+        "caused_by": []
+      },
+      {
+        "row": 654,
+        "sql": "select * from t1;",
+        "expected": "➤ id[12,0,0]  𝄀\n3",
+        "actual": "➤ id[4,32,0]  𝄀\n1  𝄀\n1  𝄀\n2  𝄀\n2  𝄀\n1  𝄀\n3",
+        "classification": "result_or_metadata_mismatch",
+        "caused_by": []
+      },
+      {
+        "row": 682,
+        "sql": "select * from t1 where t1.aid not in (select aid from t2 where bid=t1.bid);",
+        "expected": "➤ aid[12,0,0]  ¦  bid[12,0,0]  𝄀\n1  ¦  1  𝄀\n2  ¦  1",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 683,
+        "sql": "select * from t1 where t1.aid in (select aid from t2 where bid=t1.bid);",
+        "expected": "➤ aid[12,0,0]  ¦  bid[12,0,0]  𝄀\n1  ¦  2  𝄀\n2  ¦  2",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 746,
+        "sql": "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE MAX(b)>20);",
+        "expected": "➤ SQL syntax error: aggregate function max not allowed in WHERE clause[12,0,0]",
+        "actual": "invalid input: column b does not exist",
+        "classification": "name_binding_or_column_resolution",
+        "caused_by": []
+      },
+      {
+        "row": 747,
+        "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2 WHERE MAX(b)<d);",
+        "expected": "➤ SQL syntax error: aggregate function max not allowed in WHERE clause[12,0,0]",
+        "actual": "invalid input: column b does not exist",
+        "classification": "name_binding_or_column_resolution",
+        "caused_by": []
+      },
+      {
+        "row": 748,
+        "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2 WHERE MAX(b)>d);",
+        "expected": "➤ SQL syntax error: aggregate function max not allowed in WHERE clause[12,0,0]",
+        "actual": "invalid input: column b does not exist",
+        "classification": "name_binding_or_column_resolution",
+        "caused_by": []
+      },
+      {
+        "row": 749,
+        "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE d >= SOME(SELECT e FROM t3 WHERE MAX(b)=e));",
+        "expected": "➤ SQL syntax error: aggregate function max not allowed in WHERE clause[12,0,0]",
+        "actual": "expression is not implemented",
+        "classification": "other_expression_or_subquery_type_boundary",
+        "caused_by": []
+      },
+      {
+        "row": 750,
+        "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE  EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e <= d));",
+        "expected": "➤ SQL syntax error: aggregate function max not allowed in WHERE clause[12,0,0]",
+        "actual": "invalid input: column b does not exist",
+        "classification": "name_binding_or_column_resolution",
+        "caused_by": []
+      },
+      {
+        "row": 751,
+        "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE d > SOME(SELECT e FROM t3 WHERE MAX(b)=e));",
+        "expected": "➤ SQL syntax error: aggregate function max not allowed in WHERE clause[12,0,0]",
+        "actual": "expression is not implemented",
+        "classification": "other_expression_or_subquery_type_boundary",
+        "caused_by": []
+      },
+      {
+        "row": 752,
+        "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE  EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e < d));",
+        "expected": "➤ SQL syntax error: aggregate function max not allowed in WHERE clause[12,0,0]",
+        "actual": "invalid input: column b does not exist",
+        "classification": "name_binding_or_column_resolution",
+        "caused_by": []
+      },
+      {
+        "row": 753,
+        "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE MIN(b) < d AND EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e <= d));",
+        "expected": "➤ SQL syntax error: aggregate function min not allowed in WHERE clause[12,0,0]",
+        "actual": "invalid input: column b does not exist",
+        "classification": "name_binding_or_column_resolution",
+        "caused_by": []
+      },
+      {
+        "row": 770,
+        "sql": "select a, oref,t3.a in (select t1.a from t1, t2 where t1.b=t2.a and t2.b=t3.oref) Z from t3;",
+        "expected": "➤ a[12,0,0]  ¦  oref[12,0,0]  ¦  Z[12,0,0]  𝄀\n1  ¦  1  ¦  1  𝄀\nnull  ¦  1  ¦  null  𝄀\nnull  ¦  0  ¦  0",
+        "actual": "invalid input: missing FROM-clause entry for table 't3'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 782,
+        "sql": "select a, oref,t3.a in (select t1.a from t1, t2 where t1.b=t2.a and t2.b=t3.oref) Z from t3;",
+        "expected": "➤ a[12,0,0]  ¦  oref[12,0,0]  ¦  Z[12,0,0]  𝄀\n1  ¦  1  ¦  1  𝄀\nnull  ¦  1  ¦  null  𝄀\nnull  ¦  0  ¦  0",
+        "actual": "invalid input: missing FROM-clause entry for table 't3'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 791,
+        "sql": "select a, oref, a in (select count(*) from t1 group by grp having grp=t2.oref) Z from t2;",
+        "expected": "➤ SQL syntax error: column \"t2.oref\" must appear in the GROUP BY clause or be used in an aggregate function[12,0,0]",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 799,
+        "sql": "select a,b, a in (select a from t1 where t1.b = t2.b union select a from t1 where t1.b = t2.b) Z from t2 ;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  z[12,0,0]  𝄀\n1  ¦  1  ¦  1  𝄀\n2  ¦  1  ¦  0  𝄀\nnull  ¦  1  ¦  null  𝄀\nnull  ¦  0  ¦  0",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 800,
+        "sql": "select a,b, a in (select a from t1 where t1.b = t2.b) Z from t2 ;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  Z[12,0,0]  𝄀\n1  ¦  1  ¦  1  𝄀\n2  ¦  1  ¦  0  𝄀\nnull  ¦  1  ¦  null  𝄀\nnull  ¦  0  ¦  0",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 815,
+        "sql": "select a,b, oref, (a,b) in (select a,b from t1 where c=t2.oref) z from t2;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  oref[12,0,0]  ¦  z[12,0,0]  𝄀\nnull  ¦  1  ¦  100  ¦  0  𝄀\nnull  ¦  2  ¦  100  ¦  null",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 825,
+        "sql": "select oref, a, b, (a,b) in (select ie1,ie2 from t1 where oref=t2.oref) Z from t2 where a=3 and b is null ;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  ¦  Z[12,0,0]  𝄀\ncc  ¦  3  ¦  null  ¦  null",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 828,
+        "sql": "select oref, a, b, (a,b) in (select ie1,ie2 from t1 where oref=t2.oref) Z from t2 where a=10 and b=10;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  ¦  Z[12,0,0]  𝄀\nnew1  ¦  10  ¦  10  ¦  null",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 836,
+        "sql": "select oref, a, a in (select ie from t1 where oref=t2.oref) Z from t2;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  Z[12,0,0]  𝄀\nee  ¦  null  ¦  null  𝄀\nbb  ¦  2  ¦  0  𝄀\nff  ¦  2  ¦  1  𝄀\ncc  ¦  3  ¦  null  𝄀\naa  ¦  1  ¦  1  𝄀\ndd  ¦  null  ¦  0  𝄀\nbb  ¦  null  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 837,
+        "sql": "select oref, a from t2 where a in (select ie from t1 where oref=t2.oref);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  𝄀\nff  ¦  2  𝄀\naa  ¦  1",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 838,
+        "sql": "select oref, a from t2 where a not in (select ie from t1 where oref=t2.oref);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  𝄀\nbb  ¦  2  𝄀\ndd  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 839,
+        "sql": "select oref, a, a in (select min(ie) from t1 where oref=t2.oref group by grp) Z from t2;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  Z[12,0,0]  𝄀\nee  ¦  null  ¦  null  𝄀\nbb  ¦  2  ¦  0  𝄀\nff  ¦  2  ¦  0  𝄀\ncc  ¦  3  ¦  null  𝄀\naa  ¦  1  ¦  1  𝄀\ndd  ¦  null  ¦  0  𝄀\nbb  ¦  null  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 840,
+        "sql": "select oref, a from t2 where a in (select min(ie) from t1 where oref=t2.oref group by grp);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  𝄀\naa  ¦  1",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 841,
+        "sql": "select oref, a from t2 where a not in (select min(ie) from t1 where oref=t2.oref group by grp);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  𝄀\nbb  ¦  2  𝄀\nff  ¦  2  𝄀\ndd  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 843,
+        "sql": "select oref, a, a in (select min(ie) from t1 where oref=t2.oref group by grp) Z from t2;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  Z[12,0,0]  𝄀\nee  ¦  null  ¦  null  𝄀\nbb  ¦  2  ¦  0  𝄀\nff  ¦  2  ¦  1  𝄀\ncc  ¦  3  ¦  null  𝄀\naa  ¦  1  ¦  1  𝄀\ndd  ¦  null  ¦  0  𝄀\nbb  ¦  null  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 844,
+        "sql": "select oref, a from t2 where a in (select min(ie) from t1 where oref=t2.oref group by grp);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  𝄀\nff  ¦  2  𝄀\naa  ¦  1",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 845,
+        "sql": "select oref, a from t2 where a not in (select min(ie) from t1 where oref=t2.oref group by grp);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  𝄀\nbb  ¦  2  𝄀\ndd  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 846,
+        "sql": "select oref, a, a in (select min(ie) from t1 where oref=t2.oref group by grp having min(ie) > 1) Z from t2;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  Z[12,0,0]  𝄀\nee  ¦  null  ¦  0  𝄀\nbb  ¦  2  ¦  0  𝄀\nff  ¦  2  ¦  1  𝄀\ncc  ¦  3  ¦  0  𝄀\naa  ¦  1  ¦  0  𝄀\ndd  ¦  null  ¦  0  𝄀\nbb  ¦  null  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 847,
+        "sql": "select oref, a from t2 where a in (select min(ie) from t1 where oref=t2.oref group by grp having min(ie) > 1);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  𝄀\nff  ¦  2",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 848,
+        "sql": "select oref, a from t2 where a not in (select min(ie) from t1 where oref=t2.oref group by grp having min(ie) > 1);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  𝄀\nee  ¦  null  𝄀\nbb  ¦  2  𝄀\ncc  ¦  3  𝄀\naa  ¦  1  𝄀\ndd  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 856,
+        "sql": "select oref, a, b, (a,b) in (select ie1,ie2 from t1 where oref=t2.oref) Z from t2;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  ¦  Z[12,0,0]  𝄀\nee  ¦  null  ¦  1  ¦  null  𝄀\nbb  ¦  2  ¦  1  ¦  0  𝄀\nff  ¦  2  ¦  2  ¦  1  𝄀\ncc  ¦  3  ¦  null  ¦  null  𝄀\nbb  ¦  null  ¦  null  ¦  null  𝄀\naa  ¦  1  ¦  1  ¦  1  𝄀\ndd  ¦  1  ¦  null  ¦  0",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 857,
+        "sql": "select oref, a, b from t2 where (a,b) in (select ie1,ie2 from t1 where oref=t2.oref);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  𝄀\nff  ¦  2  ¦  2  𝄀\naa  ¦  1  ¦  1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 858,
+        "sql": "select oref, a, b from t2 where (a,b) not in (select ie1,ie2 from t1 where oref=t2.oref);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  𝄀\nbb  ¦  2  ¦  1  𝄀\ndd  ¦  1  ¦  null",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 859,
+        "sql": "select oref, a, b,(a,b) in (select min(ie1),max(ie2) from t1 where oref=t2.oref group by grp) Z from t2;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  ¦  Z[12,0,0]  𝄀\nee  ¦  null  ¦  1  ¦  0  𝄀\nbb  ¦  2  ¦  1  ¦  0  𝄀\nff  ¦  2  ¦  2  ¦  0  𝄀\ncc  ¦  3  ¦  null  ¦  null  𝄀\nbb  ¦  null  ¦  null  ¦  null  𝄀\naa  ¦  1  ¦  1  ¦  1  𝄀\ndd  ¦  1  ¦  null  ¦  0",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 860,
+        "sql": "select oref, a, b from t2 where (a,b) in (select min(ie1), max(ie2) from t1 where oref=t2.oref group by grp);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  𝄀\naa  ¦  1  ¦  1",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 861,
+        "sql": "select oref, a, b from t2 where (a,b) not in (select min(ie1), max(ie2) from t1 where oref=t2.oref group by grp);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  𝄀\nee  ¦  null  ¦  1  𝄀\nbb  ¦  2  ¦  1  𝄀\nff  ¦  2  ¦  2  𝄀\ndd  ¦  1  ¦  null",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 869,
+        "sql": "select oref, a, a in (select ie from t1 where oref=t2.oref) z from t2;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  z[12,0,0]  𝄀\nee  ¦  null  ¦  0  𝄀\nbb  ¦  2  ¦  0  𝄀\ncc  ¦  5  ¦  1  𝄀\ncc  ¦  2  ¦  0  𝄀\ncc  ¦  null  ¦  null  𝄀\naa  ¦  1  ¦  1  𝄀\nbb  ¦  null  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 870,
+        "sql": "select oref, a from t2 where a in (select ie from t1 where oref=t2.oref);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  𝄀\ncc  ¦  5  𝄀\naa  ¦  1",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 871,
+        "sql": "select oref, a from t2 where a not in (select ie from t1 where oref=t2.oref);",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  𝄀\nee  ¦  null  𝄀\nbb  ¦  2  𝄀\ncc  ¦  2",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 872,
+        "sql": "select oref, a, a in (select min(ie) from t1 where oref=t2.oref group by grp) z from t2;",
+        "expected": "➤ oref[12,0,0]  ¦  a[12,0,0]  ¦  z[12,0,0]  𝄀\nee  ¦  null  ¦  0  𝄀\nbb  ¦  2  ¦  0  𝄀\ncc  ¦  5  ¦  1  𝄀\ncc  ¦  2  ¦  0  𝄀\ncc  ¦  null  ¦  null  𝄀\naa  ¦  1  ¦  1  𝄀\nbb  ¦  null  ¦  null",
+        "actual": "invalid input: missing FROM-clause entry for table 't2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 944,
+        "sql": "SELECT * FROM t1\nWHERE NOT t1.I = ANY\n(\nSELECT t2s.i\nFROM\nt1s LEFT OUTER JOIN t2s ON t2s.i = t1s.i\nHAVING t2s.i = 999\n);",
+        "expected": "➤ SQL syntax error: column \"t2s.i\" must appear in the GROUP BY clause or be used in an aggregate function[12,0,0]",
+        "actual": "expression is not implemented",
+        "classification": "other_expression_or_subquery_type_boundary",
+        "caused_by": []
+      },
+      {
+        "row": 952,
+        "sql": "SELECT * FROM t1\nWHERE t1.i = ANY (\nSELECT t2s.i\nFROM\nt1s LEFT OUTER JOIN t2s ON t2s.i = t1s.i\nHAVING t2s.i = 999\n);",
+        "expected": "➤ SQL syntax error: column \"t2s.i\" must appear in the GROUP BY clause or be used in an aggregate function[12,0,0]",
+        "actual": "expression is not implemented",
+        "classification": "other_expression_or_subquery_type_boundary",
+        "caused_by": []
+      },
+      {
+        "row": 1067,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 IN (SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1));",
+        "expected": "➤ id_1[12,0,0]",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1068,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 IN ((SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1)));",
+        "expected": "➤ id_1[12,0,0]",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1069,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 IN (((SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1))));",
+        "expected": "➤ id_1[12,0,0]",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1070,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 NOT IN (SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n1  𝄀\n2  𝄀\n3  𝄀\n4",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1071,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 NOT IN ((SELECT t1xt2.id_2 FROM t1xt2 where t1.id_1 = t1xt2.id_1)));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n1  𝄀\n2  𝄀\n3  𝄀\n4",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1072,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 NOT IN (((SELECT t1xt2.id_2 FROM t1xt2 where t1.id_1 = t1xt2.id_1))));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n1  𝄀\n2  𝄀\n3  𝄀\n4",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1074,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 IN (SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n1",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1075,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 IN ((SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1)));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n1",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1076,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 IN (((SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1))));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n1",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1077,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 NOT IN (SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n2  𝄀\n3  𝄀\n4",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1078,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 NOT IN ((SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1)));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n2  𝄀\n3  𝄀\n4",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1079,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 NOT IN (((SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1))));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n2  𝄀\n3  𝄀\n4",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1081,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 IN (SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n1  𝄀\n2",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1082,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 IN ((SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1)));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n1  𝄀\n2",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1083,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 IN (((SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1))));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n1  𝄀\n2",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1084,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 NOT IN (SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n3  𝄀\n4",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1085,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 NOT IN ((SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1)));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n3  𝄀\n4",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1086,
+        "sql": "SELECT DISTINCT t1.id_1 FROM t1 WHERE(12 NOT IN (((SELECT t1xt2.id_2 FROM t1xt2 WHERE t1.id_1 = t1xt2.id_1))));",
+        "expected": "➤ id_1[12,0,0]  𝄀\n3  𝄀\n4",
+        "actual": "invalid input: missing FROM-clause entry for table 't1'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1099,
+        "sql": "SELECT (NULL, 1) IN (SELECT 1,1 FROM t1);",
+        "expected": "➤ (NULL, 1) IN (SELECT 1,1 FROM t1)[12,0,0]  𝄀\nnull",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1100,
+        "sql": "SELECT (NULL, NULL) IN (SELECT 1,1 FROM t1);",
+        "expected": "➤ (NULL, NULL) IN (SELECT 1,1 FROM t1)[12,0,0]  𝄀\nnull",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1106,
+        "sql": "SELECT (NULL, 1) IN (SELECT 1,1 FROM t1);",
+        "expected": "➤ (NULL, 1) IN (SELECT 1,1 FROM t1)[12,0,0]  𝄀\n0",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1107,
+        "sql": "SELECT (NULL, NULL) IN (SELECT 1,1 FROM t1);",
+        "expected": "➤ (NULL, NULL) IN (SELECT 1,1 FROM t1)[12,0,0]  𝄀\n0",
+        "actual": "row-valued subqueries are not implemented",
+        "classification": "row_valued_subquery_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1114,
+        "sql": "SELECT 2 IN ( SELECT 5 UNION SELECT NULL ) FROM t1;",
+        "expected": "➤ 2 in (select 5 union select null)[12,0,0]  𝄀\nnull  𝄀\nnull  𝄀\nnull",
+        "actual": "UNION requires the same number of TEXT columns in each branch",
+        "classification": "union_type_shape_or_parser",
+        "caused_by": []
+      },
+      {
+        "row": 1123,
+        "sql": "update task_detail set task_id = task_id % 10000;",
+        "expected": "null",
+        "actual": "secondary index write exceeds local-alpha budget",
+        "classification": "secondary_index_write_budget",
+        "caused_by": []
+      },
+      {
+        "row": 1124,
+        "sql": "select 100000 - count(*) from task_detail where task_id in (select id from task where id > 1);",
+        "expected": "➤ 100000 - count(*)[12,0,0]  𝄀\n20",
+        "actual": "➤ 100000 - count(*)[-5,64,0]  𝄀\n90001",
+        "classification": "result_or_metadata_mismatch",
+        "caused_by": [
+          1123
+        ]
+      },
+      {
+        "row": 1186,
+        "sql": "select mo_ctl('dn','flush','test.test');",
+        "expected": "➤ mo_ctl(dn, flush, test.test)[12,0,0]  𝄀\n{\\n  \"method\": \"Flush\",\\n  \"result\": [\\n    {\\n      \"returnStr\": \"OK\"\\n    }\\n  ]\\n}\\n",
+        "actual": "not supported: command FLUSH not supported",
+        "classification": "mo_ctl_flush_not_supported",
+        "caused_by": []
+      },
+      {
+        "row": 1207,
+        "sql": "select c1.id from corr_in_t1 c1 where c1.id in (\nselect c2.id from corr_in_t2 c2 where c2.id in (\nselect c3.id from corr_in_t3 c3 where c3.id = c2.id and c2.id = c1.id\n)\n) order by c1.id;",
+        "expected": "➤ id[12,0,0]  𝄀\n1",
+        "actual": "invalid input: missing FROM-clause entry for table 'c2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      },
+      {
+        "row": 1212,
+        "sql": "select c1.id from corr_in_t1 c1 where c1.id not in (\nselect c2.id from corr_in_t2 c2 where c2.id in (\nselect c3.id from corr_in_t3 c3 where c3.id = c2.id and c2.id = c1.id\n)\n) order by c1.id;",
+        "expected": "➤ id[12,0,0]  𝄀\n2  𝄀\n3",
+        "actual": "invalid input: missing FROM-clause entry for table 'c2'",
+        "classification": "correlated_outer_reference_not_implemented",
+        "caused_by": []
+      }
+    ]
+  },
+  "verification": {
+    "make_build": "passed",
+    "cargo_fmt_check": "passed",
+    "git_diff_check": "passed",
+    "make_inventory": "passed: 408 code files, 102466 physical lines",
+    "clippy_kernel_lib": "passed with -A clippy::collapsible_if for the unchanged sql.rs lint",
+    "clippy_predicate_subqueries_test": "passed with -A clippy::collapsible_if",
+    "joins_rust_tests": {
+      "passed": 9,
+      "failed": 0,
+      "ignored": 0
+    },
+    "new_independent_in_rust_tests": {
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0
+    },
+    "predicate_subqueries_full_test_binary": {
+      "command": "cargo test -p mors-kernel --test predicate_subqueries --locked -- --test-threads=1",
+      "passed": 6,
+      "failed": 3,
+      "ignored": 0,
+      "console": "target/mo-regression/in-mark-final-20261115-console/predicate-subqueries.txt",
+      "failures": [
+        {
+          "test": "independent_predicates_preserve_nulls_scopes_and_nested_queries",
+          "failure": "unchanged EXISTS(SELECT id FROM b LIMIT 1 OFFSET 1) expected-error assertion"
+        },
+        {
+          "test": "independent_scalar_subqueries_preserve_types_cardinality_and_query_scopes",
+          "failure": "unchanged storage.rs Write View nested table open: Table 'rows_v1' already opened"
+        },
+        {
+          "test": "independent_subqueries_use_the_transaction_and_recheck_privileges",
+          "failure": "unchanged EXISTS outer d.a plus inner d.b in a write transaction: Table 'rows_v1' already opened"
+        }
+      ],
+      "note": "失败位于本块未改的 EXISTS 或 redb Write View 路径；本块未扩围修复，不能宣称完整 predicate_subqueries 测试通过"
+    },
+    "strict_clippy_d_warnings": "未重跑全严格门禁；定向检查仅允许未改的 sql.rs collapsible_if",
+    "not_run": [
+      "make check",
+      "1009",
+      "历史长清单",
+      "rightjoin/fullouterjoin 官方回放（JOIN 哈希与绑定未改）"
+    ]
+  },
+  "development_diagnostics": [
+    "首轮移动表达式代码后缺少 bad 导入及 Cell 引用解引用，编译退出 101；修正后新增窄测通过",
+    "join runner 已完成并生成 172/8 结果，zsh 包装随后误用只读变量 status 退出 1；读取实际 summary/tester_exit_code=1，无需重跑",
+    "失败分类脚本首轮假定 SQL STATEMENT 必换行，已修正为兼容同行及多行字段后解析全部 148 条"
+  ],
+  "scope_limits": "两份官方结果不加总。级联失败不算独立收益；subquery 历史对照不归因。本块不实现相关/行值/多列子查询、通用 UNION、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议或持久恢复。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。"
+}

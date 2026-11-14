@@ -245,13 +245,56 @@ fn independent_subqueries_use_the_transaction_and_recheck_privileges() {
 }
 
 #[test]
-fn independent_subquery_comparisons_are_bounded() {
+fn independent_in_hash_probe_avoids_quadratic_comparisons() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
     sql(&mut session, "CREATE TABLE a(id INT)");
     sql(&mut session, "CREATE TABLE b(id INT)");
     let a = (0..1001).map(|_| "(0)").collect::<Vec<_>>().join(",");
     let b = (0..1001).map(|_| "(1)").collect::<Vec<_>>().join(",");
+    sql(&mut session, &format!("INSERT INTO a VALUES {a}"));
+    sql(&mut session, &format!("INSERT INTO b VALUES {b}"));
+    assert!(
+        sql(
+            &mut session,
+            "SELECT id FROM a WHERE id IN (SELECT id FROM b)"
+        )
+        .rows
+        .is_empty()
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM a WHERE id NOT IN (SELECT id FROM b)"
+        )
+        .rows
+        .len(),
+        1001
+    );
+
+    sql(&mut session, "INSERT INTO b VALUES (NULL)");
+    sql(&mut session, "CREATE TABLE n(id INT)");
+    let nulls = (0..1001).map(|_| "(NULL)").collect::<Vec<_>>().join(",");
+    sql(&mut session, &format!("INSERT INTO n VALUES {nulls}"));
+    for statement in [
+        "SELECT id IN (SELECT id FROM b) FROM a",
+        "SELECT id NOT IN (SELECT id FROM b) FROM a",
+        "SELECT id IN (SELECT id FROM n) FROM a",
+    ] {
+        let result = sql(&mut session, statement);
+        assert_eq!(result.rows.len(), 1001);
+        assert!(result.rows.iter().all(|row| row == &[Cell::Null]));
+    }
+}
+
+#[test]
+fn independent_in_scan_comparison_budget_remains_bounded() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE a(id DECIMAL(9,2))");
+    sql(&mut session, "CREATE TABLE b(id DECIMAL(9,2))");
+    let a = (0..1001).map(|_| "(0.00)").collect::<Vec<_>>().join(",");
+    let b = (0..1001).map(|_| "(1.00)").collect::<Vec<_>>().join(",");
     sql(&mut session, &format!("INSERT INTO a VALUES {a}"));
     sql(&mut session, &format!("INSERT INTO b VALUES {b}"));
     let error = session
@@ -262,6 +305,53 @@ fn independent_subquery_comparisons_are_bounded() {
         )
         .unwrap_err();
     assert_eq!(error.code, 1037);
+}
+
+#[test]
+fn independent_in_hash_keys_and_scan_fallback_preserve_equality() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE u(id BIGINT UNSIGNED)",
+        "INSERT INTO u VALUES (1),(1),(18446744073709551615)",
+        "CREATE TABLE dl(id DECIMAL(9,2))",
+        "CREATE TABLE dr(id DECIMAL(9,1))",
+        "INSERT INTO dl VALUES (1.00)",
+        "INSERT INTO dr VALUES (1.0)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT 1 IN (SELECT id FROM u),-1 IN (SELECT id FROM u),18446744073709551615 IN (SELECT id FROM u)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(0), Cell::Int(1)]]
+    );
+    let statement = "SELECT 1 IN (SELECT id FROM u WHERE id>?)";
+    assert_eq!(session.execute(statement, &[], true).unwrap().parameters, 1);
+    for (parameter, expected) in [(Cell::Int(0), 1), (Cell::Int(1), 0)] {
+        assert_eq!(
+            session
+                .execute(statement, &[parameter], false)
+                .unwrap()
+                .rows,
+            vec![vec![Cell::Int(expected)]]
+        );
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT 0.0 IN (SELECT -0.0),-0.0 IN (SELECT 0.0)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id IN (SELECT id FROM dr) FROM dl").rows,
+        vec![vec![Cell::Int(1)]]
+    );
 }
 
 #[test]

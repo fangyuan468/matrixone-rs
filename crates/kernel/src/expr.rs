@@ -489,24 +489,7 @@ pub(crate) fn eval(
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
             let value = recurse(expr)?;
-            let rows = executor.rows(subquery)?;
-            let mut unknown = false;
-            for row in rows.iter() {
-                executor.compare_row()?;
-                let [other] = row.as_slice() else {
-                    return Err(bad("IN subquery must return one column"));
-                };
-                if value == Cell::Null || *other == Cell::Null {
-                    unknown = true;
-                } else if compare(&value, other)?.is_eq() {
-                    return Ok(Cell::Int(i64::from(!negated)));
-                }
-            }
-            if unknown {
-                Ok(Cell::Null)
-            } else {
-                Ok(Cell::Int(i64::from(*negated)))
-            }
+            executor.in_subquery(subquery, &value, *negated)
         }
         Expr::InList {
             expr,

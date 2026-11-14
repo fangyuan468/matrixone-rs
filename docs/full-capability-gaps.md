@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（独立单列 IN/NOT IN 子查询有界哈希 MARK Probe，`52fa6603…`）：固定 MO 的子查询 MARK 改写和 hashjoin/loopjoin Build/Probe 已核对。Rust 在同一子查询物化缓存上建立一次 typed-key bucket，保留匹配、未命中、NULL 三态及桶内原比较复验；空集、重复键、null-only、有符号/无符号整数和有限浮点正负零有窄测。DECIMAL、JSON、向量、非有限浮点、混合运行时键及不兼容左值保留原扫描与比较预算。构建另有 4 MiB 上限和取消检查，无 spill。
+
+同一最终候选回放两份未改官方原文件：`join/join.sql` **172 成功/8 失败/0 官方忽略**，原第 187–188 行进入成功日志；`subquery/subquery-with-in.sql` **566/148/21**，均为 0 异常、0 未执行。join 其余失败字段与上一候选一致；subquery 剩余为行值、相关、名称绑定、UNION、表达式/类型、诊断和结果差异等类别。其相对 11 月 13 日历史日志的成功 SQL 多重集新增 13、丢失 0 不归因于本块。新增 3 项窄测和 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 6 通过、3 失败，保留未改的 EXISTS/写事务存储失败。release build、fmt、inventory、定向 Clippy 和 diff check 通过，inventory 为 408 个代码文件、102466 行。
+
+本块只接受 `bounded_independent_single_column_in_mark_hash_subscope_accepted=true`，两文件合范围和完整子查询、JOIN、派生表及 wire 未验收。相关/行值/多列子查询、通用 UNION、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议及持久恢复仍是缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-独立单列-innot-in-子查询有界哈希-mark-probe)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（JOIN 等值哈希候选工作路径，`85e5a953…`）：固定 MO 的等值条件拆分、hashbuild/hashjoin 状态机、残差复验及 FULL 匹配位图已改编到现有 Rust Node 树。可证明同键表示的 AND 跨侧直接列等值使用有界 Build/Probe；RIGHT 建左探右，其余建右探左，重复 bucket 保持原始行序，完整 ON 逐候选复验。混合数值、DECIMAL、BOOL、JSON、向量、不同精度时间及其他不安全共键表达式保留嵌套循环。
 
 同一最终候选回放三份未改官方原文件：fullouterjoin 90/0、join 170/10、rightjoin 16/0（成功/失败），均为 0 官方忽略、0 异常、0 未执行。fullouterjoin 第 109 行和 join 第 185–186 行已进入成功日志，fullouterjoin 与 rightjoin 整文件严格完整通过。9 项 Rust 守护及 release build、fmt、inventory、定向 Clippy、diff check 通过，inventory 为 408 个代码文件、102206 行。严格库 Clippy 仍只在未改的 `sql.rs:900 collapsible_if` 失败。
@@ -420,7 +428,7 @@ CREATE/DROP/ALTER USER 和 CREATE/DROP/ALTER ROLE 的账号级授权已有普通
 | DML、约束、索引 | 基础行写入及有限二级索引的创建、删除存在，复合主键、外键、ALTER INDEX、多表 DML 等缺口影响数据完整性和执行 | `dml/insert/on_duplicate_key_edge.sql`、`dml/update/update_index.test`、`ddl/desc_table_with_foreign_key.sql` | 完整约束、索引事务和恢复是**前置**；有限索引的事务和恢复证据见 [ADR 0091](adr/0091-secondary-indexes.md)、[ADR 0093](adr/0093-create-index.md)、[ADR 0094](adr/0094-drop-index.md)，存储以 R5 为基础，不照搬 MO 物理格式。 |
 | 事务与隔离 | 当前单写者及事务子集无法保证 MO 所有并发、savepoint、DDL 和隔离语义 | `optimistic/isolation_1.sql`、`optimistic/isolation_2.sql`、`prepare/prepare_transaction.sql` | **前置**：事务历史、错误原子性、冲突、崩溃恢复；R5 只提供存储事务，不替代 MO 语义验证。 |
 | 跨库/跨授权租户统一事务 | 当前会话绑定不可变单租户，只有单写许可；没有共享一致快照并整体提交/回滚的统一事务 | 现有隔离、权限及跨租户负向用例，另需多库/多租户原子性和故障注入 | 后续增强：同一 MO 体系内统一快照和提交事实，跨租户显式授权，授权执行上下文与数据租户身份分离；多连接独立提交或补偿不算完成。单机稳定后专项实施，跨实例 Data Branch 不扩成跨独立实例分布式事务。 |
-| IN、连接、聚合、子查询、窗口、优化 | 标量及行值 IN 列表有有限子集；类型转换、IN 子查询、多表与分析查询、相关子查询和计划选择缺失 | `operator/row_constructor.sql`、`optimizer/in_domain.test`、`join/join.sql`、`subquery/subquery-with-in.sql`、`window/window.sql`、`optimizer/joinorder.test` | 可与账号开发**并行**，正式组合查询依赖类型/快照/授权；IN 取舍见 [ADR 0024](adr/0024-in-list.md)，连接/聚合仍须实验 R4 的 planner、内存和取消，避免重写成熟算子。 |
+| IN、连接、聚合、子查询、窗口、优化 | 标量及行值 IN 列表有有限子集；独立单列 IN/NOT IN 子查询已有有界哈希 MARK 执行，相关/行值/多列子查询、完整转换、多表与分析查询和计划选择仍缺失 | `operator/row_constructor.sql`、`optimizer/in_domain.test`、`join/join.sql`、`subquery/subquery-with-in.sql`、`window/window.sql`、`optimizer/joinorder.test` | 可与账号开发**并行**，正式组合查询依赖类型/快照/授权；IN 取舍见 [ADR 0024](adr/0024-in-list.md)，独立子查询执行见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)，连接/聚合仍须实验 R4 的 planner、内存和取消，避免重写成熟算子。 |
 | 向量、ANN、全文融合 | 当前是部分 f32/f64 精确距离，无索引、全文或事务一致的融合检索 | `vector/vector_ivf.sql`、`vector/vector_index.sql`、`fulltext/fulltext.sql`、`fulltext/fulltext_bm25.sql` | 可**并行**实验，交付依赖行版本、授权和恢复；R6 已有本地实验，R7 为全文候选。验证过滤召回、更新/删除/回滚和重建，不能只测搜索速度。 |
 | JSON 与扩展函数 | JSON 类型/路径/函数、文本/时间及其他扩展函数缺失 | `dtype/json.test`、`function/func_json_length2.test`、`function/func_upper_lower.sql` | 可**并行**；R4/已有 Rust 库只处理通用部分，路径、类型、NULL 和错误须经原始结果验证。 |
 | 导入、导出、备份恢复 | CSV/JSONL/Parquet 导入、快照和一致恢复缺失；不能安全搬运或恢复数据 | `load_data/load_data.sql`、`load_data/load_data_parquet.sql`、`snapshot/snapshot_restore_table_level.sql` | **替换前置**；R4 的格式 reader/writer、R8 的一致快照思路可评估，恢复须覆盖目录、索引、权限和版本。 |

@@ -10,6 +10,16 @@
 
 相关子查询、多列行值、标量及量词子查询、子查询写入、LIMIT 中的谓词子查询和持久视图定义均不属于本阶段，不能因独立子查询实现而静默接受。对持久视图，预处理和实际写入都经过限定名绑定，拒绝子查询。完整类型转换、优化下推、spill、错误和协议元数据仍有差异。无新外部依赖、ABI 或存储格式。
 
+## 2026-11-15 有界哈希 MARK Probe 接续
+
+独立单列 `IN/NOT IN` 不再对每个外行重扫同一物化右集。`engine/subquery.rs` 在既有每查询行缓存生命周期内构建一次 `HashMap<aggregate::Key, Vec<usize>>`，单独保存 `has_null`；`expr.rs` 只求左值并传入否定标志。空集返回确定结果，匹配优先于 NULL，未命中且右集含 NULL 返回 UNKNOWN，null-only 右集直接返回 UNKNOWN。每个 bucket 候选仍调用原 `expr::compare` 复验。
+
+固定 MO `flatten_subquery.go` 对子查询 IN/NOT IN 使用 MARK JOIN，hashjoin/loopjoin 的 SEMI/ANTI 只作为 Build/Probe、短路和空 build 参照；不能把普通 IN 列表 map 或 SEMI/ANTI 布尔输出直接套到 NOT IN 的 NULL 语义。本实现保留行式执行，没有移植 MO 向量 MARK JOIN、消息板或 spill。
+
+整数使用统一的有符号/非负无符号键，有限浮点复用正负零归一，文本、二进制和同表示时间类型复用 typed key。DECIMAL、JSON、向量、非有限浮点、混合运行时键及不兼容左值保留原逐行比较和一百万次预算。哈希 bucket 复验仍计比较预算；构建状态另以每行键、bucket 及重复索引保守计费，累计 4 MiB 拒绝，两个 Build 阶段都检查取消。原物化、深度、数量、事务 View 和逐来源鉴权不变。
+
+最终候选 `52fa6603…` 的 `join/join.sql` 为 172 成功、8 失败，原第 187–188 行进入成功日志；`subquery/subquery-with-in.sql` 为 566 成功、148 失败、21 官方忽略，仍有行值、相关、UNION 及其他类别，整文件未通过。新增 3 项窄测及 JOIN 9 项守护通过；完整 `predicate_subqueries` 测试另有 3 个未改的 EXISTS/写事务存储失败，详见[机器审计](../../compatibility/results/2026-11-15-in-mark-final-audit-macos-arm64.json)。本接续只接受 `bounded_independent_single_column_in_mark_hash_subscope_accepted=true`，完整子查询和完整 wire 未验收。
+
 ## 依据
 
 - 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`base_binder.go::baseBindSubquery`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L516) 为子查询建立嵌套绑定范围并保留输出列数和类型；[`flatten_subquery.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L74) 区分 EXISTS、IN、相关引用及其他量词。本实现适配现有事务与表达式执行器，不复制其计划树。

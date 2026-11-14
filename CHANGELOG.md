@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — 独立单列 IN/NOT IN 子查询有界哈希 MARK Probe
+
+- Added/Changed：对照固定 MO 子查询 MARK 改写及 hashjoin/loopjoin Build/Probe，在既有每查询物化缓存上建立一次 `HashMap<aggregate::Key, Vec<usize>>`，记录 `has_null`，桶内继续原比较复验。空集、匹配优先于 NULL、未命中 UNKNOWN 和 null-only 语义保持；整数、有限浮点、文本、二进制和同表示时间类型使用可证明兼容的 typed key，DECIMAL 等不安全表示保留原扫描及比较预算。哈希构建另有 4 MiB 累计上限和取消检查，无新依赖、ABI、wire、spill 或持久格式变化。
+- Validation：同一最终 `52fa6603…` 串行回放未改 `join/join.sql` **172 成功/8 失败/0 官方忽略**，原第 187–188 行进入成功日志，其余失败字段与上一候选一致；`subquery/subquery-with-in.sql` **566/148/21**，整文件仍未通过。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。新增 3 项窄测与 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 6 通过、3 失败，保留未改的 EXISTS/写事务存储失败。release build、fmt、inventory、定向 Clippy 和 diff check 通过，inventory 为 408 个代码文件、102466 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-独立单列-innot-in-子查询有界哈希-mark-probe)。
+- Limitations：`bounded_independent_single_column_in_mark_hash_subscope_accepted=true`，两文件合范围、完整子查询/JOIN/派生表和完整 wire 未验收。相关/行值/多列子查询、通用 UNION、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议及持久恢复保持缺口。subquery 与 11 月 13 日历史日志的成功 SQL 多重集差异不归因于本块；rightjoin/fullouterjoin 未重跑。严格 `-D warnings` 未重跑，定向 Clippy 仅允许未改的 `sql.rs:900 collapsible_if`。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — JOIN 等值哈希候选工作路径
 
 - Added/Changed：对照固定 MO `extraJoinConditions/constructHashJoin`、hashbuild 和 hashjoin，在现有行式 Node 树为可证明同键表示的 AND 跨侧直接列等值增加有界哈希 Build/Probe。RIGHT 建左探右，其余建右探左，bucket 保持原始行序，NULL 键跳过，完整 ON 逐候选复验；不兼容类型及非等值条件保留嵌套循环。复用 typed `aggregate::Key`、标准库 `HashMap`、候选/输出预算、取消和 FULL 补行，无新依赖、ABI、wire、spill 或持久格式变化。

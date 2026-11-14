@@ -1,6 +1,6 @@
 //! Session state needed while evaluating a statement.
 
-use crate::types::{Result, Row, Schema};
+use crate::types::{Cell, Result, Row, Schema};
 use sqlparser::ast::Query;
 use std::rc::Rc;
 
@@ -8,7 +8,7 @@ pub(crate) trait Subqueries {
     fn schema(&self, query: &Query) -> Result<Schema>;
     fn rows(&self, query: &Query) -> Result<Rc<Vec<Row>>>;
     fn exists(&self, query: &Query) -> Result<bool>;
-    fn compare_row(&self) -> Result<()>;
+    fn in_subquery(&self, query: &Query, value: &Cell, negated: bool) -> Result<Cell>;
 }
 
 #[derive(Clone, Copy)]
