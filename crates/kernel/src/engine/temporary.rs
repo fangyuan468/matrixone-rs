@@ -41,6 +41,7 @@ impl Temporary {
             .map_err(storage)?;
         initialize_format(&tx, crate::write::FormatFeature::PersistedType)?;
         crate::indexes::initialize(&tx)?;
+        crate::object_ids::migrate(&tx)?;
         tx.commit().map_err(storage)?;
         Ok(Self {
             db,
@@ -66,10 +67,12 @@ impl Temporary {
             .retain_in(start.as_str()..end.as_str(), |_, _| false)
             .map_err(storage)?;
         crate::indexes::cleanup_range(&tx, &start, &end)?;
+        let key = tenant_key(tenant, database);
         tx.open_table(DATABASES)
             .map_err(storage)?
-            .remove(tenant_key(tenant, database).as_str())
+            .remove(key.as_str())
             .map_err(storage)?;
+        crate::object_ids::remove_database(&tx, &key)?;
         tx.open_table(FORMAT)
             .map_err(storage)?
             .remove(format!("temporary_database/{}", tenant_key(tenant, database)).as_str())
@@ -130,13 +133,10 @@ impl Temporary {
                 return Err(Error::resource("session temporary table count exceeds 128"));
             }
             drop(catalog);
-            tx.open_table(DATABASES)
-                .map_err(storage)?
-                .insert(
-                    tenant_key(context.tenant, name.split('.').next().unwrap()).as_str(),
-                    1,
-                )
-                .map_err(storage)?;
+            crate::object_ids::create_database(
+                &tx,
+                &tenant_key(context.tenant, name.split('.').next().unwrap()),
+            )?;
             let database = tenant_key(context.tenant, name.split('.').next().unwrap());
             tx.open_table(FORMAT)
                 .map_err(storage)?

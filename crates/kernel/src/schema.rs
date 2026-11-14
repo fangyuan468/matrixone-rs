@@ -452,6 +452,9 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
     }
     Ok(Schema {
         fields,
+        id: None,
+        database_id: None,
+        primary_id: None,
         primary,
         indexes,
         sequence: None,
@@ -595,6 +598,7 @@ pub(crate) fn index_definitions(
             names.insert(chosen.clone());
         }
         indexes.push(Index {
+            id: None,
             name: chosen,
             columns: indices,
             unique,

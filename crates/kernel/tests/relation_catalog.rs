@@ -2,6 +2,7 @@ mod common;
 
 use common::{Fixture, sql};
 use mors_kernel::engine::{Cell, Engine};
+use redb::{ReadableDatabase, ReadableTable};
 
 #[test]
 fn projections_follow_objects_tenants_and_transaction_snapshots() {
@@ -56,6 +57,7 @@ fn projections_follow_objects_tenants_and_transaction_snapshots() {
     assert_eq!(
         virtual_rows,
         vec![
+            vec![Cell::Int(0), text("mo_columns")],
             vec![Cell::Int(0), text("mo_database")],
             vec![Cell::Int(0), text("mo_tables")],
             vec![Cell::Int(1), text("mo_indexes")],
@@ -67,13 +69,19 @@ fn projections_follow_objects_tenants_and_transaction_snapshots() {
         sys.execute("SELECT * FROM mo_catalog.mo_tables", &[], false)
             .is_err()
     );
-    assert!(
-        sys.execute("SELECT rel_id FROM mo_catalog.mo_tables", &[], false)
-            .is_err()
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT rel_id FROM mo_catalog.mo_tables WHERE reldatabase='d' AND relname='system_t'"
+        )
+        .rows
+        .len(),
+        1
     );
-    assert!(
-        sys.execute("SELECT attname FROM mo_catalog.mo_columns", &[], false)
-            .is_err()
+    assert_eq!(
+        sql(&mut sys, "SELECT attname FROM mo_catalog.mo_columns WHERE att_database='d' AND att_relname='system_t'")
+            .rows,
+        vec![vec![Cell::Text("id".into())]]
     );
     assert!(
         sys.execute("DELETE FROM mo_catalog.mo_tables", &[], false)
@@ -346,12 +354,307 @@ fn mo_indexes_projects_existing_keys_in_the_same_transaction_and_tenant_scope() 
     );
 
     for statement in [
-        "SELECT id FROM mo_catalog.mo_indexes",
-        "SELECT table_id FROM mo_catalog.mo_indexes",
-        "SELECT database_id FROM mo_catalog.mo_indexes",
         "SELECT * FROM mo_catalog.mo_indexes",
         "DELETE FROM mo_catalog.mo_indexes",
     ] {
         assert!(sys.execute(statement, &[], false).is_err(), "{statement}");
     }
+}
+
+#[test]
+fn persistent_ids_join_catalogs_and_filter_statistics_by_account() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    engine.create_tenant_namespace(1).unwrap();
+    let mut sys = engine.session();
+    let mut tenant = engine.session_for_tenant(1).unwrap();
+    for session in [&mut sys, &mut tenant] {
+        sql(session, "CREATE DATABASE d");
+    }
+    sql(
+        &mut sys,
+        "CREATE TABLE d.t(id INT PRIMARY KEY, value INT, note VARCHAR(10), UNIQUE KEY u(value))",
+    );
+    sql(&mut sys, "CREATE INDEX idx_note ON d.t(note)");
+    sql(&mut tenant, "CREATE TABLE d.t(tenant_id INT PRIMARY KEY)");
+
+    let identity_query = "SELECT idx.table_id,idx.database_id,tbl.rel_id,tbl.reldatabase_id,idx.id FROM mo_catalog.mo_indexes idx JOIN mo_catalog.mo_tables tbl ON idx.table_id=tbl.rel_id WHERE tbl.reldatabase='d' AND tbl.relname='t' AND idx.name='PRIMARY' AND idx.column_name='id'";
+    let identity = sql(&mut sys, identity_query).rows;
+    assert_eq!(identity.len(), 1);
+    let row = &identity[0];
+    let (Cell::UInt(table_id), Cell::UInt(database_id), Cell::UInt(primary_id)) =
+        (&row[0], &row[1], &row[4])
+    else {
+        panic!("numeric object IDs must be unsigned integers: {row:?}");
+    };
+    let (table_id, database_id, primary_id) = (*table_id, *database_id, *primary_id);
+    assert!(table_id > 100 && database_id > 100 && primary_id > 100);
+    assert_eq!(row[0], row[2]);
+    assert_eq!(row[1], row[3]);
+
+    let index_rows = sql(
+        &mut sys,
+        &format!("SELECT id FROM mo_catalog.mo_indexes WHERE table_id={table_id}"),
+    )
+    .rows;
+    let index_ids = index_rows
+        .iter()
+        .map(|row| match &row[0] {
+            Cell::UInt(id) => *id,
+            _ => panic!("numeric index ID expected"),
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(index_ids.len(), 3);
+
+    let column_join = "SELECT col.attname,col.attnotnull FROM mo_catalog.mo_indexes idx JOIN mo_catalog.mo_tables tbl ON idx.table_id=tbl.rel_id JOIN mo_catalog.mo_columns col ON idx.table_id=col.att_relname_id AND idx.column_name=col.attname AND col.account_id=tbl.account_id AND col.att_database=tbl.reldatabase AND col.att_relname=tbl.relname WHERE tbl.account_id=0 AND tbl.reldatabase='d' AND tbl.relname='t' AND idx.name='PRIMARY'";
+    assert_eq!(
+        sql(&mut sys, column_join).rows,
+        vec![vec![Cell::Text("id".into()), Cell::Int(1)]]
+    );
+    let statistics = "SELECT non_unique,seq_in_index,column_name,nullable,index_type,index_comment,is_visible FROM information_schema.statistics WHERE table_schema='d' AND table_name='t' AND index_name='idx_note'";
+    assert_eq!(
+        sql(&mut sys, statistics).rows,
+        vec![vec![
+            Cell::Int(1),
+            Cell::Int(1),
+            Cell::Text("note".into()),
+            Cell::Text("YES".into()),
+            Cell::Text(String::new()),
+            Cell::Text(String::new()),
+            Cell::Text("YES".into()),
+        ]]
+    );
+    assert_eq!(
+        sql(&mut sys, &format!("SELECT count(*) FROM mo_catalog.mo_indexes WHERE table_id={table_id} AND name='idx_note'")).rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(&mut sys, "SELECT count(*) FROM information_schema.statistics WHERE table_schema='d' AND table_name='t'").rows,
+        vec![vec![Cell::Int(3)]]
+    );
+    assert_eq!(
+        sql(&mut tenant, "SELECT column_name FROM information_schema.statistics WHERE table_schema='d' AND table_name='t'").rows,
+        vec![vec![Cell::Text("tenant_id".into())]]
+    );
+
+    sql(&mut sys, "BEGIN");
+    sql(&mut sys, "CREATE TABLE d.tx(id INT PRIMARY KEY)");
+    assert_eq!(
+        sql(&mut sys, "SELECT count(*) FROM mo_catalog.mo_indexes idx JOIN mo_catalog.mo_tables tbl ON idx.table_id=tbl.rel_id WHERE tbl.relname='tx'").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut sys, "ROLLBACK");
+    assert!(
+        sql(
+            &mut sys,
+            "SELECT rel_id FROM mo_catalog.mo_tables WHERE relname='tx'"
+        )
+        .rows
+        .is_empty()
+    );
+
+    drop((sys, tenant));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut sys = fixture.session();
+    assert_eq!(sql(&mut sys, identity_query).rows, identity);
+
+    sql(&mut sys, "DROP TABLE d.t");
+    sql(&mut sys, "CREATE TABLE d.t(id INT PRIMARY KEY)");
+    let recreated = sql(
+        &mut sys,
+        "SELECT rel_id FROM mo_catalog.mo_tables WHERE account_id=0 AND reldatabase='d' AND relname='t'",
+    )
+    .rows;
+    assert!(
+        matches!(recreated.as_slice(), [row] if matches!(&row[0], Cell::UInt(id) if *id > table_id))
+    );
+
+    sql(&mut sys, "BEGIN");
+    sql(&mut sys, "CREATE INDEX rollback_idx ON d.t(id)");
+    assert_eq!(
+        sql(&mut sys, "SELECT count(*) FROM information_schema.statistics WHERE table_schema='d' AND table_name='t' AND index_name='rollback_idx'").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    sql(&mut sys, "ROLLBACK");
+    assert_eq!(
+        sql(&mut sys, "SELECT count(*) FROM information_schema.statistics WHERE table_schema='d' AND table_name='t' AND index_name='rollback_idx'").rows,
+        vec![vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
+fn statistics_is_public_but_catalog_joins_keep_source_grants() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut sys = engine.session();
+    for statement in [
+        "CREATE ROLE r",
+        "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
+        "CREATE DATABASE d",
+        "CREATE TABLE d.t(id INT PRIMARY KEY)",
+        "GRANT SELECT ON TABLE mo_catalog.mo_indexes TO r",
+    ] {
+        sql(&mut sys, statement);
+    }
+    let identity = engine
+        .internal_account_user("sys", "u", Some("r"))
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    assert_eq!(
+        sql(&mut user, "SELECT column_name FROM information_schema.statistics WHERE table_schema='d' AND table_name='t'").rows,
+        vec![vec![Cell::Text("id".into())]]
+    );
+    let join = "SELECT idx.column_name FROM mo_catalog.mo_indexes idx JOIN mo_catalog.mo_tables tbl ON idx.table_id=tbl.rel_id WHERE tbl.reldatabase='d' AND tbl.relname='t'";
+    assert!(user.execute(join, &[], false).is_err());
+    sql(&mut sys, "GRANT SELECT ON TABLE mo_catalog.mo_tables TO r");
+    assert_eq!(
+        sql(&mut user, join).rows,
+        vec![vec![Cell::Text("id".into())]]
+    );
+    let triple = "SELECT col.attname FROM mo_catalog.mo_indexes idx JOIN mo_catalog.mo_tables tbl ON idx.table_id=tbl.rel_id JOIN mo_catalog.mo_columns col ON idx.table_id=col.att_relname_id AND idx.column_name=col.attname WHERE tbl.reldatabase='d' AND tbl.relname='t'";
+    assert!(user.execute(triple, &[], false).is_err());
+    sql(&mut sys, "GRANT SELECT ON TABLE mo_catalog.mo_columns TO r");
+    assert_eq!(
+        sql(&mut user, triple).rows,
+        vec![vec![Cell::Text("id".into())]]
+    );
+
+    drop((sys, user));
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    let catalog_definition = redb::TableDefinition::<&str, &[u8]>::new("catalog_v1");
+    let schema = {
+        let catalog = tx.open_table(catalog_definition).unwrap();
+        let value = catalog.get("d.t").unwrap().unwrap();
+        let mut schema: serde_json::Value = serde_json::from_slice(value.value()).unwrap();
+        let object = schema.as_object_mut().unwrap();
+        for key in ["id", "database_id", "primary_id"] {
+            object.remove(key);
+        }
+        object.insert("primary".into(), serde_json::Value::Null);
+        object.insert("indexes".into(), serde_json::json!([]));
+        serde_json::to_vec(&schema).unwrap()
+    };
+    tx.open_table(redb::TableDefinition::<&str, u8>::new("databases_v1"))
+        .unwrap()
+        .insert("information_schema", 1)
+        .unwrap();
+    tx.open_table(catalog_definition)
+        .unwrap()
+        .insert("information_schema.statistics", schema.as_slice())
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    let identity = engine
+        .internal_account_user("sys", "u", Some("r"))
+        .unwrap()
+        .unwrap()
+        .session;
+    let mut user = engine.session_for_user(identity).unwrap();
+    assert!(
+        user.execute("SELECT id FROM information_schema.statistics", &[], false,)
+            .is_err()
+    );
+}
+
+#[test]
+fn open_backfills_legacy_identity_metadata_without_raising_format_version() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE DATABASE d");
+    sql(
+        &mut session,
+        "CREATE TABLE d.t(id INT PRIMARY KEY, value INT, INDEX idx(value))",
+    );
+    drop(session);
+    fixture.engine.take();
+
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_write().unwrap();
+    let catalog_definition = redb::TableDefinition::<&str, &[u8]>::new("catalog_v1");
+    let mut schemas = Vec::new();
+    for entry in tx.open_table(catalog_definition).unwrap().iter().unwrap() {
+        let (key, value) = entry.unwrap();
+        let mut schema: serde_json::Value = serde_json::from_slice(value.value()).unwrap();
+        let object = schema.as_object_mut().unwrap();
+        object.remove("id");
+        object.remove("database_id");
+        object.remove("primary_id");
+        for index in object["indexes"].as_array_mut().unwrap() {
+            index.as_object_mut().unwrap().remove("id");
+        }
+        schemas.push((key.value().to_owned(), serde_json::to_vec(&schema).unwrap()));
+    }
+    for (key, schema) in schemas {
+        tx.open_table(catalog_definition)
+            .unwrap()
+            .insert(key.as_str(), schema.as_slice())
+            .unwrap();
+    }
+    let ids_definition = redb::TableDefinition::<&str, u64>::new("database_ids_v1");
+    let database_keys = tx
+        .open_table(ids_definition)
+        .unwrap()
+        .iter()
+        .unwrap()
+        .map(|entry| entry.unwrap().0.value().to_owned())
+        .collect::<Vec<_>>();
+    for key in database_keys {
+        tx.open_table(ids_definition)
+            .unwrap()
+            .remove(key.as_str())
+            .unwrap();
+    }
+    let format_definition = redb::TableDefinition::<&str, u64>::new("format");
+    let version = tx
+        .open_table(format_definition)
+        .unwrap()
+        .get("version")
+        .unwrap()
+        .unwrap()
+        .value();
+    tx.open_table(format_definition)
+        .unwrap()
+        .remove("last_relation_id")
+        .unwrap();
+    tx.open_table(format_definition)
+        .unwrap()
+        .remove("last_index_id")
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    assert_eq!(version, 58);
+
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    let query = "SELECT idx.table_id,tbl.rel_id,idx.database_id,tbl.reldatabase_id FROM mo_catalog.mo_indexes idx JOIN mo_catalog.mo_tables tbl ON idx.table_id=tbl.rel_id WHERE tbl.reldatabase='d' AND tbl.relname='t' AND idx.name='PRIMARY'";
+    let restored = sql(&mut session, query).rows;
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0][0], restored[0][1]);
+    assert_eq!(restored[0][2], restored[0][3]);
+    drop(session);
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_read().unwrap();
+    assert_eq!(
+        tx.open_table(format_definition)
+            .unwrap()
+            .get("version")
+            .unwrap()
+            .unwrap()
+            .value(),
+        version
+    );
+    drop(tx);
+    drop(db);
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(sql(&mut session, query).rows, restored);
 }

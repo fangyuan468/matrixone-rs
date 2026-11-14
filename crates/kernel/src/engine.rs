@@ -139,6 +139,7 @@ impl Engine {
             .map_err(storage)?
             .insert("default", 1)
             .map_err(storage)?;
+        crate::object_ids::migrate(&tx)?;
         let sequences = Sequences::open(path, crate::sequences::expected(&tx, version)?)?;
         tx.commit().map_err(storage)?;
         Ok(Arc::new(Self {
@@ -224,10 +225,7 @@ impl Engine {
             tenants.insert(tenant, 1).map_err(storage)?;
             #[cfg(test)]
             namespace_checkpoint("marker")?;
-            tx.open_table(DATABASES)
-                .map_err(storage)?
-                .insert(tenant_key(tenant, "default").as_str(), 1)
-                .map_err(storage)?;
+            crate::object_ids::create_database(&tx, &tenant_key(tenant, "default"))?;
             #[cfg(test)]
             namespace_checkpoint("database")?;
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
@@ -293,6 +291,37 @@ impl Engine {
         tx.set_durability(Durability::Immediate).map_err(storage)?;
         Ok((tx, permit))
     }
+}
+
+pub(crate) fn virtual_system_rows(
+    view: &View<'_>,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<Option<Vec<(String, crate::types::Row)>>> {
+    let Some(table) = view.virtual_system_table(name)? else {
+        return Ok(None);
+    };
+    view.check_system_table_visibility(name)?;
+    Ok(Some(match table {
+        crate::storage::SystemTable::User => system_catalog::users(view, cancel)?,
+        crate::storage::SystemTable::Role => system_catalog::roles(view, cancel)?,
+        crate::storage::SystemTable::Account => system_catalog::accounts(view, cancel)?,
+        crate::storage::SystemTable::Database => {
+            relation_catalog::rows(view, relation_catalog::Relation::Databases, cancel)?
+        }
+        crate::storage::SystemTable::Tables => {
+            relation_catalog::rows(view, relation_catalog::Relation::Tables, cancel)?
+        }
+        crate::storage::SystemTable::Columns => {
+            relation_catalog::rows(view, relation_catalog::Relation::Columns, cancel)?
+        }
+        crate::storage::SystemTable::Indexes => {
+            relation_catalog::rows(view, relation_catalog::Relation::Indexes, cancel)?
+        }
+        crate::storage::SystemTable::Statistics => {
+            relation_catalog::rows(view, relation_catalog::Relation::Statistics, cancel)?
+        }
+    }))
 }
 
 // New persisted schema types advance the same reader gate as identity and view
@@ -594,7 +623,18 @@ impl Session {
                     )?;
                 }
                 let result = if apply {
-                    crate::join::select(&query, &view, context, &self.cancel, true, 0, None)?;
+                    let execute_system =
+                        |name: &str| virtual_system_rows(&view, name, &self.cancel);
+                    crate::join::select(
+                        &query,
+                        &view,
+                        context,
+                        &self.cancel,
+                        true,
+                        0,
+                        None,
+                        &execute_system,
+                    )?;
                     crate::query::explain_apply(&query, &self.database, prepare)
                 } else {
                     crate::query::explain_scalar(&query, &view, context, &self.cancel, prepare)
@@ -707,6 +747,8 @@ impl Session {
                                         depth,
                                     )
                                 };
+                            let execute_system =
+                                |name: &str| virtual_system_rows(&view, name, &self.cancel);
                             return crate::join::select(
                                 &query,
                                 &view,
@@ -715,6 +757,7 @@ impl Session {
                                 prepare,
                                 0,
                                 Some(&execute_derived),
+                                &execute_system,
                             )
                             .map(|(reply, _)| reply);
                         }

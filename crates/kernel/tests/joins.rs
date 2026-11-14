@@ -267,13 +267,14 @@ fn join_tenants_and_views_remain_isolated() {
     }
     sql(&mut system, "CREATE TABLE t(id INT)");
     sql(&mut system, "CREATE VIEW v AS SELECT id FROM t");
-    for query in [
-        "SELECT * FROM t JOIN v ON t.id=v.id",
-        "SELECT * FROM t,mo_catalog.mo_user",
-    ] {
-        assert!(system.execute(query, &[], false).is_err(), "{query}");
-        assert!(system.execute(query, &[], true).is_err(), "{query}");
-    }
+    let query = "SELECT * FROM t JOIN v ON t.id=v.id";
+    assert!(system.execute(query, &[], false).is_err(), "{query}");
+    assert!(system.execute(query, &[], true).is_err(), "{query}");
+    assert!(
+        sql(&mut system, "SELECT * FROM t,mo_catalog.mo_user")
+            .rows
+            .is_empty()
+    );
 }
 
 #[test]

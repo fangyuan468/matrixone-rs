@@ -1,5 +1,26 @@
 # MO 替代能力矩阵
 
+Confirmed（持久数字关系 ID + mo_catalog 系统表 JOIN，`e5bf08f4…`）：固定 MO `pkg/catalog/types.go`、`tuplesGen.go` 使用 `uint64` 对象 ID 和保留 ID，`pkg/sql/compile/util.go::genInsertMOIndexesSql`、`ddl.go::Scope.doCreateIndex` 填充索引目录。Rust 在事务内为数据库、关系、主键和二级索引分配持久 ID，打开引擎时校验并回填旧目录；ID 与现有 Schema/Index 同属一个持久来源，没有另建目录副本。首个新 ID 为 101，删表重建取得新关系 ID，DDL 回滚沿用同事务原子性。
+
+`mo_indexes` 现有固定 15 列，`mo_tables` 和 `mo_columns` 分别提供有界 6/8 个真实字段；三者可按数字关系 ID JOIN，逐来源授权并复用同一事务 View。固定 MO `pkg/util/sysview/predefined.go::InformationSchemaStatisticsDDL` 的 18 列有界 statistics 复用相同索引投影，跳过隐藏 alias，保留真实组成列顺序和非空属性。statistics 只看调用方 account，已有物理同名表保持优先级和原授权。单表完整 `SELECT *`、目录写入及持久视图 JOIN 的拒绝边界不变。
+
+最终同一冻结二进制 `e5bf08f40fa775df7f6a37cb30e371f22d99cd48a638d85dd3194407e236a85d` 串行回放六份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | tester / 文件状态 |
+|---|---:|---:|---|
+| `ddl/index_metadata.sql` | 71 | 18 | 1 / failed |
+| `ddl/secondary_index_create.sql` | 62 | 4 | 1 / failed |
+| `ddl/secondary_index_alter.sql` | 54 | 4 | 1 / failed |
+| `ddl/create_index.sql` | 82 | 21 | 1 / failed |
+| `ddl/primary_key_transfer.sql` | 33 | 0 | 0 / passed |
+| `join/join.sql` | 166 | 14 | 1 / failed |
+
+只有 `primary_key_transfer.sql` 整文件零忽略严格完整通过。最终 **36 项 Rust 通过、3 项旧 reader 条件测试未运行**，release build、严格 Clippy、fmt、inventory 和 diff check 通过；inventory **407 个代码文件、100168 物理行**。最大格式保持 **v66**，新增 `database_ids_v1`、高水位键和可缺省 ID，不改变行键或 v65/v66 reader gate；全部旧 reader、真实断电及在线迁移验证未执行。
+
+`persistent_numeric_object_ids_subscope_accepted=true`、`system_catalog_join_subscope_accepted=true`、`information_schema_statistics_subscope_accepted=true`；`selected_official_files_accepted=false`，完整 mo_catalog/mo_columns/mo_indexes/information_schema/statistics 未验收。剩余失败涉及 COMMENT、USING BTREE、FULLTEXT、多操作 ALTER、会话变量/PREPARE、重复索引诊断及既有 JOIN/预算类别，逐行见[回归记录](mo-regression.md#2026-11-14-持久数字关系-id--mo_catalog-系统表-join)与[最终审计](../compatibility/results/2026-11-14-object-ids-final-audit-macos-arm64.json)。六份结果不加总，级联失败不推算独立收益或完成率。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（`mo_indexes` 单来源只读虚拟目录，`2ffe59aa…`）：固定 MO `pkg/frontend/predefined.go` 定义 15 列目录，`pkg/sql/compile/util.go::genInsertMOIndexesSql` 按索引组成列生成目录行，`pkg/sql/plan/build_ddl.go` 与 `pkg/catalog/secondary_index_utils.go` 定义普通二级索引的隐藏主键 alias。Rust 复用同一 redb 事务 View 中现有的 `Schema.primary/indexes` 实时投影 `mo_catalog.mo_indexes`，没有第二份可漂移的持久目录。
 
 当前 schema 暴露 `name,type,algo,algo_table_type,algo_params,is_visible,hidden,comment,column_name,ordinal_position,options,index_table_name` 12 个真实可表示字段，覆盖 PRIMARY、UNIQUE、MULTIPLE 及声明列序。普通索引未包含主键时追加 `__mo_alias_<pk>`，复合主键和无主键分别使用 `__mo_alias___mo_cpkey_col`、`__mo_alias___mo_fake_pk_col`；唯一索引不追加。目录遵循活动租户、扫描预算、取消和事务 View，DDL 读己之写、回滚及重启沿用同一来源。
@@ -514,7 +535,7 @@ redb 快照下向量版本/删除/未提交条目过滤。均不是 MO SQL 差�
 | 用户改密子集 | `password_login_test.go`、`role_lifecycle_tests.rs`、`user_ddl_boundaries.rs`；[MO 原始回归](mo-regression.md#用户-ddl-拒绝边界阶段复测)；[ADR 0031](adr/0031-alter-user-password.md)、[ADR 0038](adr/0038-system-bootstrap-credentials.md)、[ADR 0055](adr/0055-user-ddl-boundaries.md) | 管理员可修改系统启动用户、租户初始管理员和普通用户凭据；具有 ALTER USER 的普通角色可修改普通用户凭据。旧密码拒绝新连接，既有连接继续，新凭据重启后保留。已支持的多用户改密语法按 MO 整体拒绝，管理员默认角色不能分配普通用户。启动用户显式 public 登录、临时锁/策略/预处理及完整错误契约未实现；握手与改密并发边界未验证。两个相关原始回归仍有失败或阻塞；P2 |
 | 用户永久锁定子集 | `user_locks.rs`、`password_login_test.go`、`role_lifecycle_tests.rs`；[原始回归](mo-regression.md#用户锁定阶段复测)、[ADR 0057](adr/0057-user-lock.md) | 支持系统启动用户、租户管理员与普通用户的 LOCK/UNLOCK；锁定拒绝新连接、既有连接继续，状态重启保留并随身份删除。改密与非空密码 LOCK 组合拒绝，UNLOCK 组合只解锁；临时锁和重试已有单机子集；完整用户目录、选项及分布式认证仍未完成；P2 |
 | 租户用户、角色及系统账号目录只读子集 | `system_catalog.rs`、`system_catalog_test.go`、`role_login_test.go`；[原始回归](mo-regression.md#账号与角色目录阶段复测)、[ADR 0061](adr/0061-user-catalog-slice.md)、[ADR 0068](adr/0068-account-role-catalog.md) | 非冲突租户可经授权查询 `mo_user` 的 `user_name`、`status`、`login_attempts`、`user_host` 及 `mo_role.role_name`；系统租户可查询 `mo_account.account_name`。状态来自同一快照，撤权立即生效，直接写入拒绝。未实现字段、完整元数据、其他系统表及冲突旧库迁移仍缺失；只报告已实现表，`SELECT *` 明确拒绝；P2 |
-| 库表目录只读子集 | `relation_catalog.rs`、`relation_catalog.rs` 集成测试；[原始回归](mo-regression.md#库表目录阶段复测)、[ADR 0071](adr/0071-relation-catalog.md) | `mo_database` 提供账号 ID、库名；`mo_tables` 提供账号 ID、库名、表名及表/视图类型。系统租户经授权可见各租户，普通租户限自身及共享目录；直接、通配授权边界及重启已测。其他字段、`mo_columns`、完整元数据和冲突旧库迁移仍缺失，通配列明确拒绝；当前目录扫描有预算并先枚举再过滤；P2 |
+| 库表目录只读子集 | `object_ids.rs`、`relation_catalog.rs` 及集成测试；[最新回归](mo-regression.md#2026-11-14-持久数字关系-id--mo_catalog-系统表-join)、[ADR 0071](adr/0071-relation-catalog.md) | 数据库、表和索引有持久数字 ID；`mo_database`、`mo_tables` 与有界 `mo_columns` 提供真实只读字段，`mo_indexes/mo_tables/mo_columns` 可 JOIN，有界 statistics 复用同一投影。系统租户经授权可见各租户 mo_catalog，普通租户限自身及共享目录；逐来源授权、重启和回滚已测。完整字段、隐藏行身份、完整元数据和冲突旧库迁移仍缺失，单表通配列明确拒绝；目录扫描有预算并先枚举再过滤；P2 |
 | 客户端会话初始数据库 | `default_database_test.go`、`DefaultDatabaseProbe.java`；[原始回归](mo-regression.md#客户端会话缺省库阶段复测)、[ADR 0059](adr/0059-session-default-database.md) | 未指定库的新连接无当前库，管理员握手选库及失败 USE 按已测范围工作；无当前库的 SHOW TABLES 先检查权限再返回 1046。普通用户无 CONNECT 时握手带库仍与 MO 不同；MO 的 DATABASE() 返回空字符串，完整会话行为仍有缺口；P2 |
 | 用户名标识符子集 | `user_identifiers.rs`、`UserNameProbe.java`；[原始回归](mo-regression.md#用户名标识符阶段复测)、[ADR 0058](adr/0058-user-identifiers.md) | 支持已验证的特殊字符、大小写折叠及单引号保留大小写，用户生命周期和登录精确匹配；原始大小写用例 17/0/0/0 完整通过。不存在用户的登录错误码、空反引号、控制字符等仍有差异或未覆盖；P2 |
 | 库级建表授权子集 | `database_grants.rs`、`create_table_grant_option.rs`、`role_lifecycle_tests.rs`、`ownership/tests.rs`；[原始回归](mo-regression.md#库级建表转授阶段复测)、[ADR 0035](adr/0035-database-create-table-grants.md)、[ADR 0042](adr/0042-create-table-grant-option.md) | 普通角色的具体库或通配库级 `CREATE TABLE` 授撤、继承、所有权、删库清理及有限转授；官方相关用例仍失败。public 授权、其他权限和内置角色转授、完整错误及大规模压力未对齐；P2 |

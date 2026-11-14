@@ -655,6 +655,9 @@ pub(crate) fn plan(
     select.from.clear();
     let schema = Schema {
         fields: binder.fields,
+        id: None,
+        database_id: None,
+        primary_id: None,
         primary: vec![],
         indexes: Vec::new(),
         sequence: None,

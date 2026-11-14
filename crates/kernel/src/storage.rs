@@ -5,15 +5,19 @@ use std::sync::atomic::AtomicBool;
 pub(crate) const CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("catalog_v1");
 pub(crate) const ROWS: TableDefinition<&str, &[u8]> = TableDefinition::new("rows_v1");
 pub(crate) const DATABASES: TableDefinition<&str, u8> = TableDefinition::new("databases_v1");
+pub(crate) const DATABASE_IDS: TableDefinition<&str, u64> = TableDefinition::new("database_ids_v1");
 pub(crate) const FORMAT: TableDefinition<&str, u64> = TableDefinition::new("format");
 pub(crate) const TENANTS: TableDefinition<u64, u8> = TableDefinition::new("tenants_v1");
 pub(crate) const SYSTEM_DATABASE: &str = "mo_catalog";
+pub(crate) const INFORMATION_SCHEMA_DATABASE: &str = "information_schema";
 pub(crate) const SYSTEM_USER_TABLE: &str = "mo_catalog.mo_user";
 pub(crate) const SYSTEM_ROLE_TABLE: &str = "mo_catalog.mo_role";
 pub(crate) const SYSTEM_ACCOUNT_TABLE: &str = "mo_catalog.mo_account";
 pub(crate) const SYSTEM_DATABASE_TABLE: &str = "mo_catalog.mo_database";
 pub(crate) const SYSTEM_TABLES_TABLE: &str = "mo_catalog.mo_tables";
+pub(crate) const SYSTEM_COLUMNS_TABLE: &str = "mo_catalog.mo_columns";
 pub(crate) const SYSTEM_INDEXES_TABLE: &str = "mo_catalog.mo_indexes";
+pub(crate) const SYSTEM_STATISTICS_TABLE: &str = "information_schema.statistics";
 
 pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Result<()> {
     let databases = tx.open_table(DATABASES).map_err(storage)?;
@@ -96,7 +100,9 @@ pub(crate) enum SystemTable {
     Account,
     Database,
     Tables,
+    Columns,
     Indexes,
+    Statistics,
 }
 
 // SQL identifiers cannot contain the marker. The system tenant keeps existing
@@ -148,7 +154,7 @@ impl View<'_> {
     /// Existing user-created databases retain precedence over the new virtual
     /// system namespace so an upgrade cannot hide preexisting data.
     pub(crate) fn virtual_system_database(&self, name: &str) -> Result<bool> {
-        if name != SYSTEM_DATABASE {
+        if !matches!(name, SYSTEM_DATABASE | INFORMATION_SCHEMA_DATABASE) {
             return Ok(false);
         }
         let key = self.key(name);
@@ -170,18 +176,18 @@ impl View<'_> {
     }
 
     pub(crate) fn virtual_system_table(&self, name: &str) -> Result<Option<SystemTable>> {
-        let table = match name {
-            SYSTEM_USER_TABLE => SystemTable::User,
-            SYSTEM_ROLE_TABLE => SystemTable::Role,
-            SYSTEM_ACCOUNT_TABLE => SystemTable::Account,
-            SYSTEM_DATABASE_TABLE => SystemTable::Database,
-            SYSTEM_TABLES_TABLE => SystemTable::Tables,
-            SYSTEM_INDEXES_TABLE => SystemTable::Indexes,
+        let (database, table) = match name {
+            SYSTEM_USER_TABLE => (SYSTEM_DATABASE, SystemTable::User),
+            SYSTEM_ROLE_TABLE => (SYSTEM_DATABASE, SystemTable::Role),
+            SYSTEM_ACCOUNT_TABLE => (SYSTEM_DATABASE, SystemTable::Account),
+            SYSTEM_DATABASE_TABLE => (SYSTEM_DATABASE, SystemTable::Database),
+            SYSTEM_TABLES_TABLE => (SYSTEM_DATABASE, SystemTable::Tables),
+            SYSTEM_COLUMNS_TABLE => (SYSTEM_DATABASE, SystemTable::Columns),
+            SYSTEM_INDEXES_TABLE => (SYSTEM_DATABASE, SystemTable::Indexes),
+            SYSTEM_STATISTICS_TABLE => (INFORMATION_SCHEMA_DATABASE, SystemTable::Statistics),
             _ => return Ok(None),
         };
-        Ok(self
-            .virtual_system_database(SYSTEM_DATABASE)?
-            .then_some(table))
+        Ok(self.virtual_system_database(database)?.then_some(table))
     }
 
     pub(crate) fn check_system_table_visibility(&self, name: &str) -> Result<()> {
@@ -286,42 +292,76 @@ impl View<'_> {
                     default: None,
                     comment: String::new(),
                 }],
-                SystemTable::Database | SystemTable::Tables => {
-                    let mut fields = vec![Field {
-                        name: "account_id".into(),
-                        kind: Kind::Int32,
-                        nullable: true,
-                        auto_increment: false,
-                        sequence_slot: None,
-                        default: None,
-                        float_display: None,
-                        comment: String::new(),
-                    }];
-                    let names: &[&str] = if table == SystemTable::Database {
-                        &["datname"]
-                    } else {
-                        &["reldatabase", "relname", "relkind"]
-                    };
-                    fields.extend(names.iter().map(|name| Field {
-                        name: (*name).into(),
-                        kind: Kind::Varchar(5000),
-                        nullable: true,
-                        auto_increment: false,
-                        sequence_slot: None,
-                        default: None,
-                        float_display: None,
-                        comment: String::new(),
-                    }));
-                    fields
-                }
+                SystemTable::Database => [
+                    ("dat_id", Kind::Uint64, false),
+                    ("datname", Kind::Varchar(5000), false),
+                    ("account_id", Kind::Int32, false),
+                ]
+                .into_iter()
+                .map(|(name, kind, nullable)| Field {
+                    name: name.into(),
+                    kind,
+                    nullable,
+                    auto_increment: false,
+                    sequence_slot: None,
+                    default: None,
+                    float_display: None,
+                    comment: String::new(),
+                })
+                .collect(),
+                SystemTable::Tables => [
+                    ("rel_id", Kind::Uint64, true),
+                    ("relname", Kind::Varchar(5000), false),
+                    ("reldatabase", Kind::Varchar(5000), false),
+                    ("reldatabase_id", Kind::Uint64, false),
+                    ("relkind", Kind::Varchar(5000), false),
+                    ("account_id", Kind::Int32, false),
+                ]
+                .into_iter()
+                .map(|(name, kind, nullable)| Field {
+                    name: name.into(),
+                    kind,
+                    nullable,
+                    auto_increment: false,
+                    sequence_slot: None,
+                    default: None,
+                    float_display: None,
+                    comment: String::new(),
+                })
+                .collect(),
+                SystemTable::Columns => [
+                    ("account_id", Kind::Uint32, false),
+                    ("att_database_id", Kind::Uint64, false),
+                    ("att_database", Kind::Varchar(256), false),
+                    ("att_relname_id", Kind::Uint64, false),
+                    ("att_relname", Kind::Varchar(256), false),
+                    ("attname", Kind::Varchar(256), false),
+                    ("attnum", Kind::Int32, false),
+                    ("attnotnull", Kind::Int8, false),
+                ]
+                .into_iter()
+                .map(|(name, kind, nullable)| Field {
+                    name: name.into(),
+                    kind,
+                    nullable,
+                    auto_increment: false,
+                    sequence_slot: None,
+                    default: None,
+                    float_display: None,
+                    comment: String::new(),
+                })
+                .collect(),
                 SystemTable::Indexes => [
+                    ("id", Kind::Uint64, false),
+                    ("table_id", Kind::Uint64, false),
+                    ("database_id", Kind::Uint64, false),
                     ("name", Kind::Varchar(64), false),
                     ("type", Kind::Varchar(11), false),
                     ("algo", Kind::Varchar(11), true),
                     ("algo_table_type", Kind::Varchar(11), true),
                     ("algo_params", Kind::Varchar(2048), true),
-                    ("is_visible", Kind::Uint8, false),
-                    ("hidden", Kind::Uint8, false),
+                    ("is_visible", Kind::Int8, false),
+                    ("hidden", Kind::Int8, false),
                     ("comment", Kind::Varchar(2048), false),
                     ("column_name", Kind::Varchar(256), false),
                     ("ordinal_position", Kind::Uint32, false),
@@ -340,9 +380,44 @@ impl View<'_> {
                     comment: String::new(),
                 })
                 .collect(),
+                SystemTable::Statistics => [
+                    ("TABLE_CATALOG", Kind::Varchar(64), false),
+                    ("TABLE_SCHEMA", Kind::Varchar(5000), false),
+                    ("TABLE_NAME", Kind::Varchar(5000), false),
+                    ("NON_UNIQUE", Kind::Int, false),
+                    ("INDEX_SCHEMA", Kind::Varchar(5000), false),
+                    ("INDEX_NAME", Kind::Varchar(64), false),
+                    ("SEQ_IN_INDEX", Kind::Uint32, false),
+                    ("COLUMN_NAME", Kind::Varchar(256), false),
+                    ("COLLATION", Kind::Varchar(1), false),
+                    ("CARDINALITY", Kind::Int, false),
+                    ("SUB_PART", Kind::Int, true),
+                    ("PACKED", Kind::Varchar(10), true),
+                    ("NULLABLE", Kind::Varchar(3), false),
+                    ("INDEX_TYPE", Kind::Varchar(11), true),
+                    ("COMMENT", Kind::Varchar(2048), false),
+                    ("INDEX_COMMENT", Kind::Varchar(2048), false),
+                    ("IS_VISIBLE", Kind::Varchar(3), false),
+                    ("EXPRESSION", Kind::Text, true),
+                ]
+                .into_iter()
+                .map(|(name, kind, nullable)| Field {
+                    name: name.into(),
+                    kind,
+                    nullable,
+                    auto_increment: false,
+                    sequence_slot: None,
+                    default: None,
+                    float_display: None,
+                    comment: String::new(),
+                })
+                .collect(),
             };
             return Ok(Schema {
                 fields,
+                id: None,
+                database_id: None,
+                primary_id: None,
                 primary: vec![],
                 indexes: Vec::new(),
                 sequence: None,
@@ -532,10 +607,13 @@ impl View<'_> {
                 list(&tx.open_table(DATABASES).map_err(storage)?, *tenant)
             }
         }?;
-        if !names.iter().any(|name| name == SYSTEM_DATABASE) {
-            names.push(SYSTEM_DATABASE.into());
-            names.sort();
+        for name in [SYSTEM_DATABASE, INFORMATION_SCHEMA_DATABASE] {
+            if self.virtual_system_database(name)? && !names.iter().any(|existing| existing == name)
+            {
+                names.push(name.into());
+            }
         }
+        names.sort();
         Ok(names)
     }
     pub(crate) fn database_exists(&self, name: &str) -> Result<()> {
@@ -550,8 +628,12 @@ impl View<'_> {
         }
     }
     pub(crate) fn tables(&self, database: &str) -> Result<Vec<String>> {
+        if database == INFORMATION_SCHEMA_DATABASE && self.virtual_system_database(database)? {
+            return Ok(vec!["statistics".into()]);
+        }
         if self.virtual_system_database(database)? {
             let mut names = vec![
+                "mo_columns".into(),
                 "mo_database".into(),
                 "mo_indexes".into(),
                 "mo_role".into(),

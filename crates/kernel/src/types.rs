@@ -162,6 +162,12 @@ pub(crate) struct Field {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Schema {
     pub fields: Vec<Field>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_id: Option<u64>,
     // An empty key uses a storage-only row identity. Keep the legacy null/index
     // JSON shapes for existing readers; a composite key uses an array and v65.
     #[serde(
@@ -179,6 +185,8 @@ pub(crate) struct Schema {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Index {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     pub name: String,
     pub columns: Vec<usize>,
     pub unique: bool,

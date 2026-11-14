@@ -571,10 +571,12 @@ pub(crate) fn execute(
                     .map_err(storage)?;
             }
             drop(catalog);
+            let database_key = view.key(&name);
             tx.open_table(DATABASES)
                 .map_err(storage)?
-                .remove(view.key(&name).as_str())
+                .remove(database_key.as_str())
                 .map_err(storage)?;
+            crate::object_ids::remove_database(tx, &database_key)?;
             // Once DDL mutation starts, finish related metadata cleanup before
             // observing cancellation; otherwise an explicit transaction could
             // retain grants for a deleted and subsequently recreated object.
@@ -612,10 +614,7 @@ pub(crate) fn execute(
             if !name.is_ascii() {
                 require_unicode_name_format(tx, initialize_format)?;
             }
-            tx.open_table(DATABASES)
-                .map_err(storage)?
-                .insert(key.as_str(), 1)
-                .map_err(storage)?;
+            crate::object_ids::create_database(tx, &key)?;
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
@@ -646,6 +645,11 @@ pub(crate) fn execute(
                     u64::from(create.auto_increment_offset.unwrap_or(1)).max(1),
                 )?;
             }
+            crate::object_ids::initialize_schema(
+                tx,
+                &view.key(name.split('.').next().unwrap()),
+                &mut schema,
+            )?;
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             let required = schema
                 .fields
@@ -787,6 +791,11 @@ pub(crate) fn execute(
             )?;
             schema.indexes.push(index);
             schema.indexes.sort_by_key(|index| !index.unique);
+            crate::object_ids::initialize_schema(
+                tx,
+                &view.key(table.split('.').next().unwrap()),
+                &mut schema,
+            )?;
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             check_cancel(cancel)?;
             // From here, storage errors are fatal and the complete write transaction is discarded.
@@ -897,6 +906,11 @@ pub(crate) fn execute(
                 &old_rows,
                 &new_rows,
                 cancel,
+            )?;
+            crate::object_ids::initialize_schema(
+                tx,
+                &view.key(name.split('.').next().unwrap()),
+                &mut schema,
             )?;
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             let new_rows = new_rows
@@ -1196,6 +1210,11 @@ pub(crate) fn execute(
                 &new_rows,
                 cancel,
             )?;
+            crate::object_ids::initialize_schema(
+                tx,
+                &view.key(name.split('.').next().unwrap()),
+                &mut schema,
+            )?;
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             // Serialize all row values before changing an explicit transaction.
             let new_rows = new_rows
@@ -1310,7 +1329,12 @@ pub(crate) fn execute(
             }
             let query = crate::relation_bind::query(&query, true)?;
             crate::views::ensure_legacy_readable(&query)?;
-            let schema = crate::views::schema(&query, &view, context, cancel)?;
+            let mut schema = crate::views::schema(&query, &view, context, cancel)?;
+            crate::object_ids::initialize_schema(
+                tx,
+                &view.key(name.split('.').next().unwrap()),
+                &mut schema,
+            )?;
             let data = serde_json::to_vec(&schema).map_err(storage)?;
             let definition = crate::views::Definition {
                 sql: query.to_string(),

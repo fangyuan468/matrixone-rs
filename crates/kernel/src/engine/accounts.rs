@@ -115,10 +115,7 @@ impl Engine {
                 .unwrap_or(1);
             format.insert("version", version.max(8)).map_err(storage)?;
         }
-        tx.open_table(DATABASES)
-            .map_err(storage)?
-            .insert(tenant_key(id, "default").as_str(), 1)
-            .map_err(storage)?;
+        crate::object_ids::create_database(&tx, &tenant_key(id, "default"))?;
         #[cfg(test)]
         checkpoint("namespace")?;
 
@@ -209,6 +206,7 @@ impl Engine {
                 cancel.load(Ordering::Acquire)
             })
             .map_err(storage)?;
+        crate::object_ids::remove_database_range(&tx, &start, &end)?;
         check_cancel(cancel)?;
         #[cfg(test)]
         checkpoint("drop_catalog")?;

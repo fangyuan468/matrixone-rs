@@ -580,6 +580,9 @@ pub(crate) fn schema(
     }
     Ok(Schema {
         fields,
+        id: None,
+        database_id: None,
+        primary_id: None,
         primary: vec![],
         indexes: Vec::new(),
         sequence: None,

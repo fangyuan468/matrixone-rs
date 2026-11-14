@@ -411,6 +411,7 @@ pub(super) fn execute(
                 depth,
             )
         };
+        let execute_system = |name: &str| virtual_system_rows(view, name, &session.cancel);
         return forward(
             crate::join::select(
                 query,
@@ -420,6 +421,7 @@ pub(super) fn execute(
                 prepare,
                 depth,
                 Some(&execute_derived),
+                &execute_system,
             )?,
             sink,
         );

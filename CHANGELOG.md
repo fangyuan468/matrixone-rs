@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — 持久数字关系 ID + mo_catalog 系统表 JOIN
+
+- Added/Changed：对照固定 MO `pkg/catalog/{types.go,tuplesGen.go,catalog.go}`、`pkg/frontend/predefined.go`、`pkg/sql/compile/{util.go,ddl.go}` 与 `pkg/util/sysview/predefined.go`，在事务内为数据库、表、主键和二级索引分配持久数字 ID，打开引擎时校验并回填旧目录；复用现有 `Schema.primary/indexes/fields` 投影 `mo_indexes/mo_tables/mo_columns`，支持逐来源鉴权 JOIN，并提供有界 18 列 `information_schema.statistics`。首个新 ID 为 101，最大格式保持 v66，行键及 v65/v66 reader gate 不变，无新依赖或 ABI 变化。
+- Validation：同一最终 `e5bf08f4…` 串行回放六份未改官方原文件，全部 0 官方忽略、0 异常、0 未执行、0 解析诊断和 0 基础设施错误。`index_metadata.sql` 为 **71 成功/18 失败**，`secondary_index_create.sql` **62/4**，`secondary_index_alter.sql` **54/4**，`create_index.sql` **82/21**，`primary_key_transfer.sql` **33/0**，`join/join.sql` **166/14**；仅 primary_key_transfer 整文件严格完整通过。最终 8 个 Rust 套件 **36 通过、3 个旧 reader 条件忽略**，release build、严格 Clippy、fmt、inventory 和 diff check 通过；inventory 为 407 个代码文件、100168 物理行。[逐文件结果与审计](docs/mo-regression.md#2026-11-14-持久数字关系-id--mo_catalog-系统表-join)。
+- Limitations：`persistent_numeric_object_ids_subscope_accepted=true`、`system_catalog_join_subscope_accepted=true`、`information_schema_statistics_subscope_accepted=true`；六文件合范围及完整 mo_catalog/mo_columns/mo_indexes/information_schema/statistics 未验收。`mo_columns` 仅有界 8 字段，隐藏行身份、单表完整通配、目录写入和统计基数估计未实现。COMMENT、USING BTREE、FULLTEXT、多操作 ALTER、会话变量/PREPARE 和重复索引诊断保持缺口；级联失败不算独立收益，不加总六份结果或推算完成率。未跑 make check、1009、历史长清单、其他已交付 SQL 子块或旧 reader 条件测试；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-14 — mo_indexes 单来源只读虚拟目录
 
 - Added/Changed：对照固定 MO `pkg/frontend/predefined.go`、`pkg/sql/compile/util.go::genInsertMOIndexesSql` 和普通索引隐藏主键追加逻辑，复用同一事务 View 中的 `Schema.primary/indexes` 实时生成 `mo_catalog.mo_indexes`，覆盖 12 个真实可表示字段、PRIMARY/UNIQUE/MULTIPLE、组成列顺序、普通索引隐藏主键 alias、活动租户及 DDL 读己之写/回滚；无独立目录副本。普通目录 SELECT 不改变格式，首次 `mo_indexes` 表级授权初始化既有索引元数据并升级 v66 reader gate，v65 主键语义不变。

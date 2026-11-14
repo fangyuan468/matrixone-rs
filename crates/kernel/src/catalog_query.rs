@@ -12,6 +12,9 @@ pub(crate) fn show_names(
     prepare: bool,
 ) -> Result<Reply> {
     let schema = Schema {
+        id: None,
+        database_id: None,
+        primary_id: None,
         fields: vec![Field {
             name: label.clone(),
             kind: Kind::Text,

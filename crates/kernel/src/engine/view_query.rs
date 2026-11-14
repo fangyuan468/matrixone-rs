@@ -228,16 +228,8 @@ fn execute(
                     .map(|row| (String::new(), row))
                     .collect(),
             )
-        } else if let Some(table) = view.virtual_system_table(name)? {
-            view.check_system_table_visibility(name)?;
-            Some(match table {
-                crate::storage::SystemTable::User => system_catalog::users(view, cancel)?,
-                crate::storage::SystemTable::Role => system_catalog::roles(view, cancel)?,
-                crate::storage::SystemTable::Account => system_catalog::accounts(view, cancel)?,
-                crate::storage::SystemTable::Database => relation_catalog::databases(view, cancel)?,
-                crate::storage::SystemTable::Tables => relation_catalog::tables(view, cancel)?,
-                crate::storage::SystemTable::Indexes => relation_catalog::indexes(view, cancel)?,
-            })
+        } else if let Some(rows) = virtual_system_rows(view, name, cancel)? {
+            Some(rows)
         } else {
             let schema = view.schema(name).map_err(|error| {
                 if error.code != 1146 {

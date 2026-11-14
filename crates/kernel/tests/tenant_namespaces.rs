@@ -51,6 +51,7 @@ fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
         sql(&mut system, "SHOW DATABASES").rows,
         vec![
             vec![Cell::Text("default".into())],
+            vec![Cell::Text("information_schema".into())],
             vec![Cell::Text("mo_catalog".into())],
             vec![Cell::Text("shared".into())]
         ]
@@ -59,6 +60,7 @@ fn namespaces_isolate_catalog_rows_transactions_sequences_and_restart() {
         sql(&mut a, "SHOW DATABASES").rows,
         vec![
             vec![Cell::Text("default".into())],
+            vec![Cell::Text("information_schema".into())],
             vec![Cell::Text("mo_catalog".into())],
             vec![Cell::Text("private_a".into())],
             vec![Cell::Text("shared".into())]

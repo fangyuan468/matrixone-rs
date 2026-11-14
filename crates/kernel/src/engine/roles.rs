@@ -1821,6 +1821,7 @@ impl Engine {
                     crate::storage::SYSTEM_ACCOUNT_TABLE
                         | crate::storage::SYSTEM_DATABASE_TABLE
                         | crate::storage::SYSTEM_TABLES_TABLE
+                        | crate::storage::SYSTEM_COLUMNS_TABLE
                 )
             {
                 return Err(denied());
@@ -1881,7 +1882,9 @@ impl Engine {
             super::login_control::initialize(&tx)?;
             let shared_catalog = matches!(
                 scope,
-                crate::storage::SYSTEM_DATABASE_TABLE | crate::storage::SYSTEM_TABLES_TABLE
+                crate::storage::SYSTEM_DATABASE_TABLE
+                    | crate::storage::SYSTEM_TABLES_TABLE
+                    | crate::storage::SYSTEM_COLUMNS_TABLE
             );
             if shared_catalog {
                 super::password_history::initialize(&tx)?;
@@ -2722,11 +2725,18 @@ pub(super) fn authorize(
         crate::sql::Command::Drop(name, _) => Some(crate::schema::table_name(name, database)?),
         _ => crate::table_privileges::target(command, database)?.map(|(name, _)| name),
     };
-    if let Some(name) = target
-        && view.temporary(&name)?.is_some()
+    if let Some(name) = &target
+        && view.temporary(name)?.is_some()
     {
         // Session-private catalog membership is the capability. The caller
         // still checks the real principal/tenant and every durable source.
+        return Ok(());
+    }
+    if target.as_deref() == Some(crate::storage::SYSTEM_STATISTICS_TABLE)
+        && matches!(command, crate::sql::Command::Select(..))
+        && view.virtual_system_table(crate::storage::SYSTEM_STATISTICS_TABLE)?
+            == Some(crate::storage::SystemTable::Statistics)
+    {
         return Ok(());
     }
     match inheritance::authorize(view, identity, command, database, cancel) {

@@ -693,6 +693,9 @@ where
     let take = offset.saturating_add(limit);
     let output = Schema {
         fields,
+        id: None,
+        database_id: None,
+        primary_id: None,
         primary: vec![],
         indexes: vec![],
         sequence: None,

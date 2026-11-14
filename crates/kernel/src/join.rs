@@ -157,6 +157,9 @@ fn schema(sources: &[Source]) -> Schema {
     }
     Schema {
         fields,
+        id: None,
+        database_id: None,
+        primary_id: None,
         primary: vec![],
         indexes: vec![],
         sequence: None,
@@ -211,6 +214,7 @@ enum Input<'a> {
 }
 
 pub(crate) type DerivedExecutor<'a> = dyn Fn(&Query, bool, usize) -> Result<(Reply, Schema)> + 'a;
+pub(crate) type SystemExecutor<'a> = dyn Fn(&str) -> Result<Option<Vec<(String, Row)>>> + 'a;
 
 fn scan(
     view: &View<'_>,
@@ -218,11 +222,15 @@ fn scan(
     cancel: &AtomicBool,
     depth: usize,
     execute_derived: Option<&DerivedExecutor<'_>>,
+    execute_system: &SystemExecutor<'_>,
 ) -> Result<Vec<Row>> {
     let mut result = Vec::new();
     let mut bytes = 0;
     let rows = match input {
-        Input::Stored(name) => view.rows(name, cancel, None)?,
+        Input::Stored(name) => match execute_system(name)? {
+            Some(rows) => rows,
+            None => view.rows(name, cancel, None)?,
+        },
         Input::Derived(query) => execute_derived
             .ok_or_else(|| bad("derived source execution is unavailable"))?(
             query,
@@ -247,6 +255,7 @@ fn scan(
     Ok(result)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn select(
     query: &Query,
     view: &View<'_>,
@@ -255,6 +264,7 @@ pub(crate) fn select(
     prepare: bool,
     depth: usize,
     execute_derived: Option<&DerivedExecutor<'_>>,
+    execute_system: &SystemExecutor<'_>,
 ) -> Result<(Reply, Schema)> {
     let apply = crate::series::is_apply(query);
     let tables = crate::sql::sources(query)?;
@@ -337,10 +347,8 @@ pub(crate) fn select(
         } else {
             let name = table_name(crate::sql::relation(table)?, context.database)?;
             let source_schema = view.schema(&name)?;
-            if source_schema.view || view.virtual_system_table(&name)?.is_some() {
-                return Err(Error::unsupported(
-                    "joining views or system tables is not implemented",
-                ));
+            if source_schema.view {
+                return Err(Error::unsupported("joining views is not implemented"));
             }
             let TableFactor::Table {
                 name: object,
@@ -552,7 +560,14 @@ pub(crate) fn select(
     }
     let input = || -> Result<Vec<(String, Row)>> {
         if apply {
-            let left = scan(view, &inputs[0], cancel, depth, execute_derived)?;
+            let left = scan(
+                view,
+                &inputs[0],
+                cancel,
+                depth,
+                execute_derived,
+                execute_system,
+            )?;
             let Input::Applied(series) = &inputs[1] else {
                 unreachable!()
             };
@@ -583,12 +598,26 @@ pub(crate) fn select(
             }
             return Ok(output.into_iter().map(|row| (String::new(), row)).collect());
         }
-        let mut left = scan(view, &inputs[0], cancel, depth, execute_derived)?;
+        let mut left = scan(
+            view,
+            &inputs[0],
+            cancel,
+            depth,
+            execute_derived,
+            execute_system,
+        )?;
         let mut width = sources[0].fields.len();
         let mut pairs = 0usize;
         let mut pair_bytes = 0usize;
         for (index, step) in steps.iter().enumerate() {
-            let right = scan(view, &inputs[index + 1], cancel, depth, execute_derived)?;
+            let right = scan(
+                view,
+                &inputs[index + 1],
+                cancel,
+                depth,
+                execute_derived,
+                execute_system,
+            )?;
             let mut matched = vec![false; right.len()];
             let mut output = Vec::new();
             let mut bytes = 0;
