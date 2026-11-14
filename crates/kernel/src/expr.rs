@@ -203,6 +203,9 @@ pub(crate) fn eval(
     row: &[Cell],
     context: EvalContext<'_>,
 ) -> Result<Cell> {
+    if let Some(value) = crate::variables::user_read(expr, context.user_variables) {
+        return value;
+    }
     if let Some(value) = crate::variables::block_encryption_mode(expr) {
         value?;
         return Ok(Cell::Text(context.block_encryption_mode.into()));
@@ -1002,6 +1005,10 @@ pub(crate) fn eval(
                     crate::conditional::coerce(value, &kind)
                 }
                 name if crate::string_functions::is_string_function(name) => {
+                    if name == "crc32" {
+                        crate::bind::validate_expr_in(expr, schema, context)?;
+                        return crate::string_functions::crc32(recurse(values[0])?, context.cancel);
+                    }
                     if name == "binary" {
                         crate::bind::validate_expr_in(expr, schema, context)?;
                         let kind =

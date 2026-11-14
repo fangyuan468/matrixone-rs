@@ -2,6 +2,17 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+
+## CRC32 与 TEXT/NULL 用户变量读取（2026-11-14）
+
+固定 MO `func_unary.go::newCrc32ExecContext/builtInCrc32` 使用 IEEE CRC32，匹配器只接受一个 varlen/ANY 参数并返回 UINT32。新增锁定 crc32fast 1.5.3（MIT OR Apache-2.0），复用现有表达式、绑定、会话变量与 JSON owner；库仅进行内存计算，无 I/O 或权限入口，cfg-if 已存在。文本/BLOB 按原字节计算，SQL NULL 传播，输入上限 4 MiB，每 64 KiB 检查取消；数值、BOOL、日期、向量等不静默转字符串。
+
+JSON 的正确输入是固定 MO ByteJSON，而非可见 JSON 文本。现有持久 JSON 文本会丢失整数/浮点来源（例如 1e2 展示成 100），本次仅支持递归不含数字的文档；任何数字明确拒绝。JSON owner 使用单输出缓冲编码 tag、LE entries/offset、排序 key、varint 字符串与 inline null/bool；输入与输出各限 4 MiB，增长前检查、每节点检查取消，解析沿用 serde_json 深度限制。编码临时值不改变持久格式。
+
+`@a` 复用 Session 的已有变量表和 SET/EXECUTE USING owner。未引用单 @ 标识符按大小写不敏感名称读取，固定 TEXT 绑定，未定义或 NULL 为 NULL；其余存储类型在绑定及运行期明确拒绝。按执行时变量表读取，准备后 SET 生效；同批 SET 使用 staged 表，失败不发布。原数值等变量的直接 SET 复制和 EXECUTE USING 保持；不新增存储或事务状态，回滚不撤会话变量。Quoted 标识符仍是列，@@ 系统变量原路径保持；新用户变量表达式仅限 live Query/Insert/Update/Delete 与已有会话 SET 入口，持久视图/default/check 等明确拒绝。新 CRC32 持久视图沿用字符串函数 gate。
+
+实现前 147 组固定 MO Go/Rust 原型的 ByteJSON 原字节和 IEEE checksum 全相同，生产 SQL 路径随后复验同组 checksum 全相同。最终同一 `627e64cd…` 串行 28 份未改官方原文件全部严格完整通过，仅 CRC32 68/0/0/0 新增（原 34 外），27 份保持；22 项不同 Rust、1 项客户端与 Clippy/build/fmt/inventory 通过。初次测试假设和真实客户端发现的 Cell::UInt/UINT32 冲突均已修正留证，wire 未改。只接受该子范围，不提升字符串整块、旧失败文件或完整 wire 的状态。[逐文件与审计](../mo-regression.md#2026-11-14-crc32-子范围验收)。无 ABI、权限策略、持久格式或部署变化，不触碰现有 MO 容器。
+
 ## DUAL 单行来源与 RIGHT/前后缀验收（2026-11-14）
 
 五条 `ENDSWITH(... ) FROM dual` 的基线失败均为错误查找真实表。固定 MO `query_builder.go::bindTable` 明确将空来源或未限定库名 `dual` 建为 VALUE_SCAN、hasSingleRow=true；未限定的反引号名称也如此，`db.dual` 保留真实表。`mysql_sql.y::table_name` 经 `GetDbOrTblName`（lower=1）统一名称大小写。使用固定 parser 加该判定，与成熟 Rust sqlparser AST 原型和生产 SQL 的 54 组组合实验一致；不是 live MO 引擎对照，不提升完整字符集/名称设置兼容。

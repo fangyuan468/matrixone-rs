@@ -1,7 +1,8 @@
 use super::{Cell, EvalContext, MAX_REQUEST, Reply, Result, Session};
 use crate::types::{Error, bad};
+use crate::variables::user_variable;
 use sqlparser::{
-    ast::{BinaryOperator, Expr, Ident, ObjectName, OneOrManyWithParens, Statement},
+    ast::{BinaryOperator, Expr, ObjectName, OneOrManyWithParens, Statement},
     tokenizer::{Location, Token},
 };
 use std::collections::BTreeMap;
@@ -201,6 +202,7 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                             view_security_invoker: session.view_security_invoker,
                             time_zone: &session.time_zone,
                             block_encryption_mode: &session.block_encryption_mode,
+                            user_variables: Some(&staged),
                             statement_time,
                             password_policy: session
                                 .with_view(|view| super::password_policy::read(&view))?,
@@ -243,18 +245,6 @@ fn offset(sql: &str, location: Location) -> Result<usize> {
 
 fn is_user_object(name: &ObjectName) -> bool {
     name.0.len() == 1 && name.0[0].value.starts_with('@') && !name.0[0].value.starts_with("@@")
-}
-
-fn user_variable(name: &Ident) -> Result<String> {
-    if name.quote_style.is_some()
-        || !name.value.starts_with('@')
-        || name.value.starts_with("@@")
-        || name.value.len() <= 1
-        || name.value.len() > 301
-    {
-        return Err(Error::unsupported("invalid user variable name"));
-    }
-    Ok(name.value.to_ascii_lowercase())
 }
 
 fn statement_name(name: &str) -> Result<String> {

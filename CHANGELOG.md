@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-14 — 有界 CRC32 与 TEXT/NULL 用户变量读取
+
+- Added：CRC32 按 IEEE 计算文本/BLOB/非数字 JSON 的 MO ByteJSON，UINT32 返回值遵循既有 Cell::Int 契约；复用会话变量 owner 接入动态 TEXT/NULL 读取、staged SET 与隔离。新持久表达式、数字 JSON 及未接入转换拒绝；输入/输出各限 4 MiB，逐节点/64 KiB 取消。新增锁定 crc32fast 1.5.3，无 ABI、权限策略、持久格式或部署变化。
+- Validation / Limitations：同一 `627e64cd…` 串行 28 份未改原文件全部严格完整通过，仅新增 CRC32 **68/0/0/0**（原 34 外），其余 27 份保持。147 组固定源码/原型/生产 SQL 对照、22 Rust/1 客户端、Clippy/build/fmt/inventory 通过。初次测试假设及真实客户端发现的 UInt/UINT32 返回值冲突已修复留证。旧失败合范围、原 34 阶段与字符串整块不提升；未跑 make check/1009/历史守护，完整 wire 未核。[逐文件与审计](docs/mo-regression.md#2026-11-14-crc32-子范围验收)。
+
 ### 2026-11-14 — DUAL 单行来源与 RIGHT/前后缀原文件验收
 
 - Added：Rust 编译入口依据固定 MO 将未限定库名 DUAL 归一为单行无列来源，保留限定库名真实表鉴权、完整形状校验、参数/子查询/DML 路径。DUAL JOIN/修饰及新持久视图拒绝，旧持久定义解释保持；无新依赖、ABI、格式或部署变化。

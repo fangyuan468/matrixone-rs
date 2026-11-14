@@ -1,5 +1,92 @@
 use crate::types::*;
-use sqlparser::ast::Expr;
+use sqlparser::ast::{Expr, Ident, Statement, Visit, Visitor};
+use std::{collections::BTreeMap, ops::ControlFlow};
+
+pub(crate) fn user_variable(name: &Ident) -> Result<String> {
+    if name.quote_style.is_some()
+        || !name.value.starts_with('@')
+        || name.value.starts_with("@@")
+        || name.value.len() <= 1
+        || name.value.len() > 301
+    {
+        return Err(Error::unsupported("invalid user variable name"));
+    }
+    Ok(name.value.to_ascii_lowercase())
+}
+
+pub(crate) fn user_name(expr: &Expr) -> Option<Result<String>> {
+    match expr {
+        Expr::Identifier(name)
+            if name.quote_style.is_none()
+                && name.value.starts_with('@')
+                && !name.value.starts_with("@@") =>
+        {
+            Some(user_variable(name))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn user_read(
+    expr: &Expr,
+    variables: Option<&BTreeMap<String, Cell>>,
+) -> Option<Result<Cell>> {
+    Some(
+        user_name(expr)?.and_then(|name| {
+            user_value(&name, variables).map(|v| v.cloned().unwrap_or(Cell::Null))
+        }),
+    )
+}
+
+fn user_value<'a>(
+    name: &str,
+    variables: Option<&'a BTreeMap<String, Cell>>,
+) -> Result<Option<&'a Cell>> {
+    let variables = variables
+        .ok_or_else(|| Error::unsupported("user variable reads require a live session"))?;
+    match variables.get(name) {
+        value @ (None | Some(Cell::Null | Cell::Text(_))) => Ok(value),
+        _ => Err(Error::unsupported(
+            "only TEXT/NULL user variable reads are implemented",
+        )),
+    }
+}
+
+pub(crate) fn validate_user_reads(
+    expr: &Expr,
+    variables: Option<&BTreeMap<String, Cell>>,
+) -> Result<()> {
+    struct Validate<'a>(Option<&'a BTreeMap<String, Cell>>);
+    impl Visitor for Validate<'_> {
+        type Break = Error;
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Error> {
+            if let Some(Err(error)) = user_name(expr)
+                .map(|name| name.and_then(|name| user_value(&name, self.0).map(|_| ())))
+            {
+                return ControlFlow::Break(error);
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    match expr.visit(&mut Validate(variables)) {
+        ControlFlow::Break(error) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn in_statement(statement: &Statement) -> bool {
+    struct Find;
+    impl Visitor for Find {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if user_name(expr).is_some() {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    statement.visit(&mut Find).is_break()
+}
 
 fn variable(expr: &Expr) -> Option<(String, bool, bool)> {
     Some(match expr {

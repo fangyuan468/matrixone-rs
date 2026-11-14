@@ -841,6 +841,19 @@ fn compile_with_legacy_strings(
             return Err(error);
         }
     };
+    if crate::variables::in_statement(&statement)
+        && !matches!(
+            statement,
+            Statement::Query(_)
+                | Statement::Insert(_)
+                | Statement::Update { .. }
+                | Statement::Delete(_)
+        )
+    {
+        return Err(Error::unsupported(
+            "user variable expressions outside live queries and DML are not implemented",
+        ));
+    }
     if matches!(&statement, Statement::ShowVariable { variable }
         if variable.first().is_some_and(|name| ["INDEX", "INDEXES", "KEYS"]
             .iter().any(|index| crate::schema::name_eq(&name.value, index))))

@@ -459,6 +459,7 @@ impl Session {
             view_security_invoker: self.view_security_invoker,
             time_zone: &self.time_zone,
             block_encryption_mode: &self.block_encryption_mode,
+            user_variables: Some(&self.user_variables),
             statement_time: std::time::SystemTime::now(),
             password_policy,
             division_by_zero_is_error: false,

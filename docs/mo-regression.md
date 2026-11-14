@@ -5,6 +5,76 @@
 
 
 
+## 2026-11-14 CRC32 子范围验收
+
+Confirmed：固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与固定 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，未改官方 case/result/resources、tester、比较器或 wire。实现前在已交付 `79f42b71…` 上重新复现 `function/func_crc32.sql` **39/29/0/0**：25 处函数未实现、行 60 JSON 转换、行 84 @a 列绑定，行 81/87 为 UPDATE 行 78 失败后的两处级联。该基线只作对照，不与最终结果加总。
+
+最终二进制 SHA256 `627e64cd6551915b4b689a77dbe226bc6f978f773a23fc6b81d006ad773fd5c6`，397 份构建输入冻结；执行时 HEAD `450ae9164ddd025a7983c2c2a77242e7db9f9532`，记录时间 `2026-11-14T01:00:51.837752+00:00`（北京时间 2026-11-14 09:00:51）。同一二进制仅串行执行下列 **28 份**，每个原文件独立引擎/JVM，全部严格完整通过，失败/忽略/异常/infra 为 0；不是跨领域端到端。仅新增 CRC32 **1 份，在原 34 外**，既有 27 份保持不计新增。原 34 仍只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 **981** 份未执行，包含那 31 份，不相加。
+
+| 官方原文件 | 成功/失败/忽略/异常 | 当前候选结论 |
+|---|---:|---|
+| `function/func_ascii.sql` | 41/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_crc32.sql` | 68/0/0/0 | 严格完整通过；新增；有界 CRC32 |
+| `function/func_decode_encode.sql` | 13/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_md5.sql` | 19/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_other_conv.test` | 27/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_regular_instr.test` | 101/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_regular_like.test` | 60/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_regular_substr.test` | 52/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_sha1.sql` | 28/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_aes.test` | 32/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_char.test` | 21/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_elt.test` | 52/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_empty.test` | 11/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_export_set.test` | 37/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_format.test` | 219/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_insert.test` | 22/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_length.test` | 55/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_make_set.test` | 33/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_ord.test` | 16/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_quote.test` | 18/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_replace.test` | 119/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_right.test` | 28/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_soundex.test` | 21/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_startsWith_endsWith.test` | 31/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_strcmp.test` | 50/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_uuid2.test` | 61/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_unhex.sql` | 7/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/function_sha2.sql` | 12/0/0/0 | 严格完整通过；保持；不计新增 |
+
+源码与实验：固定 `func_unary.go::newCrc32ExecContext/builtInCrc32` 使用 Go hash/crc32 IEEE，list_builtIn 仅接受单个 varlen/ANY 并返回 UINT32。ByteJSON 的 Marshal/writeNode、entries、offset、字符串 varint 与 inline literal 规则按固定源码核实。147 组（66 JSON）固定 MO Go/Rust 原型的输入字节和校验和值逐项相同，含 Unicode、NUL、非法 UTF-8、块边界、嵌套容器与大字符串；最终生产 SQL 通过参数/BLOB/文本/JSON 列再验同组 checksum 相同。未调用现有 MO 容器，不宣称 live MO 引擎对照。
+
+实现与边界：CRC32 复用字符串/表达式 owner 与锁定 crc32fast 1.5.3（MIT OR Apache-2.0，纯内存、无运行期 I/O/权限入口；cfg-if 已锁定，build script 查询编译器版本）。文本/BLOB 按原字节，SQL NULL 传播。JSON 临时编码成 MO ByteJSON；现有持久 JSON 展示文本丢失数字类型来源，因此递归含任何数字的文档明确拒绝，不伪造 checksum、不升级持久格式。输入与编码输出各限 4 MiB，增长前检查，每节点/key 和 64 KiB 哈希块检查取消，serde_json 解析沿用默认深度限制。数值/BOOL/日期/向量等 CRC32 参数不静默转文本。
+
+用户变量：固定 baseBindVar 将变量暴露为 TEXT，evalExpression 在执行时取当前值。复用已有 Session 变量表，单 @ 未引用标识符大小写不敏感，TEXT/NULL 和未定义 NULL 支持，其余类型在绑定/求值拒绝（包括零行查询）；原 SET 直接复制及 EXECUTE USING 的非文本能力不变。准备后的 SET 在执行时生效，跨 session 隔离，同批 SET 读 staged 表，失败不发布，事务回滚不撤会话状态。Quoted 名称仍按列查找，@@ 系统变量原路径保持。只接入 live Query/Insert/Update/Delete 及原 SET owner；新持久变量表达式/default/check 与 CRC32 视图拒绝。无新 ABI、权限策略、持久格式或部署变化。
+
+验证：5 项 CRC32/JSON/DML/变量集成、1 项 CRC32 预算/取消、1 项 JSON 编码预算/取消、4 项 INSERT SELECT、7 项子查询、4 项 SQL PREPARE，共 **22 项不同 Rust** 窄测通过，重复次数不加总。关联的原有 15 项在最后仅改 CRC32 Cell 返回值前运行，路径未改；CRC32 集成及哈希预算在修正后重跑通过。**1 项**真实 MySQL 客户端验证普通/预处理、UINT32/NULL/JSON/非法 UTF-8、参数与动态变量/隔离，原生 archive/header 摘要避免旧 Go 缓存。库 Clippy、make build、fmt/gofmt、make inventory 通过。
+
+失败记录保留：首轮集成三处测试假设（类型名、窄无符号持久 Cell 表示、@ 列命名）修正；首次 JSON 预算测试输入本身超长，改用短字符串测试编码膨胀。首轮真实客户端报 unsigned integer/schema mismatch，核实既有 Go owner 仅将 Cell::UInt 视为 UINT64，修正 Rust CRC32 为 Cell::Int 并复验，wire 未改。首次 finalize 在客户端失败后、冻结/官方执行前中止。一次只读 sample 因目标已退出无法采样，不据此归因，SQL PREPARE 随后通过。日志和错误命令见审计。
+
+inventory：**388 个代码文件、89163 物理行**，完整逐文件见 [代码行数报告](code-size-report.md)。本轮改动代码的实际物理行数：
+
+| 代码文件 | 物理行 |
+|---|---:|
+| `crates/kernel/src/bind.rs` | 960 |
+| `crates/kernel/src/context.rs` | 37 |
+| `crates/kernel/src/engine.rs` | 1226 |
+| `crates/kernel/src/engine/session_prepare.rs` | 292 |
+| `crates/kernel/src/expr.rs` | 1191 |
+| `crates/kernel/src/json.rs` | 320 |
+| `crates/kernel/src/sql.rs` | 1655 |
+| `crates/kernel/src/string_functions.rs` | 2480 |
+| `crates/kernel/src/variables.rs` | 226 |
+| `crates/kernel/tests/string_crc32.rs` | 208 |
+| `internal/gateway/string_crc32_test.go` | 95 |
+
+范围结论：`selected_scope_accepted=true`、`accepted_crc32_subscope=true`；`prior29_scope_accepted=false`、`string_expansion_stage_accepted=false`。只有本次 28 文件子范围通过。CONV 大文件/BIN/FIND_IN_SET/REGEXP_REPLACE 四份及更早 FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/insert_with_function/TEXT 的失败未在本候选重跑、不提高状态。未跑 make check、1009、历史守护、全仓 Go race/vet、旧读取器；`metadata_compared=true`、`full_wire_metadata_verified=false`。不把跨候选、已交付 27 份或语句匹配数当成新增文件/整块完成。
+
+- [2026-11-14-string-crc32-current-baseline-regression-macos-arm64.json](../compatibility/results/2026-11-14-string-crc32-current-baseline-regression-macos-arm64.json)，SHA256 `ac6ce405679b233516bc90115516465dff664bf9f8a7e769aa1637d370803013`。
+- [2026-11-14-string-crc32-final-regression-macos-arm64.json](../compatibility/results/2026-11-14-string-crc32-final-regression-macos-arm64.json)，SHA256 `76289396cdeb3a2f79717fc330843b9fbf3a6aa75422482733994fbdf3c0e0b6`。
+- [2026-11-14-string-crc32-audit-macos-arm64.json](../compatibility/results/2026-11-14-string-crc32-audit-macos-arm64.json)，SHA256 `87cefd7c875f5713b2f3fdb1f20664a871c8435ee29333d754df3438e8d44562`。
+
+
 ## 2026-11-14 DUAL 与 RIGHT 前后缀子范围验收
 
 Confirmed：固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与固定 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，未改官方 case/result/resources、tester、比较器或 wire。使用上一轮已交付 `66237924…` 先复现：RIGHT **28/0/0/0**，STARTSWITH/ENDSWITH **26/5/0/0**（行48–52均将 DUAL 当作真实表查找）；另 CRC32 **39/29/0/0**，只保留旧候选基线，不与最终结果加总。

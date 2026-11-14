@@ -1,6 +1,120 @@
 //! Validated JSON columns, rendered using MO's visible separators and numbers.
-use crate::types::{Cell, Error, Result};
+use crate::types::{Cell, Error, MAX_RESULT, Result, check_cancel};
 use serde_json::Value;
+use std::sync::atomic::AtomicBool;
+
+// ByteJSON layout follows MatrixOne f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
+// pkg/container/bytejson (Apache-2.0, Copyright Matrix Origin; see NOTICE).
+// Our persisted JSON text loses integer/float provenance, so numeric documents
+// cannot be reconstructed faithfully and must fail instead of hashing text.
+pub(crate) fn checksum_bytes(text: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    check_cancel(cancel)?;
+    if text.len() > MAX_RESULT {
+        return Err(Error::resource("CRC32 JSON input exceeds 4 MiB"));
+    }
+    let value: Value = serde_json::from_str(text)
+        .map_err(|_| Error::unsupported("CRC32 JSON document cannot be decoded"))?;
+    check_cancel(cancel)?;
+    let mut out = vec![0];
+    let (tag, inline) = checksum_node(&value, &mut out, cancel)?;
+    out[0] = tag;
+    if let Some(literal) = inline {
+        checksum_extend(&mut out, &[literal])?;
+    }
+    Ok(out)
+}
+
+fn checksum_size(out: &[u8], extra: usize) -> Result<usize> {
+    out.len()
+        .checked_add(extra)
+        .filter(|n| *n <= MAX_RESULT)
+        .ok_or_else(|| Error::resource("CRC32 ByteJSON exceeds 4 MiB"))
+}
+
+fn checksum_extend(out: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
+    checksum_size(out, bytes.len())?;
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn checksum_node(
+    value: &Value,
+    out: &mut Vec<u8>,
+    cancel: &AtomicBool,
+) -> Result<(u8, Option<u8>)> {
+    check_cancel(cancel)?;
+    match value {
+        Value::Null => Ok((4, Some(1))),
+        Value::Bool(value) => Ok((4, Some(if *value { 2 } else { 3 }))),
+        Value::Number(_) => Err(Error::unsupported(
+            "CRC32 numeric JSON documents are not implemented",
+        )),
+        Value::String(value) => {
+            let mut length = value.len();
+            while length >= 128 {
+                checksum_extend(out, &[(length as u8) | 128])?;
+                length >>= 7;
+            }
+            checksum_extend(out, &[length as u8])?;
+            checksum_extend(out, value.as_bytes())?;
+            Ok((12, None))
+        }
+        Value::Array(_) | Value::Object(_) => {
+            let object = value.is_object();
+            let count = match value {
+                Value::Array(values) => values.len(),
+                Value::Object(values) => values.len(),
+                _ => unreachable!(),
+            };
+            let base = out.len();
+            // Entry counts are bounded by the parsed input and checked output.
+            let entry_bytes = count
+                .checked_mul(if object { 11 } else { 5 })
+                .and_then(|n| n.checked_add(8))
+                .ok_or_else(|| Error::resource("CRC32 ByteJSON exceeds 4 MiB"))?;
+            out.resize(checksum_size(out, entry_bytes)?, 0);
+            out[base..base + 4].copy_from_slice(&(count as u32).to_le_bytes());
+            if let Value::Object(values) = value {
+                // serde_json's default BTreeMap gives MO's UTF-8 key order.
+                for (index, key) in values.keys().enumerate() {
+                    check_cancel(cancel)?;
+                    let length = u16::try_from(key.len())
+                        .map_err(|_| Error::unsupported("CRC32 JSON key exceeds 65535 bytes"))?;
+                    let entry = base + 8 + index * 6;
+                    let offset = (out.len() - base) as u32;
+                    out[entry..entry + 4].copy_from_slice(&offset.to_le_bytes());
+                    out[entry + 4..entry + 6].copy_from_slice(&length.to_le_bytes());
+                    checksum_extend(out, key.as_bytes())?;
+                }
+            }
+            let mut write_value = |index: usize, child: &Value| -> Result<()> {
+                let offset = (out.len() - base) as u32;
+                let (tag, inline) = checksum_node(child, out, cancel)?;
+                let entry = base + 8 + if object { count * 6 } else { 0 } + index * 5;
+                out[entry] = tag;
+                out[entry + 1..entry + 5]
+                    .copy_from_slice(&inline.map_or(offset, u32::from).to_le_bytes());
+                Ok(())
+            };
+            match value {
+                Value::Array(values) => {
+                    for (index, child) in values.iter().enumerate() {
+                        write_value(index, child)?;
+                    }
+                }
+                Value::Object(values) => {
+                    for (index, child) in values.values().enumerate() {
+                        write_value(index, child)?;
+                    }
+                }
+                _ => unreachable!(),
+            }
+            let size = (out.len() - base) as u32;
+            out[base + 4..base + 8].copy_from_slice(&size.to_le_bytes());
+            Ok((if object { 1 } else { 3 }, None))
+        }
+    }
+}
 
 pub(crate) fn assignment(value: Cell) -> Result<Cell> {
     match value {
@@ -135,6 +249,39 @@ fn render(value: &Value, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checksum_bounds_inline_literals_and_cancellation() {
+        let cancel = AtomicBool::new(false);
+        for (text, expected) in [
+            ("null", vec![4, 1]),
+            ("true", vec![4, 2]),
+            ("false", vec![4, 3]),
+            (r#""中""#, vec![12, 3, 0xe4, 0xb8, 0xad]),
+        ] {
+            assert_eq!(checksum_bytes(text, &cancel).unwrap(), expected);
+        }
+        for text in ["1", "[false,1e2]", r#"{"a":-0.0}"#] {
+            assert!(
+                checksum_bytes(text, &cancel)
+                    .unwrap_err()
+                    .message
+                    .contains("numeric JSON")
+            );
+        }
+        // Empty JSON strings expand to five-byte entries plus length payloads.
+        let large_array = format!("[{}\"\"]", "\"\",".repeat(840_000));
+        assert!(large_array.len() < MAX_RESULT);
+        assert!(
+            checksum_bytes(&large_array, &cancel)
+                .unwrap_err()
+                .message
+                .contains("4 MiB")
+        );
+        assert!(checksum_bytes(&" ".repeat(MAX_RESULT + 1), &cancel).is_err());
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(checksum_bytes("null", &cancel).unwrap_err().code, 1317);
+    }
 
     #[test]
     fn normalizes_values_and_rejects_invalid_documents() {

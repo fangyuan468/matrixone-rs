@@ -62,7 +62,13 @@ pkcs7Padding/pkcs7Unpadding/AESEncrypt/AESDecrypt at that reference commit,
 Copyright 2021 - 2022 Matrix Origin, Apache-2.0. RustCrypto implements AES
 ECB/CBC; session mode selection does not change authentication or credentials.
 
+CRC32 in crates/kernel/src/string_functions.rs follows func_unary.go::newCrc32ExecContext/builtInCrc32
+at that reference commit, using crc32fast for the IEEE checksum. The bounded
+ByteJSON encoder in crates/kernel/src/json.rs follows pkg/container/bytejson;
+Copyright 2021 - 2022 Matrix Origin, Apache-2.0. It does not change persisted JSON.
+
 Runtime implementation dependencies (source distributions retain their licenses):
+- crc32fast 1.5.3: MIT OR Apache-2.0, https://github.com/srijs/rust-crc32fast
 - regex 1.13.1 / regex-syntax 0.8.11: MIT OR Apache-2.0, https://github.com/rust-lang/regex
 - redb 4.5.0: MIT OR Apache-2.0, https://github.com/cberner/redb
 - sqlparser-rs 0.53.0: Apache-2.0, https://github.com/apache/datafusion-sqlparser-rs

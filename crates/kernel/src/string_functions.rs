@@ -40,6 +40,7 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "hex"
             | "bin"
             | "conv"
+            | "crc32"
             | "replace"
             | "instr"
             | "locate"
@@ -82,6 +83,53 @@ pub(crate) fn is_string_function(name: &str) -> bool {
 
 pub(crate) fn is_expansion(name: &str) -> bool {
     matches!(name, "lpad" | "rpad" | "repeat" | "space")
+}
+
+pub(crate) fn crc32(value: Cell, cancel: &std::sync::atomic::AtomicBool) -> Result<Cell> {
+    check_cancel(cancel)?;
+    let bytes = match value {
+        Cell::Null => return Ok(Cell::Null),
+        Cell::Text(text) => text.into_bytes(),
+        Cell::Binary(bytes) => bytes,
+        Cell::Json(text) => crate::json::checksum_bytes(&text, cancel)?,
+        _ => return Err(Error::unsupported("CRC32 input type is not implemented")),
+    };
+    if bytes.len() > MAX_RESULT {
+        return Err(Error::resource("CRC32 input exceeds 4 MiB"));
+    }
+    let mut hasher = crc32fast::Hasher::new();
+    for chunk in bytes.chunks(65536) {
+        check_cancel(cancel)?;
+        hasher.update(chunk);
+    }
+    check_cancel(cancel)?;
+    Ok(Cell::Int(i64::from(hasher.finalize())))
+}
+
+#[cfg(test)]
+mod crc32_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn crc32_limits_and_cancellation() {
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            crc32(Cell::Binary(vec![0; MAX_RESULT]), &cancel).unwrap(),
+            Cell::Int(289882218)
+        );
+        assert!(
+            crc32(Cell::Binary(vec![0; MAX_RESULT + 1]), &cancel)
+                .unwrap_err()
+                .message
+                .contains("4 MiB")
+        );
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            crc32(Cell::Text("abc".into()), &cancel).unwrap_err().code,
+            1317
+        );
+    }
 }
 
 pub(crate) fn binary_literal(value: &str) -> Result<Vec<u8>> {
@@ -157,9 +205,8 @@ fn valid_arity(name: &str, count: usize) -> bool {
     match name {
         "length" | "octet_length" | "char_length" | "lengthutf8" | "ltrim" | "rtrim"
         | "reverse" | "upper" | "to_upper" | "ucase" | "lower" | "to_lower" | "lcase" | "space"
-        | "quote" | "ascii" | "ord" | "unhex" | "md5" | "sha" | "sha1" | "soundex" | "is_uuid" => {
-            count == 1
-        }
+        | "quote" | "ascii" | "ord" | "unhex" | "md5" | "sha" | "sha1" | "soundex" | "is_uuid"
+        | "crc32" => count == 1,
         "regexp_like" => (2..=3).contains(&count),
         "aes_encrypt" | "aes_decrypt" => (2..=3).contains(&count),
         "regexp_substr" => (2..=4).contains(&count),
@@ -327,6 +374,12 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
             "HY000",
             format!("invalid argument function {name}, bad value [{labels}]"),
         ));
+    }
+    if name == "crc32" {
+        if kinds[0].is_text() || kinds[0].is_binary() || kinds[0] == Kind::Json {
+            return Ok(Kind::Uint32);
+        }
+        return Err(Error::unsupported("CRC32 input type is not implemented"));
     }
     if is_expansion(name) {
         let count = if name == "space" { 0 } else { 1 };

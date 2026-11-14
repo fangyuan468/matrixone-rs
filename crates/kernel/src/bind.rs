@@ -205,6 +205,7 @@ pub(crate) fn validate_expr_in(
     schema: Option<&Schema>,
     context: EvalContext<'_>,
 ) -> Result<Kind> {
+    crate::variables::validate_user_reads(expr, context.user_variables)?;
     validate_expr_with(expr, schema, context.subqueries)
 }
 
@@ -278,6 +279,11 @@ fn validate_expr_with(
     schema: Option<&Schema>,
     subqueries: Option<&dyn Subqueries>,
 ) -> Result<Kind> {
+    if let Some(name) = crate::variables::user_name(expr) {
+        name?;
+        // Fixed MO baseBindVar exposes TEXT independently of the stored value.
+        return Ok(Kind::Text);
+    }
     let validate_expr =
         |expr: &Expr, schema: Option<&Schema>| validate_expr_with(expr, schema, subqueries);
     let validate_predicate = |expr: &Expr, schema: Option<&Schema>| {
@@ -843,7 +849,9 @@ fn validate_expr_with(
                 .iter()
                 .map(|value| {
                     let kind = validate_expr(value, schema)?;
-                    reject_json(&kind)?;
+                    if !f.name.to_string().eq_ignore_ascii_case("crc32") {
+                        reject_json(&kind)?;
+                    }
                     Ok(kind)
                 })
                 .collect::<Result<Vec<_>>>()?;

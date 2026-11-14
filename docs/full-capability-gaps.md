@@ -1,5 +1,15 @@
 # MO 全功能缺口账本
 
+Confirmed（CRC32 原文件子范围，`627e64cd…`）：同一冻结二进制仅串行执行 **28** 份未改官方原文件，全部严格完整通过，失败/忽略/异常/infra 为 0。`function/func_crc32.sql` 从本轮已交付候选 `79f42b71…` 重新复现的 **39/29/0/0** 转为 **68/0/0/0**；仅新增严格完整 **1 份，在原 34 外**，既有 27 份保持，不计新增。原 34 仍只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 **981** 份未在最终候选执行，包含那 31 份，不相加。[逐文件、固定源码与审计](mo-regression.md#2026-11-14-crc32-子范围验收)。
+
+用户可见变化：CRC32 按 IEEE 对文本/BLOB 原字节及有界非数字 JSON 的 MO ByteJSON 计算，返回 UINT32；SQL NULL 传播，数字 JSON 与未接入类型转换明确拒绝。`@a` 复用原会话变量表，接入大小写不敏感的 TEXT/NULL 读取、执行时动态取值、同批 SET staged 读取及失败原子性；原 SET/EXECUTE USING 的非文本变量能力保留。新持久变量表达式和 CRC32 视图拒绝，不改变持久格式。新增锁定 crc32fast 1.5.3（MIT OR Apache-2.0），输入/ByteJSON 输出各限 4 MiB，节点与 64 KiB 哈希块检查取消。无 ABI、权限策略或部署变化，未触碰现有 MO 容器。
+
+147 组固定 MO Go/Rust 原型 ByteJSON 字节及 checksum 相同，最终生产 SQL checksum 再次全同；22 项不同 Rust、1 项普通/预处理真实客户端、库 Clippy/build/fmt/inventory 通过。初次新测试断言和预算输入长度假设修正留证；首轮真实客户端发现 CRC32 使用了仅供 UINT64 的 Cell::UInt，已在 Rust 改为现有 UINT32 所需 Cell::Int，不改 wire。397 份构建输入与官方输入/resources/tester 不变，完整 wire 元数据未核。
+
+只有当前 28 文件子范围通过。CONV 大文件、BIN、FIND_IN_SET、REGEXP_REPLACE 及更早登记失败未在本候选重跑、不提升；旧 29 文件及其他历史失败合范围、字符串整块仍未通过。按要求未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（DUAL 与 RIGHT/前后缀原文件子范围，`79f42b71…`）：同一候选仅串行回放 **27** 份未改官方原文件，全部严格完整通过，失败/忽略/异常/infra 为 0。`function/func_string_startsWith_endsWith.test` 从已交付基线 `66237924…` 的 **26/5/0/0** 转为 **31/0/0/0**；`function/func_string_right.test` 基线与最终均为 **28/0/0/0**，仅新增原文件验收、未重做 RIGHT。新增严格完整验收 **2 份，均在原 34 外**；此前 25 份回归保持，不计新增。原 34 仍只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 **982** 份未在最终候选执行，包含那 31 份，不相加。[逐文件、固定源码及审计](mo-regression.md#2026-11-14-dual-与-right-前后缀子范围验收)。
 
 用户可见变化：Rust SQL 编译入口按固定 MO 将未限定库名的 DUAL（包括反引号/大小写及简单别名）归为单行无列来源；`db.dual` 保留真实表查找与准备/执行鉴权，撤权立即生效。先验证完整 SQL 形状再归一，不丢弃未实现修饰；已有过滤/聚合、参数、派生/标量子查询与 INSERT SELECT 复用原 owner。DUAL JOIN、表修饰/列别名列表和新增持久 DUAL 视图明确拒绝；旧持久 SQL 继续原关系解释，不升级格式。54 组固定 MO parser 加 VALUE_SCAN 判定/Rust 原型/生产 SQL 一致，20 项 Rust 与 1 项普通/预处理真实客户端、库 Clippy/build/fmt/inventory 通过。无新依赖、ABI、权限策略或格式变化，未部署/触碰现有 MO 容器。
