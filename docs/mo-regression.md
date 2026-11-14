@@ -1,5 +1,59 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 字符串搜索与切片七份原文件验收
+
+Confirmed（字符串搜索与切片原文件验收，`627e64cd…`）：本轮沿用已交付 CRC32 二进制，产品源码、构建输入和运行语义未改；七份所选原文件在当前头初次回放均已严格完整，无需重做实现。随后在同一冻结二进制上重新串行执行 **35** 份未改官方原文件，全部严格完整通过，失败/忽略/异常/infra 为 0。仅新增 REVERSE、OCTET_LENGTH、INSTR、MID、SPLIT_PART、SUBSTRING_INDEX、SUBSTR **七份原文件验收，均在原 34 内**，其余 28 份保持，不计新增。原 34 本次执行 **10** 份、新增验收 **7**、另 **24** 份未在最终范围执行；全部其余 **974** 份未在最终 35 范围执行，包含那 24 份，也包含本轮另行探索的两个失败文件，不相加。
+
+最终二进制 SHA256 `627e64cd6551915b4b689a77dbe226bc6f978f773a23fc6b81d006ad773fd5c6`，执行时 HEAD `a10ad1abb231d63c2e834bb23ef409c611ad89d8`，记录时间 `2026-11-14T01:23:58.716048+00:00`（北京时间 2026-11-14 09:23:58）。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、固定 tester `309a0ca650e0c55e90292767fd61e4976818d66d`。本次 35 份由新一轮串行回放获得，未加总旧 28 份或探索结果。
+
+| 官方原文件 | 成功/失败/忽略/异常 | 本轮结论 |
+|---|---:|---|
+| `function/func_ascii.sql` | 41/0/0/0 | 保持；不计新增 |
+| `function/func_crc32.sql` | 68/0/0/0 | 保持；不计新增 |
+| `function/func_decode_encode.sql` | 13/0/0/0 | 保持；不计新增 |
+| `function/func_md5.sql` | 19/0/0/0 | 保持；不计新增 |
+| `function/func_other_conv.test` | 27/0/0/0 | 保持；不计新增 |
+| `function/func_regular_instr.test` | 101/0/0/0 | 保持；不计新增 |
+| `function/func_regular_like.test` | 60/0/0/0 | 保持；不计新增 |
+| `function/func_regular_substr.test` | 52/0/0/0 | 保持；不计新增 |
+| `function/func_sha1.sql` | 28/0/0/0 | 保持；不计新增 |
+| `function/func_string_aes.test` | 32/0/0/0 | 保持；不计新增 |
+| `function/func_string_char.test` | 21/0/0/0 | 保持；不计新增 |
+| `function/func_string_elt.test` | 52/0/0/0 | 保持；不计新增 |
+| `function/func_string_empty.test` | 11/0/0/0 | 保持；不计新增 |
+| `function/func_string_export_set.test` | 37/0/0/0 | 保持；不计新增 |
+| `function/func_string_format.test` | 219/0/0/0 | 保持；不计新增 |
+| `function/func_string_insert.test` | 22/0/0/0 | 保持；不计新增 |
+| `function/func_string_length.test` | 55/0/0/0 | 保持；不计新增 |
+| `function/func_string_make_set.test` | 33/0/0/0 | 保持；不计新增 |
+| `function/func_string_octet_length.test` | 23/0/0/0 | 新增原文件验收；原实现已通过，无重做 |
+| `function/func_string_ord.test` | 16/0/0/0 | 保持；不计新增 |
+| `function/func_string_quote.test` | 18/0/0/0 | 保持；不计新增 |
+| `function/func_string_replace.test` | 119/0/0/0 | 保持；不计新增 |
+| `function/func_string_reverse.test` | 79/0/0/0 | 新增原文件验收；原实现已通过，无重做 |
+| `function/func_string_right.test` | 28/0/0/0 | 保持；不计新增 |
+| `function/func_string_soundex.test` | 21/0/0/0 | 保持；不计新增 |
+| `function/func_string_startsWith_endsWith.test` | 31/0/0/0 | 保持；不计新增 |
+| `function/func_string_strcmp.test` | 50/0/0/0 | 保持；不计新增 |
+| `function/func_string_uuid2.test` | 61/0/0/0 | 保持；不计新增 |
+| `function/func_substr.sql` | 89/0/0/0 | 新增原文件验收；原实现已通过，无重做 |
+| `function/func_unhex.sql` | 7/0/0/0 | 保持；不计新增 |
+| `function/function_instr.sql` | 91/0/0/0 | 新增原文件验收；原实现已通过，无重做 |
+| `function/function_mid.sql` | 91/0/0/0 | 新增原文件验收；原实现已通过，无重做 |
+| `function/function_sha2.sql` | 12/0/0/0 | 保持；不计新增 |
+| `function/function_split_part.sql` | 102/0/0/0 | 新增原文件验收；原实现已通过，无重做 |
+| `function/function_substring_index.sql` | 97/0/0/0 | 新增原文件验收；原实现已通过，无重做 |
+
+当前头探索基线：REVERSE **79/0/0/0**、OCTET_LENGTH **23/0/0/0**；另外五份依次为 INSTR **91/0/0/0**、MID **91/0/0/0**、SPLIT_PART **102/0/0/0**、SUBSTRING_INDEX **97/0/0/0**、SUBSTR **89/0/0/0**。上述七份与最终相同，不重复累加验收数。本轮未改 SQL owner、函数求值、类型转换或持久视图 gate。
+
+本轮探索另行保留失败：`function/func_encode_decode.sql` **46/61/0/0**（17 处 BASE64 调用未实现、18 处 serial/serial_full 调用未实现、26 处 serial_extract 语法拒绝）；`function/func_string_position.test` **6/13/0/0**（12 处 POSITION 表达式拒绝、1 处 EXPLAIN SELECT 拒绝）。两份不在最终 35 文件子范围内，未修复、不算通过；不把 serial、向量序列化、派生表或 EXPLAIN 扩成共同前置。此前 CONV/BIN/FIND_IN_SET/REGEXP_REPLACE 四失败及更早登记缺口未重跑、不提升；旧 29 文件、其他历史失败合范围和字符串整块仍未通过。
+
+源码核对：固定 MO `list_builtIn.go` 的 POSITION 复用 `buildInLocate2Args`；本地 `bind.rs` 尚未接入 Position AST，`sql.rs` 只有 EXPLAIN TABLE，没有 EXPLAIN SELECT。固定 `func_unary.go` 的 BASE64 使用 Go 标准编码；FROM_BASE64 忽略实际解码长度并保留缓冲尾零，NULL/非法输入还有整函数提前返回路径，后续实现需专门验证。本轮仅登记源码事实，没有实现 BASE64、serial、POSITION 或伪造查询计划。`func_encode_decode.sql` 与已交付 ENCODE/DECODE 的 `func_decode_encode.sql` 是不同文件，后者仍为最终 35 中保持通过的一份。
+
+397 项构建输入与 HEAD/已交付 manifest 逐项一致，官方 case/result/resources、固定 tester、比较器与 wire 均未改。每个原文件串行独立引擎/JVM，不是跨领域端到端；完整 wire 元数据未核。`make inventory` 通过且逐文件物理行数报告无变化；本轮只新增验收证据与文档，未重编译、未新增实现实验、未跑 Rust/Go 单测、Clippy、make check、1009、历史守护或旧读取器。无依赖、配置、ABI、权限、存储或部署变化，未触碰现有 MO 容器。
+
+机器证据：[最终 35 文件](../compatibility/results/2026-11-14-string-search-slices-final-regression-macos-arm64.json)、[审计](../compatibility/results/2026-11-14-string-search-slices-audit-macos-arm64.json)、[BASE64/REVERSE/OCTET 基线](../compatibility/results/2026-11-14-string-base64-reverse-octet-baseline-regression-macos-arm64.json)、[搜索/切片五份基线](../compatibility/results/2026-11-14-string-search-slices-baseline-regression-macos-arm64.json)、[POSITION 基线](../compatibility/results/2026-11-14-string-position-baseline-regression-macos-arm64.json)。最终 `selected_scope_accepted=true` 只指所选 35 文件，`accepted_search_slices_files=true`、`round_exploratory_scope_accepted=false`、`prior29_scope_accepted=false`、`string_expansion_stage_accepted=false`；不提升此前五/六/11/14/17/18/19/21/22 等失败阶段。
+
 口径更正：下文历史记录的 45 份 `passed` 守护文件中，严格完整通过（无忽略、失败或异常语句）为 **42 份**；另外 **3 份含上游忽略**：`function/func_starlark.sql`、`table/drop_table.test`、`window/cube.sql`。这 3 份不能算严格完整通过，21 条忽略不能据文件状态省略。历史 JSON 保留原样。当前继续同一字符串扩展主线；最新候选的定向结果见下文，历史候选的工程通过不能覆盖后续改动。
 
 

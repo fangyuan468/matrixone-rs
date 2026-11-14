@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — 字符串搜索与切片七份官方原文件验收
+
+- Changed：补齐当前已交付二进制的 REVERSE/OCTET_LENGTH/INSTR/MID/SPLIT_PART/SUBSTRING_INDEX/SUBSTR 七份原文件验收，均在原 34 内；七份当前头基线已完整，无函数重做或产品源码变动。
+- Validation：同一 `627e64cd…` 新一轮串行回放 35 份未改官方原文件全部严格完整通过，七份新增验收、28 份保持；原 34 执行 10、另 24 份未在最终范围执行。397 项构建输入保持，inventory 通过且物理行数报告无变化。[逐文件与审计](docs/mo-regression.md#2026-11-14-字符串搜索与切片七份原文件验收)。
+- Limitations：另行探索 encode_decode 混合文件 **46/61/0/0**、POSITION **6/13/0/0** 失败保留，不在最终 35 子范围；不提升旧失败合范围或字符串整块。不改官方输入/tester/wire，无依赖、ABI、格式或部署变化；完整 wire 未核，未重编译或运行单测/Clippy/make check/1009/历史守护。
+
 ### 2026-11-14 — 有界 CRC32 与 TEXT/NULL 用户变量读取
 
 - Added：CRC32 按 IEEE 计算文本/BLOB/非数字 JSON 的 MO ByteJSON，UINT32 返回值遵循既有 Cell::Int 契约；复用会话变量 owner 接入动态 TEXT/NULL 读取、staged SET 与隔离。新持久表达式、数字 JSON 及未接入转换拒绝；输入/输出各限 4 MiB，逐节点/64 KiB 取消。新增锁定 crc32fast 1.5.3，无 ABI、权限策略、持久格式或部署变化。

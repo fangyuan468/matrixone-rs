@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（字符串搜索与切片原文件验收，`627e64cd…`）：本轮沿用已交付 CRC32 二进制，产品源码、构建输入和运行语义未改；七份所选原文件在当前头初次回放均已严格完整，无需重做实现。随后在同一冻结二进制上重新串行执行 **35** 份未改官方原文件，全部严格完整通过，失败/忽略/异常/infra 为 0。仅新增 REVERSE、OCTET_LENGTH、INSTR、MID、SPLIT_PART、SUBSTRING_INDEX、SUBSTR **七份原文件验收，均在原 34 内**，其余 28 份保持，不计新增。原 34 本次执行 **10** 份、新增验收 **7**、另 **24** 份未在最终范围执行；全部其余 **974** 份未在最终 35 范围执行，包含那 24 份，也包含本轮另行探索的两个失败文件，不相加。[逐文件与审计](mo-regression.md#2026-11-14-字符串搜索与切片七份原文件验收)。
+
+本轮探索另行保留失败：`function/func_encode_decode.sql` **46/61/0/0**（17 处 BASE64 调用未实现、18 处 serial/serial_full 调用未实现、26 处 serial_extract 语法拒绝）；`function/func_string_position.test` **6/13/0/0**（12 处 POSITION 表达式拒绝、1 处 EXPLAIN SELECT 拒绝）。两份不在最终 35 文件子范围内，未修复、不算通过；不把 serial、向量序列化、派生表或 EXPLAIN 扩成共同前置。此前 CONV/BIN/FIND_IN_SET/REGEXP_REPLACE 四失败及更早登记缺口未重跑、不提升；旧 29 文件、其他历史失败合范围和字符串整块仍未通过。
+
+397 项构建输入与 HEAD/已交付 manifest 逐项一致，官方 case/result/resources、固定 tester、比较器与 wire 均未改。每个原文件串行独立引擎/JVM，不是跨领域端到端；完整 wire 元数据未核。`make inventory` 通过且逐文件物理行数报告无变化；本轮只新增验收证据与文档，未重编译、未新增实现实验、未跑 Rust/Go 单测、Clippy、make check、1009、历史守护或旧读取器。无依赖、配置、ABI、权限、存储或部署变化，未触碰现有 MO 容器。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（CRC32 原文件子范围，`627e64cd…`）：同一冻结二进制仅串行执行 **28** 份未改官方原文件，全部严格完整通过，失败/忽略/异常/infra 为 0。`function/func_crc32.sql` 从本轮已交付候选 `79f42b71…` 重新复现的 **39/29/0/0** 转为 **68/0/0/0**；仅新增严格完整 **1 份，在原 34 外**，既有 27 份保持，不计新增。原 34 仍只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 **981** 份未在最终候选执行，包含那 31 份，不相加。[逐文件、固定源码与审计](mo-regression.md#2026-11-14-crc32-子范围验收)。
 
 用户可见变化：CRC32 按 IEEE 对文本/BLOB 原字节及有界非数字 JSON 的 MO ByteJSON 计算，返回 UINT32；SQL NULL 传播，数字 JSON 与未接入类型转换明确拒绝。`@a` 复用原会话变量表，接入大小写不敏感的 TEXT/NULL 读取、执行时动态取值、同批 SET staged 读取及失败原子性；原 SET/EXECUTE USING 的非文本变量能力保留。新持久变量表达式和 CRC32 视图拒绝，不改变持久格式。新增锁定 crc32fast 1.5.3（MIT OR Apache-2.0），输入/ByteJSON 输出各限 4 MiB，节点与 64 KiB 哈希块检查取消。无 ABI、权限策略或部署变化，未触碰现有 MO 容器。
