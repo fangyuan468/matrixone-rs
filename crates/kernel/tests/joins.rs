@@ -158,8 +158,245 @@ fn joins_bind_and_preserve_outer_rows_duplicates_and_groups() {
         "SELECT l.id FROM l a JOIN r ON a.id=r.id",
         "SELECT a.id FROM l a JOIN r a ON a.id=a.id",
         "SELECT l.id FROM l JOIN r ON x.id=r.id JOIN x ON x.id=r.id",
-        "SELECT * FROM l JOIN r USING(id)",
         "CREATE VIEW v AS SELECT l.id FROM l JOIN r ON l.id=r.id",
+    ] {
+        assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
+        assert!(session.execute(invalid, &[], true).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn using_and_natural_joins_merge_columns_across_nested_trees() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE u1(id INT, v VARCHAR(4))",
+        "CREATE TABLE u2(id INT, v VARCHAR(4))",
+        "CREATE TABLE u3(id INT, v VARCHAR(4))",
+        "CREATE TABLE other(w INT)",
+        "CREATE TABLE narrow(id INT)",
+        "CREATE TABLE target(w INT)",
+        "INSERT INTO u1 VALUES(1,'a'),(2,'b'),(3,'c')",
+        "INSERT INTO u2 VALUES(2,'B'),(3,'C'),(4,'D')",
+        "INSERT INTO u3 VALUES(3,'x'),(4,'y'),(5,'z')",
+        "INSERT INTO other VALUES(9)",
+        "INSERT INTO narrow VALUES(4)",
+        "INSERT INTO target VALUES(4)",
+    ] {
+        sql(&mut session, statement);
+    }
+
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM u1 FULL JOIN u2 USING(id) ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1)],
+            vec![Cell::Int(2)],
+            vec![Cell::Int(3)],
+            vec![Cell::Int(4)],
+        ]
+    );
+    let star = sql(
+        &mut session,
+        "SELECT * FROM u1 FULL JOIN u2 USING(id) ORDER BY id",
+    );
+    assert_eq!(
+        star.columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["id", "v", "v"]
+    );
+    assert_eq!(
+        star.rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("a".into()), Cell::Null],
+            vec![Cell::Int(2), Cell::Text("b".into()), Cell::Text("B".into())],
+            vec![Cell::Int(3), Cell::Text("c".into()), Cell::Text("C".into())],
+            vec![Cell::Int(4), Cell::Null, Cell::Text("D".into())],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT u1.id,u2.id FROM u1 FULL JOIN u2 USING(id) ORDER BY u1.id,u2.id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Null, Cell::Int(4)],
+            vec![Cell::Int(1), Cell::Null],
+            vec![Cell::Int(2), Cell::Int(2)],
+            vec![Cell::Int(3), Cell::Int(3)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM u1 FULL JOIN u2 USING(id) WHERE id=4"
+        )
+        .rows,
+        vec![vec![Cell::Int(4)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,COUNT(*) FROM u1 FULL JOIN u2 USING(id) GROUP BY id ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Int(1)],
+            vec![Cell::Int(4), Cell::Int(1)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM (u1 FULL JOIN u2 USING(id)) FULL JOIN u3 USING(id) ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1)],
+            vec![Cell::Int(2)],
+            vec![Cell::Int(3)],
+            vec![Cell::Int(4)],
+            vec![Cell::Int(5)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM (u1 FULL JOIN u2 USING(id)) INNER JOIN u3 USING(id) ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(3)], vec![Cell::Int(4)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM (u1 FULL JOIN u2 USING(id)) LEFT JOIN u3 USING(id) ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1)],
+            vec![Cell::Int(2)],
+            vec![Cell::Int(3)],
+            vec![Cell::Int(4)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM (u1 FULL JOIN u2 USING(id)) RIGHT JOIN u3 USING(id) ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(3)], vec![Cell::Int(4)], vec![Cell::Int(5)],]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM other,(narrow FULL JOIN u1 USING(id) JOIN target ON id=target.w)"
+        )
+        .rows,
+        vec![vec![Cell::Int(4)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT * FROM (u1 FULL JOIN u2 USING(id)) FULL JOIN u3 USING(id) ORDER BY id"
+        )
+        .rows
+        .last()
+        .unwrap(),
+        &vec![Cell::Int(5), Cell::Null, Cell::Null, Cell::Text("z".into())]
+    );
+
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM u1 NATURAL FULL JOIN u2 ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1)],
+            vec![Cell::Int(2)],
+            vec![Cell::Int(2)],
+            vec![Cell::Int(3)],
+            vec![Cell::Int(3)],
+            vec![Cell::Int(4)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT * FROM u1 NATURAL FULL JOIN u2 ORDER BY id,v"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("a".into())],
+            vec![Cell::Int(2), Cell::Text("B".into())],
+            vec![Cell::Int(2), Cell::Text("b".into())],
+            vec![Cell::Int(3), Cell::Text("C".into())],
+            vec![Cell::Int(3), Cell::Text("c".into())],
+            vec![Cell::Int(4), Cell::Text("D".into())],
+        ]
+    );
+
+    for statement in [
+        "CREATE TABLE s1(id INT)",
+        "CREATE TABLE s2(id INT)",
+        "INSERT INTO s1 VALUES(3),(4),(6)",
+        "INSERT INTO s2 VALUES(4),(5),(6)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let siblings = sql(
+        &mut session,
+        "SELECT * FROM (u1 FULL JOIN u2 USING(id)),(s1 FULL JOIN s2 USING(id))",
+    );
+    assert_eq!(siblings.rows.len(), 16);
+    assert!(siblings.rows.iter().any(|row| row
+        == &vec![
+            Cell::Int(1),
+            Cell::Text("a".into()),
+            Cell::Null,
+            Cell::Int(3)
+        ]));
+    let mut right_ids = siblings
+        .rows
+        .iter()
+        .map(|row| match row[3] {
+            Cell::Int(value) => value,
+            _ => panic!("merged sibling id must be an integer"),
+        })
+        .collect::<Vec<_>>();
+    right_ids.sort_unstable();
+    assert_eq!(
+        right_ids,
+        vec![3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6]
+    );
+
+    let prepared =
+        "SELECT id FROM (u1 FULL JOIN u2 USING(id)) LEFT JOIN u3 USING(id) WHERE id>? ORDER BY id";
+    assert_eq!(session.execute(prepared, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        session
+            .execute(prepared, &[Cell::Int(3)], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(4)]]
+    );
+    for invalid in [
+        "SELECT id FROM other JOIN u1 USING(id)",
+        "SELECT id FROM u1 JOIN other USING(id)",
+        "SELECT id FROM (u1 JOIN u2 ON true) JOIN u3 USING(id)",
+        "SELECT id FROM u1 JOIN (u2 JOIN u3 ON true) USING(id)",
+        "SELECT id FROM (u1 JOIN u2 ON true) NATURAL JOIN u3",
+        "SELECT * FROM u1 JOIN u2 USING()",
     ] {
         assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
         assert!(session.execute(invalid, &[], true).is_err(), "{invalid}");

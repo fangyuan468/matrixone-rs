@@ -1,10 +1,10 @@
 # MO 全功能缺口账本
 
-Confirmed（递归 FROM 来源树与逗号/JOIN 统一绑定，`0ea6a723…`）：固定 MO 的 buildTable/buildJoinTable 和 MySQL 来源 grammar 已改编为 Rust 私有 Node 树。括号 JOIN、嵌套左右来源、逗号/JOIN 混用按原子树分组执行，各节点 ON 仅绑定其叶区间；外连接按子树列宽补 NULL，既有逐对象授权、事务 View、目录可见性、预算和取消保持。
+Confirmed（USING/NATURAL 列合并与绑定，`c24515fc…`）：固定 MO 的 NATURAL/USING grammar、`buildJoinTable`、`addUsingCol` 和 `doUnfoldStar` 已改编到现有 Rust Node 树。USING 检查左右存在与歧义，NATURAL 收集公共列后复用；FULL 以 COALESCE 合并并传播嵌套臂，RIGHT 选右侧，INNER/LEFT 选左侧。未限定列、过滤、分组、排序和通配共享节点绑定，限定列保留物理侧，sibling 合并臂相互隔离。
 
-同一最终候选回放五份未改官方原文件：join 168/12、fullouterjoin 74/16、leftjoin 51/17、rightjoin 16/0、from-subquery 73/2（成功/失败），均为 0 官方忽略、0 异常、0 未执行。rightjoin 整文件严格完整通过；join 的原括号来源和逗号/JOIN 目标语句已进入成功日志。28 项 Rust 守护及 release build、fmt、inventory、diff check 通过，inventory 为 408 个代码文件、101382 行。严格库 Clippy 仍在本块未改的 `sql.rs:900 collapsible_if` 失败，补充测试 Clippy 的既有 lint 允许不代表严格全量通过。
+同一最终候选回放三份未改官方原文件：fullouterjoin 89/1、join 168/12、rightjoin 16/0（成功/失败），均为 0 官方忽略、0 异常、0 未执行。fullouterjoin 的 15 条 USING/NATURAL 目标全部成功，仅剩候选对预算；join 错误逐字节不变，rightjoin 整文件严格完整通过。8 项 Rust 守护及 release build、fmt、inventory、diff check 通过，inventory 为 408 个代码文件、101919 行。严格库 Clippy 仍只在未改的 `sql.rs:900 collapsible_if` 失败，补充测试 Clippy 的既有 lint 允许不代表严格全量通过。
 
-本块接受递归来源树与混用绑定子范围，五文件合范围和完整 JOIN/派生表能力未验收。USING/NATURAL、NestedJoin alias、LATERAL/相关派生表、多来源持久视图、通用 EXPLAIN、预算/大结果、CTAS、完整 mo_indexes 通配列及既有表达式类别保持缺口；五条嵌套 USING 只推进到约束校验诊断。事务隔离与锁、协议、DDL/索引剩余能力和持久恢复继续按各自机制推进。五份结果不加总，未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐文件证据与审计](mo-regression.md#2026-11-15-递归-from-来源树与逗号join-统一绑定)。
+本块接受 USING/NATURAL 列绑定子机制，三文件合范围和完整 JOIN/派生表能力未验收。预算/大结果、NestedJoin alias、LATERAL/相关派生表、多来源持久视图、通用 EXPLAIN、CTAS、完整 mo_indexes 通配列及既有表达式类别保持缺口；已有表达式类型和执行边界继续约束本机制。事务隔离与锁、协议、DDL/索引剩余能力和持久恢复继续按各自机制推进。三份结果不加总，leftjoin 和 from-subquery 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐文件证据与审计](mo-regression.md#2026-11-15-usingnatural-列合并与绑定)。
 
 以下为各自历史候选记录，不覆盖本次验收。
 

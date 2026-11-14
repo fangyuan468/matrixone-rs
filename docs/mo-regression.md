@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 USING/NATURAL 列合并与绑定
+
+Confirmed（有界共同机制，`c24515fc…`）：固定 MO `mysql_sql.y::natural_join/join_condition`、`tree/select.go`、`query_builder.go::buildJoinTable` 和 `bind_context.go::addUsingCol/doUnfoldStar` 已核对。USING 分别在左右子树检查列存在与歧义；NATURAL 以左侧物理列集合和右侧物理列顺序收集公共列后复用同一绑定。sqlparser 0.53 用各 JOIN 类型下的 `JoinConstraint::Using/Natural` 表达这些语法，没有独立 NaturalFull operator。
+
+Rust 在既有 `join.rs` Node 树保存节点级合并列及物理列臂。FULL 顺序拼接左右臂并复用 COALESCE，RIGHT 选右侧，INNER/LEFT 选左侧并保留选定侧嵌套臂；等值条件两侧同样使用各自既有臂。未限定列、`SELECT *`、WHERE/GROUP BY/ORDER BY 共用该绑定，限定列仍读取物理侧。通配展开先输出当前节点 USING 列，再以递归栈隐藏对应叶列并恢复 sibling 分支。物理行、`execute_node`、逐对象授权、View、预算和取消保持，无新依赖、ABI、wire 或持久格式变化。
+
+最终只在同一冻结二进制 `c24515fc54528860c80a09bd3149bc6c0b449e0bb23910a9fc133947bb79d362` 上串行回放以下未改官方原文件。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`，`metadata_compared=true`；每份均为独立临时引擎/JVM。
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`join/fullouterjoin.sql`](../compatibility/results/2026-11-15-using-natural-fullouterjoin-final-regression-macos-arm64.json) | 89 | 1 | 0 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-using-natural-join-final-regression-macos-arm64.json) | 168 | 12 | 0 | 0 | 0 | 1 / failed |
+| [`join/rightjoin.sql`](../compatibility/results/2026-11-15-using-natural-rightjoin-final-regression-macos-arm64.json) | 16 | 0 | 0 | 0 | 0 | 0 / passed |
+
+三份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。fullouterjoin 原第 **155、158、162、163、166、171、176、180、186、191、195、211、231、232、233** 行共 15 条 USING/NATURAL 失败全部进入成功日志，覆盖简单及嵌套 FULL、限定列、INNER/LEFT、sibling 通配和 NATURAL FULL；仅剩第 109 行既有一百万候选对预算，整文件未通过。join 的 12 条 `error.txt` 与上一候选逐字节相同，rightjoin 的 `error.txt` 仍为空并整文件严格完整通过。完整 SQL、期望、实际结果、成功日志行和分类见[机器审计](../compatibility/results/2026-11-15-using-natural-final-audit-macos-arm64.json)。
+
+最终 `joins` **8 项 Rust，0 失败、0 忽略**，覆盖 USING/NATURAL、嵌套 FULL/INNER/LEFT/RIGHT、不同叶宽度的局部 ON、聚合、prepare、缺失/歧义/空 USING 拒绝及既有权限、事务和预算。release build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、101919 物理行**。严格库 Clippy 仍只在未改的 `sql.rs:900 collapsible_if` 失败；本块测试 Clippy 在仅允许该既有 lint 后通过，不声明严格 Clippy 全通过。开发期合成 COALESCE 重复绑定和非零起点子树偏移问题已修正，并补对应窄测。
+
+`using_natural_column_binding_subscope_accepted=true`、`rightjoin_official_file_strict_accepted=true`；`selected_official_files_accepted=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。预算/大结果、NestedJoin alias、LATERAL/相关派生表、多来源持久视图、通用 EXPLAIN、CTAS、完整 mo_indexes 通配列及其他表达式类别保持缺口。三份结果不加总，未把上一块五份结果并入本候选完成率。
+
+未跑 make check、1009、历史长清单、leftjoin、from-subquery、其他已交付 SQL 子块、全仓 Go race/vet 或 make experiments；未修改官方 case/result/resources/tester/comparator，固定 MO 既有 `.worktrees/` 未跟踪目录和 tester 既有 `RSMetaData.java` 补丁保持原状。未清理 target，未触碰现有 MO 容器或数据，统一事务、Data Branch 和分布式协议边界不变。
+
 ## 2026-11-15 递归 FROM 来源树与逗号/JOIN 统一绑定
 
 Confirmed（有界共同机制，`0ea6a723…`）：固定 MO `pkg/sql/plan/query_builder.go::buildTable/buildJoinTable` 分别建立左右 BindContext，合并当前来源后绑定 ON；`pkg/sql/parsers/dialect/mysql/mysql_sql.y` 的 `table_references/table_factor` 保留括号内部来源树，并将逗号来源组成 CROSS 节点。Rust 复用 sqlparser 0.53 的 `TableWithJoins/NestedJoin`，把该关系改编为私有 Node 树，保存叶来源区间、子树列宽、左右节点和当前 ON，没有移植 MO 计划树或向量算子。

@@ -19,9 +19,12 @@ struct Binder<'a> {
     sources: &'a [Source],
     aliases: &'a [String],
     alias_first: bool,
+    tree: Option<&'a Node>,
+    base: usize,
+    end: usize,
 }
 impl Binder<'_> {
-    fn column(&self, qualifier: Option<&Ident>, column: &Ident) -> Result<Option<Ident>> {
+    fn column(&self, qualifier: Option<&Ident>, column: &Ident) -> Result<Option<Expr>> {
         if qualifier.is_none()
             && self.alias_first
             && self
@@ -31,10 +34,30 @@ impl Binder<'_> {
         {
             return Ok(None);
         }
+        if qualifier.is_none()
+            && let Some(tree) = self.tree
+        {
+            match tree.resolve(&column.value, self.sources) {
+                Resolution::Unique(arms) => {
+                    return Ok(Some(using_expr(&arms, self.sources, self.base)));
+                }
+                Resolution::Ambiguous => {
+                    return Err(Error::new(
+                        20301,
+                        "HY000",
+                        format!(
+                            "invalid input: ambiguous column reference to '{}'",
+                            column.value
+                        ),
+                    ));
+                }
+                Resolution::Missing => (),
+            }
+        }
         let mut matches = Vec::new();
         let mut offset = 0;
         let mut seen_source = false;
-        for source in self.sources {
+        for source in &self.sources[self.base..self.end] {
             if qualifier.is_none_or(|q| crate::schema::name_eq(&source.alias, &q.value)) {
                 seen_source = true;
                 for (i, field) in source.fields.iter().enumerate() {
@@ -68,7 +91,9 @@ impl Binder<'_> {
             ));
         }
         if let Some(index) = matches.first() {
-            return Ok(Some(Ident::new(format!("__mors_join_{index}"))));
+            return Ok(Some(Expr::Identifier(Ident::new(format!(
+                "__mors_join_{index}"
+            )))));
         }
         if qualifier.is_none()
             && self
@@ -103,7 +128,7 @@ impl Binder<'_> {
                 self.depth -= 1;
                 ControlFlow::Continue(())
             }
-            fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+            fn post_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
                 if self.depth != 0 {
                     return ControlFlow::Continue(());
                 }
@@ -129,7 +154,7 @@ impl Binder<'_> {
                     _ => return ControlFlow::Continue(()),
                 };
                 match found {
-                    Ok(Some(column)) => *expr = Expr::Identifier(column),
+                    Ok(Some(column)) => *expr = column,
                     Ok(None) => (),
                     Err(error) => return ControlFlow::Break(error),
                 }
@@ -175,10 +200,28 @@ enum Mode {
     Full,
 }
 
+#[derive(Clone, Copy)]
+struct ColumnRef {
+    source: usize,
+    field: usize,
+}
+
+struct MergedColumn {
+    name: String,
+    arms: Vec<ColumnRef>,
+}
+
+enum Resolution {
+    Missing,
+    Unique(Vec<ColumnRef>),
+    Ambiguous,
+}
+
 struct Node {
     start: usize,
     end: usize,
     width: usize,
+    using: Vec<MergedColumn>,
     kind: NodeKind,
 }
 
@@ -192,6 +235,154 @@ enum NodeKind {
     },
 }
 
+impl Node {
+    fn resolve(&self, name: &str, sources: &[Source]) -> Resolution {
+        if let Some(using) = self
+            .using
+            .iter()
+            .find(|using| crate::schema::name_eq(&using.name, name))
+        {
+            return Resolution::Unique(using.arms.clone());
+        }
+        match &self.kind {
+            NodeKind::Leaf(index) => {
+                let matches = sources[*index]
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, field)| crate::schema::name_eq(&field.name, name))
+                    .map(|(field, _)| ColumnRef {
+                        source: *index,
+                        field,
+                    })
+                    .collect::<Vec<_>>();
+                match matches.len() {
+                    0 => Resolution::Missing,
+                    1 => Resolution::Unique(matches),
+                    _ => Resolution::Ambiguous,
+                }
+            }
+            NodeKind::Join { left, right, .. } => {
+                match (left.resolve(name, sources), right.resolve(name, sources)) {
+                    (Resolution::Missing, Resolution::Missing) => Resolution::Missing,
+                    (Resolution::Unique(arms), Resolution::Missing)
+                    | (Resolution::Missing, Resolution::Unique(arms)) => Resolution::Unique(arms),
+                    (Resolution::Ambiguous, _)
+                    | (_, Resolution::Ambiguous)
+                    | (Resolution::Unique(_), Resolution::Unique(_)) => Resolution::Ambiguous,
+                }
+            }
+        }
+    }
+}
+
+fn bound_column(column: ColumnRef, sources: &[Source], base: usize) -> Expr {
+    let index = sources[base..column.source]
+        .iter()
+        .map(|source| source.fields.len())
+        .sum::<usize>()
+        + column.field;
+    Expr::Identifier(Ident::new(format!("__mors_join_{index}")))
+}
+
+fn using_expr(arms: &[ColumnRef], sources: &[Source], base: usize) -> Expr {
+    if arms.len() == 1 {
+        return bound_column(arms[0], sources, base);
+    }
+    Expr::Function(Function {
+        name: ObjectName(vec![Ident::new("coalesce")]),
+        uses_odbc_syntax: false,
+        parameters: FunctionArguments::None,
+        args: FunctionArguments::List(FunctionArgumentList {
+            duplicate_treatment: None,
+            args: arms
+                .iter()
+                .map(|column| {
+                    FunctionArg::Unnamed(FunctionArgExpr::Expr(bound_column(
+                        *column, sources, base,
+                    )))
+                })
+                .collect(),
+            clauses: vec![],
+        }),
+        filter: None,
+        null_treatment: None,
+        over: None,
+        within_group: vec![],
+    })
+}
+
+fn natural_columns(left: &Node, right: &Node, sources: &[Source]) -> Vec<String> {
+    let mut columns = Vec::new();
+    for source in &sources[right.start..right.end] {
+        for field in &source.fields {
+            if sources[left.start..left.end].iter().any(|source| {
+                source
+                    .fields
+                    .iter()
+                    .any(|left| crate::schema::name_eq(&left.name, &field.name))
+            }) {
+                columns.push(field.name.clone());
+            }
+        }
+    }
+    columns
+}
+
+fn using_side(node: &Node, name: &str, side: &str, sources: &[Source]) -> Result<Vec<ColumnRef>> {
+    match node.resolve(name, sources) {
+        Resolution::Unique(arms) => Ok(arms),
+        Resolution::Missing => Err(Error::new(
+            20301,
+            "HY000",
+            format!(
+                "invalid input: column '{name}' specified in USING clause does not exist in {side} table"
+            ),
+        )),
+        Resolution::Ambiguous => Err(Error::new(
+            20301,
+            "HY000",
+            format!("invalid input: common column '{name}' appears more than once in {side} table"),
+        )),
+    }
+}
+
+fn using_columns(
+    left: &Node,
+    right: &Node,
+    mode: Mode,
+    names: Vec<String>,
+    sources: &[Source],
+) -> Result<(Vec<MergedColumn>, Option<Expr>)> {
+    let base = left.start;
+    let mut using = Vec::new();
+    let mut condition = None;
+    for name in names {
+        let left_arms = using_side(left, &name, "left", sources)?;
+        let right_arms = using_side(right, &name, "right", sources)?;
+        let equality = Expr::BinaryOp {
+            left: Box::new(using_expr(&left_arms, sources, base)),
+            op: BinaryOperator::Eq,
+            right: Box::new(using_expr(&right_arms, sources, base)),
+        };
+        condition = Some(match condition.take() {
+            Some(previous) => Expr::BinaryOp {
+                left: Box::new(previous),
+                op: BinaryOperator::And,
+                right: Box::new(equality),
+            },
+            None => equality,
+        });
+        let arms = match mode {
+            Mode::Full => left_arms.into_iter().chain(right_arms).collect::<Vec<_>>(),
+            Mode::Right => right_arms,
+            Mode::Inner | Mode::Left => left_arms,
+        };
+        using.push(MergedColumn { name, arms });
+    }
+    Ok((using, condition))
+}
+
 fn join_node(
     left: Node,
     right: Node,
@@ -199,41 +390,64 @@ fn join_node(
     sources: &[Source],
     context: EvalContext<'_>,
 ) -> Result<Node> {
-    let (mode, condition) = match operator {
-        JoinOperator::CrossJoin | JoinOperator::Inner(JoinConstraint::None) => (Mode::Inner, None),
-        JoinOperator::Inner(JoinConstraint::On(expr)) => (Mode::Inner, Some(expr.clone())),
-        JoinOperator::LeftOuter(JoinConstraint::On(expr)) => (Mode::Left, Some(expr.clone())),
-        JoinOperator::RightOuter(JoinConstraint::On(expr)) => (Mode::Right, Some(expr.clone())),
-        JoinOperator::FullOuter(JoinConstraint::On(expr)) => (Mode::Full, Some(expr.clone())),
+    let (mode, constraint) = match operator {
+        JoinOperator::CrossJoin => (Mode::Inner, None),
+        JoinOperator::Inner(constraint) => (Mode::Inner, Some(constraint)),
+        JoinOperator::LeftOuter(constraint) => (Mode::Left, Some(constraint)),
+        JoinOperator::RightOuter(constraint) => (Mode::Right, Some(constraint)),
+        JoinOperator::FullOuter(constraint) => (Mode::Full, Some(constraint)),
         _ => unreachable!(),
     };
     let start = left.start;
     let end = right.end;
-    let condition = if let Some(mut expr) = condition {
-        // A nested ON sees only its own left and right subtrees. Its synthetic
-        // column offsets are local to the row produced by those subtrees.
-        Binder {
-            sources: &sources[start..end],
-            aliases: &[],
-            alias_first: false,
+    let (using, mut condition) = match constraint {
+        Some(JoinConstraint::Using(columns)) => {
+            let names = columns.iter().map(|column| column.value.clone()).collect();
+            using_columns(&left, &right, mode, names, sources)?
         }
-        .bind(&mut expr)?;
-        crate::bind::validate_predicate_in(&expr, Some(&schema(&sources[start..end])), context)?;
-        Some(expr)
-    } else {
-        None
+        Some(JoinConstraint::Natural) => {
+            let names = natural_columns(&left, &right, sources);
+            using_columns(&left, &right, mode, names, sources)?
+        }
+        Some(JoinConstraint::On(expr)) => (Vec::new(), Some(expr.clone())),
+        Some(JoinConstraint::None) | None => (Vec::new(), None),
     };
-    Ok(Node {
+    let mut node = Node {
         start,
         end,
         width: left.width + right.width,
+        using,
         kind: NodeKind::Join {
             left: Box::new(left),
             right: Box::new(right),
             mode,
-            condition: condition.map(Box::new),
+            condition: None,
         },
-    })
+    };
+    if let Some(expr) = &mut condition {
+        if matches!(constraint, Some(JoinConstraint::On(_))) {
+            // A nested ON sees only its own left and right subtrees. Its synthetic
+            // column offsets are local to the row produced by those subtrees.
+            Binder {
+                sources,
+                aliases: &[],
+                alias_first: false,
+                tree: Some(&node),
+                base: start,
+                end,
+            }
+            .bind(expr)?;
+        }
+        crate::bind::validate_predicate_in(expr, Some(&schema(&sources[start..end])), context)?;
+    }
+    let NodeKind::Join {
+        condition: slot, ..
+    } = &mut node.kind
+    else {
+        unreachable!()
+    };
+    *slot = condition.map(Box::new);
+    Ok(node)
 }
 
 fn source_factor(
@@ -255,6 +469,7 @@ fn source_factor(
         start: index,
         end: index + 1,
         width: sources[index].fields.len(),
+        using: Vec::new(),
         kind: NodeKind::Leaf(index),
     })
 }
@@ -286,6 +501,59 @@ fn source_tree(
         node = join_node(node, right, &JoinOperator::CrossJoin, sources, context)?;
     }
     Ok(node)
+}
+
+fn unfold_star(
+    node: &Node,
+    sources: &[Source],
+    visited: &mut Vec<String>,
+    projection: &mut Vec<SelectItem>,
+) {
+    if let NodeKind::Leaf(index) = &node.kind {
+        for (field_index, field) in sources[*index].fields.iter().enumerate() {
+            if visited
+                .iter()
+                .any(|name| crate::schema::name_eq(name, &field.name))
+            {
+                continue;
+            }
+            projection.push(SelectItem::ExprWithAlias {
+                expr: bound_column(
+                    ColumnRef {
+                        source: *index,
+                        field: field_index,
+                    },
+                    sources,
+                    0,
+                ),
+                alias: Ident::with_quote('`', &field.name),
+            });
+        }
+        return;
+    }
+    let NodeKind::Join { left, right, .. } = &node.kind else {
+        unreachable!()
+    };
+    let mut handled = 0;
+    for using in &node.using {
+        if visited
+            .iter()
+            .any(|name| crate::schema::name_eq(name, &using.name))
+        {
+            continue;
+        }
+        visited.push(using.name.clone());
+        handled += 1;
+        projection.push(SelectItem::ExprWithAlias {
+            expr: using_expr(&using.arms, sources, 0),
+            alias: Ident::with_quote('`', &using.name),
+        });
+    }
+    unfold_star(left, sources, visited, projection);
+    unfold_star(right, sources, visited, projection);
+    for _ in 0..handled {
+        visited.pop();
+    }
 }
 
 fn row_size(row: &Row) -> usize {
@@ -531,6 +799,9 @@ pub(crate) fn select(
             sources: &left_sources,
             aliases: &[],
             alias_first: false,
+            tree: None,
+            base: 0,
+            end: left_sources.len(),
         };
         let mut bound = tables[1].clone();
         let TableFactor::Table {
@@ -636,10 +907,18 @@ pub(crate) fn select(
             _ => None,
         })
         .collect();
+    let tree = if apply {
+        None
+    } else {
+        Some(source_tree(&original.from, &sources, context)?)
+    };
     let binder = Binder {
         sources: &sources,
         aliases: &[],
         alias_first: false,
+        tree: tree.as_ref(),
+        base: 0,
+        end: sources.len(),
     };
     let mut projection = Vec::new();
     for item in &select.projection {
@@ -656,6 +935,10 @@ pub(crate) fn select(
                     }
                     _ => None,
                 };
+                if let (None, Some(tree)) = (qualifier, &tree) {
+                    unfold_star(tree, &sources, &mut Vec::new(), &mut projection);
+                    continue;
+                }
                 let mut offset = 0;
                 let mut found = false;
                 for source in &sources {
@@ -718,6 +1001,9 @@ pub(crate) fn select(
         sources: &sources,
         aliases: &aliases,
         alias_first: false,
+        tree: tree.as_ref(),
+        base: 0,
+        end: sources.len(),
     };
     if let GroupByExpr::Expressions(keys, _) = &mut select.group_by {
         for key in keys {
@@ -732,6 +1018,9 @@ pub(crate) fn select(
             sources: &sources,
             aliases: &aliases,
             alias_first: true,
+            tree: tree.as_ref(),
+            base: 0,
+            end: sources.len(),
         };
         for item in &mut order.exprs {
             let original = item.expr.clone();
@@ -747,11 +1036,6 @@ pub(crate) fn select(
     if let Some(limit) = &mut rewritten.limit {
         binder.bind(limit)?;
     }
-    let tree = if apply {
-        None
-    } else {
-        Some(source_tree(&original.from, &sources, context)?)
-    };
     let input = || -> Result<Vec<(String, Row)>> {
         if apply {
             let left = scan(

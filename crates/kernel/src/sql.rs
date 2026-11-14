@@ -1360,10 +1360,26 @@ fn validate_table(
                     join.join_operator,
                     JoinOperator::CrossJoin
                         | JoinOperator::Inner(JoinConstraint::None)
-                        | JoinOperator::Inner(JoinConstraint::On(_))
-                        | JoinOperator::LeftOuter(JoinConstraint::On(_))
-                        | JoinOperator::RightOuter(JoinConstraint::On(_))
-                        | JoinOperator::FullOuter(JoinConstraint::On(_))
+                        | JoinOperator::Inner(
+                            JoinConstraint::On(_)
+                                | JoinConstraint::Using(_)
+                                | JoinConstraint::Natural,
+                        )
+                        | JoinOperator::LeftOuter(
+                            JoinConstraint::On(_)
+                                | JoinConstraint::Using(_)
+                                | JoinConstraint::Natural,
+                        )
+                        | JoinOperator::RightOuter(
+                            JoinConstraint::On(_)
+                                | JoinConstraint::Using(_)
+                                | JoinConstraint::Natural,
+                        )
+                        | JoinOperator::FullOuter(
+                            JoinConstraint::On(_)
+                                | JoinConstraint::Using(_)
+                                | JoinConstraint::Natural,
+                        )
                 ))
         {
             return Err(Error::unsupported(

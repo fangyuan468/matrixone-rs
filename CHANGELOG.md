@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — USING/NATURAL 列合并与绑定
+
+- Added/Changed：对照固定 MO `mysql_sql.y`、`tree/select.go`、`buildJoinTable` 和 `addUsingCol/doUnfoldStar`，在现有递归 Node 树实现 USING 左右存在/歧义检查及 NATURAL 公共列复用。FULL 以 COALESCE 顺序合并并传播嵌套臂，RIGHT 选右侧，INNER/LEFT 选左侧并保留选定侧既有臂；未限定列、过滤、分组、排序和 `*` 共用节点绑定，限定列保留物理侧，通配递归恢复 sibling 分支。复用既有 View、逐对象授权、预算、取消和 `execute_node`，无新依赖、ABI、wire 或持久格式变化。
+- Validation：同一最终 `c24515fc…` 串行回放三份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行、0 解析诊断和 0 基础设施错误。`join/fullouterjoin.sql` **89 成功/1 失败**，15 条 USING/NATURAL 目标全部成功，仅剩候选对预算；`join/join.sql` **168/12** 且错误逐字节不变，`join/rightjoin.sql` **16/0** 整文件严格完整通过。8 项 Rust 守护通过，release build、fmt、inventory 和 diff check 通过；inventory 为 408 个代码文件、101919 物理行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-usingnatural-列合并与绑定)。
+- Limitations：`using_natural_column_binding_subscope_accepted=true`，三文件合范围、完整 JOIN/派生表和完整 wire 未验收。预算/大结果、NestedJoin alias、LATERAL/相关派生表、多来源持久视图、通用 EXPLAIN、CTAS、完整 mo_indexes 通配列及既有表达式类别保留。严格库 Clippy 仍只在未改的 `sql.rs:900 collapsible_if` 失败，本块测试在单独允许该既有 lint 后通过。未跑 make check、1009、历史长清单、leftjoin、from-subquery 或其他已交付 SQL 子块；三份结果不加总，未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — 递归 FROM 来源树与逗号/JOIN 统一绑定
 
 - Added/Changed：对照固定 MO `query_builder.go::buildTable/buildJoinTable` 与 MySQL grammar，复用 sqlparser 0.53 的 `TableWithJoins/NestedJoin`，在 `sql.rs` 递归校验和展开叶来源，在 `join.rs` 以带叶区间、子树列宽和局部 ON 的 Node 树执行括号 JOIN、嵌套左右来源及逗号/JOIN 混用。外连接按子树宽度补 NULL，扁平叶列表继续服务逐对象授权、系统目录和派生分派；嵌套表函数识别同步递归化。无新依赖、ABI、wire 或持久格式变化。

@@ -1,24 +1,22 @@
 # MO 替代能力矩阵
 
-Confirmed（递归 FROM 来源树与逗号/JOIN 统一绑定，`0ea6a723…`）：固定 MO `pkg/sql/plan/query_builder.go::buildTable/buildJoinTable` 分别构建左右 BindContext、合并后绑定当前 ON，`pkg/sql/parsers/dialect/mysql/mysql_sql.y` 保留括号来源树并将逗号来源组成 CROSS 节点。Rust 复用 sqlparser 0.53，将来源递归改编为带叶区间、子树列宽和局部 ON 的私有 Node 树；叶扫描与 INNER/LEFT/RIGHT/FULL 按树执行，子树局部列偏移映射到顶层左到右列序。
+Confirmed（USING/NATURAL 列合并与绑定，`c24515fc…`）：固定 MO `mysql_sql.y::natural_join/join_condition`、`tree/select.go`、`query_builder.go::buildJoinTable` 与 `bind_context.go::addUsingCol/doUnfoldStar` 已核对。sqlparser 0.53 以各 JOIN 类型下的 `JoinConstraint::Using/Natural` 表达对应语法；Rust 在现有 `join.rs` Node 树增加节点级合并列及物理列臂，复用既有 COALESCE、局部 Binder、投影和 `execute_node`，没有另建来源树或移植 MO 计划树。
 
-`sql.rs` 负责递归形状校验、叶来源展开和 DUAL 检查，`join.rs` 负责逐层绑定及执行，`series.rs` 递归识别嵌套表函数。扁平叶列表继续服务逐对象授权、系统目录可见性、临时对象和派生查询分派；既有候选对、候选字节、中间结果预算及取消保持。CROSS APPLY 沿用专用路径，NestedJoin alias、USING/NATURAL 和 LATERAL 继续明确拒绝。
+USING 分别检查左右列存在与歧义；NATURAL 按左侧物理列集合和右侧顺序收集公共列后复用 USING。FULL 拼接左右臂并 COALESCE，RIGHT 选右侧，INNER/LEFT 选左侧，非 FULL 保留选定侧嵌套臂。未限定列、过滤、分组、排序和 `*` 使用同一合并绑定，限定列保留物理侧及 NULL 扩展；通配递归按节点隐藏 USING 叶列并恢复 sibling 分支。既有 View、逐对象授权、预算、取消和物理行布局不变。
 
-最终同一冻结二进制 `0ea6a723def312504242510fcf015b9f578d79dda21e833a609be4e55012b866` 串行回放五份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`：
+最终同一冻结二进制 `c24515fc54528860c80a09bd3149bc6c0b449e0bb23910a9fc133947bb79d362` 串行回放三份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`：
 
 | 官方原文件 | 成功 | 失败 | tester / 文件状态 |
 |---|---:|---:|---|
-| [`join/join.sql`](../compatibility/results/2026-11-15-join-tree-join-final-regression-macos-arm64.json) | 168 | 12 | 1 / failed |
-| [`join/fullouterjoin.sql`](../compatibility/results/2026-11-15-join-tree-fullouterjoin-final-regression-macos-arm64.json) | 74 | 16 | 1 / failed |
-| [`join/leftjoin.sql`](../compatibility/results/2026-11-15-join-tree-leftjoin-final-regression-macos-arm64.json) | 51 | 17 | 1 / failed |
-| [`join/rightjoin.sql`](../compatibility/results/2026-11-15-join-tree-rightjoin-final-regression-macos-arm64.json) | 16 | 0 | 0 / passed |
-| [`subquery/from-subquery.sql`](../compatibility/results/2026-11-15-join-tree-from-subquery-final-regression-macos-arm64.json) | 73 | 2 | 1 / failed |
+| [`join/fullouterjoin.sql`](../compatibility/results/2026-11-15-using-natural-fullouterjoin-final-regression-macos-arm64.json) | 89 | 1 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-using-natural-join-final-regression-macos-arm64.json) | 168 | 12 | 1 / failed |
+| [`join/rightjoin.sql`](../compatibility/results/2026-11-15-using-natural-rightjoin-final-regression-macos-arm64.json) | 16 | 0 | 0 / passed |
 
-rightjoin 整文件零忽略严格完整通过。join 原第 154 行括号 INNER JOIN 和第 169 行逗号/JOIN 混用已进入成功日志；其余 12 条旧失败的行号、SQL、期望和实际结果保持不变。fullouterjoin 五条嵌套 USING 现在停在 JOIN 约束校验，USING 能力仍未实现。leftjoin、from-subquery 和 fullouterjoin 的既有失败分类保留，逐行证据见[回归记录](mo-regression.md#2026-11-15-递归-from-来源树与逗号join-统一绑定)。
+fullouterjoin 的 15 条 USING/NATURAL 目标全部进入成功日志，含五条嵌套来源和三条 NATURAL FULL；仅剩第 109 行既有候选对预算。join 的 12 条错误与上一候选逐字节相同，rightjoin 整文件零忽略严格完整通过。逐行证据见[回归记录](mo-regression.md#2026-11-15-usingnatural-列合并与绑定)和[机器审计](../compatibility/results/2026-11-15-using-natural-final-audit-macos-arm64.json)。
 
-最终 **28 项 Rust 守护通过、0 失败、0 忽略**，release build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、101382 物理行**。严格库 Clippy 在本块未改的 `sql.rs:900 collapsible_if` 失败；`joins` 测试 Clippy 在单独允许该既有 lint 后通过，未将其记为严格全量通过。
+最终 **8 项 Rust 守护通过、0 失败、0 忽略**，release build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、101919 物理行**。严格库 Clippy 仍只在未改的 `sql.rs:900 collapsible_if` 失败；`joins` 测试 Clippy 在单独允许该既有 lint 后通过。
 
-`recursive_from_source_tree_subscope_accepted=true`、`mixed_comma_join_binding_subscope_accepted=true`、`rightjoin_official_file_strict_accepted=true`；`selected_official_files_accepted=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。五份结果不加总，级联状态不计独立收益。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。[机器审计](../compatibility/results/2026-11-15-join-tree-final-audit-macos-arm64.json)。
+`using_natural_column_binding_subscope_accepted=true`、`rightjoin_official_file_strict_accepted=true`；`selected_official_files_accepted=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。三份结果不加总，leftjoin 和 from-subquery 未在本候选重跑。预算/大结果、NestedJoin alias、LATERAL/相关派生表、多来源持久视图、通用 EXPLAIN、CTAS、完整 mo_indexes 通配列及其他表达式类别保留。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
 
 以下为各自历史候选记录，不覆盖本次验收。
 
