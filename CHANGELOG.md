@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — 多层括号标量 IN/NOT IN 子查询形状归一
+
+- Added/Changed：对照固定 MO `mysql_sql.y::select_with_parens/col_tuple` 的递归 `ParenSelect` 与 `base_binder.go::baseBindSubquery`，在 `sql.rs::Bind::pre_visit_expr` 归一 sqlparser 0.53 的括号差异：`IN ((SELECT ...))` 的单元素 `InList(Subquery)` 及更深 `Nested` 链恢复为 `InSubquery`，保留左表达式与 `negated`。普通括号值和多元素列表不变；执行继续复用 `engine/subquery.rs` 的物化缓存、MARK 三态、独立哈希、OuterScope、事务 View 和预算，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `bf843880…` 串行回放未改 `subquery/subquery-with-in.sql` **693 成功/21 失败/21 官方忽略**，相对紧邻候选第 1071、1072、1082、1083、1085、1086 行直接成功，新增成功 6 条、丢失成功 0 条、新增失败 0 条，其余失败字段逐字一致。`join/join.sql` **172/8/0**，成功及失败日志逐字一致，第 187–188 行共享 IN 保持。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。新增形状、相关 IN、UNION IN、单列哈希、行值 MARK、DML IN 和 REAL 各 1 项定向守护通过；make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104030 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-多层括号标量-innot-in-子查询形状归一)。
+- Limitations：`nested_parenthesized_scalar_in_shape_accepted=true`，既有 REAL 声明、DML IN、UNION 对齐、独立/相关 IN 子范围保持接受；两文件合范围、完整子查询、JOIN、DML、REAL、UNION 和 wire 未验收。第 553 行括号 UNION 解析、IN 比较类型扩展、ANY/SOME、HAVING 与诊断、1123/1124、其他 JOIN 类别、spill、事务隔离与锁、协议及持久恢复保持缺口。完整 `predicate_subqueries` 未重跑，上一候选 14 通过/3 失败不计入本块。lib+predicate_subqueries+scalar_float 的 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — REAL → DOUBLE 容器类型声明共同机制
 
 - Added/Changed：对照固定 MO `mysql_sql.y::column_type(REAL float_length_opt)` 的 `Width=64`、`MYSQL_TYPE_DOUBLE` 与显示参数规则，在 `schema.rs` 将普通 REAL 和 REAL(M,D) 接入现有 DOUBLE 的 `Kind::Float`、`FloatDisplay`、赋值及持久路径；`sql.rs` 复用 FLOAT/DOUBLE 的 DDL 声明参数归一化，`numeric_cast.rs` 既有 REAL→FLOAT CAST 不变。写入、行值 IN、哈希、UNION、视图和重开均复用原 owner；无新 Cell/Kind、依赖、ABI、wire、spill 或格式变化，最大格式 v66。

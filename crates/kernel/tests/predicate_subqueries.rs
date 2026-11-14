@@ -678,6 +678,58 @@ fn union_in_subqueries_preserves_membership_and_outer_scopes() {
 }
 
 #[test]
+fn parenthesized_in_subqueries_preserve_membership_and_outer_scopes() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE outer_values(id INT)",
+        "INSERT INTO outer_values VALUES(1),(2),(3),(4)",
+        "CREATE TABLE inner_values(outer_id INT,value INT)",
+        "INSERT INTO inner_values VALUES(1,12),(1,13),(2,11),(3,NULL)",
+    ] {
+        sql(&mut session, statement);
+    }
+
+    let correlated = "SELECT id,12 IN ((SELECT value FROM inner_values WHERE outer_id=id)),12 NOT IN (((SELECT value FROM inner_values WHERE outer_id=id))) FROM outer_values ORDER BY id";
+    assert!(session.execute(correlated, &[], true).is_ok());
+    assert_eq!(
+        sql(&mut session, correlated).rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(2), Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Null, Cell::Null],
+            vec![Cell::Int(4), Cell::Int(0), Cell::Int(1)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT 12 IN ((SELECT value FROM inner_values)),12 NOT IN (((SELECT value FROM inner_values WHERE outer_id=2)))",
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(1)]]
+    );
+
+    let prepared = "SELECT ? IN ((SELECT value FROM inner_values WHERE outer_id=?))";
+    assert_eq!(session.execute(prepared, &[], true).unwrap().parameters, 2);
+    for (parameters, expected) in [
+        (vec![Cell::Int(12), Cell::Int(1)], Cell::Int(1)),
+        (vec![Cell::Int(12), Cell::Int(2)], Cell::Int(0)),
+        (vec![Cell::Int(12), Cell::Int(3)], Cell::Null),
+    ] {
+        assert_eq!(
+            session.execute(prepared, &parameters, false).unwrap().rows,
+            vec![vec![expected]]
+        );
+    }
+
+    assert_eq!(
+        sql(&mut session, "SELECT 1 IN ((1)),1 IN ((SELECT 1),2)").rows,
+        vec![vec![Cell::Int(1), Cell::Int(1)]]
+    );
+}
+
+#[test]
 fn correlated_in_uses_outer_scopes_and_per_row_membership() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（多层括号标量 IN/NOT IN 子查询形状归一，`bf843880…`）：固定 MO 递归 `select_with_parens` 保持括号子查询形状；Rust 在 `sql.rs::Bind` 将单元素且 Nested 链末端为 Subquery 的 `InList` 归一为 `InSubquery`，保留左表达式及 NOT。普通括号值和多元素列表不改，执行继续复用既有物化、MARK、哈希、OuterScope、事务 View 与预算，无新执行器、依赖、wire、spill 或格式变化。
+
+同一最终候选回放两份未改官方原文件：`subquery/subquery-with-in.sql` **693 成功/21 失败/21 官方忽略**，`join/join.sql` **172/8/0**，均为 0 异常、0 未执行。相对紧邻候选，subquery 第 1071、1072、1082、1083、1085、1086 行直接恢复，新增成功 6 条、丢失成功 0 条、新增失败 0 条，其余失败字段不变；join 成功/失败日志逐字不变。新增形状、相关 IN、UNION IN、独立单列/行值 IN、DML IN 和 REAL 定向守护各 1 项通过；make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104030 行。完整 `predicate_subqueries` 未重跑，上一候选 14 通过/3 失败不转写为本块结果。
+
+本块只接受 `nested_parenthesized_scalar_in_shape_accepted=true`，既有 REAL 声明、DML IN、UNION 对齐、独立/相关 IN 子范围保持接受；完整子查询、JOIN、DML、REAL、UNION、派生表及 wire 未验收。第 553 行括号 UNION 解析、IN 类型扩展、ANY/SOME、HAVING 与诊断、1123/1124、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议及持久恢复仍是缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-多层括号标量-innot-in-子查询形状归一)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（REAL → DOUBLE 容器类型声明共同机制，`9fbf8c5d…`）：固定 MO 将 REAL 声明归一为 64 位 DOUBLE 并保留显示参数；Rust 在 `schema.rs` 复用 `Kind::Float`、`FloatDisplay`、赋值和持久路径，`sql.rs` 复用 DDL 浮点参数归一化，CAST 继续由 `numeric_cast.rs` 既有 REAL→FLOAT 负责。行值 IN、哈希、UNION、视图和重开路径未改，无新类型、依赖、wire、spill 或格式变化。
 
 同一最终候选回放两份未改官方原文件：`subquery/subquery-with-in.sql` **687 成功/27 失败/21 官方忽略**，`join/join.sql` **172/8/0**，均为 0 异常、0 未执行。相对紧邻候选，subquery 第 290 行直接成功，第 291–300、302 行共 11 条缺表级联恢复，新增成功 12 条、丢失成功 0 条、新增失败 0 条，其余失败字段不变；join 成功/失败日志逐字不变。`scalar_float` 3/3、固定浮点守护 1/1、release build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、103948 行。完整 `predicate_subqueries` 未重跑，上一候选 14 通过/3 失败不转写为本块结果。

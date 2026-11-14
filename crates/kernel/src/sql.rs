@@ -1533,6 +1533,33 @@ fn index_option_extraction_tracks_secondary_constraints() {
     assert_eq!(options[0].algorithm, "BTREE");
 }
 
+fn normalize_parenthesized_in_subquery(expr: &mut Expr) {
+    let Expr::InList {
+        expr: left,
+        list,
+        negated,
+    } = expr
+    else {
+        return;
+    };
+    let [item] = list.as_slice() else {
+        return;
+    };
+    let mut candidate = item;
+    while let Expr::Nested(inner) = candidate {
+        candidate = inner;
+    }
+    let Expr::Subquery(subquery) = candidate else {
+        return;
+    };
+    let replacement = Expr::InSubquery {
+        expr: left.clone(),
+        subquery: subquery.clone(),
+        negated: *negated,
+    };
+    *expr = replacement;
+}
+
 struct Bind<'a> {
     params: &'a [Cell],
     count: usize,
@@ -1542,6 +1569,9 @@ struct Bind<'a> {
 impl VisitorMut for Bind<'_> {
     type Break = Error;
     fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<Error> {
+        // sqlparser parses IN ((SELECT ...)) as a one-item list; MO's recursive
+        // select_with_parens keeps it a subquery. Restore that shape before validation.
+        normalize_parenthesized_in_subquery(expr);
         // MO binds CURRENT_ROLE() at prepare time. Until the prepared-plan
         // owner retains that value, reject it rather than return a live role.
         if self.prepare

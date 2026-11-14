@@ -1,5 +1,32 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 多层括号标量 IN/NOT IN 子查询形状归一
+
+Confirmed（有界共同机制，`bf843880…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::select_with_parens` 以 `'(' select_with_parens ')'` 递归生成 `ParenSelect`，`col_tuple` 的 IN 右侧可为 subquery；`pkg/sql/plan/base_binder.go::baseBindSubquery` 对 `ParenSelect` 和 `Select` 都进入 `bindSelect`，IN/NOT IN 分支设置对应 SubqueryRef 并绑定左操作数。括号层数不改变子查询归属或成员语义。
+
+sqlparser 0.53 `parser/mod.rs::parse_in` 只在 IN 左括号后直接出现 SELECT/WITH 时生成 `Expr::InSubquery`，额外括号回退为 `Expr::InList`。独立 AST 探针确认双层括号产生单元素直接 `Subquery`，三层产生 `Nested(Subquery)`。`sql.rs::normalize_parenthesized_in_subquery` 在现有 `Bind::pre_visit_expr` 的参数绑定和形状校验前展开 Nested 链，仅在列表恰有一个 Subquery 时恢复 `InSubquery`，保留左表达式及 `negated`。普通括号值和多元素 IN 列表不改。
+
+Rust 当前在 AST 后直接绑定行式表达式，没有 MO 的 ParenSelect 计划节点，因此在现有 visitor 边界归一形状，而非移植计划树。`engine/subquery.rs` 的物化缓存、MARK 三态、独立单列/行值哈希、OuterScope、事务 View、逐来源鉴权、取消和预算完全复用；REAL 声明、UPDATE/DELETE IN、UNION 对齐和执行器均未改。无新依赖、线程、ABI、wire、spill 或存储格式变化，最大格式 v66。
+
+只接受多层括号标量 IN/NOT IN 的独立及相关子查询、NULL、空集、多行右集和 prepare/execute 形状。第 553 行括号 UNION 解析、IN 比较类型扩展、ANY/SOME、HAVING 与相关诊断、1123/1124 及其他 JOIN 类别不在本块。
+
+最终同一冻结二进制 `bf8438801fac114d529a9a0ee4a8771ec59c77546206c2e645db3c2b0dd0f3e3`（mtime `2026-11-15 04:54:40 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-parenthesized-in-subquery-with-in-final-regression-macos-arm64.json) | 693 | 21 | 21 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-parenthesized-in-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。相对紧邻候选 `9fbf8c5d…`，subquery **6 条新增成功、0 条丢失成功、0 条新增失败**：第 **1071、1072、1082、1083、1085、1086** 行全部由原标量列表结果差异或多行错误恢复为 IN/NOT IN 成员语义，六条全部直接成功，无级联收益。其余 **21** 条的 SQL、expected、actual 与上一候选逐字一致。重复 SQL 出现在三组数据中，审计按原失败行、前后 INSERT 和结果定位对应成功日志；完整行号、SQL、旧 actual、成功日志位置及产物哈希见[机器审计](../compatibility/results/2026-11-15-parenthesized-in-final-audit-macos-arm64.json)。
+
+join 第 187–188 行共享单列 IN/NOT IN 保持成功，8 条失败及整个成功日志与上一候选逐字一致。subquery 剩余 **21** 条逐行归类为：其他表达式或子查询类型边界 **7**、诊断差异 **10**、结果或元数据差异 **1**、二级索引写预算 **1**、`mo_ctl FLUSH` **1**、UNION 解析 **1**。第 1124 行仍紧挨第 1123 行写预算失败，未当作独立缺陷扩围；IN 类型、ANY/SOME、括号 UNION、诊断和 JOIN 其他类别均未修复。
+
+新增 `parenthesized_in_subqueries_preserve_membership_and_outer_scopes` **1/1** 通过，覆盖独立/相关 IN 与 NOT IN、NULL、空集、多行右集、prepare 参数计数与 execute，以及普通括号值和多元素列表不变。既有相关 IN、UNION IN、独立单列哈希、独立行值 MARK、DML IN 和 REAL 各 **1/1** 通过。完整 `predicate_subqueries` 本块未重跑，上一候选 **14 通过、3 失败**仅是历史记录，不计为本块通过或新增失败。
+
+make build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、104030 物理行**。lib+predicate_subqueries+scalar_float 的定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets` 严格门禁。开发期首版仅接受 `Nested(Subquery)`，双层括号仍报标量多行；AST 探针确认直接 Subquery 形状后移除该限制，同一窄测通过。最终验收只使用上述冻结二进制。
+
+`nested_parenthesized_scalar_in_shape_accepted=true`、`real_double_alias_subscope_accepted=true`、`real_column_declaration_accepted=true`、`real_float_display_declaration_accepted=true`，既有 DML IN、UNION 对齐、独立单列/行值 IN 与相关外层引用子范围保持接受；`nested_parenthesized_union_parser_accepted=false`、`selected_official_files_accepted=false`、`full_real_type_semantics_accepted=false`、`full_dml_support=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。两份结果不加总，rightjoin/fullouterjoin 未重跑。IN 类型扩展、ANY/SOME、完整诊断、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议和持久恢复保持缺口。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 REAL → DOUBLE 容器类型声明共同机制
 
 Confirmed（有界共同机制，`9fbf8c5d…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::column_type` 的 `REAL float_length_opt` 明确生成 `FloatFamily`、`Width=64`、`MYSQL_TYPE_DOUBLE`，并保留 `DisplayWith/Scale`；REAL 是 DOUBLE 的容器声明入口。`pkg/sql/plan/function/type_check.go::fixedTypeCastRule1` 给出 FLOAT64 与整数、FLOAT32、DECIMAL 和文本的比较/转换目标，本块不扩展 Rust 既有 IN 比较类型白名单。

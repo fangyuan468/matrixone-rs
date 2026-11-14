@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（多层括号标量 IN/NOT IN 子查询形状归一，`bf843880…`）：固定 MO `mysql_sql.y::select_with_parens` 递归构造 `ParenSelect`，`col_tuple` 允许 IN 右侧使用 subquery，`base_binder.go::baseBindSubquery` 对 `ParenSelect` 与 `Select` 都进入子查询绑定。括号层数不改变 IN/NOT IN 成员语义。
+
+sqlparser 0.53 `parser/mod.rs::parse_in` 只在 IN 左括号后直接看到 SELECT/WITH 时生成 `InSubquery`，额外括号会回退为单元素 `InList`。`sql.rs::normalize_parenthesized_in_subquery` 在现有 `Bind` visitor 中展开 Nested 链，仅在列表恰有一个 Subquery 时改写为 `InSubquery`，保留左表达式和 `negated`；普通括号值及多元素列表保持原形状。执行复用 `engine/subquery.rs` 的物化缓存、MARK 三态、独立单列/行值哈希、OuterScope、事务 View 与预算，未新增执行器、依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终同一冻结二进制 `bf8438801fac114d529a9a0ee4a8771ec59c77546206c2e645db3c2b0dd0f3e3` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-parenthesized-in-subquery-with-in-final-regression-macos-arm64.json) | 693 | 21 | 21 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-parenthesized-in-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 1 / failed |
+
+相对紧邻候选，subquery **6 条新增成功、0 条丢失成功、0 条新增失败**：第 1071、1072、1082、1083、1085、1086 行全部直接恢复，无级联收益；其余 21 条 SQL、expected、actual 逐字一致，分类为其他表达式/子查询类型边界 7、诊断 10、结果/元数据 1、二级索引写预算 1、`mo_ctl FLUSH` 1、UNION 解析 1。join 第 187–188 行共享 IN/NOT IN 保持成功，8 条失败及整个成功日志逐字一致。完整证据见[回归记录](mo-regression.md#2026-11-15-多层括号标量-innot-in-子查询形状归一)和[机器审计](../compatibility/results/2026-11-15-parenthesized-in-final-audit-macos-arm64.json)。
+
+新增形状、相关 IN、UNION IN、独立单列哈希、独立行值 MARK、DML IN 和 REAL 各 **1 项**定向守护通过，覆盖独立/相关、IN/NOT IN、NULL、空集、多行右集、prepare/execute 及普通 IN 列表边界。make build、fmt、inventory、diff check 和定向 Clippy 通过；inventory 为 **408 个代码文件、104030 物理行**。lib+predicate_subqueries+scalar_float 的 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。完整 `predicate_subqueries` 未重跑，上一候选 **14 通过/3 失败**仅作历史边界保留。
+
+`nested_parenthesized_scalar_in_shape_accepted=true`、`real_double_alias_subscope_accepted=true`、`real_column_declaration_accepted=true`、`real_float_display_declaration_accepted=true`，既有 DML IN、UNION 对齐、独立单列/行值 IN 和相关外层引用子范围保持接受；`nested_parenthesized_union_parser_accepted=false`、`selected_official_files_accepted=false`、`full_real_type_semantics_accepted=false`、`full_dml_support=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。第 553 行括号 UNION 解析、IN 比较类型扩展、ANY/SOME、HAVING 与诊断、1123/1124 和其他 JOIN 类别保持缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（REAL → DOUBLE 容器类型声明共同机制，`9fbf8c5d…`）：固定 MO `mysql_sql.y::column_type(REAL float_length_opt)` 生成 `FloatFamily`、`Width=64`、`MYSQL_TYPE_DOUBLE` 并保留显示参数；`type_check.go::fixedTypeCastRule1` 的 FLOAT64 规则是现有转换边界，本块没有扩展 IN 比较类型。
 
 `schema.rs::float_declaration` 将原生 REAL 及带参数 real 声明接入现有 `Kind::Float` 和 `FloatDisplay`；`sql.rs` 将 real 加入 CREATE/ALTER 的浮点声明参数 sidecar，形状校验前恢复 AST。`numeric_cast.rs` 已有 `DataType::Real -> Kind::Float`，DOUBLE 写入、行值 IN 直接数值比较、哈希、UNION、视图及重开路径均保持原实现。无新 Cell/Kind、依赖、ABI、wire、spill 或存储格式变化，最大格式 v66。
