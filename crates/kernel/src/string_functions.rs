@@ -39,6 +39,7 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "binary"
             | "hex"
             | "bin"
+            | "conv"
             | "replace"
             | "instr"
             | "locate"
@@ -171,7 +172,7 @@ fn valid_arity(name: &str, count: usize) -> bool {
         "substring" | "substr" | "mid" => (2..=3).contains(&count),
         "left" | "right" | "repeat" | "instr" | "find_in_set" | "findinset" | "startswith"
         | "endswith" | "strcmp" | "sha2" | "encode" | "decode" => count == 2,
-        "lpad" | "rpad" | "split_part" | "replace" | "substring_index" => count == 3,
+        "lpad" | "rpad" | "split_part" | "replace" | "substring_index" | "conv" => count == 3,
         "locate" | "format" => (2..=3).contains(&count),
         "trim" => (1..=2).contains(&count),
         "insert" => count == 4,
@@ -406,6 +407,25 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
     }
     if name == "soundex" {
         return validate("quote", values, kinds);
+    }
+    if name == "conv" {
+        for i in 1..3 {
+            if kinds[i] != Kind::Int || !conv_constant(values[i]) {
+                return Err(Error::unsupported(
+                    "CONV bases require constant INT64 expressions",
+                ));
+            }
+        }
+        if !crate::conditional::boolean_expr(values[0])
+            && !crate::decimal::literal(values[0])
+                .is_some_and(|v| v.contains('.') && !v.contains(['e', 'E']))
+            && (kinds[0].is_text()
+                || kinds[0].is_binary()
+                || (kinds[0].is_number() && !matches!(kinds[0], Kind::Decimal(..))))
+        {
+            return Ok(Kind::Varchar(65535));
+        }
+        return Err(Error::unsupported("CONV input type is not implemented"));
     }
     if matches!(name, "is_uuid" | "uuid_to_bin" | "bin_to_uuid") {
         validate("quote", &values[..1], &kinds[..1])?;
@@ -1481,6 +1501,108 @@ fn bin(value: Cell) -> Result<Cell> {
     Ok(Cell::Text(format!("{number:b}")))
 }
 
+// CONV requires constant INT64 bases in fixed MO. Keep a deliberately bounded
+// constant expression subset; column/variable/function bases are not row-wise.
+fn conv_constant(expr: &Expr) -> bool {
+    use sqlparser::ast::{BinaryOperator, UnaryOperator};
+    match expr {
+        Expr::Value(
+            Value::Number(..)
+            | Value::Null
+            | Value::SingleQuotedString(_)
+            | Value::DoubleQuotedString(_),
+        ) => true,
+        Expr::Nested(expr) | Expr::Cast { expr, .. } => conv_constant(expr),
+        Expr::UnaryOp {
+            op: UnaryOperator::Plus | UnaryOperator::Minus,
+            expr,
+        } => conv_constant(expr),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply,
+            right,
+        } => conv_constant(left) && conv_constant(right),
+        _ => false,
+    }
+}
+
+// Fixed MO f964de9bf3494da9afed7e001f0b44ba23b6f8eb,
+// func_binary.go::convString/formatSignedToBase/conv*Direct.
+// Copyright 2021 - 2022 Matrix Origin, Apache-2.0 (LICENSE and NOTICE).
+fn conv_text(value: &[u8], from: u32) -> Result<Option<u64>> {
+    if value.len() > MAX_RESULT {
+        return Err(Error::resource("CONV input exceeds 4 MiB"));
+    }
+    let Ok(value) = std::str::from_utf8(value) else {
+        return Ok(None);
+    };
+    let value = value.trim();
+    Ok(i64::from_str_radix(value, from)
+        .map(|n| n as u64)
+        .ok()
+        .or_else(|| {
+            // Go ParseUint rejects both signs, unlike Rust's unsigned parser.
+            if value.starts_with(['+', '-']) {
+                None
+            } else {
+                u64::from_str_radix(value, from).ok()
+            }
+        }))
+}
+
+fn format_base(mut number: u64, base: u32) -> Cell {
+    let mut result = [0u8; 64];
+    let mut start = result.len();
+    loop {
+        start -= 1;
+        result[start] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(number % base as u64) as usize];
+        number /= base as u64;
+        if number == 0 {
+            break;
+        }
+    }
+    // Every written byte comes from the ASCII alphabet above.
+    Cell::Text(String::from_utf8(result[start..].to_vec()).unwrap())
+}
+
+fn evaluate_conv<'a, F>(values: &[&'a Expr], eval: F) -> Result<Cell>
+where
+    F: Fn(&'a Expr) -> Result<Cell>,
+{
+    let from = slice_index(expansion_value(values[1], &eval)?)?;
+    let to = slice_index(expansion_value(values[2], &eval)?)?;
+    let (Some(from), Some(to)) = (from, to) else {
+        return Ok(Cell::Null);
+    };
+    if !(2..=36).contains(&from) || !(2..=36).contains(&to) {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            format!(
+                "invalid input: conv base must be between 2 and 36, got from_base={from}, to_base={to}"
+            ),
+        ));
+    }
+    let number = match eval(values[0])? {
+        Cell::Null => None,
+        Cell::Text(value) => conv_text(value.as_bytes(), from as u32)?,
+        Cell::Binary(value) => conv_text(&value, from as u32)?,
+        Cell::Int(value) => Some(value as u64),
+        Cell::UInt(value) => Some(value),
+        Cell::Float(value) => {
+            // Go's conversion outside INT64 is implementation-dependent.
+            if !value.is_finite() || value < i64::MIN as f64 || value >= -(i64::MIN as f64) {
+                return Err(Error::unsupported(
+                    "CONV float outside INT64 is not implemented",
+                ));
+            }
+            Some(value as i64 as u64)
+        }
+        _ => return Err(Error::unsupported("CONV input type is not implemented")),
+    };
+    Ok(number.map_or(Cell::Null, |n| format_base(n, to as u32)))
+}
+
 fn evaluate_search<'a, F>(
     name: &str,
     values: &[&'a Expr],
@@ -1752,6 +1874,9 @@ where
     }
     if name == "bin" {
         return bin(numeric_value(values[0], &eval)?);
+    }
+    if name == "conv" {
+        return evaluate_conv(values, eval);
     }
     if name == "char" {
         let mut result = Vec::new();

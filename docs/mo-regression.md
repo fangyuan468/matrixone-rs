@@ -5,6 +5,59 @@
 
 
 
+## 2026-11-14 CONV 与 EMPTY 子范围验收
+
+Confirmed：基线与最终均使用固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、固定 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，未改官方 case/result/resources、tester 或比较器/wire。基线 `d7698037…` 五份探索：BIN 33/1/0/0、EMPTY 11/0/0/0、FIND_IN_SET 29/7/0/0、CONV other-file 6/21/0/0、CONV SQL 7/39/27/0。基线只作对照，不与最终候选加总。
+
+最终二进制 SHA256 `662379247098531f7c050e02481a050fe9a7a29da7b873daa5c6d57c5cb3a13b`，393 份构建输入冻结；执行时 HEAD `05ae0fb9a0d361ca0568ddc1ce12dec39343e66b`。机器记录时间 `2026-11-14T00:05:01.939017+00:00`（北京时间 2026-11-14 08:05:01）。同一二进制只串行执行下面 **29 份**，严格完整 **25**、失败 **4**、异常/infra **0**，其中 CONV SQL 含 **27 条上游忽略**。新增严格完整原文件 **2 份，在原 34 外**，EMPTY 基线已通过，仅新增官方验收，无函数重做；既有 23 份不计新增。原 34 只执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 980 份未执行，包含那31份，不相加。
+
+| 官方原文件 | 成功/失败/忽略/异常 | 当前候选结论 |
+|---|---:|---|
+| `function/func_ascii.sql` | 41/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_conv.sql` | 7/39/27/0 | 失败，保留；见下述缺口 |
+| `function/func_decode_encode.sql` | 13/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_md5.sql` | 19/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_other_conv.test` | 27/0/0/0 | 严格完整通过；新增；有界 CONV |
+| `function/func_regular_instr.test` | 101/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_regular_like.test` | 60/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_regular_replace.test` | 46/2/0/0 | 失败，保留；见下述缺口 |
+| `function/func_regular_substr.test` | 52/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_sha1.sql` | 28/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_aes.test` | 32/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_bin.test` | 33/1/0/0 | 失败，保留；见下述缺口 |
+| `function/func_string_char.test` | 21/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_elt.test` | 52/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_empty.test` | 11/0/0/0 | 严格完整通过；新增原文件验收；已有实现 |
+| `function/func_string_export_set.test` | 37/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_findinset.test` | 29/7/0/0 | 失败，保留；见下述缺口 |
+| `function/func_string_format.test` | 219/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_insert.test` | 22/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_length.test` | 55/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_make_set.test` | 33/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_ord.test` | 16/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_quote.test` | 18/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_replace.test` | 119/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_soundex.test` | 21/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_strcmp.test` | 50/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_string_uuid2.test` | 61/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/func_unhex.sql` | 7/0/0/0 | 严格完整通过；保持，不计新增 |
+| `function/function_sha2.sql` | 12/0/0/0 | 严格完整通过；保持，不计新增 |
+
+仅 `accepted_conv_other_subscope=true` 和 `accepted_empty_file=true`；`selected_scope_accepted=false`、`string_expansion_stage_accepted=false`。29 文件合范围、先前含 REGEXP_REPLACE 的 24/23 文件及其余历史失败阶段均未验收，不提升 FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/insert_with_function/TEXT 的状态。这些未在本候选回放的历史结果继续按各自旧二进制登记。
+
+失败核实：
+
+- CONV SQL 39 处值均正确，固定 tester 的 full metadata equality 拒绝旧 precision65 与默认 VARCHAR 显示-1；行193另有 INT32 precision11/32、hex_value20/-1 差异。固定 MO retType `T_varchar.ToType()` 的 width65535，既有 wire 的默认 VARCHAR 映射未改；不能改成65凑过。27条原忽略保持，文件即使值正确也不算严格完整。
+- BIN 行44值为100、12，原 result 标签是 `a `（尾空格）、VARCHAR；实际为 `a`、INT32。反射证明同时存在标签和类型/精度冲突，不改列名/类型去迎合。
+- FIND_IN_SET 两处 `PRIMARY KEY idx/idx1` 被 schema owner 的 unnamed single-column 契约拒绝，五处后续少表级联（原行48/49/50/51/52）；不把七条计为七个独立 SQL 缺陷，不扩命名主键为共同前置。
+- REGEXP_REPLACE 原行1/4仍是旧期望 `Result ` 对正确别名 `Result`，46/2/0/0，未按精度方向改，也不改记忽略。
+
+实现与实验：以固定 `Conv/convString/formatSignedToBase/conv*Direct` 及 checkFn 为依据，1,805 组 Go/标准库原型/最终生产 SQL 全等，60 条匹配器确认进制严格 INT64 与返回类型，40 处原错误经未改固定 tester 反射确认值相同而元数据拒收。CONV 文本完整有符号后无符号解析，负数补码、小写输出；有限 INT64 范围内 FLOAT/DOUBLE 向零截断，数值来源忽略 from_base。Rust unsigned parser 接受正号而固定 Go 不接受，已明确拒绝 unsigned fallback 的正负号。常量进制支持字面量/CAST/加减乘子集，其余函数/列/变量/未类型化参数进制、DECIMAL含直接小数字面量/BOOL/日期/JSON等来源、非有限或越界浮点、新持久视图仍拒绝。输入4MiB、结果最多64字节、沿用语句/扫描取消边界；无新依赖、权限、ABI、持久格式或部署变化。
+
+验证：19 项不同 Rust（CONV5、search6、editing4、prepare4；追加5项CONV复验不累计）、11 项普通/预处理真实客户端、库 Clippy、构建、fmt/gofmt、inventory 通过。384 个代码文件、88258 物理行；本次 `string_functions.rs` 2427、`string_conv.rs` 148、`string_conv_test.go` 77，[全逐文件行数](code-size-report.md)。失败命令 `cargo test -p mors-kernel --locked --offline --test string_conv` 首轮为4通过1失败，新测试误用 VARCHAR 直接 SUM，改为显式 CAST 后5通过；两次只读诊断断言先后漏掉行193额外列宽/排序前行终止符，修正探针后40处反射通过，无内核或官方输入改动。首轮Rust日志保留，诊断首次输出未另存、审计明确记录。按用户范围未跑 make check、1009、历史守护、全仓 Go race/vet、旧读取器；`metadata_compared=true`，`full_wire_metadata_verified=false`。现有 MO 容器未触动。
+
+证据：[探索基线](../compatibility/results/2026-11-14-string-bin-empty-findinset-baseline-regression-macos-arm64.json)、[CONV 基线](../compatibility/results/2026-11-14-string-conv-baseline-regression-macos-arm64.json)、[最终同二进制逐文件报告](../compatibility/results/2026-11-14-string-conv-final-regression-macos-arm64.json)（SHA256 `ad70205b9fa6e9941b8bffca5d23b1f27e7dc01b9e6e989535d9e26b65902393`）、[源码/实验/日志/反射/边界审计](../compatibility/results/2026-11-14-string-conv-audit-macos-arm64.json)（SHA256 `e10b881238eb7924aa0e3f6f86643b052cb2f0951b6f9d53e2cb9a1267b29971`，记录时间 `2026-11-14T00:08:09.478624+00:00`）。提交推送以实际 Git SHA 为准，未提交候选不算交付。
+
 ## 2026-11-14 AES_ENCRYPT / AES_DECRYPT 子范围验收
 
 Confirmed（有界 AES 子范围，`d7698037…`）：同一候选串行回放 **24** 份未改官方原文件，严格完整 **23**、失败 **1**，忽略/异常/infra 为 0。`function/func_string_aes.test` 从本次已交付基线 `d16b168a…` 的 **6/26/0/0** 转为 **32/0/0/0**，新增严格完整通过 **1 份，在原 34 外**；既有 22 份直接回归保持，不计新增。REGEXP_REPLACE **46/2/0/0** 原行 1/4 的正确标签与旧 result 尾空格冲突保持失败。仅 AES 子范围通过，24 文件合范围、此前 INSTR/REPLACE 的 23 文件合范围及字符串整块仍未通过。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 985 份未执行，重叠不加总。[逐文件、源码与实验](mo-regression.md#2026-11-14-aes_encrypt--aes_decrypt-子范围验收)。

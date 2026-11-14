@@ -2,6 +2,14 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+## CONV 与新增字符串原文件验收（2026-11-14）
+
+先在已交付 `d7698037…` 复现 `func_other_conv.test` 为 6/21/0/0、`func_conv.sql` 为 7/39/27/0。固定 MO `func_binary.go::Conv/convString/formatSignedToBase/conv*Direct` 和 `list_builtIn.go` 为依据；1,805 组 Go 行逻辑与 Rust 标准库实验一致后实施。进制为 2–36 的常量 INT64，文本完整解析（先有符号、再无符号），负整数按 UINT64 补码输出，小写字母；数值来源忽略 from_base，有限且在 INT64 范围内的 FLOAT/DOUBLE 向零截断。保留 Go ParseUint 拒绝正负号的规则，NULL/非法文本返回 NULL，先检查进制范围再求输入值。
+
+复用 string_functions owner 和现有绑定/求值/DML 原子性，文本与二进制输入限 4 MiB，栈上固定 64 字节结果缓冲，保持语句/扫描行取消边界；无新依赖、ABI、格式、权限或部署变化。支持字面量、CAST、加减乘的常量进制子集，其余函数/变量/列进制、未类型化进制参数、DECIMAL/日期/JSON/BOOL 输入、非有限/越界浮点及新持久函数视图明确拒绝。带显式 INT64 CAST 的 NULL 进制返回 NULL；未类型化 NULL 进制按固定匹配器拒绝。完整协议元数据未核，不把当前函数子范围当字符串整块。
+
+最终同一 `66237924…` 串行 29 份原文件，严格完整 25、失败 4，27 条上游忽略保留；仅 CONV other-file 27/0/0/0 与 EMPTY 11/0/0/0 新增验收（原 34 外，EMPTY 在基线已通过，无函数重做），既有 23 份保持。CONV 大文件 7/39/27/0 保留 precision65 对默认 VARCHAR（固定源码 width65535、既有 wire/JDBC 显示-1）冲突，行193还有 id/hex_value 旧列宽；BIN 33/1/0/0 的行44旧标签尾空格及 VARCHAR 期望与正确标签/INT32 冲突；FIND_IN_SET 29/7/0/0 保留两处命名主键与五处级联，REGEXP_REPLACE 46/2/0/0 保持。40 处反射确认值相同且元数据拒收，不改 tester/expected/wire/忽略状态。29 文件整组、历史失败和字符串整块未验收。1,805 组 Go/原型/最终生产 SQL、60 匹配器、19 Rust、11 客户端、Clippy/build/fmt/inventory 通过；原 34 新增0，另31未跑。只做定向验证，未跑 make check、1009、历史守护或完整 wire。[逐文件与审计](../mo-regression.md#2026-11-14-conv-与-empty-子范围验收)。
+
 ## AES_ENCRYPT / AES_DECRYPT（2026-11-14）
 
 已交付 `d16b168a…` 上先复现未改 `function/func_string_aes.test` 为 **6/26/0/0**，该文件在原 34 外。依据固定 MO `func_binary.go::generateAESKey/pkcs7Padding/pkcs7Unpadding/getAESMode/AESEncrypt/AESDecrypt`、`list_builtIn.go`、类型匹配器和 sysvar 定义，提取固定 Go helper 与成熟 RustCrypto ECB/CBC 原型先实验，再接入独立 AES owner。复用现有 AES primitive 和类型化字符串/原字节转换，不改 ENCODE/DECODE 的 CTR 语义。

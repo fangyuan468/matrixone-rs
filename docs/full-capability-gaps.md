@@ -1,5 +1,11 @@
 # MO 全功能缺口账本
 
+Confirmed（有界 CONV 与 EMPTY 原文件子范围，`66237924…`）：同一候选串行回放 **29** 份未改官方原文件，严格完整 **25**、失败 **4**；文件内共 **27** 条上游忽略，异常/infra 为 0。`function/func_other_conv.test` 从本轮已交付基线 `d7698037…` 的 **6/21/0/0** 转为 **27/0/0/0**；`function/func_string_empty.test` 基线与最终均为 **11/0/0/0**，仅新增原文件验收、未重做 EMPTY。新增严格完整验收 **2 份，均在原 34 外**；既有 23 份保持，不计新增。原 34 仍仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 980 份未执行，重叠不加总。[逐文件、固定源码与审计](mo-regression.md#2026-11-14-conv-与-empty-子范围验收)。
+
+用户可见变化：新增 CONV 的 2–36 进制常量 INT64 子集；文本完整解析，负整数 UINT64 补码、小写输出，数值输入忽略来源进制，有限且在 INT64 内的 FLOAT/DOUBLE 向零截断。1,805 组 Go/标准库原型/最终生产 SQL 对照一致，60 条固定匹配器、40 处固定 tester 反射、19 项不同 Rust、11 项普通/预处理客户端及库 Clippy/build/fmt/inventory 通过。4 MiB 输入、64 字节结果缓冲；无新依赖、权限、ABI、格式或部署变化。DECIMAL（包括非科学计数小数字面量）/BOOL/日期/JSON 等来源、越界浮点、函数/变量/列进制、未类型化进制参数与新持久视图明确拒绝；完整 wire 未核。
+
+保留失败：`func_conv.sql` **7/39/27/0**（39 处值正确但旧完整表头 precision 65 与默认 VARCHAR 显示 -1 冲突，行 193 另含 id/hex_value 旧列宽）；BIN **33/1/0/0**（行 44 旧期望标签尾空格及 VARCHAR，对实际正确标签与 INT32）；FIND_IN_SET **29/7/0/0**（两处命名主键拒绝、五处级联）；REGEXP_REPLACE **46/2/0/0**（既有两处期望标签尾空格）。不改 case/result/tester/wire，不变更忽略分类，不扩主键/分组类型为共同前置。仅 CONV other-file 与 EMPTY 子范围通过，29 文件合范围、历史失败整组和字符串整块均未验收。按要求未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器；首轮新测试误将 VARCHAR 直接 SUM 的失败及两次诊断断言修正已入审计。
+
 Confirmed（有界 AES 子范围，`d7698037…`）：同一候选串行回放 **24** 份未改官方原文件，严格完整 **23**、失败 **1**，忽略/异常/infra 为 0。`function/func_string_aes.test` 从本次已交付基线 `d16b168a…` 的 **6/26/0/0** 转为 **32/0/0/0**，新增严格完整通过 **1 份，在原 34 外**；既有 22 份直接回归保持，不计新增。REGEXP_REPLACE **46/2/0/0** 原行 1/4 的正确标签与旧 result 尾空格冲突保持失败。仅 AES 子范围通过，24 文件合范围、此前 INSTR/REPLACE 的 23 文件合范围及字符串整块仍未通过。原 34 仅执行 FORMAT/LENGTH/REPLACE、新增 0、另 31 份未执行；全部其余 985 份未执行，重叠不加总。[逐文件、源码与实验](mo-regression.md#2026-11-14-aes_encrypt--aes_decrypt-子范围验收)。
 
 用户可见变化：新增 AES_ENCRYPT/AES_DECRYPT，均返回 BLOB；默认 AES-128-ECB、另支持 AES-256-CBC 及会话级模式设置/读取，保留 XOR folding、PKCS7、NULL/IV 和固定 MO 全消息 unpadding 规则。1,410 组固定 Go/RustCrypto 原型/生产 SQL 字节对照一致，210 条匹配器记录、19 项不同 Rust 窄测、10 项普通/预处理客户端及库 Clippy/build/fmt/inventory 通过。新增锁定 cbc/ecb 两项纯内存模式依赖，不加 block-padding 传递包；各输入/密钥/IV/输出限 4 MiB，每 64 KiB 检查取消。GLOBAL 模式访问、复杂/参数化 SET、JSON/未接入转换及新增持久视图明确拒绝；其他模式返回 NULL，空模式用默认。无认证、ABI、格式或部署变化；完整 wire 未核。

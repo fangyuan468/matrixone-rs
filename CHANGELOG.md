@@ -1,5 +1,10 @@
 # Changelog
 
+### 2026-11-14 — 有界 CONV 与 EMPTY 原文件验收
+
+- Added：CONV 复用字符串 owner，基于固定 MO 和 Rust 标准库保留完整文本解析、补码、小写及数字来源语义；进制限常量 INT64 子集、输入 4 MiB、结果最多 64 字节，无新依赖、ABI、格式或部署变化。未接入类型/进制、越界浮点与新增持久视图显式拒绝。
+- Validation / Limitations：同一 `66237924…` 串行 29 份原文件严格完整 25、失败 4，27 条上游忽略保留；新增 CONV other-file **27/0/0/0** 和 EMPTY **11/0/0/0** 两份验收（原 34 外，EMPTY 无重做），既有 23 份保持。CONV 大文件/BIN 的正确值元数据冲突、FIND_IN_SET 命名主键/级联及 REGEXP_REPLACE 旧标签失败保留。1,805 组对照、60 匹配器、40 固定 tester 反射、19 Rust/11 客户端、库 Clippy/build/fmt/inventory 通过。首次新测试 SUM 类型假设和两次诊断断言修正留证。29 文件、历史失败与字符串整块未验收；未跑 make check/1009/历史守护，完整 wire 未核。[逐文件与审计](docs/mo-regression.md#2026-11-14-conv-与-empty-子范围验收)。
+
 ### 2026-11-14 — 有界 AES_ENCRYPT / AES_DECRYPT
 
 - Added：默认 AES-128-ECB、AES-256-CBC、会话级 block_encryption_mode 字面量/DEFAULT 设置及读取，双函数返回 BLOB；复用类型化转换与 RustCrypto，保留固定 XOR key folding、padding/NULL/IV 语义。输入/密钥/IV/输出各限 4 MiB，每 64 KiB 检查取消。新增锁定 cbc/ecb 两项依赖，无 ABI、格式、认证或部署变化。
