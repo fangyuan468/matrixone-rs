@@ -58,6 +58,7 @@ fn projections_follow_objects_tenants_and_transaction_snapshots() {
         vec![
             vec![Cell::Int(0), text("mo_database")],
             vec![Cell::Int(0), text("mo_tables")],
+            vec![Cell::Int(1), text("mo_indexes")],
             vec![Cell::Int(1), text("mo_role")],
             vec![Cell::Int(1), text("mo_user")],
         ]
@@ -118,6 +119,7 @@ fn shared_catalog_grants_are_scoped_and_survive_restart() {
         "CREATE USER u IDENTIFIED BY 'synthetic' DEFAULT ROLE r",
         "CREATE DATABASE private_d",
         "CREATE TABLE private_d.t(id INT)",
+        "GRANT SELECT ON TABLE mo_catalog.mo_indexes TO r",
     ] {
         sql(&mut admin, statement);
     }
@@ -147,6 +149,10 @@ fn shared_catalog_grants_are_scoped_and_survive_restart() {
     let mut user = engine.session_for_user(identity).unwrap();
     let query = "SELECT relname FROM mo_catalog.mo_tables WHERE reldatabase='private_d'";
     assert!(user.execute(query, &[], false).is_err());
+    assert_eq!(
+        sql(&mut user, "SELECT name FROM mo_catalog.mo_indexes").rows,
+        Vec::<Vec<Cell>>::new()
+    );
     sql(&mut admin, "GRANT SELECT ON TABLE mo_catalog.* TO r");
     assert_eq!(
         sql(&mut user, query).rows,
@@ -162,6 +168,11 @@ fn shared_catalog_grants_are_scoped_and_survive_restart() {
         .session;
     let mut sys_user = engine.session_for_user(identity).unwrap();
     assert!(sys_user.execute(query, &[], false).is_err());
+    sql(&mut sys, "GRANT SELECT ON TABLE mo_catalog.mo_indexes TO r");
+    assert_eq!(
+        sql(&mut sys_user, "SELECT name FROM mo_catalog.mo_indexes").rows,
+        Vec::<Vec<Cell>>::new()
+    );
     sql(&mut sys, "GRANT SELECT ON TABLE mo_catalog.mo_tables TO r");
     sql(
         &mut sys,
@@ -185,12 +196,25 @@ fn shared_catalog_grants_are_scoped_and_survive_restart() {
         sql(&mut sys_user, query).rows,
         vec![vec![Cell::Text("t".into())]]
     );
+    assert_eq!(
+        sql(&mut sys_user, "SELECT name FROM mo_catalog.mo_indexes").rows,
+        Vec::<Vec<Cell>>::new()
+    );
     let mut sys = engine.session();
     sql(
         &mut sys,
         "REVOKE SELECT ON TABLE mo_catalog.mo_tables FROM r",
     );
+    sql(
+        &mut sys,
+        "REVOKE SELECT ON TABLE mo_catalog.mo_indexes FROM r",
+    );
     assert!(sys_user.execute(query, &[], false).is_err());
+    assert!(
+        sys_user
+            .execute("SELECT name FROM mo_catalog.mo_indexes", &[], false)
+            .is_err()
+    );
 }
 
 #[test]
@@ -203,4 +227,131 @@ fn unrepresentable_tenant_id_is_rejected_without_wrapping() {
         .execute("SELECT account_id FROM mo_catalog.mo_database", &[], false)
         .unwrap_err();
     assert_eq!(error.code, 1235);
+}
+
+#[test]
+fn mo_indexes_projects_existing_keys_in_the_same_transaction_and_tenant_scope() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    engine.create_tenant_namespace(1).unwrap();
+    let mut sys = engine.session();
+    let mut tenant = engine.session_for_tenant(1).unwrap();
+    for session in [&mut sys, &mut tenant] {
+        sql(session, "CREATE DATABASE d");
+        sql(session, "USE d");
+    }
+    for statement in [
+        "CREATE TABLE t(id VARCHAR(20) PRIMARY KEY, value INT, u INT)",
+        "CREATE INDEX idx_value ON t(value)",
+        "CREATE UNIQUE INDEX idx_u ON t(u)",
+    ] {
+        sql(&mut sys, statement);
+    }
+    for statement in [
+        "CREATE TABLE other(a INT, b INT, value INT, PRIMARY KEY(a,b))",
+        "CREATE INDEX idx_c ON other(value)",
+    ] {
+        sql(&mut tenant, statement);
+    }
+
+    let text = |value: &str| Cell::Text(value.into());
+    let query = "SELECT name,type,column_name,ordinal_position FROM mo_catalog.mo_indexes WHERE name='idx_value' ORDER BY ordinal_position";
+    let expected_regular = vec![
+        vec![
+            text("idx_value"),
+            text("MULTIPLE"),
+            text("value"),
+            Cell::Int(1),
+        ],
+        vec![
+            text("idx_value"),
+            text("MULTIPLE"),
+            text("__mo_alias_id"),
+            Cell::Int(2),
+        ],
+    ];
+    assert_eq!(sql(&mut sys, query).rows, expected_regular);
+    let unique =
+        "SELECT column_name,ordinal_position FROM mo_catalog.mo_indexes WHERE name='idx_u'";
+    assert_eq!(
+        sql(&mut sys, unique).rows,
+        vec![vec![text("u"), Cell::Int(1)]]
+    );
+    let primary = "SELECT column_name,type FROM mo_catalog.mo_indexes WHERE name='PRIMARY' AND column_name='id'";
+    assert_eq!(
+        sql(&mut sys, primary).rows,
+        vec![vec![text("id"), text("PRIMARY")]]
+    );
+    let composite = "SELECT column_name,ordinal_position FROM mo_catalog.mo_indexes WHERE name='idx_c' ORDER BY ordinal_position";
+    let expected_composite = vec![
+        vec![text("value"), Cell::Int(1)],
+        vec![text("__mo_alias___mo_cpkey_col"), Cell::Int(2)],
+    ];
+    assert_eq!(sql(&mut tenant, composite).rows, expected_composite);
+    assert_eq!(sql(&mut sys, composite).rows, expected_composite);
+    assert_eq!(sql(&mut tenant, query).rows, Vec::<Vec<Cell>>::new());
+
+    let metadata = "SELECT algo,algo_table_type,algo_params,is_visible,hidden,comment,options,index_table_name FROM mo_catalog.mo_indexes WHERE name='idx_value' AND column_name='value'";
+    assert_eq!(
+        sql(&mut sys, metadata).rows,
+        vec![vec![
+            text(""),
+            text(""),
+            text(""),
+            Cell::Int(1),
+            Cell::Int(0),
+            text(""),
+            Cell::Null,
+            Cell::Null,
+        ]]
+    );
+
+    drop((sys, tenant));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let engine = fixture.engine.as_ref().unwrap();
+    let mut sys = engine.session();
+    let mut tenant = engine.session_for_tenant(1).unwrap();
+    assert_eq!(sql(&mut sys, query).rows, expected_regular);
+    assert_eq!(sql(&mut tenant, composite).rows, expected_composite);
+
+    sql(&mut sys, "USE d");
+    sql(&mut sys, "BEGIN");
+    sql(&mut sys, "CREATE INDEX idx_tx ON t(value)");
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT count(*) FROM mo_catalog.mo_indexes WHERE name='idx_tx'"
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    sql(&mut sys, "ROLLBACK");
+    assert!(
+        sql(
+            &mut sys,
+            "SELECT column_name FROM mo_catalog.mo_indexes WHERE name='idx_tx'"
+        )
+        .rows
+        .is_empty()
+    );
+    sql(&mut sys, "ALTER TABLE t DROP COLUMN value");
+    assert!(
+        sql(
+            &mut sys,
+            "SELECT column_name FROM mo_catalog.mo_indexes WHERE name='idx_value'"
+        )
+        .rows
+        .is_empty()
+    );
+
+    for statement in [
+        "SELECT id FROM mo_catalog.mo_indexes",
+        "SELECT table_id FROM mo_catalog.mo_indexes",
+        "SELECT database_id FROM mo_catalog.mo_indexes",
+        "SELECT * FROM mo_catalog.mo_indexes",
+        "DELETE FROM mo_catalog.mo_indexes",
+    ] {
+        assert!(sys.execute(statement, &[], false).is_err(), "{statement}");
+    }
 }

@@ -13,3 +13,7 @@
 上一段的“复合主键未完成”仅描述原实施阶段。后续实现保留同一主键 owner：CREATE 与 ALTER ADD PRIMARY 按声明顺序绑定一个或多个组成列，拒绝未知、重复和 NULL 列；VARCHAR、浮点、DECIMAL、BINARY 及复合主键与既有单列数值主键共用 INSERT/UPDATE 唯一性、二级索引和目录语义。扩展主键使用带类型及长度信息的持久行键，不使用哈希；旧单列数值主键保持原行键和点查/存储序优化，扩展键不套用这些优化。
 
 包含扩展主键的新表或 ALTER 结果使用格式 v65，旧读取器继续由版本门闩拒绝。ALTER ADD PRIMARY 先校验已有行的 NULL 和重复键，再于同一 redb 事务中更新目录、行键和二级索引；故障及崩溃恢复测试覆盖提交前后。该扩展没有实现 DROP PRIMARY、`mo_indexes` 虚拟目录、索引 COMMENT、多操作 ALTER 或视图 nullability 的同步迁移，完整主键/索引 DDL 仍未验收。[实现边界与同候选验证](../mo-regression.md#2026-11-14-varchar复合主键与索引-ddl-共同机制)。
+
+## 2026-11-14 后续目录补充
+
+`mo_indexes` 已由 [ADR 0071](0071-relation-catalog.md) 的单来源虚拟目录补充，只解除上一节对应的目录缺口。DROP PRIMARY、索引 COMMENT、多操作 ALTER 和视图 nullability 同步迁移仍未实现，完整主键/索引 DDL 仍未验收。v65 主键行键及最低格式不变；只有持久化 `mo_indexes` 表级授权使用独立的 v66 reader gate。[实现边界与同候选验证](../mo-regression.md#2026-11-14-mo_indexes-单来源只读虚拟目录)。

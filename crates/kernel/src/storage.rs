@@ -13,6 +13,7 @@ pub(crate) const SYSTEM_ROLE_TABLE: &str = "mo_catalog.mo_role";
 pub(crate) const SYSTEM_ACCOUNT_TABLE: &str = "mo_catalog.mo_account";
 pub(crate) const SYSTEM_DATABASE_TABLE: &str = "mo_catalog.mo_database";
 pub(crate) const SYSTEM_TABLES_TABLE: &str = "mo_catalog.mo_tables";
+pub(crate) const SYSTEM_INDEXES_TABLE: &str = "mo_catalog.mo_indexes";
 
 pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Result<()> {
     let databases = tx.open_table(DATABASES).map_err(storage)?;
@@ -95,6 +96,7 @@ pub(crate) enum SystemTable {
     Account,
     Database,
     Tables,
+    Indexes,
 }
 
 // SQL identifiers cannot contain the marker. The system tenant keeps existing
@@ -174,6 +176,7 @@ impl View<'_> {
             SYSTEM_ACCOUNT_TABLE => SystemTable::Account,
             SYSTEM_DATABASE_TABLE => SystemTable::Database,
             SYSTEM_TABLES_TABLE => SystemTable::Tables,
+            SYSTEM_INDEXES_TABLE => SystemTable::Indexes,
             _ => return Ok(None),
         };
         Ok(self
@@ -311,6 +314,32 @@ impl View<'_> {
                     }));
                     fields
                 }
+                SystemTable::Indexes => [
+                    ("name", Kind::Varchar(64), false),
+                    ("type", Kind::Varchar(11), false),
+                    ("algo", Kind::Varchar(11), true),
+                    ("algo_table_type", Kind::Varchar(11), true),
+                    ("algo_params", Kind::Varchar(2048), true),
+                    ("is_visible", Kind::Uint8, false),
+                    ("hidden", Kind::Uint8, false),
+                    ("comment", Kind::Varchar(2048), false),
+                    ("column_name", Kind::Varchar(256), false),
+                    ("ordinal_position", Kind::Uint32, false),
+                    ("options", Kind::Text, true),
+                    ("index_table_name", Kind::Varchar(5000), true),
+                ]
+                .into_iter()
+                .map(|(name, kind, nullable)| Field {
+                    name: name.into(),
+                    kind,
+                    nullable,
+                    auto_increment: false,
+                    sequence_slot: None,
+                    default: None,
+                    float_display: None,
+                    comment: String::new(),
+                })
+                .collect(),
             };
             return Ok(Schema {
                 fields,
@@ -524,6 +553,7 @@ impl View<'_> {
         if self.virtual_system_database(database)? {
             let mut names = vec![
                 "mo_database".into(),
+                "mo_indexes".into(),
                 "mo_role".into(),
                 "mo_tables".into(),
                 "mo_user".into(),

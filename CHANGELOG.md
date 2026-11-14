@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — mo_indexes 单来源只读虚拟目录
+
+- Added/Changed：对照固定 MO `pkg/frontend/predefined.go`、`pkg/sql/compile/util.go::genInsertMOIndexesSql` 和普通索引隐藏主键追加逻辑，复用同一事务 View 中的 `Schema.primary/indexes` 实时生成 `mo_catalog.mo_indexes`，覆盖 12 个真实可表示字段、PRIMARY/UNIQUE/MULTIPLE、组成列顺序、普通索引隐藏主键 alias、活动租户及 DDL 读己之写/回滚；无独立目录副本。普通目录 SELECT 不改变格式，首次 `mo_indexes` 表级授权初始化既有索引元数据并升级 v66 reader gate，v65 主键语义不变。
+- Validation：同一最终 `2ffe59aa…` 串行回放六份未改官方原文件，全部 0 官方忽略、0 异常、0 未执行。`secondary_index_create.sql` 为 **62 成功/4 失败**，`secondary_index_alter.sql` **54/4**，`create_index.sql` **82/21**，`index_metadata.sql` **46/43**，`primary_key_transfer.sql` **33/0**，`join/join.sql` **166/14**；仅 primary_key_transfer 整文件严格完整通过。最终 10 项 Rust 守护通过，release build、严格库及本块测试 Clippy、fmt、inventory、diff check 通过；inventory 为 406 个代码文件、99241 物理行。[逐文件结果与审计](docs/mo-regression.md#2026-11-14-mo_indexes-单来源只读虚拟目录)。
+- Limitations：`mo_indexes_single_source_subscope_accepted=true`，`selected_official_files_accepted=false`、`full_mo_indexes_catalog_accepted=false`。未伪造 `id/table_id/database_id`，系统表 JOIN 和通配 `SELECT *` 保持拒绝，Rust 没有可查询的隐藏二级索引表，`index_table_name` 返回 NULL。USING BTREE、DROP PRIMARY、多操作 ALTER、索引 COMMENT、`information_schema.statistics` 和 FULLTEXT 等失败保留；级联行不算独立收益，不加总六份结果或推算完成率。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-14 — VARCHAR/复合主键与索引 DDL 共同机制
 
 - Added/Changed：CREATE 与 ALTER 共用主键列绑定，覆盖 VARCHAR、浮点、DECIMAL、BINARY 及复合主键，保留声明顺序、非空、唯一性、UPDATE、二级索引和目录语义；扩展主键使用无哈希类型化行键，最低存储格式升至 v65，旧单列数值主键保持旧行键。接入 `ADD CONSTRAINT PRIMARY KEY`、列级 `UNIQUE KEY` 和固定 MO 的 1068 多主键诊断。

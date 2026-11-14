@@ -236,6 +236,7 @@ fn execute(
                 crate::storage::SystemTable::Account => system_catalog::accounts(view, cancel)?,
                 crate::storage::SystemTable::Database => relation_catalog::databases(view, cancel)?,
                 crate::storage::SystemTable::Tables => relation_catalog::tables(view, cancel)?,
+                crate::storage::SystemTable::Indexes => relation_catalog::indexes(view, cancel)?,
             })
         } else {
             let schema = view.schema(name).map_err(|error| {

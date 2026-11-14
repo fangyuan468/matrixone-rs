@@ -179,12 +179,13 @@ fn table_rows(
             &[
                 "mo_account",
                 "mo_database",
+                "mo_indexes",
                 "mo_role",
                 "mo_tables",
                 "mo_user",
             ][..]
         } else {
-            &["mo_role", "mo_user"][..]
+            &["mo_indexes", "mo_role", "mo_user"][..]
         } {
             budget.charge(10 + name.len())?;
             budget.push(
@@ -215,8 +216,124 @@ fn table_rows(
     Ok(rows)
 }
 
+fn push_index_row(
+    rows: &mut Vec<(String, Row)>,
+    budget: &mut Budget,
+    name: &str,
+    kind: &str,
+    column: &str,
+    position: usize,
+) -> Result<()> {
+    budget.charge(
+        name.len()
+            .saturating_add(kind.len())
+            .saturating_add(column.len())
+            .saturating_add(64),
+    )?;
+    budget.push(
+        rows,
+        vec![
+            Cell::Text(name.into()),
+            Cell::Text(kind.into()),
+            Cell::Text(String::new()),
+            Cell::Text(String::new()),
+            Cell::Text(String::new()),
+            Cell::Int(1),
+            Cell::Int(0),
+            Cell::Text(String::new()),
+            Cell::Text(column.into()),
+            Cell::Int((position + 1) as i64),
+            Cell::Null,
+            Cell::Null,
+        ],
+    )
+}
+
+fn index_rows(
+    catalog: &impl ReadableTable<&'static str, &'static [u8]>,
+    tenants: &BTreeSet<u64>,
+    requested: u64,
+    budget: &mut Budget,
+    cancel: &AtomicBool,
+) -> Result<Vec<(String, Row)>> {
+    let mut rows = Vec::new();
+    let start = tenant_key(requested, "");
+    let end = format!("\x01{requested:016x}0");
+    let range = if requested == 0 {
+        catalog.range::<&str>(..).map_err(storage)?
+    } else {
+        catalog
+            .range(start.as_str()..end.as_str())
+            .map_err(storage)?
+    };
+    for entry in range {
+        check_cancel(cancel)?;
+        let (key, value) = entry.map_err(storage)?;
+        budget.charge(key.value().len().saturating_add(value.value().len()))?;
+        let (tenant, name) = identity(key.value())?;
+        let (database, table) = name
+            .split_once('.')
+            .ok_or_else(|| storage("invalid relation catalog entry"))?;
+        if !tenants.contains(&tenant) || database.is_empty() || table.is_empty() {
+            return Err(storage("invalid relation catalog entry"));
+        }
+        let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
+        for (position, &column) in schema.primary.iter().enumerate() {
+            let field = schema
+                .fields
+                .get(column)
+                .ok_or_else(|| storage("invalid primary key column"))?;
+            push_index_row(
+                &mut rows,
+                budget,
+                "PRIMARY",
+                "PRIMARY",
+                &field.name,
+                position,
+            )?;
+        }
+        let primary_name = match schema.primary.as_slice() {
+            [] => "__mo_fake_pk_col",
+            [column] => {
+                &schema
+                    .fields
+                    .get(*column)
+                    .ok_or_else(|| storage("invalid primary key column"))?
+                    .name
+            }
+            _ => "__mo_cpkey_col",
+        };
+        for index in &schema.indexes {
+            let kind = if index.unique { "UNIQUE" } else { "MULTIPLE" };
+            for (position, &column) in index.columns.iter().enumerate() {
+                let field = schema
+                    .fields
+                    .get(column)
+                    .ok_or_else(|| storage("invalid secondary index column"))?;
+                push_index_row(&mut rows, budget, &index.name, kind, &field.name, position)?;
+            }
+            let primary_present = index.columns.iter().any(|&column| {
+                schema.fields.get(column).is_some_and(|field| {
+                    field.name == primary_name || field.name.starts_with("__mo_alias_")
+                })
+            });
+            if !index.unique && !primary_present {
+                push_index_row(
+                    &mut rows,
+                    budget,
+                    &index.name,
+                    kind,
+                    &format!("__mo_alias_{primary_name}"),
+                    index.columns.len(),
+                )?;
+            }
+        }
+    }
+    Ok(rows)
+}
+
 macro_rules! collect {
-    ($tx:expr, $tenant:expr, $cancel:expr, $relations:expr) => {{
+    ($tx:expr, $tenant:expr, $cancel:expr, $relations:expr, $indexes:expr) => {{
         let version = $tx
             .open_table(FORMAT)
             .map_err(storage)?
@@ -231,7 +348,10 @@ macro_rules! collect {
         let mut budget = Budget { bytes: 0, rows: 0 };
         let tenants = active_tenants(version, namespaces.as_ref(), *$tenant, &mut budget, $cancel)?;
         let databases = $tx.open_table(DATABASES).map_err(storage)?;
-        if $relations {
+        if $indexes {
+            let catalog = $tx.open_table(CATALOG).map_err(storage)?;
+            index_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel)
+        } else if $relations {
             let catalog = $tx.open_table(CATALOG).map_err(storage)?;
             table_rows(
                 &catalog,
@@ -249,14 +369,21 @@ macro_rules! collect {
 
 pub(super) fn databases(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
     match view {
-        View::Read(tx, tenant, _) => collect!(tx, tenant, cancel, false),
-        View::Write(tx, tenant, _) => collect!(tx, tenant, cancel, false),
+        View::Read(tx, tenant, _) => collect!(tx, tenant, cancel, false, false),
+        View::Write(tx, tenant, _) => collect!(tx, tenant, cancel, false, false),
     }
 }
 
 pub(super) fn tables(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
     match view {
-        View::Read(tx, tenant, _) => collect!(tx, tenant, cancel, true),
-        View::Write(tx, tenant, _) => collect!(tx, tenant, cancel, true),
+        View::Read(tx, tenant, _) => collect!(tx, tenant, cancel, true, false),
+        View::Write(tx, tenant, _) => collect!(tx, tenant, cancel, true, false),
+    }
+}
+
+pub(super) fn indexes(view: &View<'_>, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
+    match view {
+        View::Read(tx, tenant, _) => collect!(tx, tenant, cancel, false, true),
+        View::Write(tx, tenant, _) => collect!(tx, tenant, cancel, false, true),
     }
 }

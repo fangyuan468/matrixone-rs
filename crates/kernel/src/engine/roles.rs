@@ -1886,12 +1886,21 @@ impl Engine {
             if shared_catalog {
                 super::password_history::initialize(&tx)?;
             }
+            if scope == crate::storage::SYSTEM_INDEXES_TABLE {
+                crate::indexes::initialize(&tx)?;
+            }
             let mut format = tx.open_table(FORMAT).map_err(storage)?;
             let version = format
                 .get("version")
                 .map_err(storage)?
                 .map_or(1, |v| v.value());
-            let required = if shared_catalog { 41 } else { 38 };
+            let required = if scope == crate::storage::SYSTEM_INDEXES_TABLE {
+                66
+            } else if shared_catalog {
+                41
+            } else {
+                38
+            };
             format
                 .insert("version", version.max(required))
                 .map_err(storage)?;

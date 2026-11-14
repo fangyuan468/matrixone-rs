@@ -1,5 +1,28 @@
 # MO 替代能力矩阵
 
+Confirmed（`mo_indexes` 单来源只读虚拟目录，`2ffe59aa…`）：固定 MO `pkg/frontend/predefined.go` 定义 15 列目录，`pkg/sql/compile/util.go::genInsertMOIndexesSql` 按索引组成列生成目录行，`pkg/sql/plan/build_ddl.go` 与 `pkg/catalog/secondary_index_utils.go` 定义普通二级索引的隐藏主键 alias。Rust 复用同一 redb 事务 View 中现有的 `Schema.primary/indexes` 实时投影 `mo_catalog.mo_indexes`，没有第二份可漂移的持久目录。
+
+当前 schema 暴露 `name,type,algo,algo_table_type,algo_params,is_visible,hidden,comment,column_name,ordinal_position,options,index_table_name` 12 个真实可表示字段，覆盖 PRIMARY、UNIQUE、MULTIPLE 及声明列序。普通索引未包含主键时追加 `__mo_alias_<pk>`，复合主键和无主键分别使用 `__mo_alias___mo_cpkey_col`、`__mo_alias___mo_fake_pk_col`；唯一索引不追加。目录遵循活动租户、扫描预算、取消和事务 View，DDL 读己之写、回滚及重启沿用同一来源。
+
+最终同一冻结二进制 `2ffe59aa593554d284404c9d7c806f920ba449484d02a0b605e79fba7e38be90` 串行回放六份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | tester / 文件状态 |
+|---|---:|---:|---|
+| `ddl/secondary_index_create.sql` | 62 | 4 | 1 / failed |
+| `ddl/secondary_index_alter.sql` | 54 | 4 | 1 / failed |
+| `ddl/create_index.sql` | 82 | 21 | 1 / failed |
+| `ddl/index_metadata.sql` | 46 | 43 | 1 / failed |
+| `ddl/primary_key_transfer.sql` | 33 | 0 | 0 / passed |
+| `join/join.sql` | 166 | 14 | 1 / failed |
+
+只有 `primary_key_transfer.sql` 整文件零忽略严格完整通过。最终 **10 项 Rust、0 失败、0 忽略**，覆盖目录行、隐藏主键 alias、复合主键、租户隔离、事务读己之写/回滚、重启、授权与 DDL/DML 回归。release build、严格库及本块测试 Clippy、fmt、inventory、diff check 通过；inventory **406 个代码文件、99241 物理行**。
+
+普通目录 SELECT 不升级存储格式。首次对 `mo_indexes` 持久化表级授权时，系统在同一事务初始化既有 v58 二级索引元数据并升至 **v66**，使旧 reader 的版本校验覆盖新授权目标；v65 主键行键及最低格式不变。开发期授权后重启曾暴露缺少 v58 元数据表，已在写 v66 前复用 `indexes::initialize` 修正并由最终 10 项守护覆盖。
+
+`mo_indexes_single_source_subscope_accepted=true`、`selected_official_files_accepted=false`、`full_mo_indexes_catalog_accepted=false`。数字 `id/table_id/database_id` 未加入 schema，系统表 JOIN、通配 `SELECT *` 和写入继续拒绝；`index_table_name` 因 Rust 没有可查询的 MO 隐藏二级索引表而返回 NULL。剩余失败涉及 USING BTREE、多操作 ALTER、索引 COMMENT、会话变量/PREPARE、`information_schema.statistics`、FULLTEXT 及既有 JOIN/预算类别，逐行见[回归记录](mo-regression.md#2026-11-14-mo_indexes-单来源只读虚拟目录)与[最终审计](../compatibility/results/2026-11-14-mo-indexes-final-audit-macos-arm64.json)。六份结果不加总，级联失败不推算独立收益或完成率。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（VARCHAR/复合主键与索引 DDL 有界共同机制，`38787818…`）：固定 MO `build_ddl.go` 的 `PrimaryKeyIndex/KeyParts` 语义已核对。Rust 的 CREATE/ALTER 复用同一主键列绑定、写入、二级索引和目录路径，支持 VARCHAR、浮点、DECIMAL、BINARY 及复合主键，保留列声明顺序、非空、唯一性、UPDATE 和 SHOW 语义。旧单列数值主键保持旧行键；扩展主键使用无哈希、无歧义的类型化行键，最低格式升至 v65。另支持 `ADD CONSTRAINT PRIMARY KEY`、列级 `UNIQUE KEY` 和固定 MO 的 1068/42000 多主键诊断。
 
 最终同一冻结二进制 `38787818428710b4515e1611e0bc779f3ec7324ab60b76a79e00e11f20ef9e59` 串行回放八份主键/索引 DDL 和 `subquery/from-subquery.sql`、`join/join.sql`、`join/leftjoin.sql`，全部 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`。仅 `ddl/primary_key_transfer.sql` 以 **33 成功/0 失败** 整文件严格完整通过；其余十份仍有失败，逐文件计数和 226 条剩余失败分类见[回归记录](mo-regression.md#2026-11-14-varchar复合主键与索引-ddl-共同机制)及[最终审计](../compatibility/results/2026-11-14-primary-ddl-final-audit-macos-arm64.json)。缺表级联未计作独立修复收益。

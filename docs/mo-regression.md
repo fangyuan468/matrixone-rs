@@ -1,5 +1,41 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 mo_indexes 单来源只读虚拟目录
+
+Confirmed（有界索引目录共同机制，`2ffe59aa…`）：固定 MO `pkg/frontend/predefined.go` 定义 `mo_indexes`，`pkg/sql/compile/util.go::genInsertMOIndexesSql` 按 `IndexDef.Parts` 和主键组成列写入目录，`pkg/sql/plan/build_ddl.go` 在普通二级索引未包含主键时追加 alias，`pkg/catalog/secondary_index_utils.go` 定义 `__mo_alias_` 前缀。Rust 在现有 `engine/relation_catalog.rs` 中从同一事务快照的 `Schema.primary/indexes` 生成行，经已有 `View`、鉴权、活动租户、扫描预算和取消路径查询，没有新增持久目录或伪造关系 ID。
+
+当前提供 12 列：`name,type,algo,algo_table_type,algo_params,is_visible,hidden,comment,column_name,ordinal_position,options,index_table_name`。PRIMARY 按主键声明顺序展开；二级索引按现有索引定义展开 UNIQUE/MULTIPLE。普通索引未包含主键或 alias 时，单列主键追加 `__mo_alias_<pk>`，复合主键追加 `__mo_alias___mo_cpkey_col`，无主键追加 `__mo_alias___mo_fake_pk_col`；唯一索引不追加。`algo/algo_table_type/algo_params/comment` 使用当前可表示的空字符串，`is_visible=1`、`hidden=0`，`options=NULL`。Rust 没有可查询的 MO 隐藏二级索引表，`index_table_name=NULL`。`id/table_id/database_id` 不在 schema 中，相关查询继续报缺列；系统表 JOIN、通配 `SELECT *` 和 DELETE 保持拒绝。
+
+最终只在同一冻结二进制 `2ffe59aa593554d284404c9d7c806f920ba449484d02a0b605e79fba7e38be90` 上串行回放以下未改官方原文件。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`，`metadata_compared=true`；每份均为独立临时引擎/JVM。
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`ddl/secondary_index_create.sql`](../compatibility/results/2026-11-14-mo-indexes-secondary-create-final-regression-macos-arm64.json) | 62 | 4 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/secondary_index_alter.sql`](../compatibility/results/2026-11-14-mo-indexes-secondary-alter-final-regression-macos-arm64.json) | 54 | 4 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/create_index.sql`](../compatibility/results/2026-11-14-mo-indexes-create-index-final-regression-macos-arm64.json) | 82 | 21 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-14-mo-indexes-index-metadata-final-regression-macos-arm64.json) | 46 | 43 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/primary_key_transfer.sql`](../compatibility/results/2026-11-14-mo-indexes-primary-transfer-final-regression-macos-arm64.json) | 33 | 0 | 0 | 0 | 0 | 0 / passed |
+| [`join/join.sql`](../compatibility/results/2026-11-14-mo-indexes-join-final-regression-macos-arm64.json) | 166 | 14 | 0 | 0 | 0 | 1 / failed |
+
+六份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。成功日志直接覆盖普通和唯一索引、主键、隐藏主键 alias、ALTER 加列及删列后的目录状态。只有 `primary_key_transfer.sql` 整文件零忽略严格完整通过，其他文件和六文件合范围未验收。前后候选的逐文件对照保存在[最终审计](../compatibility/results/2026-11-14-mo-indexes-final-audit-macos-arm64.json)，级联行不计独立收益，不计算修复数量或完成率。
+
+所有剩余失败已逐行读取 `error.txt` 并归类，行号、SQL 和实际结果见同一审计：
+
+| 官方原文件 | 剩余失败分类 |
+|---|---|
+| secondary_index_create | `CREATE INDEX ... USING BTREE` 语法位置 1，其 SHOW 状态 2 和目录空结果级联 1 |
+| secondary_index_alter | DROP/ADD PRIMARY 多操作 ALTER 1，其 SHOW 状态 2 和旧主键目录级联 1 |
+| create_index | 索引 COMMENT 直接语法/绑定及 SHOW/建表级联 16；`mo_indexes` 与会话变量/PREPARE 共同缺口 5 |
+| index_metadata | 系统表 JOIN/数字关系 ID 18；`information_schema.statistics` 16；COMMENT 及其 DROP 级联 6；FULLTEXT 及其级联 2；重复索引诊断 1 |
+| primary_key_transfer | 无 |
+| join | 既有括号/混用 JOIN、CTAS 及级联、预算、表达式和写入结果 13；`mo_indexes` 通配、数字 ID 与相关标量子查询共同边界 1 |
+
+普通目录 SELECT 不改变存储格式。首次对 `mo_catalog.mo_indexes` 持久化表级授权时，`engine/roles.rs` 在同一事务调用既有 `indexes::initialize` 初始化 v58 二级索引元数据，再把格式升至 **v66**；`table_privileges.rs` 只接受 v66 及以上 reader 识别该授权目标。目录本身没有持久行，v65 主键语义及其最低格式不变。首次开发窄测在授权后重启报 `missing or unexpected secondary index metadata`，根因是升级前漏初始化 v58 表；补齐同一 owner 调用后，`relation_catalog` 4 项及最终组合守护均通过。交付证据脚本初次直接哈希带尾换行的 tester diff，未复现 runner `checked()` 的 `strip()` 口径而断言失败；修正后六份记录、86 条分类、42 个制品和 66 个 class/JAR 全部核对一致，tester 与验收记录未改。
+
+最终 `cargo test -p mors-kernel --test relation_catalog --test composite_primary_key --test create_index` 为 **10 通过/0 失败/0 忽略**，覆盖主键/唯一/普通索引目录、隐藏 alias、复合主键、租户可见性、事务读己之写与回滚、重启、授权和既有 DDL/DML。release build、`cargo fmt --all -- --check`、严格库及上述三目标 Clippy（`-D warnings`）、inventory 和 diff check 通过；inventory 为 **406 个代码文件、99241 物理行**。
+
+`mo_indexes_single_source_subscope_accepted=true` 仅指上述单来源目录及验证范围；`selected_official_files_accepted=false`、`full_mo_indexes_catalog_accepted=false`。数字关系 ID、系统表 JOIN、可查询隐藏索引表、`information_schema.columns/statistics`、索引 COMMENT、DROP PRIMARY、多操作 ALTER、USING BTREE 和 FULLTEXT 未由本块实现。未跑 make check、1009、历史长清单、未选定的已交付 SQL 子块、全仓 Go race/vet 或 make experiments；未修改官方 case/result/tester/comparator，固定 MO 既有 `.worktrees/` 未跟踪目录保持原状。未清理 target，未触碰现有 MO 容器或数据，统一事务、Data Branch 和分布式协议边界不变。
+
 ## 2026-11-14 VARCHAR/复合主键与索引 DDL 共同机制
 
 Confirmed（有界主键/索引共同机制，`38787818…`）：固定 MO `pkg/sql/plan/build_ddl.go` 的 `PrimaryKeyIndex/KeyParts` 保留主键列声明顺序、拒绝未知/重复列并强制组成列非空；复合主键不套用二级索引的 16 列上限。Rust 复用既有 schema、写入、二级索引和目录 owner，统一 VARCHAR、浮点、DECIMAL、BINARY、日期时间及复合主键的绑定、唯一性、更新和 SHOW/ALTER 语义。原单列整数等主键保持旧行键；扩展主键使用无哈希、无歧义的类型化行键并把最低存储格式提升到 **v65**，旧 reader 由既有版本门闩拒绝。另接入 `ADD CONSTRAINT PRIMARY KEY` 与列级 `UNIQUE KEY` 的 sqlparser 形状归一化，多主键错误对齐固定 MO 的 1068/42000。

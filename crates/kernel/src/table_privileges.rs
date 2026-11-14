@@ -687,6 +687,7 @@ pub(crate) fn validate(
                                     | crate::storage::SYSTEM_TABLES_TABLE => {
                                         version >= 41 && tenant == 0
                                     }
+                                    crate::storage::SYSTEM_INDEXES_TABLE => version >= 66,
                                     _ => false,
                                 }))
                 }
