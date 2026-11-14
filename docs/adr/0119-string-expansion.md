@@ -2,6 +2,14 @@
 
 日期：2026-11-13；2026-11-14 收口十文件子范围。状态：同一候选十份官方原文件已严格完整通过，按当前授权提交该子范围，字符串整块尚未通过验收。
 
+## DUAL 单行来源与 RIGHT/前后缀验收（2026-11-14）
+
+五条 `ENDSWITH(... ) FROM dual` 的基线失败均为错误查找真实表。固定 MO `query_builder.go::bindTable` 明确将空来源或未限定库名 `dual` 建为 VALUE_SCAN、hasSingleRow=true；未限定的反引号名称也如此，`db.dual` 保留真实表。`mysql_sql.y::table_name` 经 `GetDbOrTblName`（lower=1）统一名称大小写。使用固定 parser 加该判定，与成熟 Rust sqlparser AST 原型和生产 SQL 的 54 组组合实验一致；不是 live MO 引擎对照，不提升完整字符集/名称设置兼容。
+
+在现有 SQL owner 的 compile 路径中，先以 sanitized shape 完整 classify，再访问各查询 AST，将唯一未限定 DUAL 来源转成既有无 FROM 查询，然后执行原参数绑定、权限、临时来源路由和查询流水线。复用原单行空输入、WHERE、聚合、元数据、取消/预算及 INSERT SELECT 原子性；不在核心引入 wire 类型或新依赖。DUAL JOIN/逗号来源及表修饰、函数参数、列别名列表不静默丢弃。新持久 DUAL 视图拒绝；legacy compile_stored 不归一，保留可能已持久化的真实 unqualified dual 关系，避免无版本地改变旧定义语义。限定库名继续准备/执行鉴权与撤权检查。
+
+20 项相关 Rust（含旧定义编译边界、同名真实表、预处理/子查询、事务回滚、鉴权撤权）和 1 项普通/预处理真实客户端窄测、库 Clippy/build/fmt/inventory 通过。同一 `79f42b71…` 串行 27 份原文件全部严格完整，新增前后缀与 RIGHT 两份原 34 外验收；RIGHT 基线已完整，无函数重做。此前25份只算保持。旧候选 CRC32 基线 39/29/0/0 保留，不扩 JSON/会话变量为共同前置。此前四失败未在本候选重跑，原 29 文件合范围、历史失败与字符串整块不提升；未跑 make check/1009/历史守护，完整 wire 未核。[机器证据](../mo-regression.md#2026-11-14-dual-与-right-前后缀子范围验收)。
+
 ## CONV 与新增字符串原文件验收（2026-11-14）
 
 先在已交付 `d7698037…` 复现 `func_other_conv.test` 为 6/21/0/0、`func_conv.sql` 为 7/39/27/0。固定 MO `func_binary.go::Conv/convString/formatSignedToBase/conv*Direct` 和 `list_builtIn.go` 为依据；1,805 组 Go 行逻辑与 Rust 标准库实验一致后实施。进制为 2–36 的常量 INT64，文本完整解析（先有符号、再无符号），负整数按 UINT64 补码输出，小写字母；数值来源忽略 from_base，有限且在 INT64 范围内的 FLOAT/DOUBLE 向零截断。保留 Go ParseUint 拒绝正负号的规则，NULL/非法文本返回 NULL，先检查进制范围再求输入值。

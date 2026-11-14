@@ -5,6 +5,55 @@
 
 
 
+## 2026-11-14 DUAL 与 RIGHT 前后缀子范围验收
+
+Confirmed：固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 与固定 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，未改官方 case/result/resources、tester、比较器或 wire。使用上一轮已交付 `66237924…` 先复现：RIGHT **28/0/0/0**，STARTSWITH/ENDSWITH **26/5/0/0**（行48–52均将 DUAL 当作真实表查找）；另 CRC32 **39/29/0/0**，只保留旧候选基线，不与最终结果加总。
+
+最终二进制 SHA256 `79f42b715230b9ae7a7749b1272ef30d10409a6d388473fa80790005a5af21f0`，395 份构建输入冻结；执行时 HEAD `73b4a973b8bb992ee04c25a01aab591729dbd9a9`。机器记录时间 `2026-11-14T00:30:48.467954+00:00`。同一二进制只串行执行下列 **27 份**，每个原文件独立引擎/JVM，全部严格完整通过，失败/忽略/异常/infra 为 0；不是跨领域端到端验收。新增 **2份**（均在原34外），RIGHT 无实现重做，其余25份保持。原34仍只执行FORMAT/LENGTH/REPLACE、新增0、另31份未执行；全部其余982份未在最终候选执行，包含那31份，不相加。
+
+| 官方原文件 | 成功/失败/忽略/异常 | 当前候选结论 |
+|---|---:|---|
+| `function/func_ascii.sql` | 41/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_decode_encode.sql` | 13/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_md5.sql` | 19/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_other_conv.test` | 27/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_regular_instr.test` | 101/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_regular_like.test` | 60/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_regular_substr.test` | 52/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_sha1.sql` | 28/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_aes.test` | 32/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_char.test` | 21/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_elt.test` | 52/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_empty.test` | 11/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_export_set.test` | 37/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_format.test` | 219/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_insert.test` | 22/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_length.test` | 55/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_make_set.test` | 33/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_ord.test` | 16/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_quote.test` | 18/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_replace.test` | 119/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_right.test` | 28/0/0/0 | 严格完整通过；新增原文件验收；RIGHT 原实现保持 |
+| `function/func_string_soundex.test` | 21/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_startsWith_endsWith.test` | 31/0/0/0 | 严格完整通过；新增；修复 DUAL 来源 |
+| `function/func_string_strcmp.test` | 50/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_string_uuid2.test` | 61/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/func_unhex.sql` | 7/0/0/0 | 严格完整通过；保持；不计新增 |
+| `function/function_sha2.sql` | 12/0/0/0 | 严格完整通过；保持；不计新增 |
+
+源码与实验：固定 MO `query_builder.go::bindTable` 将未限定 DUAL 建为单行无列 VALUE_SCAN，包括反引号名称；限定库名则为真实表。`mysql_sql.y::table_name` 和 `mysql_lexer.go::GetDbOrTblName` 核实 lower=1 大小写规则。54 组固定 parser 加 VALUE_SCAN 条件/Rust sqlparser 原型/最终生产 SQL 完全一致；合成真实表有两行，足以区分单行占位语义。实验没有调用现有 MO 容器，也不宣称 live MO 引擎对照。
+
+实现：仅在 Rust SQL owner 已验证完整 shape 后、参数绑定和来源权限/路由前归一唯一 DUAL 来源，复用既有无 FROM 执行。简单别名、过滤/聚合、参数、已有派生/标量子查询、INSERT SELECT 复用原路径；`db.dual` 的真实表、鉴权及撤权保持。DUAL JOIN、修饰/列别名列表和新持久 DUAL 视图明确拒绝。compile_stored legacy 分支保留旧定义真实关系；无存储版本升级。没有新依赖、ABI、权限策略、存储格式或部署变化；预算/取消沿用现有 AST/查询限制。
+
+验证：4 项 DUAL 集成、1 项旧定义编译边界、4 项 INSERT SELECT、7 项子查询、4 项 SQL PREPARE，共 **20 项不同 Rust** 窄测通过；**1 项**普通/预处理真实客户端测试通过，使用 archive/header 摘要区分原生构建缓存；库 Clippy、make build、fmt、gofmt、make inventory 通过。本轮没有失败的编译/验证命令。inventory 为 **386 个代码文件、88553 物理行**；每个文件见 [逐文件代码行数](code-size-report.md)，变动代码为：`crates/kernel/src/sql.rs` 1642 行；`crates/kernel/tests/dual.rs` 165 行；`internal/gateway/dual_test.go` 66 行。
+
+边界：只接受本次27文件子范围，`selected_scope_accepted=true`，`accepted_dual_prefix_suffix_subscope=true`，`accepted_right_file=true`，`string_expansion_stage_accepted=false`。上轮 CONV 大文件/BIN/FIND_IN_SET/REGEXP_REPLACE 四份失败及更早 FIELD/HEX/REPEAT/RTRIM/SUBSTRING/SPACE/LIKE/insert_with_function/TEXT 等未在当前候选重跑，不提高状态；旧29文件合范围与其他历史失败阶段仍未通过。CRC32 旧候选25处缺函数、行60 JSON转换、行84 @a列绑定、两处UPDATE失败级联保持未完成，本轮未实现、未在最终候选重跑。不把各候选或已交付25份再加总。未跑 make check、1009、历史守护、全仓 Go race/vet 或旧读取器；完整wire元数据未核。
+
+- [2026-11-14-string-right-prefix-suffix-baseline-regression-macos-arm64.json](../compatibility/results/2026-11-14-string-right-prefix-suffix-baseline-regression-macos-arm64.json)，SHA256 `41fe310b23e39dbbb32b1d6c42f52600a2fca34a082367abd651592f421b1a23`。
+- [2026-11-14-string-crc32-baseline-regression-macos-arm64.json](../compatibility/results/2026-11-14-string-crc32-baseline-regression-macos-arm64.json)，SHA256 `5eadaf0b499b5456a04172bf15e4cf5df3b82dbd116a49ed3bc03fdeb9cf66a3`。
+- [2026-11-14-string-dual-final-regression-macos-arm64.json](../compatibility/results/2026-11-14-string-dual-final-regression-macos-arm64.json)，SHA256 `8b4c5e8ff562379622a788c8eddebda4e17c586c6c75eedc2a53da1453bdd8e1`。
+- [2026-11-14-string-dual-audit-macos-arm64.json](../compatibility/results/2026-11-14-string-dual-audit-macos-arm64.json)，SHA256 `d3b013ecdbb2e9f71d944fc3ec6061571ea1dcf0134d25a84be2e8134de8e0a2`。
+
 ## 2026-11-14 CONV 与 EMPTY 子范围验收
 
 Confirmed：基线与最终均使用固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、固定 tester `309a0ca650e0c55e90292767fd61e4976818d66d`，未改官方 case/result/resources、tester 或比较器/wire。基线 `d7698037…` 五份探索：BIN 33/1/0/0、EMPTY 11/0/0/0、FIND_IN_SET 29/7/0/0、CONV other-file 6/21/0/0、CONV SQL 7/39/27/0。基线只作对照，不与最终候选加总。

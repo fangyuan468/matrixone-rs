@@ -634,6 +634,67 @@ pub(crate) fn sources(query: &Query) -> Result<Vec<TableWithJoins>> {
     Ok(result)
 }
 
+// Pinned MO bindTable treats even quoted, unqualified DUAL as a columnless
+// VALUE_SCAN. Normalize only validated live SQL, before source authorization
+// and routing. Qualified db.dual and legacy stored definitions stay relations.
+fn normalize_dual(statement: &mut Statement) -> Result<()> {
+    fn pseudo(table: &TableFactor) -> bool {
+        matches!(table, TableFactor::Table { name, .. }
+            if name.0.len() == 1 && name.0[0].value.eq_ignore_ascii_case("dual"))
+    }
+    struct Dual(bool);
+    impl VisitorMut for Dual {
+        type Break = Error;
+
+        fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Error> {
+            let SetExpr::Select(select) = query.body.as_mut() else {
+                return ControlFlow::Continue(());
+            };
+            if !select.from.iter().any(|from| {
+                pseudo(&from.relation) || from.joins.iter().any(|join| pseudo(&join.relation))
+            }) {
+                return ControlFlow::Continue(());
+            }
+            if select.from.len() != 1 || !select.from[0].joins.is_empty() {
+                return ControlFlow::Break(Error::unsupported("DUAL joins are not implemented"));
+            }
+            // Never erase a hint, table function, alias column list or other
+            // unimplemented clause while reducing the source to one empty row.
+            if let Err(error) = relation(&select.from[0]) {
+                return ControlFlow::Break(error);
+            }
+            select.from.clear();
+            self.0 = true;
+            ControlFlow::Continue(())
+        }
+    }
+    let mut visitor = Dual(false);
+    if let ControlFlow::Break(error) = VisitMut::visit(statement, &mut visitor) {
+        return Err(error);
+    }
+    if visitor.0 && matches!(statement, Statement::CreateView { .. }) {
+        return Err(Error::unsupported(
+            "persistent DUAL views are not implemented",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_dual_definitions_retain_their_original_relation() {
+    // Older definitions may intentionally refer to a real unqualified table
+    // named dual. Changing live syntax must not reinterpret persisted SQL.
+    let Command::Select(query, _) = compile_stored("SELECT n FROM dual", false).unwrap() else {
+        panic!("expected stored query");
+    };
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        unreachable!();
+    };
+    assert_eq!(select.from.len(), 1);
+    assert_eq!(relation(&select.from[0]).unwrap().to_string(), "dual");
+}
+
 struct Bind<'a> {
     params: &'a [Cell],
     count: usize,
@@ -879,6 +940,9 @@ fn compile_with_legacy_strings(
         return Err(error);
     }
     classify(shape, shape_bind.count, true)?;
+    if !legacy {
+        normalize_dual(&mut statement)?;
+    }
     let mut bind = Bind {
         params,
         count: 0,
