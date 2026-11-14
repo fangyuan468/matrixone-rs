@@ -1,5 +1,72 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 SPLIT_PART 计数列转换与四文件验收
+
+Confirmed（SPLIT_PART 计数列转换与四文件验收，`5ebc737c…`）：当前头十份原文件基线中，另一个 SPLIT_PART 文件 **21/1/0/0**，HEX/INSTR/SUBSTRINGINDEX 三份已完整；后者只补验收、未重做实现。修复后同一冻结二进制串行回放 **46** 份未改官方原文件，其中 **45** 份严格完整，OCT **45/0/1/0** 仍含一条官方忽略、不算严格完整。仅新增四份完整验收，旧 41 份在本候选直接重跑保持，不计新增。原 34 在最终范围仍执行 **12** 份、新增严格完整 **0** 份，另 **22** 份未在最终范围执行；其余 **963** 份未在最终 46 范围执行，包含那 22 份，不相加。
+
+最终 SHA256 `5ebc737c4c9a5a97068d64c44bee04ab64fa6bb7fb0fa7b1f94034b9714b93f9`，执行时 HEAD `9e0e9588d32c368412a981407b8a901e821ef2a5`，记录时间 `2026-11-14T03:36:26.299209+00:00`。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。
+
+| 官方原文件 | 成功/失败/忽略/异常 | 本轮结论 |
+|---|---:|---|
+| `function/func_ascii.sql` | 41/0/0/0 | 保持；不计新增 |
+| `function/func_crc32.sql` | 68/0/0/0 | 保持；不计新增 |
+| `function/func_decode_encode.sql` | 13/0/0/0 | 保持；不计新增 |
+| `function/func_hex.test` | 9/0/0/0 | 新增严格完整验收；既有实现 |
+| `function/func_locate.sql` | 95/0/0/0 | 保持；不计新增 |
+| `function/func_md5.sql` | 19/0/0/0 | 保持；不计新增 |
+| `function/func_other_conv.test` | 27/0/0/0 | 保持；不计新增 |
+| `function/func_regular_instr.test` | 101/0/0/0 | 保持；不计新增 |
+| `function/func_regular_like.test` | 60/0/0/0 | 保持；不计新增 |
+| `function/func_regular_substr.test` | 52/0/0/0 | 保持；不计新增 |
+| `function/func_sha1.sql` | 28/0/0/0 | 保持；不计新增 |
+| `function/func_string_aes.test` | 32/0/0/0 | 保持；不计新增 |
+| `function/func_string_char.test` | 21/0/0/0 | 保持；不计新增 |
+| `function/func_string_concat_ws.test` | 53/0/0/0 | 保持；不计新增 |
+| `function/func_string_elt.test` | 52/0/0/0 | 保持；不计新增 |
+| `function/func_string_empty.test` | 11/0/0/0 | 保持；不计新增 |
+| `function/func_string_export_set.test` | 37/0/0/0 | 保持；不计新增 |
+| `function/func_string_format.test` | 219/0/0/0 | 保持；不计新增 |
+| `function/func_string_insert.test` | 22/0/0/0 | 保持；不计新增 |
+| `function/func_string_instr.test` | 30/0/0/0 | 新增严格完整验收；既有实现 |
+| `function/func_string_left.sql` | 100/0/0/0 | 保持；不计新增 |
+| `function/func_string_length.test` | 55/0/0/0 | 保持；不计新增 |
+| `function/func_string_lpad_rpad.test` | 110/0/0/0 | 保持；不计新增 |
+| `function/func_string_make_set.test` | 33/0/0/0 | 保持；不计新增 |
+| `function/func_string_oct.test` | 45/0/1/0 | 含上游忽略，不算严格完整 |
+| `function/func_string_octet_length.test` | 23/0/0/0 | 保持；不计新增 |
+| `function/func_string_ord.test` | 16/0/0/0 | 保持；不计新增 |
+| `function/func_string_position.test` | 19/0/0/0 | 保持；不计新增 |
+| `function/func_string_quote.test` | 18/0/0/0 | 保持；不计新增 |
+| `function/func_string_replace.test` | 119/0/0/0 | 保持；不计新增 |
+| `function/func_string_reverse.test` | 79/0/0/0 | 保持；不计新增 |
+| `function/func_string_right.test` | 28/0/0/0 | 保持；不计新增 |
+| `function/func_string_soundex.test` | 21/0/0/0 | 保持；不计新增 |
+| `function/func_string_split_part.test` | 22/0/0/0 | 新增严格完整；修复计数列转换阶段 |
+| `function/func_string_startsWith_endsWith.test` | 31/0/0/0 | 保持；不计新增 |
+| `function/func_string_strcmp.test` | 50/0/0/0 | 保持；不计新增 |
+| `function/func_string_substringindex.test` | 81/0/0/0 | 新增严格完整验收；既有实现 |
+| `function/func_string_uuid2.test` | 61/0/0/0 | 保持；不计新增 |
+| `function/func_substr.sql` | 89/0/0/0 | 保持；不计新增 |
+| `function/func_unhex.sql` | 7/0/0/0 | 保持；不计新增 |
+| `function/func_upper_lower.sql` | 28/0/0/0 | 保持；不计新增 |
+| `function/function_instr.sql` | 91/0/0/0 | 保持；不计新增 |
+| `function/function_mid.sql` | 91/0/0/0 | 保持；不计新增 |
+| `function/function_sha2.sql` | 12/0/0/0 | 保持；不计新增 |
+| `function/function_split_part.sql` | 102/0/0/0 | 保持；不计新增 |
+| `function/function_substring_index.sql` | 97/0/0/0 | 保持；不计新增 |
+
+用户可见变化：直接 SPLIT_PART 投影在拆分前先验证整数计数列的 UINT32 范围；后行负数会先于前行零值的拆分错误报出。signed INT8/16/24/32 负数按固定 MO 列转换诊断为 uint，INT64/UINT64 窄化沿用 uint32；NULL 计数跳过。仅限无 WHERE/LIMIT、一个直接 SPLIT_PART 加普通列/常量投影，前两参数为文本列或文本/NULL 常量、第三参数为直接整数列，带括号/别名可用。其他函数/多个 SPLIT_PART、计数表达式、过滤与 LIMIT 保持既有路径；不提前执行跳过分支或 EXISTS 投影。复用既有 scalar 拆分与 numeric_cast，不改变标量/参数负数诊断、输出元数据、预算、取消、失败写入原子性及持久视图 gate。未宣称通用向量执行、MO 批次划分或任意表达式错误顺序完成。
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`：`list_builtIn.go:2779` 固定 VARCHAR/VARCHAR/UINT32 参数；`evalExpression.go:579` 在函数前执行各参数的整个输入批次；`func_cast.go` 的 overflowForNumericToNumeric 定义不同整数宽度的范围诊断；`func_binary.go:7895` 的 SplitPart 在 NULL 传播后拒绝零，SplitSingle 保持拆分。Rust 仅在 query::select_rows 中增加有界的列范围验证，不新增执行框架或复制拆分 owner。
+
+404 项构建输入冻结。840 组十种整数列宽、边界、NULL/零/负数/越界、行顺序与 NULL 文本在固定 MO 摘取 cast/SplitSingle、Rust 原型及生产 SQL 路径逐项一致；源码实验仅以等义 map 替代 NULL bitmap 类型，不改转换和拆分函数体，未运行完整 MO 引擎/优化器。13 项不同 Rust 窄测、1 项普通/预处理真实客户端及 build、库 Clippy、fmt、inventory 通过；重复测试次数不加总。原始 Go 摘取实验两次依赖编译失败与只读路径错误均保留在审计中。
+
+`accepted_split_count_file=true`、`accepted_hex_file=true`、`accepted_string_instr_file=true`、`accepted_string_substringindex_file=true` 仅指四份新原文件；`accepted_oct_file=false`、`selected_scope_accepted=false`（46 合范围含 OCT 忽略）、`prior29_scope_accepted=false`、`string_expansion_stage_accepted=false`。十份基线合范围仍未接受。RTRIM/LTRIM **152/2/0/0**、REPEAT **107/1/0/0**、SPACE **55/0/2/0**、SUBSTRING **255/4/0/0**、LIKE operator **156/4/0/0**、encode_decode **46/61/0/0** 均只在实现前已交付二进制复现，未在最终新二进制重跑、不提升。前五份仍是已登记元数据/测试器或跨能力缺口；BASE64/SERIAL 未实施。此前 CONV/BIN/FIND_IN_SET/REGEXP_REPLACE 四失败及其他历史缺口不提升。
+
+官方 case/result/resources、固定 tester、比较器和 wire 均未改；每份文件串行独立引擎/JVM，不是跨领域端到端。metadata_compared=true、full_wire_metadata_verified=false。遵从用户要求未跑 make check、1009、历史守护、全仓 Go race/vet、旧读取器或 make experiments。无新依赖、ABI、持久格式、配置或部署，未触碰现有 MO 容器。
+
+[2026-11-14-string-trim-repeat-slice-base64-baseline-regression-macos-arm64.json](../compatibility/results/2026-11-14-string-trim-repeat-slice-base64-baseline-regression-macos-arm64.json)；[2026-11-14-string-split-count-final-regression-macos-arm64.json](../compatibility/results/2026-11-14-string-split-count-final-regression-macos-arm64.json)；[2026-11-14-string-split-count-audit-macos-arm64.json](../compatibility/results/2026-11-14-string-split-count-audit-macos-arm64.json)。
+
 ## 2026-11-14 有界 OCT/UNKNOWN 与 LOCATE 验收
 
 Confirmed（有界 OCT/IS UNKNOWN 与 LOCATE 验收，`e8c0e2dd…`）：当前头先复现 OCT **39/6/1/0**、LOCATE **95/0/0/0** 与 encode_decode **46/61/0/0**。修复后在同一冻结二进制串行回放 **42** 份未改官方原文件，严格完整 **41** 份；OCT 为 **45/0/1/0**，六处真实失败已消除，但保留一条上游忽略，**不算严格完整**。仅新增 LOCATE 一份严格完整验收（基线已通过，未重做实现）；此前 40 份在本候选重跑保持，不计新增、不跨候选加总。原 34 本次仍执行 **12** 份、新增严格完整 **0** 份，另 **22** 份未在最终范围执行；全部其余 **967** 份未在最终 42 范围执行，包含那 22 份，不相加。

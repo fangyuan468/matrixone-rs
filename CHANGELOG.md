@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — SPLIT_PART 计数列转换与四文件验收
+
+- Fixed：有界直接 SPLIT_PART 投影先验证整数计数列的 UINT32 范围，匹配固定 MO 的转换阶段、整数宽度诊断与零值错误优先级；保留 scalar 拆分和持久 gate。
+- Validation：同一 `5ebc737c…` 串行 46 份原文件，45 份严格完整，OCT **45/0/1/0** 含官方忽略、不算严格完整；新增四份，旧 41 份保持。840 组源码/原型/生产 SQL 一致，13 Rust/1 客户端及 build/Clippy/fmt/inventory 通过。
+- Limitations：仅一个直接 SPLIT_PART 及纯列/常量、无 WHERE/LIMIT 的转换阶段；不宣称通用向量执行。46 合范围、原 34 与字符串整块仍未接受，BASE64/SERIAL、历史失败不提升。未跑 make check/1009/历史守护，完整 wire 未核；无新依赖、ABI、格式或部署。[逐文件与审计](docs/mo-regression.md#2026-11-14-split_part-计数列转换与四文件验收)。
+
 ### 2026-11-14 — 有界 OCT/UNKNOWN 与 LOCATE 验收
 
 - Fixed/Added：OCT 有界文本与日期年份转换、浮点取整/越界诊断；IS UNKNOWN/IS NOT UNKNOWN 共用 NULL 检查，返回 BOOL、传播错误，持久视图继续拒绝。文本上限 64 字节；不宣称完整宽松日期转换。

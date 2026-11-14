@@ -370,6 +370,9 @@ where
                 .iter()
                 .any(|item| matches!(&item.expr, Expr::Value(Value::Number(..))))
         });
+    if output_needed && select.selection.is_none() && query.limit.is_none() {
+        validate_split_count_columns(&expressions, schema.as_ref(), &input, cancel)?;
+    }
     for (_, input) in input {
         check_cancel(cancel)?;
         if let Some(selection) = &select.selection
@@ -447,6 +450,80 @@ where
         },
         output,
     ))
+}
+
+// MO evaluates the implicit UINT32 cast over the input column before calling
+// SPLIT_PART. For direct text/column projections, range errors must therefore
+// precede a zero-count error in an earlier row. Keep this bounded to pure
+// column inputs without WHERE/LIMIT and one SPLIT_PART projection alongside
+// plain columns/literals: do not reorder errors from other functions or evaluate
+// skipped branches, filters, count expressions or subqueries speculatively.
+fn validate_split_count_columns(
+    expressions: &[Expr],
+    schema: Option<&Schema>,
+    input: &[(String, Row)],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let Some(schema) = schema else {
+        return Ok(());
+    };
+    let mut split = None;
+    for expr in expressions {
+        match crate::bind::unparenthesized(expr) {
+            Expr::Identifier(_) | Expr::Value(_) => {}
+            Expr::Function(function)
+                if function.name.to_string().eq_ignore_ascii_case("split_part")
+                    && split.is_none() =>
+            {
+                split = Some(function);
+            }
+            _ => return Ok(()),
+        }
+    }
+    if let Some(function) = split {
+        let args = crate::bind::args(function)?;
+        let [value, separator, count] = args.as_slice() else {
+            return Ok(());
+        };
+        if ![value, separator]
+            .iter()
+            .all(|arg| match crate::bind::unparenthesized(arg) {
+                Expr::Identifier(name) => crate::schema::field_index(schema, &name.value)
+                    .is_ok_and(|i| schema.fields[i].kind.is_text()),
+                Expr::Value(
+                    Value::SingleQuotedString(_) | Value::DoubleQuotedString(_) | Value::Null,
+                ) => true,
+                _ => false,
+            })
+        {
+            return Ok(());
+        }
+        let Expr::Identifier(name) = crate::bind::unparenthesized(count) else {
+            return Ok(());
+        };
+        let index = crate::schema::field_index(schema, &name.value)?;
+        let kind = &schema.fields[index].kind;
+        if !kind.is_integer() {
+            return Ok(());
+        }
+        for (_, row) in input {
+            check_cancel(cancel)?;
+            // MO's vector cast uses "uint" for negative signed inputs up to
+            // INT32, whereas INT64 and UINT64 narrowing diagnose "uint32".
+            if matches!(kind, Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32)
+                && let Cell::Int(value) = row[index]
+                && value < 0
+            {
+                return Err(Error::new(
+                    1690,
+                    "22001",
+                    format!("data out of range: data type uint, value '{value}'"),
+                ));
+            }
+            crate::numeric_cast::cast(row[index].clone(), &Kind::Uint32)?;
+        }
+    }
+    Ok(())
 }
 
 fn between_label(expr: &Expr) -> Option<String> {
