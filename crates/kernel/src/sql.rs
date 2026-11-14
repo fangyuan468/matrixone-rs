@@ -14,7 +14,11 @@ use std::ops::ControlFlow;
 // associativity and can panic on malformed input. Preserve the MySQL dialect's
 // other hooks while using its precedence-aware, fallible expression parser.
 #[derive(Debug)]
-struct MoDialect;
+struct MoDialect {
+    // Function AST Display renders POSITION(a, b). Accept that spelling only
+    // for our sanitized shape round-trip; MO's public grammar requires IN.
+    canonical: bool,
+}
 
 const EXPRESSION_DEPTH_ERROR: &str = "SQL expression depth exceeds 24";
 
@@ -71,30 +75,45 @@ impl Dialect for MoDialect {
             return None;
         };
         if word.quote_style.is_some()
-            || !matches!(word.value.to_ascii_lowercase().as_str(), "mid" | "substr")
+            || !matches!(
+                word.value.to_ascii_lowercase().as_str(),
+                "mid" | "substr" | "position"
+            )
             || parser.peek_nth_token(1).token != Token::LParen
         {
             return None;
         }
         parser.next_token();
-        Some(parser.parse_substring_expr().and_then(|expr| {
-            let Expr::Substring {
-                expr,
-                substring_from,
-                substring_for,
-                ..
-            } = expr
-            else {
-                unreachable!()
+        let position = word.value.eq_ignore_ascii_case("position");
+        let parsed = if position {
+            parser.parse_position_expr(Ident::new(&word.value))
+        } else {
+            parser.parse_substring_expr()
+        };
+        Some(parsed.and_then(|expr| {
+            let args = match expr {
+                Expr::Position { expr, r#in } => vec![*expr, *r#in],
+                Expr::Function(function) if position && self.canonical => {
+                    return Ok(Expr::Function(function));
+                }
+                Expr::Substring {
+                    expr,
+                    substring_from,
+                    substring_for,
+                    ..
+                } => {
+                    if substring_from.is_none() && substring_for.is_some() {
+                        return Err(ParserError::ParserError(
+                            "substring requires a starting position".into(),
+                        ));
+                    }
+                    let mut args = vec![*expr];
+                    args.extend(substring_from.map(|expr| *expr));
+                    args.extend(substring_for.map(|expr| *expr));
+                    args
+                }
+                _ => return Err(ParserError::ParserError("POSITION requires IN".into())),
             };
-            if substring_from.is_none() && substring_for.is_some() {
-                return Err(ParserError::ParserError(
-                    "substring requires a starting position".into(),
-                ));
-            }
-            let mut args = vec![*expr];
-            args.extend(substring_from.map(|expr| *expr));
-            args.extend(substring_for.map(|expr| *expr));
             Ok(Expr::Function(Function {
                 name: ObjectName(vec![Ident::new(word.value)]),
                 uses_odbc_syntax: false,
@@ -172,6 +191,7 @@ pub(crate) enum Command {
     Use(String),
     Show(bool, Option<String>, Option<ShowStatementFilter>),
     ExplainTable(ObjectName),
+    ExplainSelect(Query, usize),
     Describe(ObjectName, bool),
     ShowCreate(ObjectName),
     ShowIndex(ObjectName),
@@ -195,7 +215,11 @@ pub(crate) enum Command {
 impl Command {
     pub(crate) fn parameters(&self) -> usize {
         match self {
-            Self::Insert(_, n) | Self::Update(_, n) | Self::Delete(_, n) | Self::Select(_, n) => *n,
+            Self::Insert(_, n)
+            | Self::Update(_, n)
+            | Self::Delete(_, n)
+            | Self::Select(_, n)
+            | Self::ExplainSelect(_, n) => *n,
             _ => 0,
         }
     }
@@ -212,7 +236,15 @@ pub(crate) fn parse_legacy(sql: &str) -> Result<Statement> {
 }
 
 fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
-    let dialect: &dyn Dialect = if legacy { &MySqlDialect {} } else { &MoDialect };
+    parse_with_dialect(sql, legacy, false)
+}
+
+fn parse_with_dialect(sql: &str, legacy: bool, canonical: bool) -> Result<Statement> {
+    let dialect: &dyn Dialect = if legacy {
+        &MySqlDialect {}
+    } else {
+        &MoDialect { canonical }
+    };
     let mut tokens = tokenize(sql, legacy)?;
     if !legacy {
         // MO Lexer.toFloat rejects overflowing scientific literals before
@@ -477,7 +509,7 @@ pub(crate) fn tokenize(sql: &str, legacy: bool) -> Result<Vec<TokenWithSpan>> {
 }
 // Compare a reconstructed supported AST, so additional clauses cannot be ignored.
 fn supported(statement: &Statement, canonical: String) -> Result<()> {
-    if *statement != parse(&canonical)? {
+    if *statement != parse_with_dialect(&canonical, false, true)? {
         Err(Error::unsupported("statement contains unsupported clauses"))
     } else {
         Ok(())
@@ -1199,6 +1231,47 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             table_name,
             ..
         } => Ok(Command::ExplainTable(table_name.clone())),
+        Statement::Explain {
+            describe_alias: DescribeAlias::Explain,
+            analyze: false,
+            verbose: false,
+            query_plan: false,
+            statement: inner,
+            format: None,
+            options: None,
+        } => {
+            let Statement::Query(query) = inner.as_ref() else {
+                return Err(Error::unsupported("EXPLAIN only supports scalar SELECT"));
+            };
+            supported(&statement, format!("EXPLAIN {inner}"))?;
+            let SetExpr::Select(select) = query.body.as_ref() else {
+                return Err(Error::unsupported("EXPLAIN only supports scalar SELECT"));
+            };
+            supported(inner, format!("SELECT {}", join(&select.projection)))?;
+            struct Scalar;
+            impl Visitor for Scalar {
+                type Break = Error;
+                fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Error> {
+                    if matches!(
+                        expr,
+                        Expr::Subquery(_) | Expr::Exists { .. } | Expr::InSubquery { .. }
+                    ) {
+                        ControlFlow::Break(Error::unsupported(
+                            "EXPLAIN subqueries are not implemented",
+                        ))
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                }
+            }
+            if let ControlFlow::Break(error) = query.visit(&mut Scalar) {
+                return Err(error);
+            }
+            if crate::aggregate::needed(query) {
+                return Err(Error::unsupported("EXPLAIN aggregates are not implemented"));
+            }
+            Ok(Command::ExplainSelect(*query.clone(), count))
+        }
         Statement::ShowCreate {
             obj_type: ShowCreateObject::Table,
             obj_name,

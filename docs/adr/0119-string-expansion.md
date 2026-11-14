@@ -1,5 +1,21 @@
 # ADR 0119：字符串扩展及共同表达式依赖
 
+## POSITION 与有界标量 EXPLAIN（2026-11-14）
+
+用户可见变化：`POSITION(needle IN haystack)` 通过 Rust 方言归一到既有 LOCATE 两参数 owner，复用类型化转换、Unicode 15 简单大写、字符位置、NULL、4 MiB 输入预算及取消边界；保留函数名大小写和普通逗号式结果标签。公共逗号调用拒绝，AST Display 的逗号式仅用于内部 sanitized shape 复验；不通过文本重写/参数拼接执行 SQL。新增持久视图/default/check 沿用原 gate。
+
+EXPLAIN 仅接受无 FROM、无额外查询子句、无子查询/聚合的标量 SELECT。经完整形状校验、真实 SELECT 准备绑定与普通 SELECT 鉴权后，报告实际单行空来源的 Project / Values Scan；不执行投影，不展示未采用的优化。计划标题为 `TP QUERY PLAN`，第二行保留固定 MO formatter 的箭头缩进与尾空格。FROM（含 DUAL）、WHERE/ORDER/LIMIT/DISTINCT/UNION、ANALYZE/VERBOSE/FORMAT 及其他语句明确拒绝；不宣称一般查询优化器或 EXPLAIN 已完成。
+
+Confirmed（POSITION 与有界标量 EXPLAIN，`b7fc8fc2…`）：当前已交付头上先复现 POSITION 原文件 **6/13/0/0**；实现后同一冻结二进制串行回放 **36** 份未改官方原文件，全部严格完整，失败/忽略/异常/infra 为 0。仅新增 `function/func_string_position.test` **19/0/0/0** 一份（原 34 外），此前 35 份在本候选重新回放保持，不计新增、不跨候选加总。原 34 本次执行 **10** 份、新增 **0**、另 **24** 份未在最终范围执行；全部其余 **973** 份未在最终 36 范围执行，包含那 24 份，不相加。
+
+399 项构建输入冻结；403 组字符串/NULL 输入在固定 MO 摘取行逻辑、Rust 原型与生产 SQL 路径逐项一致。固定 MO 原 parser 确认 IN 语法、逗号调用拒绝及大小写表头；explain 格式核对仅为源码摘取 formatter 与源码检查，未运行完整 MO 优化器/引擎。21 项不同 Rust 窄测、1 项普通/预处理真实客户端，以及 build、库 Clippy、fmt、inventory 通过；重复运行不加总。首次谓词转字符串测试假设已移除；crate 名误写、继承 Git 环境导致基线版本校验失败、完整 explain 包因缺 usearch.h/xxhash.h 编译失败及 parser 负例的 panic 均保留审计。
+
+官方 case/result/resources、固定 tester、比较器和 wire 均未改。每份文件串行独立引擎/JVM，不是跨领域端到端；完整 wire 元数据未核。按用户本轮要求未跑 make check、1009、历史守护、全仓 Go race/vet、旧读取器或 make experiments；target 内独立实验不启用产品实验 feature。无新依赖、ABI、持久格式、配置或部署变化，未触碰现有 MO 容器。
+
+`selected_scope_accepted=true` 仅指本次 POSITION 与直接回归的 36 文件子范围，`accepted_position_subscope=true`。encode_decode（BASE64/SERIAL）及此前 CONV/BIN/FIND_IN_SET/REGEXP_REPLACE 四失败未在本候选重跑、不提升；更早 FIELD/HEX/REPEAT/RTRIM/LTRIM/SUBSTRING/SPACE/LIKE/insert_with_function/TEXT 状态保持。旧 29 文件、其他历史失败合范围与字符串整块仍未验收（`prior29_scope_accepted=false`、`string_expansion_stage_accepted=false`）。
+
+[逐文件、来源与审计](../mo-regression.md#2026-11-14-position-与有界标量-explain-子范围验收)。
+
 ## 搜索与切片原文件验收（2026-11-14）
 
 Confirmed（字符串搜索与切片原文件验收，`627e64cd…`）：本轮沿用已交付 CRC32 二进制，产品源码、构建输入和运行语义未改；七份所选原文件在当前头初次回放均已严格完整，无需重做实现。随后在同一冻结二进制上重新串行执行 **35** 份未改官方原文件，全部严格完整通过，失败/忽略/异常/infra 为 0。仅新增 REVERSE、OCTET_LENGTH、INSTR、MID、SPLIT_PART、SUBSTRING_INDEX、SUBSTR **七份原文件验收，均在原 34 内**，其余 28 份保持，不计新增。原 34 本次执行 **10** 份、新增验收 **7**、另 **24** 份未在最终范围执行；全部其余 **974** 份未在最终 35 范围执行，包含那 24 份，也包含本轮另行探索的两个失败文件，不相加。

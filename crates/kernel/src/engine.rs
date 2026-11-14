@@ -555,6 +555,24 @@ impl Session {
                 };
                 crate::catalog_query::show_names(names, label, filter, context, prepare)
             }
+            crate::sql::Command::ExplainSelect(query, parameters) => self.with_view(|view| {
+                if let Some(principal) = &self.principal {
+                    roles::authorize(
+                        &view,
+                        principal,
+                        &crate::sql::Command::Select(query.clone(), parameters),
+                        &self.database,
+                        self.secondary_roles,
+                        &self.cancel,
+                    )?;
+                }
+                crate::query::explain_scalar(&query, &view, context, &self.cancel, prepare).map(
+                    |mut reply| {
+                        reply.parameters = parameters;
+                        reply
+                    },
+                )
+            }),
             crate::sql::Command::ExplainTable(name) => {
                 if prepare {
                     return Err(crate::types::bad(

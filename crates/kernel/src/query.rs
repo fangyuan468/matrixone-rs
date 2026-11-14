@@ -9,6 +9,31 @@ use crate::types::*;
 use sqlparser::ast::*;
 use std::{cmp::Ordering, collections::BTreeSet, sync::atomic::AtomicBool};
 
+// SQL classification limits this to a projection over the existing single
+// empty row input. Bind through the real SELECT path without evaluating any
+// expression; other operators must acquire their own explain support first.
+pub(crate) fn explain_scalar(
+    query: &Query,
+    view: &View<'_>,
+    context: EvalContext<'_>,
+    cancel: &AtomicBool,
+    prepare: bool,
+) -> Result<Reply> {
+    select(query, view, context, cancel, true, |_| Ok(None))?;
+    Ok(Reply {
+        columns: vec![Column::new("TP QUERY PLAN".into(), &Kind::Text)],
+        rows: if prepare {
+            vec![]
+        } else {
+            vec![
+                vec![Cell::Text("Project".into())],
+                vec![Cell::Text("  ->  Values Scan \"*VALUES*\" ".into())],
+            ]
+        },
+        ..Default::default()
+    })
+}
+
 pub(crate) fn select<F>(
     query: &Query,
     view: &View<'_>,

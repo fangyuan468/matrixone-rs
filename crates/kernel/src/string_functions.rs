@@ -44,6 +44,7 @@ pub(crate) fn is_string_function(name: &str) -> bool {
             | "replace"
             | "instr"
             | "locate"
+            | "position"
             | "substring_index"
             | "find_in_set"
             | "findinset"
@@ -217,8 +218,8 @@ fn valid_arity(name: &str, count: usize) -> bool {
         "export_set" => (3..=5).contains(&count),
         "char" => count >= 1,
         "substring" | "substr" | "mid" => (2..=3).contains(&count),
-        "left" | "right" | "repeat" | "instr" | "find_in_set" | "findinset" | "startswith"
-        | "endswith" | "strcmp" | "sha2" | "encode" | "decode" => count == 2,
+        "left" | "right" | "repeat" | "instr" | "position" | "find_in_set" | "findinset"
+        | "startswith" | "endswith" | "strcmp" | "sha2" | "encode" | "decode" => count == 2,
         "lpad" | "rpad" | "split_part" | "replace" | "substring_index" | "conv" => count == 3,
         "locate" | "format" => (2..=3).contains(&count),
         "trim" => (1..=2).contains(&count),
@@ -675,7 +676,7 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
     Ok(match name {
         "length" | "octet_length" => Kind::Int,
         "char_length" | "lengthutf8" => Kind::Uint64,
-        "instr" | "locate" => Kind::Int,
+        "instr" | "locate" | "position" => Kind::Int,
         "strcmp" => Kind::Int8,
         "ascii" => Kind::Uint8,
         "ord" => Kind::Int,
@@ -1699,7 +1700,7 @@ where
         }),
         "ascii" => Cell::Int(i64::from(args[0].first().copied().unwrap_or(0))),
         "ord" => Cell::Int(ord(args[0])),
-        "locate" => Cell::Int(locate(args[1], args[0], counted.then_some(count))?),
+        "locate" | "position" => Cell::Int(locate(args[1], args[0], counted.then_some(count))?),
         "find_in_set" | "findinset" => Cell::UInt(
             args[1]
                 .split(|b| *b == b',')
@@ -1996,6 +1997,7 @@ where
             | "strcmp"
             | "instr"
             | "locate"
+            | "position"
             | "substring_index"
             | "find_in_set"
             | "findinset"

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — POSITION 与有界标量 EXPLAIN
+
+- Added：POSITION 的 IN 语法复用 LOCATE 转换/搜索/预算；无来源、无额外子句的标量 EXPLAIN 走真实准备绑定，输出实际 Project/Values Scan，不求投影值。逗号调用、其余 EXPLAIN 形状和新持久表达式明确拒绝；无新依赖、ABI、格式或部署。
+- Validation：同一 `b7fc8fc2…` 串行 36 份未改官方原文件全部严格完整；仅 POSITION **19/0/0/0** 新增（原 34 外），35 份保持。403 组源码/原型/生产 SQL 一致，21 Rust/1 客户端、build/Clippy/fmt/inventory 通过。原 34 执行 10、另 24 未在最终范围执行。
+- Limitations：只接受 36 文件子范围，BASE64/SERIAL 与历史失败不提升，字符串整块未通过。官方/tester/wire 未改，完整 wire 未核，未跑 make check/1009/历史守护；实验原包编译与首轮测试/命令错误已如实保留。[逐文件与审计](docs/mo-regression.md#2026-11-14-position-与有界标量-explain-子范围验收)。
+
 ### 2026-11-14 — 字符串搜索与切片七份官方原文件验收
 
 - Changed：补齐当前已交付二进制的 REVERSE/OCTET_LENGTH/INSTR/MID/SPLIT_PART/SUBSTRING_INDEX/SUBSTR 七份原文件验收，均在原 34 内；七份当前头基线已完整，无函数重做或产品源码变动。
