@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/fangyuan468/matrixone-rs/internal/kernel"
+	"github.com/go-mysql-org/go-mysql/client"
 	"github.com/go-mysql-org/go-mysql/mysql"
 )
 
@@ -18,6 +19,96 @@ func TestJSONResultMetadata(t *testing.T) {
 		field := res.Resultset.Fields[0]
 		if field.Type != mysql.MYSQL_TYPE_JSON || field.Charset != 63 || field.ColumnLength != math.MaxUint32 {
 			t.Fatalf("binary=%v metadata: %+v", binary, field)
+		}
+	}
+}
+
+func TestJSONArrowResultMetadataAndPreparedFields(t *testing.T) {
+	c, err := client.Connect(longDataServer(t), "fixture", "fixture-only", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, query := range []string{
+		"CREATE TABLE docs(id INT PRIMARY KEY,doc JSON,label VARCHAR(50))",
+		"INSERT INTO docs VALUES(1,'{\"name\":\"alice\",\"dept\":\"eng\",\"salary\":100}','first'),(2,'{\"name\":\"bob\",\"dept\":\"eng\",\"salary\":120}','second')",
+	} {
+		if _, err = c.Execute(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		query     string
+		types     []byte
+		widths    []uint32
+		charsets  []uint16
+		values    []string
+		valueCols []int
+	}{
+		{
+			"SELECT id,doc,label FROM docs WHERE id=1",
+			[]byte{mysql.MYSQL_TYPE_LONG, mysql.MYSQL_TYPE_JSON, mysql.MYSQL_TYPE_VAR_STRING},
+			[]uint32{32, math.MaxUint32, math.MaxUint32},
+			[]uint16{63, 63, 33}, nil, nil,
+		},
+		{
+			"SELECT id,doc,doc -> '$.name',doc ->> '$.name',label FROM docs WHERE id=1",
+			[]byte{mysql.MYSQL_TYPE_LONG, mysql.MYSQL_TYPE_JSON, mysql.MYSQL_TYPE_JSON, mysql.MYSQL_TYPE_BLOB, mysql.MYSQL_TYPE_VAR_STRING},
+			[]uint32{11, math.MaxUint32, math.MaxUint32, math.MaxUint32, 150},
+			[]uint16{63, 63, 33, 33, 33},
+			[]string{"\"alice\"", "alice", "first"}, []int{2, 3, 4},
+		},
+		{
+			"SELECT doc ->> '$.dept',COUNT(*),SUM(CAST(doc ->> '$.salary' AS DECIMAL)) FROM docs GROUP BY doc ->> '$.dept'",
+			[]byte{mysql.MYSQL_TYPE_BLOB, mysql.MYSQL_TYPE_LONGLONG, mysql.MYSQL_TYPE_DECIMAL},
+			[]uint32{math.MaxUint32, 21, 33},
+			[]uint16{33, 63, 63},
+			[]string{"eng", "2", "220"}, []int{0, 1, 2},
+		},
+	} {
+		checkFields := func(fields []*mysql.Field) {
+			t.Helper()
+			if len(fields) != len(tc.types) {
+				t.Fatalf("fields: %+v", fields)
+			}
+			for i, field := range fields {
+				if field.Type != tc.types[i] || field.ColumnLength != tc.widths[i] || field.Charset != tc.charsets[i] {
+					t.Fatalf("column=%d: %+v", i, field)
+				}
+			}
+		}
+		for _, prepared := range []bool{false, true} {
+			var rows *mysql.Result
+			if prepared {
+				stmt, prepareErr := c.Prepare(tc.query)
+				if prepareErr != nil {
+					t.Fatal(prepareErr)
+				}
+				fields, fieldsErr := stmt.GetColumnFields()
+				if fieldsErr != nil {
+					stmt.Close()
+					t.Fatal(fieldsErr)
+				}
+				checkFields(fields)
+				rows, err = stmt.Execute()
+				stmt.Close()
+			} else {
+				rows, err = c.Execute(tc.query)
+			}
+			if err != nil {
+				t.Fatalf("prepared=%v query=%s: %v", prepared, tc.query, err)
+			}
+			checkFields(rows.Fields)
+			if len(rows.Values) != 1 {
+				t.Fatalf("prepared=%v rows=%d", prepared, len(rows.Values))
+			}
+			for i, column := range tc.valueCols {
+				value, valueErr := rows.GetString(0, column)
+				if valueErr != nil || value != tc.values[i] {
+					t.Fatalf("prepared=%v column=%d value=%q want=%q: %v", prepared, column, value, tc.values[i], valueErr)
+				}
+			}
+			rows.Close()
 		}
 	}
 }

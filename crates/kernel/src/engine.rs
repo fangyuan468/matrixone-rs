@@ -871,6 +871,7 @@ impl Session {
                                 | crate::sql::Command::Create(_)
                                 | crate::sql::Command::CreateView(..)
                                 | crate::sql::Command::Drop(..)
+                                | crate::sql::Command::DropMany(..)
                                 | crate::sql::Command::DropView(..)
                                 | crate::sql::Command::DropDatabase(..)
                         );

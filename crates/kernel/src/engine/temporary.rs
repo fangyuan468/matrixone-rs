@@ -173,6 +173,20 @@ impl Temporary {
 
 /// Determine the write owner before acquiring a durable writer or mutating data.
 pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Result<bool> {
+    if let Command::DropMany(names, _) = command {
+        let mut temporary = None;
+        for name in names {
+            let name = crate::schema::table_name(name, database)?;
+            let current = view.temporary(&name)?.is_some();
+            if temporary.is_some_and(|previous| previous != current) {
+                return Err(Error::unsupported(
+                    "mixed temporary and persistent multi-table DROP is not implemented",
+                ));
+            }
+            temporary = Some(current);
+        }
+        return Ok(temporary.unwrap_or(false));
+    }
     let name = match command {
         Command::Create(create) if create.temporary => {
             let name = crate::schema::table_name(&create.name, database)?;

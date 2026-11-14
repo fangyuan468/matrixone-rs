@@ -7,7 +7,7 @@ use crate::storage::View;
 use crate::string_functions::label as string_function_label;
 use crate::types::*;
 use sqlparser::ast::*;
-use std::{cmp::Ordering, collections::BTreeSet, sync::atomic::AtomicBool};
+use std::{cmp::Ordering, collections::BTreeSet, ops::ControlFlow, sync::atomic::AtomicBool};
 
 // SQL classification limits this to a projection over the existing single
 // empty row input. Bind through the real SELECT path without evaluating any
@@ -111,17 +111,103 @@ where
         };
         let (rewritten, output, plan) =
             crate::aggregate::plan(query, schema.as_ref(), context, &labels)?;
-        return select_rows(&rewritten, Some(output), context, cancel, prepare, || {
-            plan.execute(
-                input()?,
-                schema.as_ref(),
-                select.selection.as_ref(),
-                context,
-                cancel,
+        return json_result_metadata(
+            query,
+            schema.as_ref(),
+            select_rows(&rewritten, Some(output), context, cancel, prepare, || {
+                plan.execute(
+                    input()?,
+                    schema.as_ref(),
+                    select.selection.as_ref(),
+                    context,
+                    cancel,
+                )
+            }),
+        );
+    }
+    json_result_metadata(
+        query,
+        schema.as_ref(),
+        select_rows(query, schema.clone(), context, cancel, prepare, input),
+    )
+}
+
+// JSON expression plans use MySQL display widths for their companion scalar
+// columns. Apply that result-only contract to the whole query, including when
+// JSON appears only in a predicate or subquery, without changing stored kinds.
+pub(crate) fn json_result_metadata(
+    query: &Query,
+    source: Option<&Schema>,
+    result: Result<(Reply, Schema)>,
+) -> Result<(Reply, Schema)> {
+    struct Find;
+    impl Visitor for Find {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if matches!(
+                expr,
+                Expr::BinaryOp {
+                    op: BinaryOperator::Arrow | BinaryOperator::LongArrow,
+                    ..
+                }
+            ) || matches!(expr, Expr::Function(function) if crate::json::is_function(&function.name.to_string().to_ascii_lowercase()))
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    let (mut reply, output) = result?;
+    if query.visit(&mut Find).is_continue() {
+        return Ok((reply, output));
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        unreachable!()
+    };
+    let mut projections = Vec::with_capacity(reply.columns.len());
+    for projection in &select.projection {
+        match projection {
+            SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _) => {
+                projections.extend(std::iter::repeat_n(
+                    None,
+                    source.map_or(0, |schema| schema.fields.len()),
+                ));
+            }
+            SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                projections.push(Some(expr));
+            }
+        }
+    }
+    debug_assert_eq!(projections.len(), reply.columns.len());
+    for ((column, field), expression) in reply
+        .columns
+        .iter_mut()
+        .zip(&output.fields)
+        .zip(projections)
+    {
+        let direct = expression.is_none_or(|expression| {
+            matches!(
+                crate::bind::unparenthesized(expression),
+                Expr::Identifier(_)
             )
         });
+        match (&field.kind, direct) {
+            (Kind::Json, false) => column.length = Some(u32::MAX as usize),
+            (Kind::Varchar(length), _) => {
+                column.length = Some(if direct || *length != 65535 {
+                    *length
+                } else {
+                    u32::MAX as usize
+                });
+            }
+            (Kind::Int32, _) => column.length = Some(11),
+            (Kind::Int, false) => column.length = Some(21),
+            (Kind::Decimal(38, 0), false) => column.length = Some(32),
+            _ => {}
+        }
     }
-    select_rows(query, schema.clone(), context, cancel, prepare, input)
+    Ok((reply, output))
 }
 
 pub(crate) fn select_rows<F>(
@@ -317,7 +403,15 @@ where
             } else {
                 item.expr.clone()
             };
-            if validate_expr_in(&expression, schema.as_ref(), context)? == Kind::Json {
+            if validate_expr_in(&expression, schema.as_ref(), context)? == Kind::Json
+                && !matches!(
+                    crate::bind::unparenthesized(&expression),
+                    Expr::BinaryOp {
+                        op: BinaryOperator::Arrow,
+                        ..
+                    }
+                )
+            {
                 return Err(Error::unsupported("JSON ordering is not implemented"));
             }
             if distinct

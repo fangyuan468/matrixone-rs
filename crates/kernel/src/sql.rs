@@ -189,6 +189,14 @@ impl Dialect for MoDialect {
     fn supports_create_table_select(&self) -> bool {
         MySqlDialect {}.supports_create_table_select()
     }
+    fn prec_value(&self, precedence: Precedence) -> u8 {
+        if matches!(precedence, Precedence::PgOther) {
+            // MySQL JSON extraction binds more tightly than comparison.
+            25
+        } else {
+            MySqlDialect {}.prec_value(precedence)
+        }
+    }
     fn get_next_precedence(&self, parser: &Parser) -> Option<std::result::Result<u8, ParserError>> {
         if matches!(parser.peek_token().token, Token::Word(w) if w.keyword == Keyword::MOD) {
             Some(Ok(self.prec_value(Precedence::MulDivModOp)))
@@ -246,6 +254,7 @@ pub(crate) enum Command {
     CreateDatabase(String, bool),
     DropDatabase(String, bool),
     Drop(ObjectName, bool),
+    DropMany(Vec<ObjectName>, bool),
     DropView(ObjectName, bool),
     Truncate(ObjectName),
     Insert(Insert, usize),
@@ -1703,16 +1712,20 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             if_exists,
             names,
             ..
-        } if names.len() == 1 => {
+        } if !names.is_empty() => {
             supported(
                 &statement,
                 format!(
                     "DROP TABLE {}{}",
                     if *if_exists { "IF EXISTS " } else { "" },
-                    names[0]
+                    join(names)
                 ),
             )?;
-            Ok(Command::Drop(names[0].clone(), *if_exists))
+            if names.len() == 1 {
+                Ok(Command::Drop(names[0].clone(), *if_exists))
+            } else {
+                Ok(Command::DropMany(names.clone(), *if_exists))
+            }
         }
         Statement::Drop {
             object_type: ObjectType::View,

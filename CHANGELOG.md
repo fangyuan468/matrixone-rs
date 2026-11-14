@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — JSON 箭头与必要共同依赖
+
+- Added/Fixed：支持 `->`/`->>`、JSON_OBJECT/ARRAY/EXTRACT/UNQUOTE、对象/数组路径、标量比较与查询组合；补齐该官方文件所需 TIMESTAMP `DEFAULT CURRENT_TIMESTAMP` 和多表 DROP。结果元数据按 AST 限定在含新 JSON 表达式的查询，普通查询默认值及直接 JSON 列保持原样。
+- Validation：同一 `ae592551…` 上未改 `function/func_json_arrow.sql` **206/0/0/0**，严格完整新增原 34 的 1 份；失败、含忽略通过、异常、未执行和基础设施错误分别统计。最终 Rust 17 通过/2 个既有忽略、Go 4/4、build/Clippy/fmt/inventory/diff check 通过；400 个代码文件、93214 行，409 份构建输入。
+- Limitations：其余 33 份原目标及全部其他 1008 份未在最终候选执行，字符串整块未验收。未扩展通配符/多路径、完整 JSON 比较排序、DATETIME/ON UPDATE 或混合临时/持久多表 DROP；未跑 make check/1009/历史长清单/上一 INSERT 子块。无新增依赖、配置、ABI、持久格式或部署变化，未触碰 MO 容器和数据。[逐文件与审计](docs/mo-regression.md#2026-11-14-json-箭头构造与共同依赖)。
+
 ### 2026-11-14 — INSERT 函数与固定精度浮点
 
 - Added/Fixed：VALUES 常量表达式转换诊断、UNIX_TIMESTAMP 重载、DATE_ADD/DATE_SUB NULL 语法诊断，以及 FLOAT/DOUBLE(M,D) 声明、舍入、范围检查和全链路显示元数据；持久格式升至 v64，C ABI 与协议包结构不变。

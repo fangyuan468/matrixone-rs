@@ -1,0 +1,136 @@
+{
+  "recorded_at": "2026-11-14T05:42:09.100681+00:00",
+  "head_at_execution": "3825d4d67ecf68217fe53a4cd2c67b1f76ae196d",
+  "product_commit_at_execution": false,
+  "binary_sha256": "ae5925516cfeceb3de0b279d96d33e762121829a0752c8735e24ca80571a2951",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "official_case_result_unchanged": true,
+  "case_result_sha256": "fd163784e52448a5a29306631a15de614e1f6b3856e1ab3cafdf967c16d93c50",
+  "selected": [
+    {
+      "file": "function/func_json_arrow.sql",
+      "case_sha256": "9e96a3550ef947c5be70f6707055268849198002a5070adadcdcad61a73cef18",
+      "result_sha256": "7155fe4cff8f15d84b46dbd656203ad63582ad0fef10f33345480f11912573b5"
+    }
+  ],
+  "results": [
+    {
+      "file": "function/func_json_arrow.sql",
+      "case_sha256": "9e96a3550ef947c5be70f6707055268849198002a5070adadcdcad61a73cef18",
+      "result_sha256": "7155fe4cff8f15d84b46dbd656203ad63582ad0fef10f33345480f11912573b5",
+      "status": "passed",
+      "infrastructure_blocked": false,
+      "counts": {
+        "total": 206,
+        "success": 206,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "evidence": "gg-json-arrow-final-20261114-001",
+      "strict_complete": true
+    }
+  ],
+  "strict_complete_files": 1,
+  "passed_with_ignored_files": 0,
+  "file_status_counts": {
+    "passed": 1,
+    "failed": 0,
+    "upstream_ignored": 0,
+    "abnormal": 0,
+    "unexecuted": 0
+  },
+  "infrastructure_blocked_files": 0,
+  "records": [
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "function/func_json_arrow.sql",
+      "case_files": 1,
+      "case_result_sha256": "fd163784e52448a5a29306631a15de614e1f6b3856e1ab3cafdf967c16d93c50",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "ae5925516cfeceb3de0b279d96d33e762121829a0752c8735e24ca80571a2951",
+      "tester_builtin_databases": [
+        "default",
+        "mo_catalog",
+        "mo_task",
+        "information_schema",
+        "mysql",
+        "system_metrics",
+        "system",
+        "query_result",
+        "mo_debug"
+      ],
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "fixture_password_source": "synthetic",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 0,
+      "seconds": 0.9044515825808048,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 206,
+        "success": 206,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/function/func_json_arrow.sql",
+          "total": 206,
+          "success": 206,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "passed",
+      "upstream_skipped_files": [],
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [],
+      "evidence": "gg-json-arrow-final-20261114-001",
+      "wrapper_exit_code": 0,
+      "comparison_errors": "",
+      "first_mismatches": [],
+      "artifacts_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "15ed3e98f1b4901e5d93500d83c66e2c856a04c9b0f824cc43224f225d5abc11",
+        "server.log": "e282691240a627915e0a4094ed3123c7951ec8132a3ac0a6fdaeb0a8b78ecf2b",
+        "success.txt": "1d5e9bee580a4747658d533b8896925b4d7ae028650777a09cf522a9b447f032",
+        "summary.json": "e9e79f4d0c76081f48415ca78c998189488ff36f8eefba2cc01750c21a447108",
+        "tester.log": "390bbeb9e07046b6beb2a902a6665f676874ba7bc61e7d6938e7c14c77be1a57",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "selected_scope_accepted": true,
+  "accepted_json_arrow_file": true,
+  "string_expansion_stage_accepted": false,
+  "original_34": {
+    "executed": 1,
+    "newly_strict_complete": 1,
+    "unexecuted": 33
+  },
+  "other_official_files_unexecuted": 1008,
+  "total_official_case_files": 1009,
+  "tester_state": {
+    "preexisting_diff_present": true,
+    "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+    "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b"
+  }
+}

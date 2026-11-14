@@ -1,0 +1,144 @@
+{
+  "recorded_at": "2026-11-14T05:42:09.099635+00:00",
+  "head_at_execution": "3825d4d67ecf68217fe53a4cd2c67b1f76ae196d",
+  "product_commit_at_execution": false,
+  "binary_sha256": "2da7f4d54e8baa1770c00542bf052e0ac8ba42a8fb2ddf4a6dc56b59d2ab31a8",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "official_case_result_unchanged": true,
+  "case_result_sha256": "fd163784e52448a5a29306631a15de614e1f6b3856e1ab3cafdf967c16d93c50",
+  "selected": [
+    {
+      "file": "function/func_json_arrow.sql",
+      "case_sha256": "9e96a3550ef947c5be70f6707055268849198002a5070adadcdcad61a73cef18",
+      "result_sha256": "7155fe4cff8f15d84b46dbd656203ad63582ad0fef10f33345480f11912573b5"
+    }
+  ],
+  "results": [
+    {
+      "file": "function/func_json_arrow.sql",
+      "case_sha256": "9e96a3550ef947c5be70f6707055268849198002a5070adadcdcad61a73cef18",
+      "result_sha256": "7155fe4cff8f15d84b46dbd656203ad63582ad0fef10f33345480f11912573b5",
+      "status": "failed",
+      "infrastructure_blocked": false,
+      "counts": {
+        "total": 206,
+        "success": 115,
+        "failed": 91,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "evidence": "gg-json-arrow-current-baseline-20261114-000",
+      "strict_complete": false
+    }
+  ],
+  "strict_complete_files": 0,
+  "passed_with_ignored_files": 0,
+  "file_status_counts": {
+    "passed": 0,
+    "failed": 1,
+    "upstream_ignored": 0,
+    "abnormal": 0,
+    "unexecuted": 0
+  },
+  "infrastructure_blocked_files": 0,
+  "records": [
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "function/func_json_arrow.sql",
+      "case_files": 1,
+      "case_result_sha256": "fd163784e52448a5a29306631a15de614e1f6b3856e1ab3cafdf967c16d93c50",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "2da7f4d54e8baa1770c00542bf052e0ac8ba42a8fb2ddf4a6dc56b59d2ab31a8",
+      "tester_builtin_databases": [
+        "default",
+        "mo_catalog",
+        "mo_task",
+        "information_schema",
+        "mysql",
+        "system_metrics",
+        "system",
+        "query_result",
+        "mo_debug"
+      ],
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "fixture_password_source": "synthetic",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 1,
+      "seconds": 0.7547333342954516,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 206,
+        "success": 115,
+        "failed": 91,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/function/func_json_arrow.sql",
+          "total": 206,
+          "success": 115,
+          "failed": 91,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "failed",
+      "upstream_skipped_files": [],
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [],
+      "evidence": "gg-json-arrow-current-baseline-20261114-000",
+      "wrapper_exit_code": 1,
+      "comparison_errors": "",
+      "first_mismatches": [
+        {
+          "file": "cases/function/func_json_arrow.sql",
+          "row": 6,
+          "sql": "SELECT j -> '$.key' AS result1 FROM (SELECT JSON_OBJECT('key', 'value') AS j) t;",
+          "expected": "➤ result1[-1,-1,0]  𝄀\n\"value\"",
+          "actual": "function is not implemented"
+        }
+      ],
+      "artifacts_sha256": {
+        "error.txt": "3b783bbe5f3871c5aa1dbab77b710703910d54a44709ef5789a8d8cbeb80439e",
+        "first-mismatches.json": "0a4c83f32541ea3070c12477d6df6a36126e1b2dc994d2692deae8476b024d5a",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "981186ed9245b5e5d9ce453fe8664c8f260524ee1c271273450b1eb2c9ccb9cd",
+        "server.log": "fa9fb0f34ba35b372326c95b20691bcce2c8fec04abc4cc663c62aaea1d6cfb6",
+        "success.txt": "01413089d3b3c4208084fbb5113f45e7aab7a2fc19321c9188962f5d42a56283",
+        "summary.json": "47e745a601c1a1c9fadcd50363d49cc052a652bc30390ae7757b0de0e3fd12f3",
+        "tester.log": "cde9a439d0edd7ddd3e26c74c527593b56dc5d4595d812e3d229198c1a1a7678",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "selected_scope_accepted": false,
+  "accepted_json_arrow_file": false,
+  "string_expansion_stage_accepted": false,
+  "original_34": {
+    "executed": 1,
+    "newly_strict_complete": 0,
+    "unexecuted": 33
+  },
+  "other_official_files_unexecuted": 1008,
+  "total_official_case_files": 1009,
+  "tester_state": {
+    "preexisting_diff_present": true,
+    "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+    "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b"
+  }
+}

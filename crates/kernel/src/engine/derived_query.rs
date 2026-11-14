@@ -82,30 +82,38 @@ fn execute(
             let SetExpr::Select(select) = bound.body.as_ref() else {
                 unreachable!()
             };
-            return crate::query::select_rows(
-                &rewritten,
-                Some(output),
+            return crate::query::json_result_metadata(
+                query,
+                Some(&schema),
+                crate::query::select_rows(
+                    &rewritten,
+                    Some(output),
+                    context,
+                    &session.cancel,
+                    prepare,
+                    || {
+                        plan.execute(
+                            rows,
+                            Some(&schema),
+                            select.selection.as_ref(),
+                            context,
+                            &session.cancel,
+                        )
+                    },
+                ),
+            );
+        }
+        return crate::query::json_result_metadata(
+            query,
+            Some(&schema),
+            crate::query::select_rows(
+                &bound,
+                Some(schema.clone()),
                 context,
                 &session.cancel,
                 prepare,
-                || {
-                    plan.execute(
-                        rows,
-                        Some(&schema),
-                        select.selection.as_ref(),
-                        context,
-                        &session.cancel,
-                    )
-                },
-            );
-        }
-        return crate::query::select_rows(
-            &bound,
-            Some(schema),
-            context,
-            &session.cancel,
-            prepare,
-            || Ok(rows),
+                || Ok(rows),
+            ),
         );
     }
 
@@ -132,30 +140,38 @@ fn execute(
             let SetExpr::Select(select) = bound.body.as_ref() else {
                 unreachable!()
             };
-            return crate::query::select_rows(
-                &rewritten,
-                Some(output),
+            return crate::query::json_result_metadata(
+                query,
+                Some(&schema),
+                crate::query::select_rows(
+                    &rewritten,
+                    Some(output),
+                    context,
+                    &session.cancel,
+                    prepare,
+                    || {
+                        plan.execute(
+                            range.unwrap().rows(&session.cancel)?,
+                            Some(&schema),
+                            select.selection.as_ref(),
+                            context,
+                            &session.cancel,
+                        )
+                    },
+                ),
+            );
+        }
+        return crate::query::json_result_metadata(
+            query,
+            Some(&schema),
+            crate::query::select_rows(
+                &bound,
+                Some(schema.clone()),
                 context,
                 &session.cancel,
                 prepare,
-                || {
-                    plan.execute(
-                        range.unwrap().rows(&session.cancel)?,
-                        Some(&schema),
-                        select.selection.as_ref(),
-                        context,
-                        &session.cancel,
-                    )
-                },
-            );
-        }
-        return crate::query::select_rows(
-            &bound,
-            Some(schema),
-            context,
-            &session.cancel,
-            prepare,
-            || range.unwrap().rows(&session.cancel),
+                || range.unwrap().rows(&session.cancel),
+            ),
         );
     }
 

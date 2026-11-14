@@ -2696,6 +2696,19 @@ pub(super) fn authorize(
     secondary_roles: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    if let crate::sql::Command::DropMany(names, if_exists) = command {
+        for name in names {
+            authorize(
+                view,
+                identity,
+                &crate::sql::Command::Drop(name.clone(), *if_exists),
+                database,
+                secondary_roles,
+                cancel,
+            )?;
+        }
+        return Ok(());
+    }
     let target = match command {
         crate::sql::Command::Drop(name, _) => Some(crate::schema::table_name(name, database)?),
         _ => crate::table_privileges::target(command, database)?.map(|(name, _)| name),

@@ -1,5 +1,35 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 JSON 箭头、构造与共同依赖
+
+Confirmed（JSON 箭头子块，`ae592551…`）：旧已交付二进制 `2da7f4d5…` 的基线为 **115/91/0/0**；中间候选 `20c84d59…` 为 **121/85/0/0**，85 处失败均只有结果元数据差异，行值完全一致。最终同一冻结二进制 `ae5925516cfeceb3de0b279d96d33e762121829a0752c8735e24ca80571a2951` 只回放 `function/func_json_arrow.sql` 一份未改官方原文件，结果 **206/0/0/0**，严格完整新增 **1** 份，属于原 34。其余原 34 的 **33** 份及全部其他 **1008** 份未在最终候选执行；不同候选结果不加总，本轮未重跑上一 INSERT 子块或历史通过清单。
+
+| 候选 | 二进制 SHA256 | 成功/失败/忽略/异常 | 结论 |
+|---|---|---:|---|
+| 基线 | `2da7f4d54e8baa1770c00542bf052e0ac8ba42a8fb2ddf4a6dc56b59d2ab31a8` | 115/91/0/0 | 实现前基线 |
+| 中间失败 | `20c84d59b8f11ba8fe490790896120f2cae297f5acd2d43dd2fa913dcd322c08` | 121/85/0/0 | 85/85 metadata_only；保留失败证据 |
+| 最终 | `ae5925516cfeceb3de0b279d96d33e762121829a0752c8735e24ca80571a2951` | 206/0/0/0 | 严格完整；原 34 新增 1 |
+
+最终执行时 HEAD `3825d4d67ecf68217fe53a4cd2c67b1f76ae196d`，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。官方 case/result SHA256 `fd163784e52448a5a29306631a15de614e1f6b3856e1ab3cafdf967c16d93c50`，metadata comparison 开启；tester exit 0、无超时、未执行、未报告文件、结果解析诊断或基础设施错误。含忽略通过为 0。
+
+用户可见变化：`->` 返回 JSON，`->>`/JSON_UNQUOTE 返回文本；JSON_OBJECT/ARRAY/EXTRACT 支持本文件使用的标量、NULL、嵌套对象、数组及 `$`/对象键/转义引号键/数组索引路径。箭头可用于过滤、标量子查询、连接、分组和已接入排序；SQL NULL/缺失路径返回 NULL，文档内 JSON null 在 `->` 下保留。构造结果使用 checked 4 MiB 预算。普通 JSON 列比较、分组和排序的既有拒绝边界保持，未宣称任意路径、通配符、多路径或完整 JSON 比较排序。
+
+固定 MO `mysql_sql.y:10866–10887` 将箭头分别改写为 JSON_EXTRACT 和 JSON_UNQUOTE(JSON_EXTRACT)，Rust 方言将 `PgOther` 优先级定为 25，使 `doc -> '$.score' > 80` 先提取再比较。JSON 路径、构造、解引用、显示和标量比较统一在 `json.rs`，bind/expr 复用真实 AST，不做 SQL 文本替换。文本参数直接 JSON_UNQUOTE 也先解析 JSON；非法文本明确报错。
+
+必要共同依赖包括无参数 TIMESTAMP `DEFAULT CURRENT_TIMESTAMP` 和多表 DROP。动态默认复用 `ColumnDefault.sql` 标记，INSERT、UPDATE DEFAULT、ALTER 新列回填共用 statement time 和会话时区；DATETIME 与 ON UPDATE 未扩展。多表 DROP 逐表复用授权与单表清理，全部目标完成存在性/权限预检后再删除，后续清理由不可取消 context 执行；预检失败不会先删首表，混合临时/持久表明确拒绝。
+
+结果元数据采用 AST 限定边界：该官方结果要求直接 INT 11、COUNT 21、默认 DECIMAL 的 SUM 精度 32；已交付 INSERT 结果对普通 INT 明确要求 32，固定 MO 其他结果亦有 32/64/38 口径。因此不能全局修改整数/聚合默认值。实现仅在原始 query 含本轮 JSON 箭头或函数时，为整个 projection 附加显示元数据，并保留聚合重写前的 projection/source 对应关系。`->` 表达式为 JSON/UTF-8/maxuint，`->>` 为文本 BLOB/UTF-8/maxuint，直接 VARCHAR(n) 使用声明宽度；普通查询及直接 JSON 列保持原默认值。复用现有 `Column.length/scale`，C ABI 和协议包结构不变，wire 字段元数据有变化；不宣称通用 MO 元数据口径已统一。
+
+验证在同一最终候选集中完成：四个 Rust 套件 **17 passed / 0 failed / 2 existing ignored**，覆盖路径、构造、谓词、普通/预处理元数据、动态默认值及多表 DROP；四项 Go 测试通过，覆盖普通/预处理真实客户端、直接 JSON 字符集、普通 INT 默认宽度、JSON 表达式和聚合 wire、既有 JSON 拒绝边界及整数编码。发布 build、库 Clippy、fmt check、inventory、diff check 通过。inventory 为 **400 个代码文件、93214 物理行**，构建输入 **409** 份。
+
+开发失败保留：首次 JSON/default 窄测发现动态占位误入静态时间转换，已修复并接入 ALTER；多表 DROP 初版在前表修改后可能再次观察取消，已改为预检后一次检查。首次静态检查有两处 needless_return、manual_is_multiple_of、while_let_on_iterator，已修复。`make inventory` 另发现 `bind.rs` 内 `crate::bind::unparenthesized` 形成清单自依赖，改为模块内直接调用后重新冻结候选并完整重跑最终守护；其前候选 `ba72817f…` 未执行官方 case，不作为交付证据。
+
+`accepted_json_arrow_file=true`、`selected_scope_accepted=true` 仅指这一份原文件；`original_34_executed=1`、`original_34_newly_strict_complete=1`、`original_34_unexecuted=33`，`string_expansion_stage_accepted=false`。完整字符串扩展、其余 33 份原目标及完整 MO 替代仍未验收。`metadata_compared=true`、`full_wire_metadata_verified=false`。
+
+官方 case/result 未改；tester 带有一处继承的 `RSMetaData` 防空补丁，基线与最终 `tester_diff_sha256=5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a`、classes/JAR `bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b` 完全一致，本轮未修改 tester 或比较器。按节奏未跑 make check、1009、历史长清单、上一 INSERT 子块、全仓 Go race/vet 或 make experiments。无新增依赖、配置、部署或 ABI 变化；持久格式保持 v64，未清理 target，未触碰现有 MO 容器或数据。
+
+[基线](../compatibility/results/2026-11-14-json-arrow-baseline-regression-macos-arm64.json)；[最终回归](../compatibility/results/2026-11-14-json-arrow-final-regression-macos-arm64.json)；[审计](../compatibility/results/2026-11-14-json-arrow-audit-macos-arm64.json)。
+
 ## 2026-11-14 INSERT 函数与固定精度浮点
 
 Confirmed（INSERT function 子块，`2da7f4d5…`）：旧已交付二进制 `46e2ad26…` 的基线为 **40/9/0/0**；最终同一冻结二进制只回放 `dml/insert/insert_with_function.sql` 一份未改官方原文件，结果 **49/0/0/0**，严格完整新增 **1** 份，属于原 34。其余原 34 的 **33** 份及全部其他 **1008** 份未在最终候选执行；历史候选通过结果不相加，本轮未重跑旧 47 份清单。

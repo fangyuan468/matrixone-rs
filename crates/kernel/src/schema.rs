@@ -534,6 +534,14 @@ fn is_null_literal(expr: &Expr) -> bool {
     }
 }
 
+fn current_timestamp_default(expr: &Expr) -> bool {
+    matches!(expr, Expr::Function(function)
+        if function.name.0.len() == 1
+            && function.name.0[0].value.eq_ignore_ascii_case("current_timestamp")
+            && (matches!(&function.args, FunctionArguments::None)
+                || matches!(&function.args, FunctionArguments::List(list) if list.args.is_empty())))
+}
+
 fn literal_default_shape(expr: &Expr) -> bool {
     match expr {
         Expr::Value(
@@ -546,6 +554,7 @@ fn literal_default_shape(expr: &Expr) -> bool {
             | Value::DoubleQuotedString(_),
         ) => true,
         Expr::Nested(inner) => literal_default_shape(inner),
+        Expr::Function(_) => current_timestamp_default(expr),
         Expr::UnaryOp {
             op: UnaryOperator::Plus | UnaryOperator::Minus,
             ..
@@ -590,7 +599,18 @@ fn literal_default(
     while let Expr::Nested(nested) = inner {
         inner = nested;
     }
-    let (value, sql, display) = if let Some(number) = crate::decimal::literal(expr) {
+    let (value, sql, display) = if current_timestamp_default(inner) {
+        if !matches!(field.kind, Kind::Timestamp(_)) {
+            return Err(Error::unsupported(
+                "CURRENT_TIMESTAMP default requires a TIMESTAMP column",
+            ));
+        }
+        (
+            Cell::Null,
+            "current_timestamp".into(),
+            "current_timestamp".into(),
+        )
+    } else if let Some(number) = crate::decimal::literal(expr) {
         let sql = if matches!(expr, Expr::UnaryOp { .. }) {
             format!("({expr})")
         } else {
@@ -685,7 +705,9 @@ fn literal_default(
     };
     // DDL is classified before the session is available. Keep the validated
     // local calendar value until the write binds its timezone.
-    let value = if let Kind::Timestamp(scale) = field.kind {
+    let value = if sql == "current_timestamp" {
+        value
+    } else if let Kind::Timestamp(scale) = field.kind {
         crate::datetime::assignment(value, scale)?
     } else {
         coerce(value, field)?

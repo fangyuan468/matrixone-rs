@@ -1,5 +1,21 @@
 # ADR 0119：字符串扩展及共同表达式依赖
 
+## JSON 箭头、构造与共同依赖（2026-11-14）
+
+用户可见变化：`->`/`->>` 分别复用 JSON 提取与文本解引用，JSON_OBJECT/ARRAY/EXTRACT/UNQUOTE 支持本官方文件所需值、NULL、嵌套对象和数组路径。`MoDialect::prec_value` 将 `PgOther` 定为 25，使箭头先于比较绑定；固定 MO `mysql_sql.y:10866–10887` 分别将两类箭头改写为 JSON_EXTRACT 和 JSON_UNQUOTE(JSON_EXTRACT)。Rust 在既有 AST、bind/expr owner 中实现，不做 SQL 文本替换。
+
+`json.rs` 统一路径解析、构造、解引用、显示和标量比较转换；路径支持 `$`、`.key`、`."quoted key"`、`[index]` 及嵌套，引号解码处理反斜杠。SQL NULL/缺失路径返回 NULL，JSON null 在 `->` 下保留；`->>` 对字符串去引号，对其他标量及复合值返回 JSON 文本。构造复用 checked 4 MiB 预算，普通 JSON 列不支持的运算继续拒绝。过滤、派生表、标量子查询、连接、分组和已接入箭头排序共用相同求值路径。
+
+必要共同依赖由现有 owner 承担：`schema.rs` 用既有 `ColumnDefault.sql == "current_timestamp"` 标记无参数 TIMESTAMP 动态默认值，`write.rs` 在 INSERT、UPDATE DEFAULT 和 ALTER 回填时按 statement time/会话时区求值；静态占位不进入时间转换。`Command::DropMany` 逐表复用授权及单表清理，全部预检后只检查一次取消，后续用不可取消 context，避免前表已修改后再次观察取消；混合临时/持久多表 DROP 明确拒绝。
+
+结果元数据留在现有 `Column.length/scale` 和 Go wire 映射，不新增 C 字段或 ABI 版本。仅当原始 AST 含本轮 JSON 箭头/函数时，查询 owner 为整个投影附加兼容显示元数据，包括 JSON 只出现在过滤或子查询的情况；聚合重写前保留原始 projection/source 对应关系。`->` 表达式为 JSON/UTF-8/maxuint，`->>` 为文本 BLOB/UTF-8/maxuint，直接 VARCHAR(n) 使用声明宽度，伴随 INT/COUNT/默认 DECIMAL SUM 使用官方结果要求的 11/21/32。直接 JSON 列继续 JSON/二进制字符集，普通查询继续原 INT 32、INT64 64 及默认 VARCHAR 元数据。
+
+Confirmed（JSON 箭头子块，`ae592551…`）：基线 **115/91/0/0**，中间候选 **121/85/0/0** 的 85 处全部仅元数据不同；最终同一冻结二进制未改 `function/func_json_arrow.sql` **206/0/0/0**，严格完整新增原 34 的 **1** 份。最终 17 项 Rust 通过、2 项既有忽略，4 项 Go 普通/预处理真实客户端及编码守护通过，build、库 Clippy、fmt、inventory 和 diff check 通过；400 个代码文件、93214 行，409 份构建输入。
+
+`accepted_json_arrow_file=true`、`selected_scope_accepted=true` 仅指该文件，`string_expansion_stage_accepted=false`。其余 33 份原目标与全部其他 1008 份未在最终候选执行。固定 MO 通用类型元数据与其他官方结果存在 32/64/38 口径，本设计只覆盖新增 JSON 表达式查询，不宣称统一该差异。通配符、多路径、完整 JSON 比较排序、DATETIME/ON UPDATE 和混合临时/持久多表 DROP 未接受。未跑 make check、1009、历史长清单、上一 INSERT 子块、全仓 Go race/vet 或 make experiments。无新增依赖、配置、部署或 ABI 变化，持久格式保持 v64，未触碰容器或数据。
+
+[逐文件与审计](../mo-regression.md#2026-11-14-json-箭头构造与共同依赖)。
+
 ## INSERT 函数与固定精度浮点（2026-11-14）
 
 用户可见变化：VALUES 中的常量表达式（非直接字面量）使用固定 MO 常量向量转换诊断，直接字面量、UPDATE 和 INSERT SELECT 路径分别保持既有语义。UNIX_TIMESTAMP 支持无参数、TIMESTAMP、文本和小数文本，复用 statement time、会话时区与微秒舍入；DATE_ADD/DATE_SUB 第二参数 NULL 保留官方语法诊断。FLOAT/DOUBLE(M,D) 支持声明、范围检查、固定 scale 舍入、SHOW/DESCRIBE、视图、ALTER、INSERT SELECT 与普通/预处理结果元数据。

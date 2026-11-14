@@ -528,15 +528,30 @@ pub(crate) fn select(
         let SetExpr::Select(select) = rewritten.body.as_ref() else {
             unreachable!()
         };
-        return crate::query::select_rows(&grouped, Some(output), context, cancel, prepare, || {
-            plan.execute(
-                input()?,
-                Some(&combined),
-                select.selection.as_ref(),
-                context,
-                cancel,
-            )
-        });
+        return crate::query::json_result_metadata(
+            &rewritten,
+            Some(&combined),
+            crate::query::select_rows(&grouped, Some(output), context, cancel, prepare, || {
+                plan.execute(
+                    input()?,
+                    Some(&combined),
+                    select.selection.as_ref(),
+                    context,
+                    cancel,
+                )
+            }),
+        );
     }
-    crate::query::select_rows(&rewritten, Some(combined), context, cancel, prepare, input)
+    crate::query::json_result_metadata(
+        &rewritten,
+        Some(&combined),
+        crate::query::select_rows(
+            &rewritten,
+            Some(combined.clone()),
+            context,
+            cancel,
+            prepare,
+            input,
+        ),
+    )
 }

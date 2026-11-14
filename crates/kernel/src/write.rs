@@ -26,8 +26,20 @@ pub(crate) fn protect_system_table(view: &View<'_>, name: &str) -> Result<()> {
     protect_system_database(view, name.split('.').next().unwrap_or_default())
 }
 
-fn default_assignment(field: &Field) -> Result<Cell> {
+fn default_assignment(field: &Field, context: EvalContext<'_>) -> Result<Cell> {
     match &field.default {
+        Some(default) if default.sql == "current_timestamp" => {
+            let Kind::Timestamp(scale) = field.kind else {
+                return Err(storage("invalid CURRENT_TIMESTAMP default"));
+            };
+            let Cell::DateTime(utc) =
+                crate::temporal_conversion::utc_timestamp(context.statement_time, scale)?
+            else {
+                unreachable!()
+            };
+            let local = crate::timestamp::display(&utc, context.time_zone)?;
+            crate::timestamp::assignment(Cell::Text(local), scale, context.time_zone)
+        }
         Some(default) => Ok(default.value.clone()),
         None if field.nullable || field.auto_increment => Ok(Cell::Null),
         None => Err(Error::new(
@@ -54,6 +66,7 @@ fn coerce_in_session(value: Cell, field: &Field, context: EvalContext<'_>) -> Re
 fn bind_timestamp_default(field: &mut Field, context: EvalContext<'_>) -> Result<()> {
     if let Kind::Timestamp(scale) = field.kind
         && let Some(default) = &mut field.default
+        && default.sql != "current_timestamp"
     {
         default.value =
             crate::timestamp::assignment(default.value.clone(), scale, context.time_zone)?;
@@ -69,7 +82,7 @@ fn assignment(
     context: EvalContext<'_>,
 ) -> Result<Cell> {
     if crate::schema::is_default(expr) {
-        return default_assignment(field);
+        return default_assignment(field, context);
     }
     if field.kind.is_binary() || field.kind.is_text() {
         let input = crate::bind::validate_string_conversion(expr, schema, context)?;
@@ -182,7 +195,7 @@ fn update_assignments<'a>(
             ));
         }
         if crate::schema::is_default(&assignment.value) {
-            default_assignment(field)?;
+            default_assignment(field, context)?;
         } else {
             let kind = if field.kind.is_text() || field.kind.is_binary() {
                 let input = crate::bind::validate_string_conversion(
@@ -262,7 +275,7 @@ fn insert_assignments(
             for (expr, index) in row.iter().zip(&columns) {
                 let field = &schema.fields[*index];
                 if crate::schema::is_default(expr) {
-                    default_assignment(field)?;
+                    default_assignment(field, context)?;
                 } else if field.kind.is_text() || field.kind.is_binary() {
                     let input = crate::bind::validate_string_conversion(expr, None, context)?;
                     crate::string_cast::validate(&input, field.kind.clone())?;
@@ -777,10 +790,11 @@ pub(crate) fn execute(
                 }
                 row.insert(
                     index,
-                    field
-                        .default
-                        .as_ref()
-                        .map_or(Cell::Null, |default| default.value.clone()),
+                    if field.default.is_some() {
+                        default_assignment(&field, context)?
+                    } else {
+                        Cell::Null
+                    },
                 );
                 let bytes = serde_json::to_vec(&row).map_err(storage)?;
                 size = size.saturating_add(key.len()).saturating_add(bytes.len());
@@ -1201,6 +1215,42 @@ pub(crate) fn execute(
             crate::ownership::checkpoint("table_grants_removed")?;
             Ok(Reply::default())
         }
+        Command::DropMany(names, if_exists) => {
+            let mut tables = Vec::with_capacity(names.len());
+            for object in names {
+                let name = table_name(&object, database)?;
+                protect_system_table(&view, &name)?;
+                match view.schema(&name) {
+                    Ok(schema) if schema.view && !if_exists => {
+                        return Err(Error::new(1146, "42S02", format!("no such table {name}")));
+                    }
+                    Ok(_) => (),
+                    Err(error) if if_exists && error.code == 1146 => (),
+                    Err(error) => return Err(error),
+                }
+                tables.push(object);
+            }
+            check_cancel(cancel)?;
+            // As with single-table range cleanup, cancellation after the first
+            // mutation must not strand a later table in an explicit transaction.
+            let cleanup_cancel = AtomicBool::new(false);
+            let cleanup_context = EvalContext {
+                cancel: &cleanup_cancel,
+                ..context
+            };
+            for object in tables {
+                execute(
+                    (Command::Drop(object, if_exists), None),
+                    tx,
+                    cleanup_context,
+                    &cleanup_cancel,
+                    sequences,
+                    role,
+                    initialize_format,
+                )?;
+            }
+            Ok(Reply::default())
+        }
         Command::Truncate(name) => {
             let name = table_name(&name, database)?;
             protect_system_table(&view, &name)?;
@@ -1288,7 +1338,7 @@ pub(crate) fn execute(
                         let mut row = vec![Cell::Null; schema.fields.len()];
                         for (index, field) in schema.fields.iter().enumerate() {
                             if count == 0 || !selected.contains(&index) {
-                                row[index] = default_assignment(field)?;
+                                row[index] = default_assignment(field, context)?;
                             }
                         }
                         match values {

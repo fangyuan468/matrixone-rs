@@ -373,7 +373,9 @@ fn validate_expr_with(
             format: None,
         } => {
             let input = validate_expr(expr, schema)?;
-            reject_json(&input)?;
+            if input == Kind::Json {
+                return Err(Error::unsupported("CAST from JSON is not implemented"));
+            }
             if let Some(target) = crate::string_cast::target(data_type, true)? {
                 if matches!(input, Kind::Float | Kind::Float32 | Kind::Decimal(..)) {
                     validate_expansion_argument(expr, schema, subqueries)?;
@@ -680,8 +682,47 @@ fn validate_expr_with(
         Expr::BinaryOp { left, op, right } => {
             let l = validate_expr(left, schema)?;
             let r = validate_expr(right, schema)?;
-            reject_json(&l)?;
-            reject_json(&r)?;
+            if matches!(op, BinaryOperator::Arrow | BinaryOperator::LongArrow) {
+                if l != Kind::Json || !r.is_text() {
+                    return Err(Error::unsupported(
+                        "JSON arrow requires a JSON column and a text path",
+                    ));
+                }
+                return Ok(if *op == BinaryOperator::Arrow {
+                    Kind::Json
+                } else {
+                    Kind::Varchar(65535)
+                });
+            }
+            let json_extraction = |expression: &Expr| match unparenthesized(expression) {
+                Expr::BinaryOp {
+                    op: BinaryOperator::Arrow,
+                    ..
+                } => true,
+                Expr::Function(function) => function
+                    .name
+                    .to_string()
+                    .eq_ignore_ascii_case("json_extract"),
+                _ => false,
+            };
+            let json_comparison = matches!(
+                op,
+                BinaryOperator::Eq
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::Lt
+                    | BinaryOperator::GtEq
+                    | BinaryOperator::LtEq
+            ) && ((l == Kind::Json
+                && json_extraction(left)
+                && (r.is_text() || r.is_number() || r == Kind::Json))
+                || (r == Kind::Json
+                    && json_extraction(right)
+                    && (l.is_text() || l.is_number() || l == Kind::Json)));
+            if !json_comparison {
+                reject_json(&l)?;
+                reject_json(&r)?;
+            }
             match op {
                 BinaryOperator::Plus
                 | BinaryOperator::Minus
@@ -846,6 +887,12 @@ fn validate_expr_with(
         }
         Expr::Function(f) => {
             let values = args(f)?;
+            let function_name = f.name.to_string().to_ascii_lowercase();
+            if crate::json::is_function(&function_name) {
+                return crate::json::validate_function(&function_name, &values, |value| {
+                    validate_expr(value, schema)
+                });
+            }
             if f.name.to_string().eq_ignore_ascii_case("isnull") && values.len() == 1 {
                 validate_expr(values[0], schema)?;
                 return Ok(Kind::Bool);

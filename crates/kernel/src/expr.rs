@@ -42,6 +42,7 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
             .partial_cmp(b)
             .ok_or_else(|| bad("non-finite float comparison")),
         (Cell::Text(a), Cell::Text(b)) => Ok(a.cmp(b)),
+        (Cell::Json(a), Cell::Json(b)) => Ok(a.cmp(b)),
         (Cell::Binary(a), Cell::Binary(b)) => Ok(a.cmp(b)),
         (Cell::Binary(a), Cell::Text(b)) => Ok(a.as_slice().cmp(b.as_bytes())),
         (Cell::Text(a), Cell::Binary(b)) => Ok(a.as_bytes().cmp(b.as_slice())),
@@ -87,6 +88,11 @@ fn comparison_value_cached(
         Ok(result)
     };
     let other_kind = crate::bind::validate_expr_in(other, schema, context)?;
+    if crate::bind::validate_expr_in(expr, schema, context)? == Kind::Json
+        && (other_kind.is_text() || other_kind.is_number() || other_kind == Kind::Json)
+    {
+        return crate::json::comparison(value()?, &other_kind);
+    }
     if matches!(other_kind, Kind::Bool) {
         return crate::boolean::comparison(value()?);
     }
@@ -567,6 +573,13 @@ pub(crate) fn eval(
             .map(|v| Cell::Int(i64::from(!v)))
             .unwrap_or(Cell::Null)),
         Expr::BinaryOp { left, op, right } => {
+            if matches!(op, BinaryOperator::Arrow | BinaryOperator::LongArrow) {
+                return crate::json::extract(
+                    recurse(left)?,
+                    recurse(right)?,
+                    *op == BinaryOperator::LongArrow,
+                );
+            }
             if matches!(
                 op,
                 BinaryOperator::BitwiseAnd | BinaryOperator::BitwiseOr | BinaryOperator::BitwiseXor
@@ -881,6 +894,13 @@ pub(crate) fn eval(
         Expr::Function(f) => {
             let values = args(f)?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                "json_extract" => {
+                    crate::json::extract(recurse(values[0])?, recurse(values[1])?, false)
+                }
+                "json_unquote" => crate::json::unquote(recurse(values[0])?),
+                name @ ("json_object" | "json_array") => {
+                    crate::json::construct(name, &values, recurse)
+                }
                 "isnull" if values.len() == 1 => {
                     crate::bind::validate_expr_in(values[0], schema, context)?;
                     Ok(Cell::Int(i64::from(recurse(values[0])? == Cell::Null)))

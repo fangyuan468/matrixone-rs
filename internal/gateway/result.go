@@ -48,12 +48,18 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 		case "int", "uint64":
 			field.Type = mysql.MYSQL_TYPE_LONGLONG
 			field.ColumnLength = 64
+			if col.Length != nil {
+				field.ColumnLength = *col.Length
+			}
 			if col.Kind == "uint64" {
 				field.Flag |= mysql.UNSIGNED_FLAG
 			}
 		case "int32", "uint32":
 			field.Type = mysql.MYSQL_TYPE_LONG
 			field.ColumnLength = 32
+			if col.Length != nil {
+				field.ColumnLength = *col.Length
+			}
 			if col.Kind == "uint32" {
 				field.Flag |= mysql.UNSIGNED_FLAG
 			}
@@ -137,6 +143,10 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Type = mysql.MYSQL_TYPE_JSON
 			field.Charset = 63
 			field.ColumnLength = math.MaxUint32
+			if col.Length != nil {
+				field.Charset = 33
+				field.ColumnLength = *col.Length
+			}
 			field.Flag = 0
 		case "char":
 			if col.Length == nil || *col.Length > 255 {
@@ -177,6 +187,16 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 				// MO returns utf8_general_ci and its VAR_STRING length falls back to MaxUint32.
 				field.Charset = 33
 				field.ColumnLength = math.MaxUint32
+			}
+			if col.Kind == "varchar" && col.Length != nil {
+				if *col.Length == math.MaxUint32 {
+					field.Type = mysql.MYSQL_TYPE_BLOB
+				} else {
+					if *col.Length > math.MaxUint32/3 {
+						return nil, fmt.Errorf("invalid native VARCHAR length")
+					}
+					field.ColumnLength = *col.Length * 3
+				}
 			}
 			if col.Kind == "catalog" || col.Kind == "catalog_collation" {
 				if !binaryRows {

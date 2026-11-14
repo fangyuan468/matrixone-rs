@@ -1,5 +1,21 @@
 # MO 替代能力矩阵
 
+Confirmed（JSON 箭头子块，`ae592551…`）：旧已交付二进制 `2da7f4d5…` 的基线为 **115/91/0/0**；中间候选 `20c84d59…` 为 **121/85/0/0**，85 处均仅结果元数据不同，保留为失败证据。最终同一冻结二进制只回放未改 `function/func_json_arrow.sql`，结果 **206/0/0/0**，严格完整新增 **1** 份，属于原 34。其余原 34 的 **33** 份和全部其他 **1008** 份未在最终候选执行，不与历史候选加总。
+
+用户可见变化：`->` 返回 JSON，`->>`/JSON_UNQUOTE 返回文本；JSON_OBJECT/ARRAY/EXTRACT 支持本文件使用的标量、NULL、嵌套对象、数组及 `$`/对象键/转义引号键/数组索引路径。箭头可用于过滤、标量子查询、连接、分组和已接入排序；SQL NULL/缺失路径返回 NULL，文档内 JSON null 在 `->` 下保留。构造结果复用 4 MiB 预算。普通 JSON 列比较、分组和排序的既有拒绝边界保持。
+
+必要共同依赖包括无参数 TIMESTAMP `DEFAULT CURRENT_TIMESTAMP`（INSERT、UPDATE DEFAULT、ALTER 新列回填共用 statement time 与会话时区）和多表 DROP。多表 DROP 在删除前完成逐表授权及存在性预检，后续清理不再响应取消；混合临时/持久表明确拒绝。DATETIME、ON UPDATE 和任意 JSON 路径语法未扩展。
+
+结果元数据是限定兼容边界：官方 JSON 箭头结果要求伴随 INT 11、COUNT 21、默认 DECIMAL SUM 精度 32，而已交付 INSERT 结果要求普通 INT 32。实现仅在 AST 含本轮 JSON 箭头/函数的查询中附加对应显示元数据；`->` 使用 JSON/UTF-8，`->>` 使用文本 BLOB/UTF-8，直接 VARCHAR(n) 保留声明宽度。普通查询和直接 JSON 列保持原默认值。该规则不宣称固定 MO 的通用 32/64/38 元数据口径已统一，`full_wire_metadata_verified=false`。
+
+最终 **17 项 Rust 通过、2 项既有忽略，4 项 Go 通过**，覆盖普通/预处理真实客户端、行值、元数据、动态默认值、失败多表 DROP 和既有 JSON 拒绝边界；build、库 Clippy、fmt、inventory、diff check 通过。inventory 为 **400 个代码文件、93214 物理行**，构建输入 **409** 份。官方 case/result 未改，继承 tester 防空补丁及 classes/JAR 哈希在基线/最终一致，本轮未修改 tester 或比较器。
+
+`accepted_json_arrow_file=true`、`selected_scope_accepted=true` 仅指这一份原文件；`original_34_executed=1`、`original_34_newly_strict_complete=1`、`original_34_unexecuted=33`，`string_expansion_stage_accepted=false`。未跑 make check、1009、历史长清单、上一 INSERT 子块、全仓 Go race/vet 或 make experiments。无新增依赖、配置、部署或 ABI 变化，持久格式保持 v64，未触碰现有 MO 容器或数据。
+
+[基线](../compatibility/results/2026-11-14-json-arrow-baseline-regression-macos-arm64.json)；[最终回归](../compatibility/results/2026-11-14-json-arrow-final-regression-macos-arm64.json)；[逐文件与审计](mo-regression.md#2026-11-14-json-箭头构造与共同依赖)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（INSERT function 子块，`2da7f4d5…`）：旧已交付二进制基线中 `dml/insert/insert_with_function.sql` 为 **40/9/0/0**；最终同一冻结候选只回放这一份未改官方原文件，结果 **49/0/0/0**，严格完整新增 **1** 份，属于原 34。其余原 34 的 **33** 份和全部其他 **1008** 份未在最终候选执行，历史结果不累计。
 
 用户可见变化：VALUES 常量表达式转换诊断、UNIX_TIMESTAMP 的无参数/TIMESTAMP/文本/小数文本重载、DATE_ADD/DATE_SUB 第二参数 NULL 语法诊断，以及 FLOAT/DOUBLE(M,D) 的声明、舍入、范围检查和结果元数据已接入。浮点显示元数据覆盖直接列、视图、ALTER、INSERT SELECT、SHOW CREATE、DESCRIBE 和普通/预处理客户端；持久格式升至 v64，旧 reader gate 拒绝带新元数据的低版本数据。C ABI 和协议包结构未变。

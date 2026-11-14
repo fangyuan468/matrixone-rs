@@ -1,5 +1,5 @@
 //! Validated JSON columns, rendered using MO's visible separators and numbers.
-use crate::types::{Cell, Error, MAX_RESULT, Result, check_cancel};
+use crate::types::{Cell, Error, Kind, MAX_RESULT, Result, check_cancel};
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
 
@@ -113,6 +113,276 @@ fn checksum_node(
             out[base + 4..base + 8].copy_from_slice(&size.to_le_bytes());
             Ok((if object { 1 } else { 3 }, None))
         }
+    }
+}
+
+pub(crate) fn is_function(name: &str) -> bool {
+    matches!(
+        name,
+        "json_object" | "json_array" | "json_extract" | "json_unquote"
+    )
+}
+
+pub(crate) fn validate_function<F>(
+    name: &str,
+    values: &[&sqlparser::ast::Expr],
+    mut validate: F,
+) -> Result<Kind>
+where
+    F: FnMut(&sqlparser::ast::Expr) -> Result<Kind>,
+{
+    let kinds = values.iter().map(|value| validate(value));
+    match name {
+        "json_object" => {
+            if !values.len().is_multiple_of(2) {
+                return Err(Error::unsupported("JSON_OBJECT requires key/value pairs"));
+            }
+            for (index, kind) in kinds.enumerate() {
+                let kind = kind?;
+                if index % 2 == 0 && !kind.is_text() {
+                    return Err(Error::unsupported("JSON_OBJECT keys must be text"));
+                }
+            }
+            Ok(Kind::Json)
+        }
+        "json_array" => {
+            for kind in kinds {
+                kind?;
+            }
+            Ok(Kind::Json)
+        }
+        "json_extract" => {
+            let [document, path] = values else {
+                return Err(Error::unsupported("JSON_EXTRACT requires two arguments"));
+            };
+            let document = validate(document)?;
+            if document != Kind::Json && !document.is_text() {
+                return Err(Error::unsupported("JSON_EXTRACT requires a JSON document"));
+            }
+            if !validate(path)?.is_text() {
+                return Err(Error::unsupported("JSON path must be text"));
+            }
+            Ok(Kind::Json)
+        }
+        "json_unquote" => {
+            let [value] = values else {
+                return Err(Error::unsupported("JSON_UNQUOTE requires one argument"));
+            };
+            let kind = validate(value)?;
+            if kind != Kind::Json && !kind.is_text() {
+                return Err(Error::unsupported("JSON_UNQUOTE requires JSON or text"));
+            }
+            Ok(Kind::Varchar(65535))
+        }
+        _ => Err(Error::unsupported("function is not implemented")),
+    }
+}
+
+pub(crate) fn extract(document: Cell, path: Cell, unquote: bool) -> Result<Cell> {
+    if document == Cell::Null || path == Cell::Null {
+        return Ok(Cell::Null);
+    }
+    let text = match document {
+        Cell::Json(text) | Cell::Text(text) => text,
+        _ => return Err(Error::unsupported("JSON_EXTRACT requires a JSON document")),
+    };
+    let Cell::Text(path) = path else {
+        return Err(Error::unsupported("JSON path must be text"));
+    };
+    let document: Value = serde_json::from_str(&text)
+        .map_err(|_| Error::new(20301, "HY000", "invalid input: json document"))?;
+    let segments = parse_path(&path)?;
+    let mut current = &document;
+    for segment in segments {
+        current = match (current, segment) {
+            (Value::Object(values), Segment::Key(key)) => match values.get(&key) {
+                Some(value) => value,
+                None => return Ok(Cell::Null),
+            },
+            (Value::Array(values), Segment::Index(index)) => match values.get(index) {
+                Some(value) => value,
+                None => return Ok(Cell::Null),
+            },
+            _ => return Ok(Cell::Null),
+        };
+    }
+    if unquote {
+        unquote_value(current)
+    } else {
+        let mut output = String::new();
+        render(current, &mut output);
+        Ok(Cell::Json(output))
+    }
+}
+
+pub(crate) fn unquote(value: Cell) -> Result<Cell> {
+    match value {
+        Cell::Null => Ok(Cell::Null),
+        Cell::Json(text) | Cell::Text(text) => {
+            let value: Value = serde_json::from_str(&text)
+                .map_err(|_| Error::unsupported("invalid JSON value"))?;
+            unquote_value(&value)
+        }
+        _ => Err(Error::unsupported("JSON_UNQUOTE requires JSON or text")),
+    }
+}
+
+fn unquote_value(value: &Value) -> Result<Cell> {
+    match value {
+        Value::Null => Ok(Cell::Null),
+        Value::String(value) => Ok(Cell::Text(value.clone())),
+        value => {
+            let mut output = String::new();
+            render(value, &mut output);
+            Ok(Cell::Text(output))
+        }
+    }
+}
+
+pub(crate) fn construct<'a, F>(
+    name: &str,
+    values: &[&'a sqlparser::ast::Expr],
+    mut eval: F,
+) -> Result<Cell>
+where
+    F: FnMut(&'a sqlparser::ast::Expr) -> Result<Cell>,
+{
+    let mut converted = Vec::with_capacity(values.len());
+    for value in values {
+        let boolean = matches!(
+            *value,
+            sqlparser::ast::Expr::Value(sqlparser::ast::Value::Boolean(_))
+        );
+        converted.push(json_value(eval(value)?, boolean)?);
+    }
+    converted.iter().try_fold(0usize, |size, value| {
+        value
+            .to_string()
+            .len()
+            .checked_add(2)
+            .and_then(|len| size.checked_add(len))
+            .filter(|size| *size <= MAX_RESULT)
+            .ok_or_else(|| Error::resource("JSON result exceeds 4 MiB"))
+    })?;
+    let value = if name == "json_array" {
+        Value::Array(converted)
+    } else {
+        let mut object = serde_json::Map::new();
+        for pair in converted.chunks_exact(2) {
+            let Value::String(key) = &pair[0] else {
+                return Err(Error::unsupported("JSON_OBJECT keys must be text"));
+            };
+            object.insert(key.clone(), pair[1].clone());
+        }
+        Value::Object(object)
+    };
+    let mut output = String::new();
+    render(&value, &mut output);
+    if output.len() > MAX_RESULT {
+        return Err(Error::resource("JSON result exceeds 4 MiB"));
+    }
+    Ok(Cell::Json(output))
+}
+
+fn json_value(value: Cell, boolean: bool) -> Result<Value> {
+    match value {
+        Cell::Null => Ok(Value::Null),
+        Cell::Int(value) if boolean => Ok(Value::Bool(value != 0)),
+        Cell::Int(value) => Ok(Value::Number(value.into())),
+        Cell::UInt(value) => Ok(Value::Number(value.into())),
+        Cell::Float(value) => serde_json::Number::from_f64(value)
+            .map(Value::Number)
+            .ok_or_else(|| Error::unsupported("non-finite JSON number")),
+        Cell::Decimal(value) => {
+            serde_json::from_str(&value).map_err(|_| Error::unsupported("invalid JSON decimal"))
+        }
+        Cell::Json(value) => {
+            serde_json::from_str(&value).map_err(|_| Error::unsupported("invalid JSON value"))
+        }
+        Cell::Text(value) => Ok(Value::String(value)),
+        _ => Err(Error::unsupported(
+            "JSON construction from this type is not implemented",
+        )),
+    }
+}
+
+enum Segment {
+    Key(String),
+    Index(usize),
+}
+
+fn parse_path(path: &str) -> Result<impl Iterator<Item = Segment>> {
+    let mut rest = path
+        .strip_prefix('$')
+        .ok_or_else(|| Error::unsupported("JSON path must start with $"))?;
+    let mut segments = Vec::new();
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix('[') {
+            let end = after
+                .find(']')
+                .ok_or_else(|| Error::unsupported("invalid JSON array path"))?;
+            let index = after[..end]
+                .parse()
+                .map_err(|_| Error::unsupported("invalid JSON array index"))?;
+            segments.push(Segment::Index(index));
+            rest = &after[end + 1..];
+        } else if let Some(after) = rest.strip_prefix('.') {
+            if after.is_empty() {
+                return Err(Error::unsupported("empty JSON object key"));
+            }
+            let (key, remaining) = if after.starts_with('"') {
+                let mut escaped = false;
+                let mut end = None;
+                for (index, ch) in after.char_indices().skip(1) {
+                    if escaped {
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        end = Some(index);
+                        break;
+                    }
+                }
+                let end = end.ok_or_else(|| Error::unsupported("unterminated quoted JSON key"))?;
+                let key: String = serde_json::from_str(&after[..=end])
+                    .map_err(|_| Error::unsupported("invalid quoted JSON key"))?;
+                (key, &after[end + 1..])
+            } else {
+                let end = after.find(['.', '[']).unwrap_or(after.len());
+                if end == 0 {
+                    return Err(Error::unsupported("empty JSON object key"));
+                }
+                (after[..end].to_owned(), &after[end..])
+            };
+            segments.push(Segment::Key(key));
+            rest = remaining;
+        } else {
+            return Err(Error::unsupported("invalid JSON path"));
+        }
+    }
+    Ok(segments.into_iter())
+}
+
+pub(crate) fn comparison(value: Cell, peer: &Kind) -> Result<Cell> {
+    let Cell::Json(text) = value else {
+        return Ok(value);
+    };
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|_| Error::unsupported("invalid JSON comparison value"))?;
+    match value {
+        Value::Null => Ok(Cell::Null),
+        Value::String(value) if peer.is_integer() => {
+            crate::numeric_cast::cast(Cell::Text(value), peer)
+        }
+        Value::String(value) => Ok(Cell::Text(value)),
+        Value::Bool(value) => Ok(Cell::Int(i64::from(value))),
+        Value::Number(value) if peer.is_integer() => {
+            crate::numeric_cast::cast(Cell::Text(value.to_string()), peer)
+        }
+        Value::Number(value) => Ok(Cell::Text(value.to_string())),
+        Value::Array(_) | Value::Object(_) => Err(Error::unsupported(
+            "composite JSON comparison is not implemented",
+        )),
     }
 }
 

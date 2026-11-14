@@ -80,6 +80,18 @@ fn deletion_privileges_scope_delegation_and_revocation_survive_restart() {
         &mut actor,
         "GRANT DROP DATABASE ON ACCOUNT * TO recipient WITH GRANT OPTION",
     );
+    sql(&mut actor, "CREATE TABLE d.multi1 (a INT)");
+    sql(&mut actor, "CREATE TABLE d.multi2 (a INT)");
+    assert!(
+        actor
+            .execute("DROP TABLE d.multi1,d2.t", &[], false)
+            .is_err()
+    );
+    assert_eq!(
+        sql(&mut admin, "SELECT * FROM d.multi1").rows,
+        Vec::<Vec<mors_kernel::engine::Cell>>::new()
+    );
+    sql(&mut actor, "DROP TABLE d.multi1,d.multi2");
     sql(
         &mut admin,
         "REVOKE DROP DATABASE ON ACCOUNT * FROM active,upstream",
