@@ -77,3 +77,5 @@ MO 的共享日志、TiKV 的分片副本以及 Neon 的 WAL/物化分离可提�
 
 不承诺旧 CN/TN/LogService 混跑、旧日志/对象目录直读或原集群滚动升级。
 最终对外能力对齐和数据迁移仍由能力矩阵与 P7 验收，不因内部拓扑精简而减少。
+
+2026-11-14 补充：redb/COW 与 WAL/LogService、单进程与独立服务的逐项 MO 证据、候选许可证、维护成本、迁移边界和失败条件见 [ADR 0122 D4/D5](0122-single-node-transaction-evolution.md#d4redb-immediatecow-与独立-wallogservice)。固定 MO 源码证明三类服务都有实质职责；当前没有相同负载与持久性下的资源和运维对照，故“不默认独立进程”只是当前部署取舍，独立服务的净成本为 **Unverified**，不得称为已证实的历史负担。

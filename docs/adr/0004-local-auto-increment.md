@@ -35,3 +35,5 @@ Go 仅将生成值编码为 OK packet InsertId。LAST_INSERT_ID() 在会话内�
 验收包括原始自增/向量 case/result、真实客户端生成键、回滚/失败语句/重启、
 SIGKILL 后序号不重用、缺失/错配/损坏序号文件及未知格式。进程强杀不代表断电验证；
 磁盘满、短写、fsync 故障和在线备份仍未验证。
+
+2026-11-14 补充：当前 sidecar 与 MO incrservice、PostgreSQL 非事务序号的语义取舍及候选成本见 [ADR 0122 D3](0122-single-node-transaction-evolution.md#d3sequencesredb-自主提交与-mo-incrservice)。当前保留独立 Immediate 提交，不采用未经测量的区间缓存或服务化；未来必须验证两文件同恢复点、旧 owner fencing、复制/迁移高水位和备份回退。对象 ID 复用或同一对象代际内复用已分配值均为失败；`TRUNCATE` 创建新对象代际，不属于故障回退。

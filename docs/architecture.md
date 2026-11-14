@@ -121,7 +121,7 @@ DDL 的语法、依赖、目录变更、数据格式影响在 Rust 内核执行�
 
 候选复用 [DataFusion](https://datafusion.apache.org/user-guide/introduction.html) 的规划/执行能力，或借鉴成熟向量执行设计。
 这是待验证选型：DataFusion 的查询框架不能直接证明具备 MO 的方言、事务、系统目录和完整存储语义。
-PoC 必须先验证方言接入、写事务、权限依赖、取消、spill 和内存计费；未过门禁不引入大型依赖。
+PoC 必须先验证方言接入、写事务、权限依赖、取消、spill 和内存计费；未过门禁不引入大型依赖。当前实际执行仍为 `Row=Vec<Cell>`，没有列式、向量化或 spill 执行器；DuckDB/DataFusion 的限定采用边界与失败条件见 [ADR 0122 D7](adr/0122-single-node-transaction-evolution.md#d7行执行redb-与向量化执行未来列式存储)。
 
 ## 6. 事务与存储设计约束
 
@@ -148,7 +148,7 @@ VARCHAR 类型与目录同事务提高最低读取版本至 v4，版本只升不
 
 隔离级别、锁/乐观冲突规则、死锁处理、autocommit、savepoint 和 DDL 提交语义必须通过 MO 并发历史验证后固化。
 当前不能仅凭 MO 包名或 README 判定其所有隔离行为，标记 **Unverified**。
-2026-11-14 有界审查核实了当前单机事务、快照、取消、unknown、序号自主提交及未来替换边界，见 [ADR 0122](adr/0122-single-node-transaction-evolution.md)。当前只有事务级单写许可和进程内同步，没有行/表/范围锁协议；任何集群能力仍须通过 ADR 0002 的故障与协议门禁。
+2026-11-14 有界审查核实了当前单机事务、快照、取消、unknown、序号自主提交及未来替换边界，见 [ADR 0122](adr/0122-single-node-transaction-evolution.md)。该记录进一步按七项决策登记固定 MO 证据、场景匹配候选、许可证/维护成本、采用边界与失败条件。当前只有事务级单写许可和进程内同步，没有行/表/范围锁协议；任何集群能力仍须通过 ADR 0002 的故障与协议门禁。
 [PostgreSQL WAL 原理](https://www.postgresql.org/docs/18/wal-intro.html)是持久化顺序参考，不是本项目已实现恢复能力的证据。
 
 ## 7. 向量、全文与融合查询

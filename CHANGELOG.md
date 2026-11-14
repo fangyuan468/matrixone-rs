@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — 事务存储设计取舍与候选采用门禁
+
+- Added/Changed：扩充 [ADR 0122](docs/adr/0122-single-node-transaction-evolution.md)，按单写与锁、持久事务身份/unknown、自主序号、COW/WAL、部署拓扑、隔离报告、执行/存储形态七项记录固定 MO 证据、保留/不沿用/待验证理由、最小迁移边界及验证失败条件。新增 redb/SQLite/PostgreSQL/TiKV/DuckDB/DataFusion/Neon/raft-rs 分场景候选登记，核对许可证和维护成本；同步 ADR 0002/0004、架构及拓扑评估的交叉引用，明确完整 MO 对外能力范围不缩减。
+- Validation：在当前 `583c37fd…` 复核产品代码和固定 MO `f964de9b…`，核对锁定 redb 源码及候选官方资料。有界 Rust 测试 6 通过/0 失败/1 个既有条件忽略，真实 SQL/native `TestSQLProcessCrashRecovery` 的 partial/precommit/committed 三阶段通过；五份设计文档引用、内部路径及 diff check 通过。
+- Limitations：无产品代码、依赖、ABI、持久格式、官方输入或部署变化。旧 v58 reader 条件测试未运行；持久事务身份/机器 unknown/replay、多写者锁与完整隔离历史、断电/磁盘/fsync 故障、在线备份、分片复制、列批引擎和拓扑对照仍未实现或未验证。未跑 make check、官方全量或历史 case 清单，未触碰 MO 容器和数据，未清理 target。[逐项边界与实跑范围](docs/adr/0122-single-node-transaction-evolution.md#审查证据与验证边界)。
+
 ### 2026-11-14 — TEXT 完整两文件块
 
 - Added/Fixed：完成 TEXT wire 宽度、直接字符串常量 VARCHAR/CHAR(0) 元数据、数值混合算术、直接高精度数字写入、三参数切片类型、CHAR/VARCHAR 与 TIMESTAMP CAST、主键/缺表诊断、UPDATE LIMIT、首次出现 GROUP BY 行序、RIGHT JOIN 右侧主序，以及同列数 TEXT UNION/UNION ALL 和全局排序/分页。复用单机事务视图、权限、staged apply 与既有预算，未新增分布式协议、依赖、ABI 或持久格式。

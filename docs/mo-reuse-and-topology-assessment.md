@@ -95,6 +95,8 @@ driver 批量提交调用 `client.Append`，服务端 `handleAppend` → `store.
 | [Apache DataFusion](https://datafusion.apache.org/user-guide/introduction.html) | 可扩展 Rust 查询框架，提供优化、批量执行与数据源扩展 | 优先做查询能力接入实验，减少重写成熟算子；MO 类型/方言与事务仍由本项目负责 | 不把现成 query engine 等同于 MO 完整数据库 |
 | [raft-rs](https://github.com/tikv/raft-rs#design) | 提供共识核心；日志、状态机、传输仍需集成 | 集群共识候选之一，选型后验证持久化顺序、快照、成员变更与恢复 | 不认为引入 crate 就完成 LogService 或高可用数据库 |
 
+2026-11-14 已将这些名称从拓扑建议收敛到 [ADR 0122 的逐项决策与候选登记](adr/0122-single-node-transaction-evolution.md#按决策记录取舍候选与采用门禁)：分别记录适用场景、官方机制、许可证、维护成本、当前采用边界和失败条件。本表仍负责 MO 职责与拓扑对照，候选是否采用及协议互斥约束以 ADR 0122 为准；当前没有新增这些运行时依赖。
+
 ## 6. 建议融入的拓扑
 
 ### 本地：一套内核，一个进程
