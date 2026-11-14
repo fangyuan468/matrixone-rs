@@ -89,6 +89,13 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
                 return Err(storage("invalid persisted binary length"));
             }
         }
+        for index in &schema.indexes {
+            if !matches!(index.algorithm.as_str(), "" | "btree")
+                || index.comment.chars().count() > 2048
+            {
+                return Err(storage("invalid persisted secondary index options"));
+            }
+        }
     }
     Ok(())
 }

@@ -1,5 +1,41 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 索引选项共同绑定（COMMENT / USING BTREE）
+
+Confirmed（有界索引选项共同机制，`3785ef0b…`）：固定 MO `pkg/sql/parsers/tree/create.go` 的 `Index`、`IndexOption.Comment` 和 `KeyType/USING`，`pkg/sql/plan/build_ddl.go::buildRegularSecondaryIndexDef` 将 `IndexOption.Comment` 与 `KeyType.ToString()` 分别绑定到 `IndexDef.Comment/IndexAlgo`；`pkg/sql/compile/util.go::genInsertMOIndexesSql` 将注释写入 `mo_indexes` 第 11 列，`pkg/sql/plan/build_show_util.go::ConstructCreateTableSQL` 输出 USING 和索引 COMMENT，`pkg/frontend/predefined.go` 定义 `comment varchar(2048) NOT NULL`。
+
+sqlparser 0.53 的 `CreateIndex` 不保存 trailing COMMENT/USING，普通 `TableConstraint::Index` 也没有选项存储。Rust 在 `parse_details` 用词法 sidecar 只提取明确的索引选项，未知选项留在原 token 流中继续拒绝；随后经 `Command`、`schema::index_definitions` 进入现有 `Schema.indexes`。CREATE INDEX、表内 INDEX/UNIQUE 和单操作 ALTER ADD 共用绑定，包含 MO 接受的 `CREATE INDEX name USING BTREE ON table (...)` 位置。`engine/relation_catalog.rs` 的同一 `visit_index_columns` 向 mo_indexes/statistics 投影，`catalog_query.rs` 向 SHOW CREATE/SHOW INDEX 投影，没有新目录或类型系统。
+
+索引 COMMENT 最多 2048 个 Unicode 字符，与列 COMMENT 分别读取；SHOW CREATE 安全转义并可重放。USING BTREE 统一保存为小写 `btree`，未声明算法为空；HASH/其他算法、重复选项中任一非法算法、PRIMARY KEY COMMENT 和 INVISIBLE 等未知选项均拒绝。statistics 的 `INDEX_TYPE/INDEX_COMMENT` 使用索引值，普通 `COMMENT` 保持空。Index JSON 新字段可缺省，旧目录按空值读取并由 `Engine::open` 校验；最大存储格式仍为 v66，行键、持久对象 ID 和 v65/v66 reader gate 未改。
+
+最终只在同一冻结二进制 `3785ef0b4a2dbc0968fef4daf6453e772fa54cacaab5fd68741083c1518ad227` 上串行回放以下未改官方原文件。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`，`metadata_compared=true`；每份均为独立临时引擎/JVM。
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-14-index-options-index-metadata-final-regression-macos-arm64.json) | 86 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/create_index.sql`](../compatibility/results/2026-11-14-index-options-create-index-final-regression-macos-arm64.json) | 98 | 5 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/secondary_index_create.sql`](../compatibility/results/2026-11-14-index-options-secondary-create-final-regression-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 / passed |
+| [`ddl/secondary_index_alter.sql`](../compatibility/results/2026-11-14-index-options-secondary-alter-final-regression-macos-arm64.json) | 54 | 4 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/primary_key_transfer.sql`](../compatibility/results/2026-11-14-index-options-primary-transfer-final-regression-macos-arm64.json) | 33 | 0 | 0 | 0 | 0 | 0 / passed |
+| [`join/join.sql`](../compatibility/results/2026-11-14-index-options-join-final-regression-macos-arm64.json) | 166 | 14 | 0 | 0 | 0 | 1 / failed |
+
+六份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。成功日志直接覆盖 COMMENT 建索引及其 mo_indexes JOIN、statistics、SHOW CREATE/SHOW INDEX 和 DROP，及 `CREATE INDEX idx7 USING BTREE ON t1(name)` 的 SHOW/目录状态。只有 `secondary_index_create.sql` 和 `primary_key_transfer.sql` 在本范围整文件零忽略严格完整通过，其他文件和六文件合范围未验收。前后对照见[最终审计](../compatibility/results/2026-11-14-index-options-final-audit-macos-arm64.json)，不把六份结果加总成完成率，级联失败不算独立收益。
+
+所有剩余失败已逐行读取 `error.txt` 并归类，行号、SQL、实际结果和分类见同一审计。26 条的行号、SQL 和实际结果均与上一候选对应失败一致：
+
+| 官方原文件 | 剩余失败分类 |
+|---|---|
+| index_metadata | FULLTEXT INDEX 未实现 1，其 statistics 空结果及 DROP TABLE 级联 2 |
+| create_index | `mo_indexes` 与会话变量/PREPARE 共同缺口 5 |
+| secondary_index_create | 无 |
+| secondary_index_alter | DROP/ADD PRIMARY 多操作 ALTER 1，其 SHOW 状态 2 和旧主键目录级联 1 |
+| primary_key_transfer | 无 |
+| join | 既有括号/混用 JOIN、CTAS 及级联、预算、表达式和写入结果 13；`mo_indexes` 完整通配列前置拒绝 1，该行的相关标量子查询未因此获得独立验收 |
+
+最终 10 个 Rust 集成套件及词法单测共 **41 通过/0 失败/3 个旧 reader 条件忽略**，覆盖 COMMENT/USING 的解析绑定、目录/JOIN/statistics/SHOW、重启、DDL 重放、DROP、注释转义、非法选项及既有主键、事务、权限和 JOIN 回归。release build、严格库及本块测试 Clippy、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、100781 物理行**。开发期表内约束深度/分段错误已修正；重复 USING 中非法算法覆盖问题已加拒绝守护；首轮最终 Clippy 的 `collapsible_if` 已修正。一次精简测试串联命令以 101 退出且未显示失败详情，原因 Unverified；随后完整输出重跑在同一源码上全部通过，未把该编排结果计为产品失败。3 项忽略分别要求旧 released/v58/v8 reader，本轮未运行。
+
+`index_options_common_binding_subscope_accepted=true`、`index_comment_binding_subscope_accepted=true`、`using_btree_index_option_subscope_accepted=true`、`index_option_catalog_show_projection_subscope_accepted=true`；`selected_official_files_accepted=false`、`full_index_options_accepted=false`，完整 mo_catalog/mo_columns/mo_indexes/information_schema/statistics 均未验收。FULLTEXT、其他算法、PRIMARY KEY COMMENT、INVISIBLE、多操作 ALTER、会话变量/PREPARE 和既有 JOIN/CTAS/预算类别保持缺口。重复索引诊断没有独立扩展，其相关原行因前置 COMMENT 索引已存在而通过，不计独立收益。未跑 make check、1009、历史长清单、未选定的已交付 SQL 子块、全仓 Go race/vet 或 make experiments；未修改官方 case/result/tester/comparator，固定 MO 既有 `.worktrees/` 未跟踪目录保持原状。未清理 target，未触碰现有 MO 容器或数据，统一事务、Data Branch 和分布式协议边界不变。
+
 ## 2026-11-14 持久数字关系 ID + mo_catalog 系统表 JOIN
 
 Confirmed（有界共同机制，`e5bf08f4…`）：固定 MO `pkg/catalog/types.go` 的 `TableId` 等对象为 `uint64`，`MO_RESERVED_MAX=100`；`pkg/catalog/tuplesGen.go` 用真实对象 ID 生成目录行，`pkg/sql/compile/util.go::genInsertMOIndexesSql` 与 `pkg/sql/compile/ddl.go::Scope.doCreateIndex` 填充索引元数据。Rust 新增事务内 `object_ids.rs`，数据库/关系与索引分别使用持久高水位，ID 保存在现有目录 Schema/Index JSON 和 `database_ids_v1`，首个新 ID 为 101；打开引擎时校验并补齐旧目录，DDL、账户和临时库共用同一事务生命周期。没有另建目录副本，没有改变行键、v65 主键或 v66 授权 gate，最大格式仍为 v66。

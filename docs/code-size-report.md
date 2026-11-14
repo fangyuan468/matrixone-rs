@@ -23,7 +23,7 @@
 | [crates/kernel/src/binary_storage_tests.rs](../crates/kernel/src/binary_storage_tests.rs) | 218 |
 | [crates/kernel/src/bind.rs](../crates/kernel/src/bind.rs) | 1064 |
 | [crates/kernel/src/boolean.rs](../crates/kernel/src/boolean.rs) | 47 |
-| [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 422 |
+| [crates/kernel/src/catalog_query.rs](../crates/kernel/src/catalog_query.rs) | 442 |
 | [crates/kernel/src/comment_storage_tests.rs](../crates/kernel/src/comment_storage_tests.rs) | 178 |
 | [crates/kernel/src/conditional.rs](../crates/kernel/src/conditional.rs) | 400 |
 | [crates/kernel/src/context.rs](../crates/kernel/src/context.rs) | 37 |
@@ -41,7 +41,7 @@
 | [crates/kernel/src/engine/password_history.rs](../crates/kernel/src/engine/password_history.rs) | 219 |
 | [crates/kernel/src/engine/password_policy.rs](../crates/kernel/src/engine/password_policy.rs) | 574 |
 | [crates/kernel/src/engine/privilege_cache.rs](../crates/kernel/src/engine/privilege_cache.rs) | 281 |
-| [crates/kernel/src/engine/relation_catalog.rs](../crates/kernel/src/engine/relation_catalog.rs) | 597 |
+| [crates/kernel/src/engine/relation_catalog.rs](../crates/kernel/src/engine/relation_catalog.rs) | 618 |
 | [crates/kernel/src/engine/role_grant_options.rs](../crates/kernel/src/engine/role_grant_options.rs) | 170 |
 | [crates/kernel/src/engine/role_inheritance.rs](../crates/kernel/src/engine/role_inheritance.rs) | 752 |
 | [crates/kernel/src/engine/role_lifecycle_tests.rs](../crates/kernel/src/engine/role_lifecycle_tests.rs) | 2281 |
@@ -74,11 +74,11 @@
 | [crates/kernel/src/regexp.rs](../crates/kernel/src/regexp.rs) | 630 |
 | [crates/kernel/src/relation_bind.rs](../crates/kernel/src/relation_bind.rs) | 280 |
 | [crates/kernel/src/scalar_math.rs](../crates/kernel/src/scalar_math.rs) | 190 |
-| [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 1021 |
+| [crates/kernel/src/schema.rs](../crates/kernel/src/schema.rs) | 1085 |
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 367 |
 | [crates/kernel/src/series.rs](../crates/kernel/src/series.rs) | 813 |
-| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 2325 |
-| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 692 |
+| [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 2654 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 699 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 366 |
 | [crates/kernel/src/string_codecs.rs](../crates/kernel/src/string_codecs.rs) | 563 |
 | [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 2586 |
@@ -90,7 +90,7 @@
 | [crates/kernel/src/time.rs](../crates/kernel/src/time.rs) | 178 |
 | [crates/kernel/src/time_zone.rs](../crates/kernel/src/time_zone.rs) | 109 |
 | [crates/kernel/src/timestamp.rs](../crates/kernel/src/timestamp.rs) | 79 |
-| [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 355 |
+| [crates/kernel/src/types.rs](../crates/kernel/src/types.rs) | 365 |
 | [crates/kernel/src/unicode_name_storage_tests.rs](../crates/kernel/src/unicode_name_storage_tests.rs) | 174 |
 | [crates/kernel/src/variables.rs](../crates/kernel/src/variables.rs) | 226 |
 | [crates/kernel/src/vector.rs](../crates/kernel/src/vector.rs) | 355 |
@@ -138,6 +138,7 @@
 | [crates/kernel/tests/generate_series.rs](../crates/kernel/tests/generate_series.rs) | 430 |
 | [crates/kernel/tests/hyphen_identifiers.rs](../crates/kernel/tests/hyphen_identifiers.rs) | 229 |
 | [crates/kernel/tests/in_list.rs](../crates/kernel/tests/in_list.rs) | 102 |
+| [crates/kernel/tests/index_options.rs](../crates/kernel/tests/index_options.rs) | 162 |
 | [crates/kernel/tests/insert_function.rs](../crates/kernel/tests/insert_function.rs) | 275 |
 | [crates/kernel/tests/insert_select.rs](../crates/kernel/tests/insert_select.rs) | 216 |
 | [crates/kernel/tests/integer_32.rs](../crates/kernel/tests/integer_32.rs) | 171 |
@@ -414,6 +415,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 407 个代码文件，100168 行。
+合计 408 个代码文件，100781 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

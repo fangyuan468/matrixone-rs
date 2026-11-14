@@ -103,7 +103,7 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 
 账号级 CONNECT/SHOW DATABASES 与用户、角色管理权限已有[混合授撤子集](adr/0052-mixed-account-privileges.md)；用户、角色管理权限的单项和混合转授选项已有[有限实现](adr/0053-account-management-grant-option.md)。含 CONNECT/SHOW DATABASES 的混合转授及其他混合权限仍需补齐；四个原始权限文件连同预备/清理完整通过，但 [mo_ctl 单机屏障子集](adr/0060-single-node-synccommit.md)的返回值仍与 MO 时间戳不同。`mo_catalog.mo_user`、`mo_role` 和系统租户 `mo_account` 有[有限只读投影](adr/0068-account-role-catalog.md)；完整系统目录、字段元数据及冲突旧库迁移仍缺失，`mo_user.user_host` 也有真实只读投影；其余状态见[最新回归](mo-regression.md#密码历史与-host-阶段复测)。
 
-数据库及关系目录也有[真实只读子集](adr/0071-relation-catalog.md)，数据库、表和索引使用持久数字 ID，`mo_indexes/mo_tables/mo_columns` 可按真实关系 ID JOIN，有界 statistics 复用同一目录投影；可见范围和逐来源授权按系统/普通租户限制。大部分系统表、完整元数据和冲突旧物理库迁移仍待实现，`create_user_default_role.sql` 的完整系统表清单仍失败，不将新增目录项等同于完整对齐，见[最新目录回归](mo-regression.md#2026-11-14-持久数字关系-id--mo_catalog-系统表-join)。
+数据库及关系目录也有[真实只读子集](adr/0071-relation-catalog.md)，数据库、表和索引使用持久数字 ID，`mo_indexes/mo_tables/mo_columns` 可按真实关系 ID JOIN，有界 statistics 复用同一目录投影；索引 COMMENT 与 USING BTREE 已沿同一 `Schema.indexes` 接入目录和 SHOW，列 COMMENT 保持独立。可见范围和逐来源授权按系统/普通租户限制。大部分系统表、完整索引选项、完整元数据和冲突旧物理库迁移仍待实现，`create_user_default_role.sql` 的完整系统表清单仍失败，不将新增目录项等同于完整对齐，见[最新目录回归](mo-regression.md#2026-11-14-索引选项共同绑定comment--using-btree)。
 
 `mo_columns` 的[隔离实验](adr/0071-relation-catalog.md#列目录后续实验)确认 MO 包含隐藏行身份列和真实列序；当前只开放 JOIN/statistics 所需的 8 个真实字段，存储行标识尚不是 SQL 列。完整列目录仍需先建立可验证的行身份及列序语义，不能伪造或静默漏列后宣称完整实现。
 

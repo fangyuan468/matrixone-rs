@@ -127,35 +127,42 @@ pub(crate) fn show_index(
     .collect();
     let mut rows = Vec::new();
     if !prepare {
-        let mut add = |index: &str, unique: bool, fields: &[usize]| {
-            for (position, &field) in fields.iter().enumerate() {
-                let field = &schema.fields[field];
-                let text = |value: &str| Cell::Text(value.into());
-                rows.push(vec![
-                    text(&table),
-                    Cell::Int(i64::from(!unique)),
-                    text(index),
-                    Cell::Int((position + 1) as i64),
-                    text(&field.name),
-                    text("A"),
-                    Cell::Int(0),
-                    text("NULL"),
-                    text("NULL"),
-                    text(if field.nullable { "YES" } else { "" }),
-                    text(""),
-                    text(""),
-                    text(""),
-                    text(""),
-                    text("YES"),
-                    text(&field.name),
-                ]);
-            }
-        };
+        let mut add =
+            |index: &str, unique: bool, fields: &[usize], algorithm: &str, comment: &str| {
+                for (position, &field) in fields.iter().enumerate() {
+                    let field = &schema.fields[field];
+                    let text = |value: &str| Cell::Text(value.into());
+                    rows.push(vec![
+                        text(&table),
+                        Cell::Int(i64::from(!unique)),
+                        text(index),
+                        Cell::Int((position + 1) as i64),
+                        text(&field.name),
+                        text("A"),
+                        Cell::Int(0),
+                        text("NULL"),
+                        text("NULL"),
+                        text(if field.nullable { "YES" } else { "" }),
+                        text(algorithm),
+                        text(""),
+                        text(comment),
+                        text(""),
+                        text("YES"),
+                        text(&field.name),
+                    ]);
+                }
+            };
         for index in &schema.indexes {
-            add(&index.name, index.unique, &index.columns);
+            add(
+                &index.name,
+                index.unique,
+                &index.columns,
+                &index.algorithm,
+                &index.comment,
+            );
         }
         if !schema.primary.is_empty() {
-            add("PRIMARY", true, &schema.primary);
+            add("PRIMARY", true, &schema.primary, "", "");
         }
     }
     Ok(Reply {
@@ -337,6 +344,17 @@ pub(crate) fn describe(
     })
 }
 
+fn comment_sql(comment: &str) -> String {
+    if comment.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " COMMENT '{}'",
+            comment.replace('\\', "\\\\").replace('\'', "''")
+        )
+    }
+}
+
 pub(crate) fn show_create(
     view: &View<'_>,
     name: &ObjectName,
@@ -370,11 +388,7 @@ pub(crate) fn show_create(
                         definition.push_str(" DEFAULT NULL");
                     }
                 }
-                if !field.comment.is_empty() {
-                    definition.push_str(" COMMENT '");
-                    definition.push_str(&field.comment.replace('\\', "\\\\").replace('\'', "''"));
-                    definition.push('\'');
-                }
+                definition.push_str(&comment_sql(&field.comment));
                 definition
             })
             .collect::<Vec<_>>();
@@ -394,10 +408,16 @@ pub(crate) fn show_create(
                 .map(|&i| format!("`{}`", schema.fields[i].name))
                 .collect::<Vec<_>>()
                 .join(",");
+            let using = if index.algorithm.is_empty() {
+                String::new()
+            } else {
+                format!(" USING {}", index.algorithm)
+            };
             definitions.push(format!(
-                "  {}KEY `{}` ({columns})",
+                "  {}KEY `{}`{using} ({columns}){}",
                 if index.unique { "UNIQUE " } else { "" },
-                index.name
+                index.name,
+                comment_sql(&index.comment)
             ));
         }
         let ddl = format!(

@@ -1,0 +1,1011 @@
+{
+  "date": "2026-11-14",
+  "scope": "索引选项共同绑定：COMMENT，以及同一 AST/绑定/目录/SHOW 路径上的 USING BTREE",
+  "conclusion": "Confirmed：索引 COMMENT 与 USING BTREE 由同一最终候选验证；六份选定文件合范围、完整索引选项和完整系统目录未验收。",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "3785ef0b4a2dbc0968fef4daf6453e772fa54cacaab5fd68741083c1518ad227",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "maximum_storage_format": 66,
+  "storage_format_change": "Schema.indexes 的 Index JSON 新增可缺省 algorithm/comment；旧目录按空字符串读取，Engine::open 校验持久值，不提升格式版本，不改变行键、对象 ID 或 v65/v66 reader gate",
+  "mo_source_functions": {
+    "pkg/sql/parsers/tree/create.go": "Index、IndexOption.Comment、KeyType/USING",
+    "pkg/sql/plan/build_ddl.go": "buildRegularSecondaryIndexDef 将 IndexOption.Comment 写入 IndexDef.Comment，并将 KeyType.ToString() 写入 IndexAlgo",
+    "pkg/sql/compile/util.go": "genInsertMOIndexesSql 的 mo_indexes 第 11 列 vec_comment 写 IndexDef.Comment",
+    "pkg/sql/plan/build_show_util.go": "ConstructCreateTableSQL 输出 USING IndexAlgo 和索引 COMMENT",
+    "pkg/frontend/predefined.go": "mo_indexes.comment 为 varchar(2048) NOT NULL"
+  },
+  "rust_binding_path": [
+    "tokens -> parse_details sidecar",
+    "Command",
+    "schema::index_definitions",
+    "Schema.indexes",
+    "engine/relation_catalog.rs",
+    "catalog_query.rs SHOW CREATE/SHOW INDEX"
+  ],
+  "index_option_semantics": {
+    "comment_owner": "Schema.indexes，与 Field.comment 的列 COMMENT 分离",
+    "comment_maximum_unicode_characters": 2048,
+    "algorithm_default": "",
+    "btree_persisted_value": "btree",
+    "unsupported_algorithms_rejected": true,
+    "pre_on_using_supported": true,
+    "trailing_using_and_comment_supported": true,
+    "unknown_options_remain_rejected": true,
+    "new_catalog_or_type_system_created": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/\n",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": " M src/main/java/io/mo/result/RSMetaData.java\n",
+  "official_files": [
+    {
+      "scope": "ddl/index_metadata.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 86,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/index-options-index-metadata-final-20261114",
+      "record": "compatibility/results/2026-11-14-index-options-index-metadata-final-regression-macos-arm64.json",
+      "case_sha256": "c29dc221ef3e4290287ebd25410e6186f4b480d8ca1d2bd1e96de32d765cfbc6",
+      "result_sha256": "297a97935fe521b9ecdbdc99e4945a85d310777e4597114ef8f05aaaf28d3626",
+      "case_result_sha256": "2b958e89566677ca24e9a17c0974afaa4439f06a3c307bbc84fc625e34ed3688",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "111c5990288e093f00916cc19ba02751f628ada9e6eff85877cfd62db779cb2d",
+        "report.txt": "4123cdc73b07b6604b609058f04f599086b1b183b797bd658fbbdf1e24b27ab4",
+        "error.txt": "d596ba5a1f6c70ea1579e839d33b1043e5fce6247793d7ff1282dddaed22b17c",
+        "success.txt": "fba452fd91642ad2048cfb05f4ade5b86cecee8ff434401825f899b47190f338",
+        "tester.log": "3f2026a7fd6b59f479a6ad691e0c21a86b242ac45d378ca0d8d8adcf2af8de2e",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "runner-console.txt": "9bc3a1eb79b84c1991839197be64ea7857f0e28cce4e80eed2eef92f679b91d9"
+      }
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 103,
+        "success": 98,
+        "failed": 5,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/index-options-create-index-final-20261114",
+      "record": "compatibility/results/2026-11-14-index-options-create-index-final-regression-macos-arm64.json",
+      "case_sha256": "1ddb6d1797262754b31bd6a55b042a2ccff64b855469ac119a33e246d7d376a8",
+      "result_sha256": "3633f0c0ff3f7fc50176b3f134da474c5da0b20f23cc56b11f668621d43e49a2",
+      "case_result_sha256": "d1164371d292aad8c26860241c9387922116f95a1b2e1a0dc14bea58cb4c2073",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "243c725a3aaf7fc8d3ac8326d62cee0fad6a8e7b06b8be81620e2fc3a8a1434e",
+        "report.txt": "a95aa55c87252a2e4aa7666cbec619cdaa345e89237cfe4735d6c956d7f0ce38",
+        "error.txt": "daf2a96d0508a97774deb624f7f37afb4ccd79e56b2c96a20a66cd5c39e426b5",
+        "success.txt": "6373104f4d531ba97e99b8110fa5da0fbb138e7ef48bf1dcd3012989feead203",
+        "tester.log": "b9b630e7c30e79b298ad068046ccdac368dbabc02af7eb1307a3e77f5dc67f52",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "runner-console.txt": "26a7872b64f372a265decf8283a719f8ae770ba3caf14bafef7df45f0f889f2b"
+      }
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "runner_exit": 0,
+      "status": "passed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 66,
+        "success": 66,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/index-options-secondary-create-final-20261114",
+      "record": "compatibility/results/2026-11-14-index-options-secondary-create-final-regression-macos-arm64.json",
+      "case_sha256": "1bf1a78bee7d1b98d6d207b3e64aafb550f5ec4b6c0b9af9338a508282214c46",
+      "result_sha256": "bef3401422646e1c57cd1b2f026f408312843aa29f3eb573319fdddde83f0451",
+      "case_result_sha256": "721acfa3985d6e0c495dc055dfea290db9ba2002071ffc878182dfe3e9eb751d",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "155b43b52d9cb9898792adf451be9d2868d9bc5162c21b3e35be59b0c1d858c4",
+        "report.txt": "d71d6db98705993d90a0c0ca0c9406e1962545d4f0441986a657ac4f27541dea",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "success.txt": "d9e8021d44070c6ac2379d512d1e9d719187d750ffa95f76ff2c4b4dab563211",
+        "tester.log": "0c89f8a9d19dafd10e81bcd8d180c99450413da4728d535622b96de70eb959c0",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "runner-console.txt": "5b9a5ef485237f4d3a374f08ec89c6ac15c92e8eadce78402bbb756b0581bf48"
+      }
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 58,
+        "success": 54,
+        "failed": 4,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/index-options-secondary-alter-final-20261114",
+      "record": "compatibility/results/2026-11-14-index-options-secondary-alter-final-regression-macos-arm64.json",
+      "case_sha256": "0a683639ea3711a77247a91ec8a964a36a851e93f23f952d47b90978e76e8684",
+      "result_sha256": "fdeb55249227bf80723e6379c44f7e09b09684e3095523237c333e02df41a225",
+      "case_result_sha256": "04cbfe8c8fd9d67926e010bb6f977ed28c2df4a29b449a7db9e95f0f3f848b2f",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "dc3ec09c077a279539961dd0cd9875a0d0033a5ef70e35dde2c265a5a110108e",
+        "report.txt": "b99792107c37e0c7d79fb9aee466763b8a48d042b7c3fa8138f53e8784215738",
+        "error.txt": "6e1b629ba133061486fc0ba51e7797a1c615623186bce7f36ca81cc340e5141d",
+        "success.txt": "f3b9acdb40d1deb477a4eaebb423943d83065bfe7023907a2ec6140840e8a11f",
+        "tester.log": "9d5d422d3f45118656de981305b666f2ec9d515e13a24493e96e511b38d20258",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "runner-console.txt": "a9d53c1f30238a2696c885f25be8300635f4e628e9f00c13933d19b34647f6c7"
+      }
+    },
+    {
+      "scope": "ddl/primary_key_transfer.sql",
+      "runner_exit": 0,
+      "status": "passed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 33,
+        "success": 33,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/index-options-primary-transfer-final-20261114",
+      "record": "compatibility/results/2026-11-14-index-options-primary-transfer-final-regression-macos-arm64.json",
+      "case_sha256": "e0f955eb70754a1d5dcf63c5523d316105ebb3836bc1254ed1a05937fa5a26e3",
+      "result_sha256": "823aedb95ccd54f86fdb007a679374025a5fa25f036dee2d92c4addf27a9da3b",
+      "case_result_sha256": "5500dcb9a564bb90bda751e3ada03d89de309d998220389b4087b0f34f7b051c",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "2bf696b27b1e2b4eaf30abba7fa4adf533466ad889181cedf7fbedd055cfc010",
+        "report.txt": "92bbe0a7926e19364c0ff4d2267660bdf375f24c85c3b16b85a5e8f092bad81a",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "success.txt": "f4417bdb0f70695dce2b08149ba92b668bef714173cd0b5014a8c9273c6d81a3",
+        "tester.log": "2ab94e0b3c9ebe9c3e0b869c0f7536a4703ceaacb5b4c21b158c1b2f287b4d97",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "runner-console.txt": "c4ca86b009276710dec8bf0dd217aa02b32b3f8b0640a84c984d6425be102348"
+      }
+    },
+    {
+      "scope": "join/join.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 166,
+        "failed": 14,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/index-options-join-final-20261114",
+      "record": "compatibility/results/2026-11-14-index-options-join-final-regression-macos-arm64.json",
+      "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+      "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1",
+      "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "summary.json": "f6cd17a8a848f186cff303fa6564b7da32265cb6699435e09e4ff1a4f24cb1dd",
+        "report.txt": "8b1dfc6ccda4e4e74dbd816288ff4403384f6912725bed03445fd6283f324810",
+        "error.txt": "f26ce716bb3e01b826fb8813be99991d94f0318d3aa8e15af9332f9d9fe209c6",
+        "success.txt": "9eb4c252b8cbae0cc8d4e94c1805c8bc6bf3a1900446fc55e7cc399fbe192a55",
+        "tester.log": "80cd8a2e0845cfe9670066deba17a87d6a9212520edcb188685c5ce95c98ed16",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "runner-console.txt": "526509a059f195b7cd6c6b61b7791b84e99d348bb4b7117e726d5e64bc420c99"
+      }
+    }
+  ],
+  "strict_complete_files": [
+    "ddl/secondary_index_create.sql",
+    "ddl/primary_key_transfer.sql"
+  ],
+  "selected_official_files_accepted": false,
+  "index_options_common_binding_subscope_accepted": true,
+  "index_comment_binding_subscope_accepted": true,
+  "using_btree_index_option_subscope_accepted": true,
+  "index_option_catalog_show_projection_subscope_accepted": true,
+  "persistent_numeric_object_ids_subscope_accepted": true,
+  "system_catalog_join_subscope_accepted": true,
+  "information_schema_statistics_subscope_accepted": true,
+  "mo_indexes_single_source_subscope_accepted": true,
+  "full_index_options_accepted": false,
+  "full_mo_catalog_accepted": false,
+  "full_mo_indexes_catalog_accepted": false,
+  "full_mo_columns_catalog_accepted": false,
+  "full_information_schema_accepted": false,
+  "full_information_schema_statistics_accepted": false,
+  "newly_successful_official_rows": [
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 386,
+      "sql": "create unique index idx on t10(col2) comment 'create varchar index';",
+      "previous_category": "索引 COMMENT 直接语法缺口"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 400,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't10' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "previous_category": "索引 COMMENT 创建失败后的 mo_indexes JOIN 结果级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 412,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't10';",
+      "previous_category": "索引 COMMENT 创建失败后的 statistics 结果级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 437,
+      "sql": "create index x11 ON t11(a) comment 'xxxxxxx';",
+      "previous_category": "索引 COMMENT 直接语法缺口"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 438,
+      "sql": "create index x12 ON t11(b, c) comment 'yyyyyyyyy';",
+      "previous_category": "索引 COMMENT 直接语法缺口"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 452,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't11' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "previous_category": "索引 COMMENT 创建失败后的 mo_indexes JOIN 空结果级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 464,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't11';",
+      "previous_category": "索引 COMMENT 创建失败后的 statistics 空结果级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 466,
+      "sql": "drop index x11 on t11;",
+      "previous_category": "索引 COMMENT 创建失败后的 DROP 级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 467,
+      "sql": "drop index x12 on t11;",
+      "previous_category": "索引 COMMENT 创建失败后的 DROP 级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 498,
+      "sql": "create index idx_1 on t12(a, b) comment 'xxxxxxx';",
+      "previous_category": "索引 COMMENT 直接语法缺口"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 512,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't12' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "previous_category": "索引 COMMENT 创建失败后的 mo_indexes JOIN 结果级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 524,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't12';",
+      "previous_category": "索引 COMMENT 创建失败后的 statistics 结果级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 526,
+      "sql": "create index idx_1 on t12(a, b);",
+      "previous_category": "重复索引创建诊断差异"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 540,
+      "sql": "select\n`idx`.`name`,\n`idx`.`type`,\n`idx`.`name`,\n`idx`.`is_visible`,\n`idx`.`hidden`,\n`idx`.`comment`,\n`tbl`.`relname`,\n`idx`.`column_name`,\n`idx`.`ordinal_position`,\n`idx`.`options`\nfrom\n`mo_catalog`.`mo_indexes` `idx` join `mo_catalog`.`mo_tables` `tbl` on (`idx`.`table_id` = `tbl`.`rel_id`)\nwhere  `tbl`.`relname` = 't12' and `tbl`.`reldatabase` = 'db6' and `idx`.`column_name` NOT LIKE '__mo_alias_%';",
+      "previous_category": "索引 COMMENT 与重复索引诊断差异后的 mo_indexes JOIN 状态级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 552,
+      "sql": "select\ntable_schema,\ntable_name,\nnon_unique,\nindex_schema,\nindex_name,\nseq_in_index,\ncolumn_name,\nindex_comment\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't12';",
+      "previous_category": "索引 COMMENT 与重复索引诊断差异后的 statistics 状态级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 17,
+      "sql": "create unique index idx on t2(col2) comment 'create varchar index';",
+      "previous_category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 62,
+      "sql": "create unique index x ON t7(a) comment 'x';",
+      "previous_category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 63,
+      "sql": "show create table t7;",
+      "previous_category": "含索引 COMMENT 的 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 67,
+      "sql": "create index x ON t8(a) comment 'x';",
+      "previous_category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 68,
+      "sql": "show create table t8;",
+      "previous_category": "含索引 COMMENT 的 SHOW CREATE 差异"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 71,
+      "sql": "create table t9(a int, b int, unique key(a) comment 'a');",
+      "previous_category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 72,
+      "sql": "show create table t9;",
+      "previous_category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 73,
+      "sql": "drop table t9;",
+      "previous_category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 75,
+      "sql": "create table t10(a int, b int, key(a) comment 'a');",
+      "previous_category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 76,
+      "sql": "show create table t10;",
+      "previous_category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 77,
+      "sql": "drop table t10;",
+      "previous_category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 79,
+      "sql": "create table t11(a int, b int, unique key(a) comment 'a');",
+      "previous_category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 80,
+      "sql": "create unique index x ON t11(a) comment 'x';",
+      "previous_category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 81,
+      "sql": "create index xx ON t11(a) comment 'xx';",
+      "previous_category": "索引 COMMENT 直接语法/绑定缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 82,
+      "sql": "show create table t11;",
+      "previous_category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 83,
+      "sql": "drop table t11;",
+      "previous_category": "索引 COMMENT 建表失败级联"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 77,
+      "sql": "create index idx7 using BTREE on t1(name);",
+      "previous_category": "CREATE INDEX USING BTREE 语法位置未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 79,
+      "sql": "show index from t1;",
+      "previous_category": "idx7 创建失败后的 SHOW 差异"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 80,
+      "sql": "show create table t1;",
+      "previous_category": "idx7 创建失败后的 SHOW 差异"
+    },
+    {
+      "scope": "ddl/secondary_index_create.sql",
+      "row": 81,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx7\";",
+      "previous_category": "idx7 创建失败后的目录空结果级联"
+    }
+  ],
+  "newly_successful_rows_note": "只记录同一最终候选中相对上一候选由失败转为 tester 成功的原行，包含 JOIN/statistics/SHOW/DROP 和重复索引诊断前置状态级联；不作为独立修复数量，不加总六份结果或推算完成率",
+  "previous_candidate": {
+    "binary_sha256": "e5bf08f40fa775df7f6a37cb30e371f22d99cd48a638d85dd3194407e236a85d",
+    "audit": "compatibility/results/2026-11-14-object-ids-final-audit-macos-arm64.json",
+    "results": [
+      {
+        "scope": "ddl/index_metadata.sql",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 89,
+          "success": 71,
+          "failed": 18,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      },
+      {
+        "scope": "ddl/secondary_index_create.sql",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 66,
+          "success": 62,
+          "failed": 4,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      },
+      {
+        "scope": "ddl/secondary_index_alter.sql",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 58,
+          "success": 54,
+          "failed": 4,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      },
+      {
+        "scope": "ddl/create_index.sql",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 103,
+          "success": 82,
+          "failed": 21,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      },
+      {
+        "scope": "ddl/primary_key_transfer.sql",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 33,
+          "success": 33,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      },
+      {
+        "scope": "join/join.sql",
+        "summary": {
+          "file": "SUMMARY",
+          "total": 180,
+          "success": 166,
+          "failed": 14,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      }
+    ],
+    "note": "仅作同范围前后对照；级联行不计独立收益，不加总六份结果或推算完成率"
+  },
+  "remaining_failure_categories": [
+    {
+      "scope": "ddl/index_metadata.sql",
+      "category": "FULLTEXT INDEX 未实现",
+      "count": 1,
+      "rows": [
+        594
+      ]
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "category": "FULLTEXT 建表失败后的 statistics 空结果级联",
+      "count": 1,
+      "rows": [
+        601
+      ]
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "category": "FULLTEXT 建表失败后的 DROP TABLE 级联",
+      "count": 1,
+      "rows": [
+        602
+      ]
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口",
+      "count": 5,
+      "rows": [
+        142,
+        143,
+        144,
+        145,
+        146
+      ]
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "category": "DROP/ADD PRIMARY 多操作 ALTER 未实现",
+      "count": 1,
+      "rows": [
+        13
+      ]
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "category": "多操作 ALTER 未执行后的 SHOW 状态差异",
+      "count": 2,
+      "rows": [
+        14,
+        15
+      ]
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "category": "多操作 ALTER 未执行后的旧主键目录级联",
+      "count": 1,
+      "rows": [
+        16
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "括号 JOIN 来源未实现",
+      "count": 1,
+      "rows": [
+        154
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "逗号与 JOIN 混用未实现",
+      "count": 1,
+      "rows": [
+        169
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "generate_series 算术写入转换差异",
+      "count": 1,
+      "rows": [
+        176
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "大结果 JOIN 写入后的空结果差异",
+      "count": 2,
+      "rows": [
+        177,
+        178
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "JOIN 候选处理预算",
+      "count": 2,
+      "rows": [
+        185,
+        186
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "子查询比较预算",
+      "count": 2,
+      "rows": [
+        187,
+        188
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "mo_indexes 完整通配列未实现；相关标量子查询被该前置拒绝遮蔽",
+      "count": 1,
+      "rows": [
+        192
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "CTAS LIMIT 未实现",
+      "count": 1,
+      "rows": [
+        199
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "category": "CTAS 失败后的缺表级联",
+      "count": 3,
+      "rows": [
+        200,
+        201,
+        203
+      ]
+    }
+  ],
+  "remaining_failures": [
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 594,
+      "sql": "create table t13(\na int primary key,\nb varchar(100),\nc varchar(100),\nd int,\nunique key uk_d(d),\nkey idx_b(b),\nfulltext index ftidx(b, c)\n);",
+      "actual": "table constraint is not implemented",
+      "category": "FULLTEXT INDEX 未实现"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 601,
+      "sql": "select\nindex_name,\ncolumn_name,\nif(index_type = '', '<empty>', index_type) as index_type\nfrom\ninformation_schema.statistics where table_schema = 'db6' and table_name = 't13'\norder by index_name, seq_in_index;",
+      "actual": "➤ index_name[12,-1,0]  ¦  column_name[12,-1,0]  ¦  index_type[12,-1,0]",
+      "category": "FULLTEXT 建表失败后的 statistics 空结果级联"
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "row": 602,
+      "sql": "drop table t13;",
+      "actual": "no such table db6.t13",
+      "category": "FULLTEXT 建表失败后的 DROP TABLE 级联"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 142,
+      "sql": "set @idxsql = concat(\"select count(*) from `\", (SELECT index_table_name FROM mo_catalog.mo_indexes WHERE column_name = 'lmethod'), \"`\");",
+      "actual": "subqueries are not implemented here",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 143,
+      "sql": "prepare err1 from @novar;",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 6 near \"@novar;\";",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 144,
+      "sql": "prepare s1 from @idxsql;",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 7 near \"@idxsql;\";",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 145,
+      "sql": "execute s1;",
+      "actual": "invalid state prepared statement 's1' does not exist",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口"
+    },
+    {
+      "scope": "ddl/create_index.sql",
+      "row": 146,
+      "sql": "drop prepare s1;",
+      "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 12 near \" prepare s1;\";",
+      "category": "mo_indexes 与会话变量/PREPARE 缺口"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 13,
+      "sql": "ALTER TABLE t1 DROP PRIMARY KEY, ADD PRIMARY KEY (id, id2);",
+      "actual": "SQL statement is not implemented",
+      "category": "DROP/ADD PRIMARY 多操作 ALTER 未实现"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 14,
+      "sql": "show index from t1;",
+      "actual": "➤ Table[12,-1,0]  ¦  Non_unique[-5,64,0]  ¦  Key_name[12,-1,0]  ¦  Seq_in_index[4,32,0]  ¦  Column_name[12,-1,0]  ¦  Collation[12,-1,0]  ¦  Cardinality[-5,64,0]  ¦  Sub_part[12,-1,0]  ¦  Packed[12,-1,0]  ¦  Null[12,-1,0]  ¦  Index_type[12,-1,0]  ¦  Comment[1,0,0]  ¦  Index_comment[12,-1,0]  ¦  Index_params[12,-1,0]  ¦  Visible[12,-1,0]  ¦  Expression[12,-1,0]  𝄀\nt1  ¦  1  ¦  idx1  ¦  1  ¦  name  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦  YES  ¦    ¦    ¦    ¦    ¦  YES  ¦  name  𝄀\nt1  ¦  0  ¦  PRIMARY  ¦  1  ¦  id  ¦  A  ¦  0  ¦  NULL  ¦  NULL  ¦    ¦    ¦    ¦    ¦    ¦  YES  ¦  id",
+      "category": "多操作 ALTER 未执行后的 SHOW 状态差异"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 15,
+      "sql": "show create table t1;",
+      "actual": "➤ Table[12,-1,0]  ¦  Create Table[12,-1,0]  𝄀\nt1  ¦  CREATE TABLE `t1` (\\n  `id` varchar(20) NOT NULL,\\n  `name` varchar(255) DEFAULT NULL,\\n  `age` int DEFAULT NULL,\\n  `id2` varchar(20) DEFAULT NULL,\\n  PRIMARY KEY (`id`),\\n  KEY `idx1` (`name`)\\n)",
+      "category": "多操作 ALTER 未执行后的 SHOW 状态差异"
+    },
+    {
+      "scope": "ddl/secondary_index_alter.sql",
+      "row": 16,
+      "sql": "select name, type, column_name from mo_catalog.mo_indexes mi where name=\"idx1\";",
+      "actual": "➤ name[12,-1,0]  ¦  type[12,-1,0]  ¦  column_name[12,-1,0]  𝄀\nidx1  ¦  MULTIPLE  ¦  name  𝄀\nidx1  ¦  MULTIPLE  ¦  __mo_alias_id",
+      "category": "多操作 ALTER 未执行后的旧主键目录级联"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 154,
+      "sql": "select * from (t1 join t2 on t1.a = t2.a);",
+      "actual": "joins, table aliases and table functions are not implemented",
+      "category": "括号 JOIN 来源未实现"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 169,
+      "sql": "select * from t1,t2 join t3 on a=b;",
+      "actual": "mixing comma sources and JOIN is not implemented",
+      "category": "逗号与 JOIN 混用未实现"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 176,
+      "sql": "insert into t2 select result/100,result%100 from generate_series(1,10000,1) g;",
+      "actual": "Data truncation: value is out of range or has wrong type for a",
+      "category": "generate_series 算术写入转换差异"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 177,
+      "sql": "select t1.a,t1.b from t1 join t2 on t1.b=t2.a and t1.b=t2.b order by t1.a desc limit 4;",
+      "actual": "➤ a[4,32,0]  ¦  b[4,32,0]",
+      "category": "大结果 JOIN 写入后的空结果差异"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 178,
+      "sql": "select t2.a,t2.b from t2 join t1 on t2.a=t1.b and t2.b=t1.a order by t2.a desc limit 4;",
+      "actual": "➤ a[4,32,0]  ¦  b[4,32,0]",
+      "category": "大结果 JOIN 写入后的空结果差异"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 185,
+      "sql": "select t1.a,t1.b,t2.a,t2.b from t1 left join t2 on t1.b=t2.b order by t1.b desc limit 4;",
+      "actual": "join candidate processing exceeds 128 MiB",
+      "category": "JOIN 候选处理预算"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 186,
+      "sql": "select t1.a,t1.b,t2.a,t2.b from t1 right join t2 on t1.b=t2.b order by t1.b desc limit 4;",
+      "actual": "join candidate processing exceeds 128 MiB",
+      "category": "JOIN 候选处理预算"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 187,
+      "sql": "select * from t1 where t1.b in (select b from t2) order by t1.b desc limit 4;",
+      "actual": "subqueries exceed 1000000 comparison budget",
+      "category": "子查询比较预算"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 188,
+      "sql": "select * from t1 where t1.b not in (select b from t2) order by t1.b desc limit 4;",
+      "actual": "subqueries exceed 1000000 comparison budget",
+      "category": "子查询比较预算"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 192,
+      "sql": "select * from mo_catalog.mo_indexes where name = 'idx1' and table_id = (select rel_id from mo_catalog.mo_tables where relname = 't1');",
+      "actual": "complete system table columns are not implemented",
+      "category": "mo_indexes 完整通配列未实现；相关标量子查询被该前置拒绝遮蔽"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 199,
+      "sql": "create table x2 as select * from x1 limit 10;",
+      "actual": "statement contains unsupported clauses",
+      "category": "CTAS LIMIT 未实现"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 200,
+      "sql": "select count(*) from x2 inner join x1 on x1.a = x2.a;",
+      "actual": "no such table join.x2",
+      "category": "CTAS 失败后的缺表级联"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 201,
+      "sql": "select * from x2 inner join x1 on x1.a = x2.a order by x1.a limit 10;",
+      "actual": "no such table join.x2",
+      "category": "CTAS 失败后的缺表级联"
+    },
+    {
+      "scope": "join/join.sql",
+      "row": 203,
+      "sql": "drop table x2;",
+      "actual": "no such table join.x2",
+      "category": "CTAS 失败后的缺表级联"
+    }
+  ],
+  "remaining_failures_verification": "26 条的 scope、行号、SQL 和实际结果均与上一候选对应 error.txt 完全一致，沿用已复核分类；本块没有扩展这些独立缺口",
+  "product_and_test_sha256": {
+    "crates/kernel/src/catalog_query.rs": "df1f10d1d408b6f8e2f4ca532c170c5a5436353b95a781ddc266d000d70e3056",
+    "crates/kernel/src/engine.rs": "ffa4d63d4da5d922a2570ddea8181b6372630ed072fce5e57d1d630ef142c795",
+    "crates/kernel/src/engine/relation_catalog.rs": "0020fcc2838b6cce0160091f3e7973994a511715e6f575618a324efad430f5a0",
+    "crates/kernel/src/engine/role_inheritance.rs": "e4cf8d2734d061bfd5c71d3ffca8a5eaab47cad9227df9af1d0d80cefe4ff133",
+    "crates/kernel/src/engine/temporary.rs": "1082a0dc58ed76781d5fbcb5fdbd1359282601e5490e2d09d1cb0be9b6eb99cf",
+    "crates/kernel/src/ownership.rs": "a733118b35ab9c0981f9c3beb01afc9353f70ab44e818d455dfdafae5df9a62c",
+    "crates/kernel/src/schema.rs": "c104266f0d6ce8f67855ce59aa5b6ba82195f41540b6335a9c50617831a463ce",
+    "crates/kernel/src/sql.rs": "064c206c921ff42c60d0eb13cc42cc0782fb70cba16ab7687efb49b88fc0f180",
+    "crates/kernel/src/storage.rs": "77859197c9bac1f3130be7af9906c480859a4ba68ae80f15ff231da7b02efee4",
+    "crates/kernel/src/types.rs": "2846a1db8f1613de6d97672be3a12289d19facb692d8efab10bf63353d73f4f3",
+    "crates/kernel/src/write.rs": "a1c3d916348ea9653b3913dc7e2f3fe6273f751e1348d04e3471d30028b9618b",
+    "crates/kernel/tests/index_options.rs": "5d7fdcd6c045367c32c0ea686db00147976184f5380c3175f3c938b26f991b7b"
+  },
+  "development_failures": [
+    {
+      "command": "cargo test -p mors-kernel --test create_index --test relation_catalog --test show_index",
+      "failure": "初轮 relation_catalog 两项报 index option binding does not match table constraints",
+      "cause": "右括号深度比较和 CREATE TABLE 定义段逗号处理错误",
+      "fix": "右括号按 open+1 深度匹配，深度 1 的逗号只推进分段，右括号停止",
+      "rerun": "相关索引测试、词法单测及最终 41 项守护通过"
+    },
+    {
+      "command": "索引选项差异复核与 index_options 窄测",
+      "failure": "重复 USING HASH USING BTREE 可能让后值覆盖非法算法；新测试初稿另有格式版本、SHOW INDEX 行数和副本同名索引查询假设错误",
+      "fix": "保留任一非法算法并补拒绝测试；按既有 schema 的实际 v62、PRIMARY+二级两行及原表 JOIN 限定修正测试",
+      "rerun": "最终 index_options 2 项及完整守护通过"
+    },
+    {
+      "command": "cargo clippy -p mors-kernel --lib --test index_options ... --locked -- -D warnings",
+      "failure": "sql.rs 的 ALTER 索引选项扫描触发 collapsible_if",
+      "fix": "合并条件，不改变扫描语义",
+      "rerun": "严格 Clippy 通过，随后完整测试与 release build 通过"
+    },
+    {
+      "command": "rtk cargo test -p mors-kernel --test index_options --test create_index --test relation_catalog --test show_index --test composite_primary_key --test alter_column_reshape --test joins --test account_drop --test temporary_tables --test tenant_namespaces",
+      "failure": "一次 Clippy 后串联命令以 101 退出，精简日志只显示 Clippy 通过，没有失败测试详情；原因 Unverified",
+      "fix": "使用 rtk proxy 获取完整测试输出，不修改产品代码",
+      "rerun": "同一源码上 10 个集成套件 40 通过、3 个旧 reader 条件忽略，随后 lib 单测通过"
+    }
+  ],
+  "rust_validation": {
+    "passed": 41,
+    "failed": 0,
+    "ignored": 3,
+    "commands": [
+      "cargo test -p mors-kernel --test index_options --test create_index --test relation_catalog --test show_index --test composite_primary_key --test alter_column_reshape --test joins --test account_drop --test temporary_tables --test tenant_namespaces",
+      "cargo test -p mors-kernel --lib index_option_extraction_tracks_secondary_constraints"
+    ],
+    "ignored_reason": "3 项分别要求 MORS_OLD_BINARY 指向旧 released/v58/v8 reader，本轮未运行",
+    "coverage": [
+      "CREATE INDEX、表内 INDEX/UNIQUE 和单操作 ALTER ADD 的 COMMENT/USING BTREE 绑定",
+      "mo_indexes、三表 JOIN、statistics、SHOW CREATE 和 SHOW INDEX 同源投影",
+      "重启、SHOW CREATE DDL 重放、DROP 索引、Unicode/引号/反斜杠注释往返",
+      "HASH/重复非法 USING/未知选项/PRIMARY COMMENT/2049 字注释拒绝",
+      "对象 ID、目录授权、租户隔离、DDL/DML、复合主键、事务和普通 JOIN 回归"
+    ]
+  },
+  "static_validation": {
+    "cargo_fmt_check": "passed",
+    "strict_library_and_block_tests_clippy": "passed",
+    "release_build": "passed",
+    "inventory": {
+      "files": 408,
+      "physical_lines": 100781
+    },
+    "git_diff_check": "passed"
+  },
+  "not_run": [
+    "make check",
+    "1009",
+    "历史长清单",
+    "未选定的已交付 SQL 子块",
+    "全仓 Go race/vet",
+    "make experiments",
+    "3 项需要旧二进制的 reader 条件测试"
+  ],
+  "environment_limits": [
+    "未修改 official case/result/tester/comparator",
+    "未清理 target",
+    "未触碰现有 MO 容器或数据",
+    "固定 MO 既有 .worktrees/ 未跟踪目录保持原状",
+    "未实现跨租户统一事务、跨实例 Data Branch 或分布式协议"
+  ],
+  "limitations": [
+    "仅接受有界二级索引 COMMENT 和 USING BTREE；HASH/其他算法、INVISIBLE 等未知选项、PRIMARY KEY COMMENT 与 FULLTEXT 保持拒绝",
+    "sidecar 只覆盖 CREATE INDEX、表内 INDEX/UNIQUE 和单操作 ALTER ADD 的明确选项位置，不是通用索引选项语法或新类型系统",
+    "statistics 继续复用有界 18 列投影并跳过隐藏 alias，完整 mo_catalog/mo_columns/mo_indexes/information_schema 未验收",
+    "DROP/ADD PRIMARY 多操作 ALTER、会话变量/PREPARE、JOIN 来源/CTAS、预算及表达式缺口保持",
+    "重复索引诊断没有独立扩展；相关原行因前置 COMMENT 索引已存在而通过，不计独立收益",
+    "级联失败不作为独立修复收益，不把六份结果加总成完成率"
+  ],
+  "delivery_validation": {
+    "evidence_cross_check": {
+      "command": "python3 /tmp/verify_index_options_delivery.py",
+      "final": "passed",
+      "official_records": 6,
+      "classified_failures": 26,
+      "artifact_sha256_verified": 48,
+      "tester_classes_and_jars_verified": 66,
+      "product_and_test_sha256_verified": 12,
+      "successful_target_statements_verified_in_success_log": 35,
+      "previous_error_rows_directly_verified": 26
+    },
+    "evidence_generation_corrections": "首次审计生成直接比较多行 error SQL 与 tester 单行 success SQL，行 400 断言失败；按空白归一后重新核对全部目标成功语句并通过，未修改官方日志或结果",
+    "documentation_relative_links_verified": 1886,
+    "documentation_check_scope": [
+      "CHANGELOG.md",
+      "docs/adr/0071-relation-catalog.md",
+      "docs/compatibility.md",
+      "docs/mo-regression.md",
+      "docs/roadmap.md",
+      "docs/full-capability-gaps.md",
+      "docs/code-size-report.md"
+    ],
+    "block_json_files_parsed": 7,
+    "final_git_diff_check": "passed",
+    "binary_unchanged_after_documentation": true,
+    "official_inputs_unchanged_after_runs": true
+  }
+}

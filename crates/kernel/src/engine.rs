@@ -459,7 +459,7 @@ impl Session {
             crate::password_policy::Policy::default()
         };
         if !prepare
-            && matches!(&command, crate::sql::Command::Create(create) if create.temporary)
+            && matches!(&command, crate::sql::Command::Create(create, ..) if create.temporary)
             && self.temporary.is_none()
         {
             let mut temporary = temporary::Temporary::new(self.tenant)?;
@@ -969,7 +969,7 @@ impl Session {
                         && matches!(
                             command,
                             crate::sql::Command::CreateDatabase(..)
-                                | crate::sql::Command::Create(_)
+                                | crate::sql::Command::Create(..)
                                 | crate::sql::Command::CreateView(..)
                                 | crate::sql::Command::Drop(..)
                                 | crate::sql::Command::DropMany(..)
@@ -989,7 +989,7 @@ impl Session {
                     #[cfg(test)]
                     let index_create = matches!(
                         command,
-                        crate::sql::Command::Create(_) | crate::sql::Command::CreateIndex(..)
+                        crate::sql::Command::Create(..) | crate::sql::Command::CreateIndex(..)
                     );
                     #[cfg(test)]
                     let index_drop = matches!(command, crate::sql::Command::DropIndex(..));

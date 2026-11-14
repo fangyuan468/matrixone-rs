@@ -187,7 +187,52 @@ fn float_declaration(data_type: &DataType) -> Result<Option<(Kind, Option<FloatD
     Ok(Some((kind, display)))
 }
 
-pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Result<Schema> {
+fn apply_index_algorithm(options: &mut IndexOptions, algorithm: &str) -> Result<()> {
+    if !algorithm.eq_ignore_ascii_case("btree") {
+        return Err(Error::unsupported(format!(
+            "index algorithm {algorithm} is not implemented"
+        )));
+    }
+    options.algorithm = "btree".into();
+    Ok(())
+}
+
+pub(crate) fn bind_index_options(
+    algorithm: Option<&str>,
+    native: &[IndexOption],
+    extracted: Option<&IndexOptions>,
+) -> Result<IndexOptions> {
+    let mut options = extracted.cloned().unwrap_or_default();
+    if !options.algorithm.is_empty() {
+        let extracted_algorithm = options.algorithm.clone();
+        apply_index_algorithm(&mut options, &extracted_algorithm)?;
+    }
+    if let Some(algorithm) = algorithm {
+        apply_index_algorithm(&mut options, algorithm)?;
+    }
+    for option in native {
+        match option {
+            IndexOption::Using(algorithm) => {
+                apply_index_algorithm(&mut options, &algorithm.to_string())?;
+            }
+            IndexOption::Comment(comment) => options.comment.clone_from(comment),
+        }
+    }
+    if options.comment.chars().count() > 2048 {
+        return Err(Error::new(
+            20301,
+            "HY000",
+            "invalid input: comment for index is too long",
+        ));
+    }
+    Ok(options)
+}
+
+pub(crate) fn schema(
+    create: &CreateTable,
+    validate_default_values: bool,
+    extracted_index_options: &[IndexOptions],
+) -> Result<Schema> {
     if let Some(name) = &create.default_charset {
         validate_charset_name(name)?;
     }
@@ -201,6 +246,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
     let mut primary = Vec::new();
     let mut names = HashSet::new();
     let mut index_specs = Vec::new();
+    let mut extracted_index = 0;
     for (index, column) in create.columns.iter().enumerate() {
         let name = ident(&column.name.value)?;
         if !names.insert(name.clone()) {
@@ -345,7 +391,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
                 ColumnOption::Unique {
                     is_primary: false,
                     characteristics: None,
-                } => index_specs.push((None, vec![name.clone()], true)),
+                } => index_specs.push((None, vec![name.clone()], true, IndexOptions::default())),
                 _ => return Err(Error::unsupported("column option is not implemented")),
             }
         }
@@ -395,35 +441,51 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             }
         } else if let TableConstraint::Unique {
             index_name,
-            index_type: None,
+            index_type,
             columns,
             index_options,
             characteristics: None,
             nulls_distinct: NullsDistinctOption::None,
             ..
         } = constraint
-            && index_options.is_empty()
         {
+            let extracted = extracted_index_options
+                .get(extracted_index)
+                .ok_or_else(|| bad("index option binding does not match table constraints"))?;
+            extracted_index += 1;
+            let algorithm = index_type.as_ref().map(ToString::to_string);
+            let options = bind_index_options(algorithm.as_deref(), index_options, Some(extracted))?;
             index_specs.push((
                 index_name.as_ref().map(|n| n.value.clone()),
                 columns.iter().map(|c| c.value.clone()).collect(),
                 true,
+                options,
             ));
         } else if let TableConstraint::Index {
             name,
-            index_type: None,
+            index_type,
             columns,
             ..
         } = constraint
         {
+            let extracted = extracted_index_options
+                .get(extracted_index)
+                .ok_or_else(|| bad("index option binding does not match table constraints"))?;
+            extracted_index += 1;
+            let algorithm = index_type.as_ref().map(ToString::to_string);
+            let options = bind_index_options(algorithm.as_deref(), &[], Some(extracted))?;
             index_specs.push((
                 name.as_ref().map(|n| n.value.clone()),
                 columns.iter().map(|c| c.value.clone()).collect(),
                 false,
+                options,
             ));
         } else {
             return Err(Error::unsupported("table constraint is not implemented"));
         }
+    }
+    if extracted_index != extracted_index_options.len() {
+        return Err(bad("index option binding does not match table constraints"));
     }
     let indexes = index_definitions(&fields, index_specs)?;
     for (column, field) in create.columns.iter().zip(&fields) {
@@ -523,7 +585,7 @@ pub(crate) fn validate_primary(fields: &[Field], primary: &[usize]) -> Result<()
 
 pub(crate) fn index_definitions(
     fields: &[Field],
-    mut specs: Vec<(Option<String>, Vec<String>, bool)>,
+    mut specs: Vec<(Option<String>, Vec<String>, bool, IndexOptions)>,
 ) -> Result<Vec<Index>> {
     if specs.len() > 16 {
         return Err(Error::unsupported(
@@ -531,11 +593,11 @@ pub(crate) fn index_definitions(
         ));
     }
     // MO assigns generated regular-index names before generated unique names.
-    specs.sort_by_key(|(_, _, unique)| *unique);
+    specs.sort_by_key(|(_, _, unique, _)| *unique);
     // Explicit names reserve their slots even when the declaration follows an
     // unnamed index; generated names are then allocated in MO's group order.
     let mut names = HashSet::new();
-    for (name, _, _) in &specs {
+    for (name, _, _, _) in &specs {
         if let Some(name) = name {
             let name = ident(name)?;
             if !names.insert(name.clone()) {
@@ -548,7 +610,7 @@ pub(crate) fn index_definitions(
         }
     }
     let mut indexes = Vec::new();
-    for (name, columns, unique) in specs {
+    for (name, columns, unique, options) in specs {
         if columns.is_empty() || columns.len() > 16 {
             return Err(Error::unsupported("index requires 1..16 columns"));
         }
@@ -602,6 +664,8 @@ pub(crate) fn index_definitions(
             name: chosen,
             columns: indices,
             unique,
+            algorithm: options.algorithm,
+            comment: options.comment,
         });
     }
     indexes.sort_by_key(|index| !index.unique);

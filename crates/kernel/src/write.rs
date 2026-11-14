@@ -618,7 +618,7 @@ pub(crate) fn execute(
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
-        Command::Create(create) => {
+        Command::Create(create, extracted_index_options) => {
             let name = table_name(&create.name, database)?;
             protect_system_table(&view, &name)?;
             view.database_exists(name.split('.').next().unwrap())?;
@@ -634,7 +634,7 @@ pub(crate) fn execute(
                     format!("table {} already exists", name.rsplit('.').next().unwrap()),
                 ));
             }
-            let mut schema = schema(&create, true)?;
+            let mut schema = schema(&create, true, &extracted_index_options)?;
             for field in &mut schema.fields {
                 bind_timestamp_default(field, context)?;
             }
@@ -749,7 +749,7 @@ pub(crate) fn execute(
             crate::ownership::record(tx, context.tenant, &name, role)?;
             Ok(Reply::default())
         }
-        Command::CreateIndex(object, name, columns, unique) => {
+        Command::CreateIndex(object, name, columns, unique, options) => {
             let table = table_name(&object, database)?;
             protect_system_table(&view, &table)?;
             view.database_exists(table.split('.').next().unwrap())?;
@@ -777,7 +777,7 @@ pub(crate) fn execute(
             }
             let mut indexes = crate::schema::index_definitions(
                 &schema.fields,
-                vec![(Some(name), columns, unique)],
+                vec![(Some(name), columns, unique, options)],
             )?;
             let index = indexes.pop().expect("one index definition");
             let rows = view.rows(&table, cancel, None)?;

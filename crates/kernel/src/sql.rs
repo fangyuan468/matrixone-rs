@@ -268,8 +268,8 @@ pub(crate) enum Command {
     Describe(ObjectName, bool),
     ShowCreate(ObjectName),
     ShowIndex(ObjectName),
-    Create(CreateTable),
-    CreateIndex(ObjectName, String, Vec<String>, bool),
+    Create(CreateTable, Vec<IndexOptions>),
+    CreateIndex(ObjectName, String, Vec<String>, bool, IndexOptions),
     DropIndex(ObjectName, String, bool),
     AlterAddColumn(ObjectName, Field, Option<MySQLColumnPosition>),
     AlterAddPrimary(ObjectName, Vec<String>),
@@ -314,13 +314,26 @@ fn parse_with_legacy_strings(sql: &str, legacy: bool) -> Result<Statement> {
     parse_with_dialect(sql, legacy, false)
 }
 
+fn parse_details(sql: &str, legacy: bool) -> Result<(Statement, Vec<IndexOptions>)> {
+    parse_details_with_dialect(sql, legacy, false)
+}
+
 fn parse_with_dialect(sql: &str, legacy: bool, canonical: bool) -> Result<Statement> {
+    parse_details_with_dialect(sql, legacy, canonical).map(|(statement, _)| statement)
+}
+
+fn parse_details_with_dialect(
+    sql: &str,
+    legacy: bool,
+    canonical: bool,
+) -> Result<(Statement, Vec<IndexOptions>)> {
     let dialect: &dyn Dialect = if legacy {
         &MySqlDialect {}
     } else {
         &MoDialect { canonical }
     };
     let mut tokens = tokenize(sql, legacy)?;
+    let mut extracted_index_options = Vec::new();
     if !legacy {
         // MO Lexer.toFloat rejects overflowing scientific literals before
         // binding. Keep exact DECIMAL literals and persisted legacy SQL on
@@ -341,6 +354,7 @@ fn parse_with_dialect(sql: &str, legacy: bool, canonical: bool) -> Result<Statem
         normalize_cast_integer_aliases(sql, &mut tokens)?;
         normalize_create_table_charset_tokens(&mut tokens);
         normalize_key_ddl_tokens(&mut tokens);
+        extracted_index_options = normalize_index_option_tokens(&mut tokens);
         normalize_float_declaration_tokens(&mut tokens);
         for token in &mut tokens {
             if let Token::Word(word) = &token.token
@@ -382,7 +396,7 @@ fn parse_with_dialect(sql: &str, legacy: bool, canonical: bool) -> Result<Statem
     if statement.visit(&mut ExpressionDepth(0)).is_break() {
         return Err(bad(EXPRESSION_DEPTH_ERROR));
     }
-    Ok(statement)
+    Ok((statement, extracted_index_options))
 }
 
 // Adapt the parser's unexpected-token location to MO's scanner contract:
@@ -675,6 +689,255 @@ fn normalize_key_ddl_tokens(tokens: &mut Vec<TokenWithSpan>) {
     for index in removals.into_iter().rev() {
         tokens.remove(index);
     }
+}
+
+fn index_comment_literal(token: &Token) -> Option<String> {
+    match token {
+        Token::Word(Word {
+            value,
+            keyword: Keyword::NoKeyword,
+            ..
+        })
+        | Token::SingleQuotedString(value)
+        | Token::DoubleQuotedString(value)
+        | Token::UnicodeStringLiteral(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+// sqlparser 0.53 has no option storage on a plain table INDEX or CreateIndex.
+// Strip only recognized trailing index options, retaining their values for the
+// common schema binder. Unknown options remain in the token stream and fail the
+// ordinary supported-shape check instead of being silently discarded.
+fn scan_index_tail(
+    tokens: &[TokenWithSpan],
+    positions: &[usize],
+    mut cursor: usize,
+    end: usize,
+    options: &mut IndexOptions,
+    removals: &mut Vec<usize>,
+) {
+    let word = |index: usize, expected: &str| {
+        matches!(&tokens[index].token, Token::Word(word)
+            if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected))
+    };
+    while cursor + 1 < end {
+        let option = positions[cursor];
+        let value = positions[cursor + 1];
+        if word(option, "comment")
+            && let Some(comment) = index_comment_literal(&tokens[value].token)
+        {
+            options.comment = comment;
+        } else if word(option, "using")
+            && let Token::Word(algorithm) = &tokens[value].token
+            && algorithm.quote_style.is_none()
+        {
+            // Preserve an unsupported algorithm through duplicate options so a
+            // later BTREE cannot hide an earlier invalid declaration.
+            if options.algorithm.is_empty()
+                || (options.algorithm.eq_ignore_ascii_case("btree")
+                    && !algorithm.value.eq_ignore_ascii_case("btree"))
+            {
+                options.algorithm.clone_from(&algorithm.value);
+            }
+        } else {
+            break;
+        }
+        removals.extend([option, value]);
+        cursor += 2;
+    }
+}
+
+fn matching_index_rparen(
+    tokens: &[TokenWithSpan],
+    positions: &[usize],
+    depths: &[usize],
+    open: usize,
+    end: usize,
+) -> Option<usize> {
+    (open + 1..end).find(|&cursor| {
+        depths[cursor] == depths[open] + 1
+            && matches!(tokens[positions[cursor]].token, Token::RParen)
+    })
+}
+
+fn table_constraint_options(
+    tokens: &[TokenWithSpan],
+    positions: &[usize],
+    depths: &[usize],
+    start: usize,
+    end: usize,
+    removals: &mut Vec<usize>,
+) -> Option<IndexOptions> {
+    let word = |cursor: usize, expected: &str| {
+        matches!(&tokens[positions[cursor]].token, Token::Word(word)
+            if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected))
+    };
+    let mut first = start;
+    if first < end && word(first, "constraint") {
+        first += 1;
+        if first < end
+            && ![
+                "unique", "primary", "foreign", "check", "index", "key", "fulltext", "spatial",
+            ]
+            .iter()
+            .any(|keyword| word(first, keyword))
+        {
+            first += 1;
+        }
+    }
+    if first >= end || !(word(first, "unique") || word(first, "index") || word(first, "key")) {
+        return None;
+    }
+    let open = (first..end).find(|&cursor| {
+        depths[cursor] == 1 && matches!(tokens[positions[cursor]].token, Token::LParen)
+    })?;
+    let close = matching_index_rparen(tokens, positions, depths, open, end)?;
+    let mut options = IndexOptions::default();
+    scan_index_tail(tokens, positions, close + 1, end, &mut options, removals);
+    Some(options)
+}
+
+fn normalize_index_option_tokens(tokens: &mut Vec<TokenWithSpan>) -> Vec<IndexOptions> {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    let mut depths = Vec::with_capacity(positions.len());
+    let mut depth = 0usize;
+    for &index in &positions {
+        depths.push(depth);
+        match tokens[index].token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let word = |cursor: usize, expected: &str| {
+        positions.get(cursor).is_some_and(|&index| {
+            matches!(&tokens[index].token, Token::Word(word)
+                if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected))
+        })
+    };
+    let mut options = Vec::new();
+    let mut removals = Vec::new();
+    let create_table = word(0, "create")
+        && positions.iter().enumerate().any(|(cursor, &index)| {
+            depths[cursor] == 0
+                && matches!(tokens[index].token, Token::LParen)
+                && (1..cursor).any(|cursor| word(cursor, "table"))
+        });
+    if create_table {
+        let outer = (1..positions.len()).find(|&cursor| {
+            depths[cursor] == 0 && matches!(tokens[positions[cursor]].token, Token::LParen)
+        });
+        if let Some(outer) = outer {
+            let mut start = outer + 1;
+            let mut cursor = start;
+            while cursor < positions.len() {
+                let boundary = (depths[cursor] == 1
+                    && matches!(tokens[positions[cursor]].token, Token::Comma))
+                    || (depths[cursor] == 1
+                        && matches!(tokens[positions[cursor]].token, Token::RParen));
+                if boundary {
+                    if let Some(index_options) = table_constraint_options(
+                        tokens,
+                        &positions,
+                        &depths,
+                        start,
+                        cursor,
+                        &mut removals,
+                    ) {
+                        options.push(index_options);
+                    }
+                    if matches!(tokens[positions[cursor]].token, Token::RParen) {
+                        break;
+                    }
+                    start = cursor + 1;
+                }
+                cursor += 1;
+            }
+        }
+    } else if word(0, "create") && (word(1, "index") || (word(1, "unique") && word(2, "index"))) {
+        let index = if word(1, "index") { 1 } else { 2 };
+        let on =
+            (index + 1..positions.len()).find(|&cursor| depths[cursor] == 0 && word(cursor, "on"));
+        if let Some(on) = on {
+            let mut index_options = IndexOptions::default();
+            // MO accepts CREATE INDEX name USING BTREE ON table (...), while
+            // sqlparser only stores USING after the table name.
+            if on >= 2 && word(on - 2, "using") {
+                let algorithm = positions[on - 1];
+                if let Token::Word(algorithm_word) = &tokens[algorithm].token
+                    && algorithm_word.quote_style.is_none()
+                {
+                    index_options.algorithm.clone_from(&algorithm_word.value);
+                    removals.extend([positions[on - 2], algorithm]);
+                }
+            }
+            if let Some(open) = (on + 1..positions.len()).find(|&cursor| {
+                depths[cursor] == 0 && matches!(tokens[positions[cursor]].token, Token::LParen)
+            }) && let Some(close) =
+                matching_index_rparen(tokens, &positions, &depths, open, positions.len())
+            {
+                let end = (close + 1..positions.len())
+                    .find(|&cursor| matches!(tokens[positions[cursor]].token, Token::SemiColon))
+                    .unwrap_or(positions.len());
+                scan_index_tail(
+                    tokens,
+                    &positions,
+                    close + 1,
+                    end,
+                    &mut index_options,
+                    &mut removals,
+                );
+            }
+            options.push(index_options);
+        }
+    } else if word(0, "alter") && word(1, "table") {
+        if let Some(add) =
+            (2..positions.len()).find(|&cursor| depths[cursor] == 0 && word(cursor, "add"))
+            && let Some(open) = (add + 1..positions.len()).find(|&cursor| {
+                depths[cursor] == 0 && matches!(tokens[positions[cursor]].token, Token::LParen)
+            })
+        {
+            let mut first = add + 1;
+            if word(first, "constraint") {
+                first += 2;
+            }
+            if (word(first, "unique") || word(first, "index") || word(first, "key"))
+                && let Some(close) =
+                    matching_index_rparen(tokens, &positions, &depths, open, positions.len())
+            {
+                let end = (close + 1..positions.len())
+                    .find(|&cursor| {
+                        depths[cursor] == 0
+                            && matches!(
+                                tokens[positions[cursor]].token,
+                                Token::Comma | Token::SemiColon
+                            )
+                    })
+                    .unwrap_or(positions.len());
+                let mut index_options = IndexOptions::default();
+                scan_index_tail(
+                    tokens,
+                    &positions,
+                    close + 1,
+                    end,
+                    &mut index_options,
+                    &mut removals,
+                );
+                options.push(index_options);
+            }
+        }
+    }
+    for index in removals.into_iter().rev() {
+        tokens.remove(index);
+    }
+    options
 }
 
 // sqlparser 0.53 has FLOAT(M) but unit DOUBLE, so neither native variant can
@@ -1171,6 +1434,30 @@ fn legacy_dual_definitions_retain_their_original_relation() {
     assert_eq!(relation(&select.from[0]).unwrap().to_string(), "dual");
 }
 
+#[cfg(test)]
+#[test]
+fn index_option_extraction_tracks_secondary_constraints() {
+    let (_, options) = parse_details(
+        "CREATE TABLE d.t(id INT PRIMARY KEY, value INT, note VARCHAR(10), UNIQUE KEY u(value) COMMENT 'unique', KEY n(note) USING BTREE COMMENT 'ordinary')",
+        false,
+    )
+    .unwrap();
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[0].comment, "unique");
+    assert_eq!(options[0].algorithm, "");
+    assert_eq!(options[1].comment, "ordinary");
+    assert_eq!(options[1].algorithm, "BTREE");
+
+    let (_, options) = parse_details(
+        "CREATE INDEX i USING BTREE ON d.t(value) COMMENT 'created'",
+        false,
+    )
+    .unwrap();
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].comment, "created");
+    assert_eq!(options[0].algorithm, "BTREE");
+}
+
 struct Bind<'a> {
     params: &'a [Cell],
     count: usize,
@@ -1305,8 +1592,8 @@ fn compile_with_legacy_strings(
     if sql.len() > MAX_REQUEST {
         return Err(Error::resource("SQL exceeds 64 KiB"));
     }
-    let mut statement = match parse_with_legacy_strings(sql, legacy) {
-        Ok(statement) => statement,
+    let (mut statement, extracted_index_options) = match parse_details(sql, legacy) {
+        Ok(parsed) => parsed,
         Err(error) => {
             if let Some(command) = drop_index(sql)? {
                 if !params.is_empty() {
@@ -1428,7 +1715,7 @@ fn compile_with_legacy_strings(
     if let ControlFlow::Break(error) = VisitMut::visit(&mut shape, &mut shape_bind) {
         return Err(error);
     }
-    classify(shape, shape_bind.count, true)?;
+    classify_with_index_options(shape, shape_bind.count, true, &extracted_index_options)?;
     if !legacy {
         normalize_dual(&mut statement)?;
     }
@@ -1445,7 +1732,7 @@ fn compile_with_legacy_strings(
     if !prepare && count != params.len() {
         return Err(bad("parameter count mismatch"));
     }
-    classify(statement, count, false)
+    classify_with_index_options(statement, count, false, &extracted_index_options)
 }
 
 // Reserved identifier words adapted from MatrixOne's Apache-2.0-licensed
@@ -1673,6 +1960,20 @@ fn validate_union(query: &Query, count: usize, check_shape: bool, depth: usize) 
 }
 
 fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Command> {
+    classify_with_index_options(statement, count, check_shape, &[])
+}
+
+fn classify_with_index_options(
+    statement: Statement,
+    count: usize,
+    check_shape: bool,
+    extracted_index_options: &[IndexOptions],
+) -> Result<Command> {
+    let extracted_index = || {
+        extracted_index_options
+            .first()
+            .ok_or_else(|| bad("index option binding is missing"))
+    };
     let supported = |statement: &Statement, canonical: String| {
         if check_shape {
             supported(statement, canonical)
@@ -1878,8 +2179,11 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                         .unwrap_or_default()
                 ),
             )?;
-            schema(create, !check_shape)?;
-            Ok(Command::Create(create.clone()))
+            schema(create, !check_shape, extracted_index_options)?;
+            Ok(Command::Create(
+                create.clone(),
+                extracted_index_options.to_vec(),
+            ))
         }
         Statement::CreateIndex(create) if count == 0 => {
             let Some(name) = &create.name else {
@@ -1908,12 +2212,22 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                     }
                 })
                 .collect::<Result<Vec<_>>>()?;
+            let options = crate::schema::bind_index_options(
+                create.using.as_ref().map(|using| using.value.as_str()),
+                &[],
+                Some(extracted_index()?),
+            )?;
             supported(
                 &statement,
                 format!(
-                    "CREATE {}INDEX {name} ON {} ({})",
+                    "CREATE {}INDEX {name} ON {}{} ({})",
                     if create.unique { "UNIQUE " } else { "" },
                     create.table_name,
+                    create
+                        .using
+                        .as_ref()
+                        .map(|using| format!(" USING {using}"))
+                        .unwrap_or_default(),
                     create
                         .columns
                         .iter()
@@ -1927,6 +2241,7 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                 ident(&name.0[0].value)?,
                 columns,
                 create.unique,
+                options,
             ))
         }
         Statement::AlterTable {
@@ -1962,31 +2277,45 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                 }
                 AlterTableOperation::AddConstraint(TableConstraint::Index {
                     name: Some(index_name),
-                    index_type: None,
+                    index_type,
                     columns,
                     ..
                 }) => {
+                    let algorithm = index_type.as_ref().map(ToString::to_string);
+                    let options = crate::schema::bind_index_options(
+                        algorithm.as_deref(),
+                        &[],
+                        Some(extracted_index()?),
+                    )?;
                     return Ok(Command::CreateIndex(
                         name.clone(),
                         ident(&index_name.value)?,
                         columns.iter().map(|column| column.value.clone()).collect(),
                         false,
+                        options,
                     ));
                 }
                 AlterTableOperation::AddConstraint(TableConstraint::Unique {
                     index_name: Some(index_name),
-                    index_type: None,
+                    index_type,
                     columns,
                     index_options,
                     characteristics: None,
                     nulls_distinct: NullsDistinctOption::None,
                     ..
-                }) if index_options.is_empty() => {
+                }) => {
+                    let algorithm = index_type.as_ref().map(ToString::to_string);
+                    let options = crate::schema::bind_index_options(
+                        algorithm.as_deref(),
+                        index_options,
+                        Some(extracted_index()?),
+                    )?;
                     return Ok(Command::CreateIndex(
                         name.clone(),
                         ident(&index_name.value)?,
                         columns.iter().map(|column| column.value.clone()).collect(),
                         true,
+                        options,
                     ));
                 }
                 AlterTableOperation::DropColumn {
@@ -2029,7 +2358,7 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             // Reuse the AST itself: round-tripping a real string literal through
             // Display and the parser can alter escaping and default values.
             create.columns = vec![column_def.clone()];
-            let mut parsed = schema(&create, !check_shape)?;
+            let mut parsed = schema(&create, !check_shape, &[])?;
             let field = parsed.fields.remove(0);
             if (!field.nullable && field.default.is_none())
                 || field.auto_increment

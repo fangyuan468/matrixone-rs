@@ -183,6 +183,12 @@ pub(crate) struct Schema {
     #[serde(default, skip_serializing_if = "is_false")]
     pub view: bool,
 }
+#[derive(Debug, Clone, Default)]
+pub(crate) struct IndexOptions {
+    pub algorithm: String,
+    pub comment: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Index {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,6 +196,10 @@ pub(crate) struct Index {
     pub name: String,
     pub columns: Vec<usize>,
     pub unique: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub algorithm: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
 }
 
 impl Schema {

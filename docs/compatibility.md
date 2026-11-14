@@ -1,5 +1,26 @@
 # MO 替代能力矩阵
 
+Confirmed（索引选项共同绑定：COMMENT / USING BTREE，`3785ef0b…`）：固定 MO `pkg/sql/parsers/tree/create.go` 的 `Index/IndexOption/KeyType`、`pkg/sql/plan/build_ddl.go::buildRegularSecondaryIndexDef`、`pkg/sql/compile/util.go::genInsertMOIndexesSql` 和 `pkg/sql/plan/build_show_util.go::ConstructCreateTableSQL` 已核对。Rust 针对 sqlparser 0.53 未保存 trailing COMMENT/USING 及普通表内 INDEX 选项的 AST 缺口，用词法 sidecar 保留真实值，经 Command 和 `schema::index_definitions` 写入现有 `Schema.indexes`，没有另建目录或类型系统。
+
+CREATE INDEX、表内 INDEX/UNIQUE 和单操作 ALTER ADD 共用该绑定。`mo_indexes.algo/comment`、statistics 的 `INDEX_TYPE/INDEX_COMMENT`、SHOW INDEX 的 `Index_type/Index_comment` 及 SHOW CREATE 复用同一元数据；statistics 的普通 `COMMENT` 仍为空，隐藏 alias 不进入 statistics。索引 COMMENT 与 `Field.comment` 的列 COMMENT 分离，最多 2048 个 Unicode 字符并支持安全转义及 DDL 重放；USING BTREE 统一为小写 `btree`，未声明算法为空，HASH/其他算法、PRIMARY KEY COMMENT 和未知选项明确拒绝。
+
+最终同一冻结二进制 `3785ef0b4a2dbc0968fef4daf6453e772fa54cacaab5fd68741083c1518ad227` 串行回放六份未改官方原文件，均为 0 官方忽略、0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | tester / 文件状态 |
+|---|---:|---:|---|
+| `ddl/index_metadata.sql` | 86 | 3 | 1 / failed |
+| `ddl/create_index.sql` | 98 | 5 | 1 / failed |
+| `ddl/secondary_index_create.sql` | 66 | 0 | 0 / passed |
+| `ddl/secondary_index_alter.sql` | 54 | 4 | 1 / failed |
+| `ddl/primary_key_transfer.sql` | 33 | 0 | 0 / passed |
+| `join/join.sql` | 166 | 14 | 1 / failed |
+
+只有 `secondary_index_create.sql` 和 `primary_key_transfer.sql` 在本范围整文件零忽略严格完整通过。最终 **41 项 Rust 通过、3 项旧 reader 条件测试未运行**，release build、严格 Clippy、fmt、inventory 和 diff check 通过；inventory **408 个代码文件、100781 物理行**。Index JSON 的 `algorithm/comment` 可缺省，旧目录按空值读取，最大格式保持 **v66**，行键、对象 ID 和 v65/v66 reader gate 不变；全部旧 reader、真实断电及在线迁移验证未执行。
+
+`index_options_common_binding_subscope_accepted=true`、`index_comment_binding_subscope_accepted=true`、`using_btree_index_option_subscope_accepted=true`、`index_option_catalog_show_projection_subscope_accepted=true`；`selected_official_files_accepted=false`，完整索引选项和完整 mo_catalog/mo_columns/mo_indexes/information_schema/statistics 未验收。剩余失败为 FULLTEXT 及级联、会话变量/PREPARE、多操作 ALTER 和既有 JOIN/CTAS/预算类别，逐行见[回归记录](mo-regression.md#2026-11-14-索引选项共同绑定comment--using-btree)与[最终审计](../compatibility/results/2026-11-14-index-options-final-audit-macos-arm64.json)。六份结果不加总，级联失败不推算独立收益或完成率。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（持久数字关系 ID + mo_catalog 系统表 JOIN，`e5bf08f4…`）：固定 MO `pkg/catalog/types.go`、`tuplesGen.go` 使用 `uint64` 对象 ID 和保留 ID，`pkg/sql/compile/util.go::genInsertMOIndexesSql`、`ddl.go::Scope.doCreateIndex` 填充索引目录。Rust 在事务内为数据库、关系、主键和二级索引分配持久 ID，打开引擎时校验并回填旧目录；ID 与现有 Schema/Index 同属一个持久来源，没有另建目录副本。首个新 ID 为 101，删表重建取得新关系 ID，DDL 回滚沿用同事务原子性。
 
 `mo_indexes` 现有固定 15 列，`mo_tables` 和 `mo_columns` 分别提供有界 6/8 个真实字段；三者可按数字关系 ID JOIN，逐来源授权并复用同一事务 View。固定 MO `pkg/util/sysview/predefined.go::InformationSchemaStatisticsDDL` 的 18 列有界 statistics 复用相同索引投影，跳过隐藏 alias，保留真实组成列顺序和非空属性。statistics 只看调用方 account，已有物理同名表保持优先级和原授权。单表完整 `SELECT *`、目录写入及持久视图 JOIN 的拒绝边界不变。

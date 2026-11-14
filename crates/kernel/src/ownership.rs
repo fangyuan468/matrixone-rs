@@ -374,7 +374,7 @@ pub(crate) fn authorize(
         Command::Use(_) => return Err(denied()),
         Command::DropDatabase(name, _) => name.clone(),
         Command::Show(false, ..) => database.to_owned(),
-        Command::Create(create) => db_of(&table(&create.name)?),
+        Command::Create(create, ..) => db_of(&table(&create.name)?),
         Command::AlterAddColumn(name, ..)
         | Command::AlterAddPrimary(name, ..)
         | Command::AlterDropColumn(name, ..)

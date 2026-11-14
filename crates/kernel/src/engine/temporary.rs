@@ -121,7 +121,7 @@ impl Temporary {
         versions: &BTreeMap<String, u64>,
     ) -> Result<Reply> {
         let tx = self.db.begin_write().map_err(storage)?;
-        if let Command::Create(create) = &command {
+        if let Command::Create(create, ..) = &command {
             let catalog = tx.open_table(CATALOG).map_err(storage)?;
             let name = crate::schema::table_name(&create.name, context.database)?;
             if catalog.len().map_err(storage)? >= MAX_TABLES as u64
@@ -188,7 +188,7 @@ pub(super) fn target(command: &Command, view: &View<'_>, database: &str) -> Resu
         return Ok(temporary.unwrap_or(false));
     }
     let name = match command {
-        Command::Create(create) if create.temporary => {
+        Command::Create(create, ..) if create.temporary => {
             let name = crate::schema::table_name(&create.name, database)?;
             view.database_exists(name.split('.').next().unwrap())?;
             crate::write::protect_system_table(view, &name)?;

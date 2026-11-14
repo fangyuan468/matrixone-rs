@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — 索引选项共同绑定（COMMENT / USING BTREE）
+
+- Added/Changed：对照固定 MO `tree.Index/IndexOption`、`buildRegularSecondaryIndexDef`、`genInsertMOIndexesSql` 和 `ConstructCreateTableSQL`，将 CREATE INDEX、表内 INDEX/UNIQUE 及单操作 ALTER ADD 的索引 COMMENT 和 USING BTREE 沿同一 sidecar → Command → `Schema.indexes` 路径绑定。现有 `mo_indexes`、statistics、SHOW CREATE 和 SHOW INDEX 复用该来源；COMMENT 与列注释分离，BTREE 持久化为 `btree`，非法算法及未知选项继续拒绝。Index JSON 新字段可缺省，最大格式保持 v66，行键、对象 ID 和 v65/v66 reader gate 不变。
+- Validation：同一最终 `3785ef0b…` 串行回放六份未改官方原文件，全部 0 官方忽略、0 异常、0 未执行、0 解析诊断和 0 基础设施错误。`index_metadata.sql` 为 **86 成功/3 失败**，`create_index.sql` **98/5**，`secondary_index_create.sql` **66/0**，`secondary_index_alter.sql` **54/4**，`primary_key_transfer.sql` **33/0**，`join/join.sql` **166/14**；secondary_index_create 与 primary_key_transfer 整文件严格完整通过。最终 10 个 Rust 集成套件及词法单测共 **41 通过、3 个旧 reader 条件忽略**，release build、严格 Clippy、fmt、inventory 和 diff check 通过；inventory 为 408 个代码文件、100781 物理行。[逐文件结果与审计](docs/mo-regression.md#2026-11-14-索引选项共同绑定comment--using-btree)。
+- Limitations：`index_options_common_binding_subscope_accepted=true`、`index_comment_binding_subscope_accepted=true`、`using_btree_index_option_subscope_accepted=true`；六文件合范围、完整索引选项和完整系统目录未验收。FULLTEXT、其他算法、PRIMARY KEY COMMENT、INVISIBLE、多操作 ALTER、会话变量/PREPARE 及既有 JOIN/CTAS/预算缺口保留；重复索引诊断没有独立扩展，级联行不计独立收益，不加总六份结果或推算完成率。未跑 make check、1009、历史长清单、其他已交付 SQL 子块或旧 reader 条件测试；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-14 — 持久数字关系 ID + mo_catalog 系统表 JOIN
 
 - Added/Changed：对照固定 MO `pkg/catalog/{types.go,tuplesGen.go,catalog.go}`、`pkg/frontend/predefined.go`、`pkg/sql/compile/{util.go,ddl.go}` 与 `pkg/util/sysview/predefined.go`，在事务内为数据库、表、主键和二级索引分配持久数字 ID，打开引擎时校验并回填旧目录；复用现有 `Schema.primary/indexes/fields` 投影 `mo_indexes/mo_tables/mo_columns`，支持逐来源鉴权 JOIN，并提供有界 18 列 `information_schema.statistics`。首个新 ID 为 101，最大格式保持 v66，行键及 v65/v66 reader gate 不变，无新依赖或 ABI 变化。

@@ -259,6 +259,8 @@ struct IndexColumn<'a> {
     id: u64,
     name: &'a str,
     kind: &'static str,
+    algorithm: &'a str,
+    comment: &'a str,
     column: &'a str,
     position: usize,
     nullable: bool,
@@ -280,6 +282,8 @@ fn visit_index_columns(
                 id,
                 name: "PRIMARY",
                 kind: "PRIMARY",
+                algorithm: "",
+                comment: "",
                 column: &field.name,
                 position,
                 nullable: field.nullable,
@@ -310,6 +314,8 @@ fn visit_index_columns(
                 id,
                 name: &index.name,
                 kind,
+                algorithm: &index.algorithm,
+                comment: &index.comment,
                 column: &field.name,
                 position,
                 nullable: field.nullable,
@@ -327,6 +333,8 @@ fn visit_index_columns(
                 id,
                 name: &index.name,
                 kind,
+                algorithm: &index.algorithm,
+                comment: &index.comment,
                 column: &alias,
                 position: index.columns.len(),
                 nullable: true,
@@ -369,7 +377,14 @@ fn index_rows(
         let table_id = persistent_id(schema.id, "relation")?;
         let database_id = persistent_id(schema.database_id, "database")?;
         visit_index_columns(&schema, &mut |index| {
-            budget.charge(index.name.len() + index.kind.len() + index.column.len() + 96)?;
+            budget.charge(
+                index.name.len()
+                    + index.kind.len()
+                    + index.algorithm.len()
+                    + index.comment.len()
+                    + index.column.len()
+                    + 96,
+            )?;
             budget.push(
                 &mut rows,
                 vec![
@@ -378,12 +393,12 @@ fn index_rows(
                     Cell::UInt(database_id),
                     Cell::Text(index.name.into()),
                     Cell::Text(index.kind.into()),
-                    Cell::Text(String::new()),
+                    Cell::Text(index.algorithm.into()),
                     Cell::Text(String::new()),
                     Cell::Text(String::new()),
                     Cell::Int(1),
                     Cell::Int(0),
-                    Cell::Text(String::new()),
+                    Cell::Text(index.comment.into()),
                     Cell::Text(index.column.into()),
                     Cell::Int((index.position + 1) as i64),
                     Cell::Null,
@@ -485,7 +500,13 @@ fn statistics_rows(
                 return Ok(());
             }
             budget.charge(
-                database.len() + table.len() + index.name.len() + index.column.len() + 64,
+                database.len()
+                    + table.len()
+                    + index.name.len()
+                    + index.algorithm.len()
+                    + index.comment.len()
+                    + index.column.len()
+                    + 64,
             )?;
             budget.push(
                 &mut rows,
@@ -507,9 +528,9 @@ fn statistics_rows(
                     Cell::Null,
                     Cell::Null,
                     Cell::Text(if index.nullable { "YES" } else { "" }.into()),
+                    Cell::Text(index.algorithm.into()),
                     Cell::Text(String::new()),
-                    Cell::Text(String::new()),
-                    Cell::Text(String::new()),
+                    Cell::Text(index.comment.into()),
                     Cell::Text("YES".into()),
                     Cell::Null,
                 ],

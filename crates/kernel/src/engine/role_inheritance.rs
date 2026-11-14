@@ -567,7 +567,7 @@ pub(super) fn authorize(
         }
         use crate::database_privileges::Privilege;
         let privilege = match command {
-            crate::sql::Command::Create(create) => {
+            crate::sql::Command::Create(create, ..) => {
                 let table = crate::schema::table_name(&create.name, database)?;
                 Some((
                     Privilege::CreateTable,
