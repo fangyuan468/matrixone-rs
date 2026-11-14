@@ -107,6 +107,20 @@ pub(crate) fn row_values(expr: &Expr) -> &[Expr] {
     }
 }
 
+fn contains_subquery(expr: &Expr) -> bool {
+    visit_expressions(expr, |expr| {
+        if matches!(
+            expr,
+            Expr::Subquery(_) | Expr::Exists { .. } | Expr::InSubquery { .. }
+        ) {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    })
+    .is_break()
+}
+
 fn reject_json(kind: &Kind) -> Result<()> {
     if *kind == Kind::Json {
         return Err(Error::unsupported("JSON operation is not implemented"));
@@ -656,6 +670,11 @@ fn validate_expr_with(
                     format!("Operand should contain {} column(s)", left.len()),
                 ));
             }
+            if contains_subquery(expr) {
+                return Err(Error::unsupported(
+                    "not supported: a quantified subquery's left operand can't contain subquery",
+                ));
+            }
             let text = |kind: &Kind| matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_));
             let scalar = |kind: &Kind| {
                 kind.is_number()
@@ -675,6 +694,8 @@ fn validate_expr_with(
                     Kind::Int | Kind::Int8 | Kind::Int16 | Kind::Int24 | Kind::Int32
                 )
             };
+            let epoch_numeric =
+                |kind: &Kind| kind.is_integer() || matches!(kind, Kind::Decimal(..));
             let row_valued = left.len() > 1;
             for (index, ((left_expr, left), field)) in
                 left.iter().zip(&kinds).zip(&right.fields).enumerate()
@@ -708,11 +729,19 @@ fn validate_expr_with(
                         (left, &field.kind),
                         (left, Kind::Decimal(..)) if left.is_integer()
                     ));
+                let epoch_comparison = (matches!(left, Kind::DateTime(_) | Kind::Timestamp(_))
+                    && epoch_numeric(&field.kind))
+                    || (matches!(&field.kind, Kind::DateTime(_) | Kind::Timestamp(_))
+                        && epoch_numeric(left));
                 let null_subquery = matches!(subquery.body.as_ref(), SetExpr::Select(select)
                     if matches!(select.projection.get(index), Some(SelectItem::UnnamedExpr(value) | SelectItem::ExprWithAlias { expr: value, .. }) if null_literal(value)));
                 if !scalar(left)
                     || !scalar(&field.kind)
-                    || (!null_literal(left_expr) && !null_subquery && !exact && !direct_numeric)
+                    || (!null_literal(left_expr)
+                        && !null_subquery
+                        && !exact
+                        && !direct_numeric
+                        && !epoch_comparison)
                 {
                     return Err(Error::unsupported(
                         "IN subquery comparison between these types is not implemented",

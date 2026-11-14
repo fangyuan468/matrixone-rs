@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — IN 量化左操作数形状与 epoch 时间数值比较对齐
+
+- Added/Changed：对照固定 MO `flatten_subquery.go::flattenSubquery/generateRowComparison`、`type_check.go::fixedTypeCastRule1` 和 `datetime.go/timestamp.go` 的 epoch 微秒规则，在 `bind.rs` 对 IN 左操作数中的 Subquery/Exists/InSubquery 统一拒绝，并开放整数/DECIMAL 与 DATETIME/TIMESTAMP 的双向标量及行值比较。`expr.rs` 复用现有时间主键微秒和 DECIMAL 比较；`engine/subquery.rs` 的 MARK、物化、哈希回退、OuterScope、事务 View 和预算不变，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `e085fa80…` 串行回放未改 `subquery/subquery-with-in.sql` **696 成功/18 失败/21 官方忽略**，第 339、624、634 行直接成功，新增成功 3 条、丢失成功 0 条、新增失败 0 条，其余失败字段逐字一致。`join/join.sql` **172/8/0**，成功及失败日志逐字一致，第 187–188 行共享 IN 保持。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。八项 IN 相关守护及 REAL 各 1 项通过；make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104162 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-in-量化左操作数形状与-epoch-时间数值比较对齐)。
+- Limitations：`quantified_in_left_operand_shape_accepted=true`、`in_epoch_temporal_numeric_comparison_accepted=true`，既有括号 IN、REAL 声明、DML IN、UNION 对齐、独立/相关 IN 子范围保持接受；完整 IN 类型系统、ANY/SOME/ALL、两文件合范围、子查询、JOIN、DML、REAL、UNION 和 wire 未验收。DATE/TIME/浮点组合、HAVING 与诊断、括号 UNION、CTAS、其他 JOIN 类别、spill、事务隔离与锁、协议及持久恢复保持缺口。完整 `predicate_subqueries` 未重跑，上一候选 14 通过/3 失败不计入本块。lib+predicate_subqueries+scalar_float 的 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — 多层括号标量 IN/NOT IN 子查询形状归一
 
 - Added/Changed：对照固定 MO `mysql_sql.y::select_with_parens/col_tuple` 的递归 `ParenSelect` 与 `base_binder.go::baseBindSubquery`，在 `sql.rs::Bind::pre_visit_expr` 归一 sqlparser 0.53 的括号差异：`IN ((SELECT ...))` 的单元素 `InList(Subquery)` 及更深 `Nested` 链恢复为 `InSubquery`，保留左表达式与 `negated`。普通括号值和多元素列表不变；执行继续复用 `engine/subquery.rs` 的物化缓存、MARK 三态、独立哈希、OuterScope、事务 View 和预算，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

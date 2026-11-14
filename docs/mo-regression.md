@@ -1,5 +1,32 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 IN 量化左操作数形状与 epoch 时间数值比较对齐
+
+Confirmed（有界共同机制，`e085fa80…`）：固定 MO `pkg/sql/plan/flatten_subquery.go::flattenSubquery` 在 `subquery.Child` 含任意 SubqueryRef 时返回 `not supported: a quantified subquery's left operand can't contain subquery`；`pkg/sql/plan/utils.go::hasSubquery` 递归检查函数参数和 List。随后 `generateRowComparison` 对 IN/NOT IN 逐列生成等值比较，行值逐列 AND，由普通函数绑定处理类型转换。
+
+`pkg/sql/plan/function/type_check.go::fixedTypeCastRule1` 将整数/DECIMAL 与 DATETIME/TIMESTAMP 的双向比较对齐到 DECIMAL；`pkg/container/types/datetime.go::ToDecimal64` 和 `timestamp.go::UnixToDecimal64` 使用 Unix epoch 微秒。Rust 没有 MO 的计划展开节点，因此在现有 `bind.rs` IN 分支完成左右 schema 和列数绑定后，以 sqlparser `visit_expressions` 检查 Subquery/Exists/InSubquery，再应用同一类型规则，不移植计划树或向量算子。
+
+`expr.rs::compare_epoch_temporal` 复用 `datetime::primary` 和 `timestamp::primary` 取得微秒，整数经 `decimal::coerce(18,0)` 后由 `decimal::compare` 精确比较，DECIMAL 直接比较，反向操作数反转 Ordering。`engine/subquery.rs` 未改：哈希键类型不一致自动回退原 MARK 扫描，单列/行值物化、OuterScope、事务 View、逐来源鉴权、取消和预算保持。REAL 声明、括号 IN、UPDATE/DELETE IN 和 UNION 对齐路径均未改，无新依赖、执行器、线程、ABI、wire、spill 或格式变化，最大格式 v66。
+
+只接受 IN/NOT IN 量化左操作数共同拒绝，以及整数/DECIMAL 与 DATETIME/TIMESTAMP 的标量、行值、双向、NULL 和哈希回退子范围。DATE、TIME、浮点组合、ANY/SOME/ALL 执行、HAVING 与相关诊断、括号 UNION、1123/1124、CTAS 和其他 JOIN 类别不在本块。
+
+最终同一冻结二进制 `e085fa8039fefc2dca85e3fe1883683380e1482e63fc448555ac2812085f94cc`（mtime `2026-11-15 05:24:57 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-in-comparison-subquery-with-in-final-regression-macos-arm64.json) | 696 | 18 | 21 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-in-comparison-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。相对紧邻候选 `bf843880…`，subquery **3 条新增成功、0 条丢失成功、0 条新增失败**：第 **339** 行由 epoch 时间数值行比较直接恢复，第 **624、634** 行由量化左操作数共同语义拒绝及 MO 诊断对齐直接恢复，无级联收益。其余 **18** 条的 SQL、expected、actual 与上一候选逐字一致。完整行号、SQL、旧 actual、成功日志位置及产物哈希见[机器审计](../compatibility/results/2026-11-15-in-comparison-final-audit-macos-arm64.json)。
+
+join 第 187–188 行共享单列 IN/NOT IN 保持成功，8 条失败及整个成功日志与上一候选逐字一致。subquery 剩余 **18** 条逐行归类为：其他表达式或子查询类型边界 **4**、诊断差异 **10**、结果或元数据差异 **1**、二级索引写预算 **1**、`mo_ctl FLUSH` **1**、UNION 解析 **1**。ANY/SOME、HAVING、括号 UNION、诊断和 JOIN 其他类别均未扩围修复。
+
+新增 `quantified_in_rejects_left_operands_containing_subqueries` **1/1**，覆盖官方标量及行值左操作数、EXISTS 和 prepare/execute；新增 `in_subqueries_align_epoch_temporal_and_numeric_values` **1/1**，覆盖整数/DECIMAL 与 DATETIME/TIMESTAMP 双向 IN、行值、NULL 和哈希回退。既有括号 IN、相关 IN、UNION IN、独立单列哈希、独立行值 MARK、DML IN 和 REAL 各 **1/1** 通过。完整 `predicate_subqueries` 本块未重跑，上一候选 **14 通过、3 失败**仅是历史记录，不计为本块通过或新增失败。
+
+make build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、104162 物理行**。lib+predicate_subqueries+scalar_float 的定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets` 严格门禁。开发期浮点字面量夹具改为显式 DECIMAL CAST，未扩展浮点规则；中间候选 `6fa4094e…` 因两条语义拒绝缺少 MO 前缀只达到 694/20/21，补齐共同错误出口后重新冻结 final2 并完整重跑两份官方文件，中间候选不计入最终收益。
+
+`quantified_in_left_operand_shape_accepted=true`、`in_epoch_temporal_numeric_comparison_accepted=true`、`nested_parenthesized_scalar_in_shape_accepted=true`，既有 REAL 声明、DML IN、UNION 对齐、独立单列/行值 IN 与相关外层引用子范围保持接受；`any_some_quantified_comparison_accepted=false`、`full_in_comparison_type_support=false`、`nested_parenthesized_union_parser_accepted=false`、`selected_official_files_accepted=false`、`full_dml_support=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_real_type_semantics_accepted=false`、`full_wire_metadata_verified=false`。两份结果不加总，rightjoin/fullouterjoin 未重跑。完整 IN 类型系统、ANY/SOME/ALL、完整诊断、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议和持久恢复保持缺口。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 多层括号标量 IN/NOT IN 子查询形状归一
 
 Confirmed（有界共同机制，`bf843880…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::select_with_parens` 以 `'(' select_with_parens ')'` 递归生成 `ParenSelect`，`col_tuple` 的 IN 右侧可为 subquery；`pkg/sql/plan/base_binder.go::baseBindSubquery` 对 `ParenSelect` 和 `Select` 都进入 `bindSelect`，IN/NOT IN 分支设置对应 SubqueryRef 并绑定左操作数。括号层数不改变子查询归属或成员语义。

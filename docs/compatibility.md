@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（IN 量化左操作数形状与 epoch 时间数值比较对齐，`e085fa80…`）：固定 MO `plan/flatten_subquery.go::flattenSubquery` 拒绝左操作数中的任意 SubqueryRef，`generateRowComparison` 再逐列绑定等值比较；`plan/function/type_check.go::fixedTypeCastRule1` 将整数/DECIMAL 与 DATETIME/TIMESTAMP 对齐到 DECIMAL，`container/types/{datetime,timestamp}.go` 使用 Unix epoch 微秒。
+
+`bind.rs` 在 IN 左右 schema 和列数绑定后，以 sqlparser 只读 visitor 检查左操作数的 Subquery/Exists/InSubquery，并按上述类型组合放行。`expr.rs::compare_epoch_temporal` 复用 `datetime::primary`、`timestamp::primary` 和 `decimal::{coerce,compare}`，整数按 DECIMAL64 范围转换，反向比较反转 Ordering。`engine/subquery.rs` 未改，哈希键不一致继续回退原 MARK 扫描；物化、OuterScope、事务 View、鉴权、取消和预算保持。无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终同一冻结二进制 `e085fa8039fefc2dca85e3fe1883683380e1482e63fc448555ac2812085f94cc` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-in-comparison-subquery-with-in-final-regression-macos-arm64.json) | 696 | 18 | 21 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-in-comparison-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 1 / failed |
+
+相对紧邻候选，subquery **3 条新增成功、0 条丢失成功、0 条新增失败**：第 339 行由 epoch 时间数值行比较直接恢复，第 624、634 行由量化左操作数共同拒绝及 MO 诊断对齐直接恢复，无级联收益；其余 18 条 SQL、expected、actual 逐字一致，分类为其他表达式/子查询类型边界 4、诊断 10、结果/元数据 1、二级索引写预算 1、`mo_ctl FLUSH` 1、UNION 解析 1。join 第 187–188 行共享 IN/NOT IN 保持成功，8 条失败及整个成功日志逐字一致。完整证据见[回归记录](mo-regression.md#2026-11-15-in-量化左操作数形状与-epoch-时间数值比较对齐)和[机器审计](../compatibility/results/2026-11-15-in-comparison-final-audit-macos-arm64.json)。
+
+两项新增及六项既有 IN 相关守护、REAL 各 **1 项**通过，覆盖形状拒绝、标量/行值、双向时间数值比较、NULL、哈希回退、括号 IN、相关 IN、UNION IN 和 DML IN。make build、fmt、inventory、diff check 和定向 Clippy 通过；inventory 为 **408 个代码文件、104162 物理行**。lib+predicate_subqueries+scalar_float 的 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。完整 `predicate_subqueries` 未重跑，上一候选 **14 通过/3 失败**仅作历史边界保留。
+
+`quantified_in_left_operand_shape_accepted=true`、`in_epoch_temporal_numeric_comparison_accepted=true`、`nested_parenthesized_scalar_in_shape_accepted=true`，既有 REAL 声明、DML IN、UNION 对齐、独立单列/行值 IN 和相关外层引用子范围保持接受；`any_some_quantified_comparison_accepted=false`、`full_in_comparison_type_support=false`、`selected_official_files_accepted=false`、`full_dml_support=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_real_type_semantics_accepted=false`、`full_wire_metadata_verified=false`。DATE/TIME/浮点组合、ANY/SOME/ALL、HAVING 与诊断、括号 UNION、CTAS 和其他 JOIN 类别保持缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（多层括号标量 IN/NOT IN 子查询形状归一，`bf843880…`）：固定 MO `mysql_sql.y::select_with_parens` 递归构造 `ParenSelect`，`col_tuple` 允许 IN 右侧使用 subquery，`base_binder.go::baseBindSubquery` 对 `ParenSelect` 与 `Select` 都进入子查询绑定。括号层数不改变 IN/NOT IN 成员语义。
 
 sqlparser 0.53 `parser/mod.rs::parse_in` 只在 IN 左括号后直接看到 SELECT/WITH 时生成 `InSubquery`，额外括号会回退为单元素 `InList`。`sql.rs::normalize_parenthesized_in_subquery` 在现有 `Bind` visitor 中展开 Nested 链，仅在列表恰有一个 Subquery 时改写为 `InSubquery`，保留左表达式和 `negated`；普通括号值及多元素列表保持原形状。执行复用 `engine/subquery.rs` 的物化缓存、MARK 三态、独立单列/行值哈希、OuterScope、事务 View 与预算，未新增执行器、依赖、ABI、wire、spill 或格式变化，最大格式 v66。

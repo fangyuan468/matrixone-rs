@@ -730,6 +730,85 @@ fn parenthesized_in_subqueries_preserve_membership_and_outer_scopes() {
 }
 
 #[test]
+fn quantified_in_rejects_left_operands_containing_subqueries() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE t1(a INT)");
+    sql(&mut session, "CREATE TABLE t2(a INT)");
+
+    for statement in [
+        "SELECT ((SELECT 1 IN (SELECT 1 FROM t1 AS x1)) IN (SELECT 1 FROM t2 WHERE a IN (SELECT 4 FROM t1 AS x2))) AS result FROM t1 AS x3",
+        "SELECT ((36,(SELECT 1 IN (SELECT 1 FROM t1 AS x1))) IN (SELECT 36,1 FROM t2 WHERE a IN (SELECT 4 FROM t1 AS x2))) AS result FROM t1 AS x3",
+        "SELECT (EXISTS(SELECT 1)) IN (SELECT 1)",
+    ] {
+        for prepare in [false, true] {
+            let error = session.execute(statement, &[], prepare).unwrap_err();
+            assert_eq!(
+                error.message,
+                "not supported: a quantified subquery's left operand can't contain subquery",
+                "{statement}, prepare={prepare}"
+            );
+        }
+    }
+}
+
+#[test]
+fn in_subqueries_align_epoch_temporal_and_numeric_values() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE numbers(value INT)",
+        "INSERT INTO numbers VALUES(1),(2),(3),(1000001),(1000002)",
+        "CREATE TABLE dt_values(value DATETIME(6))",
+        "INSERT INTO dt_values VALUES('1970-01-01 00:00:00.000001'),('1970-01-01 00:00:00.000002'),(NULL)",
+        "CREATE TABLE ts_values(value TIMESTAMP(6))",
+        "INSERT INTO ts_values VALUES('1970-01-01 00:00:01.000001'),('1970-01-01 00:00:01.000002'),(NULL)",
+    ] {
+        sql(&mut session, statement);
+    }
+
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT value,value IN (SELECT value FROM dt_values),value NOT IN (SELECT value FROM dt_values),(value,value) IN (SELECT value,value FROM dt_values) FROM numbers WHERE value<=3 ORDER BY value",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1), Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Null, Cell::Null, Cell::Null],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT value,value IN (SELECT value FROM ts_values),(value,value) IN (SELECT value,value FROM ts_values) FROM numbers WHERE value>=1000001 ORDER BY value",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1000001), Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(1000002), Cell::Int(1), Cell::Int(1)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT 3 IN (SELECT value FROM ts_values),3 NOT IN (SELECT value FROM ts_values),CAST(1 AS DECIMAL(1,0)) IN (SELECT value FROM dt_values),CAST(1000001 AS DECIMAL(7,0)) IN (SELECT value FROM ts_values)",
+        )
+        .rows,
+        vec![vec![Cell::Null, Cell::Null, Cell::Int(1), Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT value IN (SELECT value FROM numbers) FROM dt_values WHERE value IS NOT NULL ORDER BY value",
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
 fn correlated_in_uses_outer_scopes_and_per_row_membership() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

@@ -15,6 +15,22 @@ pub(crate) fn truth(value: Cell) -> Result<Option<bool>> {
         )),
     }
 }
+
+fn compare_epoch_temporal(temporal: &Cell, other: &Cell) -> Result<Ordering> {
+    // MO compares integer/epoch-time pairs through DECIMAL64 microseconds.
+    let micros = match temporal {
+        Cell::DateTime(value) => crate::datetime::primary(value)?,
+        Cell::Timestamp(value) => crate::timestamp::primary(value)?,
+        _ => unreachable!("epoch comparison requires DATETIME or TIMESTAMP"),
+    };
+    let other = if matches!(other, Cell::Int(_) | Cell::UInt(_)) {
+        crate::decimal::coerce(other.clone(), 18, 0)?
+    } else {
+        other.clone()
+    };
+    crate::decimal::compare(&Cell::Decimal(micros.to_string()), &other)
+}
+
 pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
     match (a, b) {
         (Cell::Null, Cell::Null) => Ok(Ordering::Equal),
@@ -50,6 +66,14 @@ pub(crate) fn compare(a: &Cell, b: &Cell) -> Result<Ordering> {
         (Cell::DateTime(a), Cell::DateTime(b)) => Ok(a.cmp(b)),
         (Cell::Timestamp(a), Cell::Timestamp(b)) => Ok(a.cmp(b)),
         (Cell::Time(a), Cell::Time(b)) => Ok(a.cmp(b)),
+        (
+            Cell::DateTime(_) | Cell::Timestamp(_),
+            Cell::Int(_) | Cell::UInt(_) | Cell::Decimal(_),
+        ) => compare_epoch_temporal(a, b),
+        (
+            Cell::Int(_) | Cell::UInt(_) | Cell::Decimal(_),
+            Cell::DateTime(_) | Cell::Timestamp(_),
+        ) => compare_epoch_temporal(b, a).map(Ordering::reverse),
         (Cell::Vector(_) | Cell::Vector64(_), _) | (_, Cell::Vector(_) | Cell::Vector64(_)) => {
             crate::vector_ops::compare(a, b)
         }
