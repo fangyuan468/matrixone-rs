@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 generate_series 完整原文件块
+
+Confirmed（generate_series 原文件块，`c2eea141…`）：旧已交付二进制 `9b7c953d…` 的基线为 **29/27/0/0**。中间候选 `f5075161…` 完整执行后为 **55/1/0/0**，唯一差异是文本日期时间系列的客户端类型与小数显示；修正后在同一最终二进制 `c2eea141c4273562dfdf0e834aae5b3826a3944a332b1c9f4e85237974e22d29` 上只回放未改 `function/table_func_generate_series.test`，结果 **56/0/0/0**，严格完整新增原 34 的 **1** 份。其余 **1008** 份未执行，其中原 34 剩余 **31** 份；不同候选结果不加总。
+
+| 候选 | 二进制 SHA256 | 成功/失败/忽略/异常 | 结论 |
+|---|---|---:|---|
+| 基线 | `9b7c953d63ce66803b66a1f90d9c0336d117b99889905e6a0737d38be4100843` | 29/27/0/0 | 实现前单文件基线 |
+| 中间失败 | `f50751610fd06cfeb0e18111143b1106790f1d198e48d3d80837967d8e01520f` | 55/1/0/0 | 文本系列类型与 scale 差异；保留失败证据 |
+| 最终 | `c2eea141c4273562dfdf0e834aae5b3826a3944a332b1c9f4e85237974e22d29` | 56/0/0/0 | 严格完整；原 34 新增 1 |
+
+固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。官方 case/result SHA256 `b36f48906eddf155e5dbfb8a6d6a5e8e19240237413f058684f63ca7636b6071`，metadata comparison 开启。最终 tester exit 0，约 6.88 秒；含忽略通过、失败、异常、超时、未执行、未报告、结果解析诊断和基础设施错误分别均为 **0**。[基线](../compatibility/results/2026-11-14-series-baseline-regression-macos-arm64.json)、[中间失败](../compatibility/results/2026-11-14-series-55-of-56-regression-macos-arm64.json)、[最终机器证据](../compatibility/results/2026-11-14-series-final-regression-macos-arm64.json)及[最终审计](../compatibility/results/2026-11-14-series-final-audit-macos-arm64.json)分别留档。
+
+实现包括日期时间日历/固定间隔、文本与显式 DATETIME 输出边界、Go `math/rand` 固定种子整数/浮点流及参数诊断，以及原 case 的单存储左表相关整数 `CROSS APPLY` 执行和真实准备后的 EXPLAIN。文本起止参数按固定 MO 计划返回 VARCHAR 并按输入 scale 显示；显式 DATE/DATETIME 参数保持 DATETIME。APPLY 复用逐表鉴权、系统表可见性、取消和 JOIN 对数/字节预算。通用 `LATERAL`、`OUTER APPLY`、多左表 APPLY、其他相关表函数和持久表函数视图仍未实现。设计见 [ADR 0121](adr/0121-generated-table-functions.md)。
+
+最终源码集中重跑 **20 项 Rust，0 失败、0 忽略**：随机算法 1、系列 6、JOIN 6、派生 3、INSERT SELECT 4。release build、严格库 Clippy、fmt、inventory 和 diff check 通过；inventory 为 **402 个代码文件、96655 物理行**。随机算法保留 Go BSD 许可，无新增 crates 依赖、ABI、wire 结构或持久格式变化，格式保持 v64。
+
+审计中，首个 runner 在独立服务就绪前等待 15 秒且无日志，分类为 `blocked`，未执行 case；同一二进制随后通过 3 秒独立启动探针。使用新证据目录重试后得到上述 55/1 真实差异，修复并在新候选上重跑全部最终守护和官方文件。启动失败证据也[单独保留](../compatibility/results/2026-11-14-series-blocked-startup-regression-macos-arm64.json)。开发期编译所有权、APPLY EXPLAIN 来源假设和 Clippy 问题均已修正；辅助行数统计的首次 `python3` 命令因正则未匹配退出，改按 Markdown 尾列解析，以上失败均不计为通过证据。
+
+`accepted_generate_series_file=true`、`selected_scope_accepted=true` 仅指这一份原文件；`original_34_executed=1`、`original_34_newly_strict_complete=1`、`original_34_unexecuted=31`，`string_expansion_stage_accepted=false`。完整 MO 替代、通用 APPLY、其他表函数和完整 wire 未宣称完成。未跑 make check、1009、历史长清单、已交付 INSERT/JSON/LIMIT 子块、全仓 Go race/vet 或 make experiments。
+
+tester diff SHA256 `5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a`、classes/JAR `bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b` 与基线一致；本轮未改官方输入、tester、协议比较或 wire。未清理 target，未触碰现有 MO 容器或数据，未部署。
+
 ## 2026-11-14 LIMIT/OFFSET 与行流执行
 
 Confirmed（LIMIT/OFFSET 子块，`9b7c953d…`）：旧已交付二进制 `ae592551…` 的基线为 **7/20/0/0**，20 处失败归为逗号 OFFSET 未接入、系列/派生整批物化和有界排序三类根因。最终同一冻结二进制 `9b7c953d63ce66803b66a1f90d9c0336d117b99889905e6a0737d38be4100843` 只回放未改 `dml/select/limit.sql`，结果 **27/0/0/0**，严格完整新增原 34 的 **1** 份。其余 **1008** 份未执行，其中原 34 剩余 **32** 份；不同候选结果不加总。

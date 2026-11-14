@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（generate_series 原文件块，`c2eea141…`）：未改 `function/table_func_generate_series.test` 从旧候选 **29/27/0/0** 到最终 **56/0/0/0**，原 34 新增严格完整 **1** 份、剩余 **31** 份未在本候选执行。日期时间系列、固定种子随机表函数、相关整数 `CROSS APPLY` 与对应 EXPLAIN 已在该原文件边界内接受；20 项最小 Rust 守护及 build/Clippy/fmt/inventory/diff check 通过。
+
+文本起止参数的计划输出为 VARCHAR，按起止文本最大 scale 显示；显式 DATE/DATETIME 参数保持 DATETIME。随机实现移植 Go `math/rand` 并保留 BSD 许可。APPLY 仅限一个存储左表和一个相关整数系列右来源，复用真实准备、逐表鉴权、系统表可见性、取消与 JOIN 预算；通用 `LATERAL`、`OUTER APPLY`、多左表 APPLY、其他相关表函数和持久表函数视图仍是缺口。未新增依赖、ABI、wire 结构或持久格式变化，格式保持 v64。
+
+最终候选只执行这一份官方原文件；其余 1008 份未执行，字符串整块和完整 MO 替代未验收。首个 runner 启动超时及中间 55/1 候选均留档，不与最终结果加总。未跑 make check、1009、历史长清单、已交付 INSERT/JSON/LIMIT 子块、全仓 Go race/vet 或 make experiments；未触碰现有 MO 容器或数据。[逐文件证据与审计](mo-regression.md#2026-11-14-generate_series-完整原文件块)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（LIMIT/OFFSET 子块，`9b7c953d…`）：完整 UINT64 OFFSET、存储/派生/聚合/整数系列行流和稳定 Top-K 已实施，官方 `dml/select/limit.sql` 27/27。普通客户端最终结果预算保持；INSERT SELECT 仍保存转换行与序列化写集，无通用流式写集或 spill。以下历史候选中的系列十万行预检、派生累计物化及 INSERT SELECT 4/16 MiB 限制由 [ADR 0120](adr/0120-streaming-limit.md) 接续，不据此宣称完整大结果能力。
 
 

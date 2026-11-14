@@ -220,8 +220,7 @@ fn execute(
             unreachable!()
         };
         let series = crate::series::source(&select.from[0])?.unwrap();
-        let range = series.plan(context, prepare)?;
-        let schema = crate::series::schema();
+        let (generated, schema) = series.plan(context, prepare)?;
         let bound = crate::relation_bind::query(query, false)?;
         if crate::aggregate::needed(&bound) {
             let (rewritten, output, plan) =
@@ -243,7 +242,12 @@ fn execute(
                     sink,
                     |_, _, emit, precheck| {
                         let rows = plan.execute_with(
-                            |source| range.unwrap().for_each(&session.cancel, source),
+                            |source| {
+                                generated
+                                    .as_ref()
+                                    .unwrap()
+                                    .for_each(&session.cancel, source)
+                            },
                             Some(&schema),
                             select.selection.as_ref(),
                             context,
@@ -273,9 +277,9 @@ fn execute(
                 charge_result,
                 sink,
                 |_, materialize, emit, precheck| {
-                    let range = range.unwrap();
+                    let generated = generated.as_ref().unwrap();
                     if materialize {
-                        let rows = range.rows(&session.cancel)?;
+                        let rows = generated.rows(&session.cancel)?;
                         precheck(&rows)?;
                         for row in rows {
                             if !emit(row)? {
@@ -284,7 +288,7 @@ fn execute(
                         }
                         Ok(())
                     } else {
-                        range.for_each(&session.cancel, emit)
+                        generated.for_each(&session.cancel, emit)
                     }
                 },
             ),

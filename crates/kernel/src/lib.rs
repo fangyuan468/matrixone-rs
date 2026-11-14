@@ -24,6 +24,7 @@ mod numeric_cast;
 mod ownership;
 mod password_policy;
 mod query;
+mod random_go;
 mod regexp;
 mod relation_bind;
 mod scalar_math;

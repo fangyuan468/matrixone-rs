@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — 日期时间、随机表函数与相关 APPLY
+
+- Added/Fixed：完成官方 generate_series 原文件块的日期时间日历/固定间隔、文本与 DATETIME 输出、固定种子 `generate_random_int64/float64`、参数错误，以及单存储表相关整数 `CROSS APPLY` 执行和真实准备后的 EXPLAIN；随机算法保留 Go BSD 许可。
+- Validation：旧二进制基线 29/27，中间候选 55/1 留档；同一最终 `c2eea141…` 上未改 `function/table_func_generate_series.test` **56/0/0/0**，异常、未执行及基础设施错误均为 0。最终 20 项 Rust 守护通过，release build、严格库 Clippy、fmt、inventory、diff check 通过；402 个代码文件、96655 行。
+- Limitations：原 34 剩余 **31** 份未在本候选执行，字符串整块未验收。通用 LATERAL/OUTER APPLY、多左表 APPLY、其他相关表函数和持久表函数视图未实现。未跑 make check、1009、历史长清单或已交付 INSERT/JSON/LIMIT 子块。无新依赖、ABI、wire 结构、持久格式或部署变化，未触碰 MO 容器和数据。[逐文件与审计](docs/mo-regression.md#2026-11-14-generate_series-完整原文件块)。
+
 ### 2026-11-14 — LIMIT/OFFSET 与行流执行
 
 - Added/Changed：支持逗号及独立 OFFSET、完整 UINT64 参数和负参数诊断；普通存储表、单派生来源、聚合及整数 generate_series 接入逐行执行。主键正反向扫描只保留实际返回行，其他排序使用稳定 Top-K；INSERT SELECT 来源与客户端结果预算解耦。

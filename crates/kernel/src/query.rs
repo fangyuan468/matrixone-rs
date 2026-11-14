@@ -41,6 +41,72 @@ pub(crate) fn explain_scalar(
     })
 }
 
+pub(crate) fn explain_apply(query: &Query, database: &str, prepare: bool) -> Result<Reply> {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        unreachable!()
+    };
+    let table = &select.from[0];
+    let TableFactor::Table {
+        name: object,
+        alias,
+        ..
+    } = &table.relation
+    else {
+        return Err(Error::unsupported(
+            "EXPLAIN APPLY requires a stored left table",
+        ));
+    };
+    let name = table_name(object, database)?;
+    let left_alias = alias
+        .as_ref()
+        .map(|alias| alias.name.value.clone())
+        .unwrap_or_else(|| object.0.last().unwrap().value.clone());
+    struct LeftOnly<'a> {
+        alias: &'a str,
+    }
+    impl Visitor for LeftOnly<'_> {
+        type Break = Error;
+
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Error> {
+            match expr {
+                Expr::CompoundIdentifier(parts)
+                    if parts.len() >= 2
+                        && crate::schema::name_eq(&parts[parts.len() - 2].value, self.alias) =>
+                {
+                    ControlFlow::Continue(())
+                }
+                Expr::Identifier(_) | Expr::CompoundIdentifier(_) => ControlFlow::Break(
+                    Error::unsupported("EXPLAIN APPLY filter requires left table columns"),
+                ),
+                _ => ControlFlow::Continue(()),
+            }
+        }
+    }
+    if let Some(selection) = &select.selection
+        && let ControlFlow::Break(error) = selection.visit(&mut LeftOnly { alias: &left_alias })
+    {
+        return Err(error);
+    }
+    let mut rows = vec![
+        "Project".to_string(),
+        "  ->  CROSS APPLY".to_string(),
+        format!("        ->  Table Scan on {name}"),
+    ];
+    if let Some(selection) = &select.selection {
+        rows.push(format!("              Filter Cond: ({selection})"));
+    }
+    rows.push("        ->  Table Function on generate_series".into());
+    Ok(Reply {
+        columns: vec![Column::new("TP QUERY PLAN".into(), &Kind::Text)],
+        rows: if prepare {
+            vec![]
+        } else {
+            rows.into_iter().map(|row| vec![Cell::Text(row)]).collect()
+        },
+        ..Default::default()
+    })
+}
+
 pub(crate) use crate::types::{RowSink, RowVisitor};
 pub(crate) type RowPrecheck<'a> = dyn Fn(&[(String, Row)]) -> Result<()> + 'a;
 

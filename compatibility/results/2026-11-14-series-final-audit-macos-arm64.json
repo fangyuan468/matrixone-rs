@@ -1,0 +1,89 @@
+{
+  "date": "2026-11-14",
+  "scope": "function/table_func_generate_series.test",
+  "base_commit": "66c634b74c40eb0e44da4077dec4f0a198f89248",
+  "source_diff_sha256": "13fdf80316dbc84683ad191bda5179b16d72d696e8c36b81217e2491effa8fc3",
+  "final_binary_sha256": "c2eea141c4273562dfdf0e834aae5b3826a3944a332b1c9f4e85237974e22d29",
+  "official": {
+    "evidence": "2026-11-14-series-final-regression-macos-arm64.json",
+    "runner_label": "series-final-20261114-r3",
+    "status": "passed",
+    "tester_exit_code": 0,
+    "success": 56,
+    "failed": 0,
+    "ignored": 0,
+    "abnormal": 0,
+    "unreported_files": 0,
+    "unexecuted_files": 0,
+    "result_parser_diagnostics": 0,
+    "infrastructure_errors": 0
+  },
+  "final_rust_guards": {
+    "commands": [
+      "rtk proxy cargo test -p mors-kernel --lib random_go::tests::go_seed_42_streams_match_matrixone --locked",
+      "rtk proxy cargo test -p mors-kernel --test generate_series --test joins --test derived_tables --test insert_select --locked"
+    ],
+    "exit_code": 0,
+    "passed": 20,
+    "failed": 0,
+    "ignored": 0,
+    "by_target": {
+      "random_go": 1,
+      "generate_series": 6,
+      "joins": 6,
+      "derived_tables": 3,
+      "insert_select": 4
+    }
+  },
+  "static_checks": {
+    "make_build": "passed",
+    "kernel_lib_clippy_deny_warnings": "passed",
+    "cargo_fmt_check": "passed",
+    "make_inventory": "passed",
+    "git_diff_check": "passed",
+    "code_files": 402,
+    "physical_lines": 96655
+  },
+  "rejected_candidates": [
+    {
+      "binary_sha256": "f50751610fd06cfeb0e18111143b1106790f1d198e48d3d80837967d8e01520f",
+      "evidence": "2026-11-14-series-blocked-startup-regression-macos-arm64.json",
+      "status": "blocked",
+      "reason": "disposable server produced no readiness log within 15 seconds; no case executed",
+      "follow_up": "the same binary passed an isolated startup probe; the unchanged tester and inputs were rerun in a new evidence directory"
+    },
+    {
+      "binary_sha256": "f50751610fd06cfeb0e18111143b1106790f1d198e48d3d80837967d8e01520f",
+      "evidence": "2026-11-14-series-55-of-56-regression-macos-arm64.json",
+      "status": "failed",
+      "success": 55,
+      "failed": 1,
+      "reason": "text datetime series exposed TIMESTAMP metadata and nine fractional digits instead of VARCHAR and input scale"
+    }
+  ],
+  "acceptance": {
+    "accepted_generate_series_file": true,
+    "selected_scope_accepted": true,
+    "original_34_executed": 1,
+    "original_34_newly_strict_complete": 1,
+    "original_34_unexecuted": 31,
+    "string_expansion_stage_accepted": false,
+    "full_wire_metadata_verified": false
+  },
+  "not_run": [
+    "make check",
+    "1009-file suite",
+    "historical long guard lists",
+    "delivered INSERT function, JSON arrow and LIMIT/OFFSET blocks",
+    "repository-wide Go race/vet",
+    "make experiments"
+  ],
+  "unchanged": [
+    "official case/result/resources",
+    "tester and result comparison",
+    "C ABI and wire structures",
+    "persistent format v64",
+    "existing MO containers and data"
+  ],
+  "new_dependencies": 0
+}

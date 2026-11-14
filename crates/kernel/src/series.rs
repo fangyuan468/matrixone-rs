@@ -1,12 +1,45 @@
-//! Independent integer generate_series table sources.
+//! Generated table sources: integer/calendar series and seeded random rows.
 use crate::context::EvalContext;
+use crate::random_go::Rand;
 use crate::types::*;
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 use sqlparser::ast::*;
 use std::sync::atomic::AtomicBool;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+    Series,
+    RandomInt,
+    RandomFloat,
+}
 
 pub(crate) struct Source<'a> {
     pub alias: String,
     args: Vec<&'a Expr>,
+    kind: SourceKind,
+}
+
+fn function_name(factor: &TableFactor) -> Option<&str> {
+    let TableFactor::Table {
+        name,
+        args: Some(_),
+        ..
+    } = factor
+    else {
+        return None;
+    };
+    if name.0.len() != 1 {
+        return None;
+    }
+    let name = name.0[0].value.as_str();
+    [
+        "generate_series",
+        "generate_random_int64",
+        "generate_random_float64",
+    ]
+    .into_iter()
+    .find(|candidate| name.eq_ignore_ascii_case(candidate))
 }
 
 pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
@@ -23,10 +56,20 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
     else {
         return Ok(None);
     };
-    if !table.joins.is_empty()
-        || name.0.len() != 1
-        || !name.0[0].value.eq_ignore_ascii_case("generate_series")
-        || args.settings.is_some()
+    if !table.joins.is_empty() || name.0.len() != 1 {
+        return Err(Error::unsupported("table function is not implemented"));
+    }
+    let function = name.0[0].value.as_str();
+    let kind = if function.eq_ignore_ascii_case("generate_series") {
+        SourceKind::Series
+    } else if function.eq_ignore_ascii_case("generate_random_int64") {
+        SourceKind::RandomInt
+    } else if function.eq_ignore_ascii_case("generate_random_float64") {
+        SourceKind::RandomFloat
+    } else {
+        return Err(Error::unsupported("table function is not implemented"));
+    };
+    if args.settings.is_some()
         || !with_hints.is_empty()
         || version.is_some()
         || *with_ordinality
@@ -36,10 +79,17 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
     {
         return Err(Error::unsupported("table function is not implemented"));
     }
-    if !(1..=3).contains(&args.args.len()) {
-        return Err(Error::unsupported(
-            "generate_series requires one to three arguments",
-        ));
+    let valid_count = match kind {
+        SourceKind::Series => (1..=3).contains(&args.args.len()),
+        SourceKind::RandomInt | SourceKind::RandomFloat => args.args.len() <= 4,
+    };
+    if !valid_count {
+        return Err(Error::unsupported(match kind {
+            SourceKind::Series => "generate_series requires one to three arguments",
+            SourceKind::RandomInt | SourceKind::RandomFloat => {
+                "random table function accepts at most four arguments"
+            }
+        }));
     }
     let args = args
         .args
@@ -47,7 +97,7 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
         .map(|arg| match arg {
             FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => Ok(expr),
             _ => Err(Error::unsupported(
-                "generate_series argument is not implemented",
+                "table function argument is not implemented",
             )),
         })
         .collect::<Result<Vec<_>>>()?;
@@ -56,6 +106,7 @@ pub(crate) fn source(table: &TableWithJoins) -> Result<Option<Source<'_>>> {
             .as_ref()
             .map_or_else(|| name.0[0].value.clone(), |a| a.name.value.clone()),
         args,
+        kind,
     }))
 }
 
@@ -64,27 +115,50 @@ pub(crate) fn uses(query: &Query) -> bool {
         return false;
     };
     select.from.iter().any(|table| {
-        let is_series = |factor: &TableFactor| {
-            matches!(factor,
-            TableFactor::Table { name, args: Some(_), .. }
-                if name.0.len() == 1 && name.0[0].value.eq_ignore_ascii_case("generate_series"))
-        };
-        is_series(&table.relation) || table.joins.iter().any(|join| is_series(&join.relation))
+        function_name(&table.relation).is_some()
+            || table
+                .joins
+                .iter()
+                .any(|join| function_name(&join.relation).is_some())
     })
 }
 
-pub(crate) fn schema() -> Schema {
+pub(crate) fn is_apply_factor(factor: &TableFactor) -> bool {
+    function_name(factor).is_some_and(|name| name == "generate_series")
+}
+
+/// The correlated form intentionally covers the table-function APPLY shape;
+/// OUTER APPLY and arbitrary lateral derived tables remain separate features.
+pub(crate) fn is_apply(query: &Query) -> bool {
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return false;
+    };
+    let [table] = select.from.as_slice() else {
+        return false;
+    };
+    let [join] = table.joins.as_slice() else {
+        return false;
+    };
+    matches!(table.relation, TableFactor::Table { args: None, .. })
+        && matches!(join.join_operator, JoinOperator::CrossApply)
+        && is_apply_factor(&join.relation)
+}
+
+fn schema(fields: Vec<(&str, Kind)>) -> Schema {
     Schema {
-        fields: vec![Field {
-            name: "result".into(),
-            kind: Kind::Int,
-            nullable: false,
-            auto_increment: false,
-            sequence_slot: None,
-            default: None,
-            float_display: None,
-            comment: String::new(),
-        }],
+        fields: fields
+            .into_iter()
+            .map(|(name, kind)| Field {
+                name: name.into(),
+                kind,
+                nullable: false,
+                auto_increment: false,
+                sequence_slot: None,
+                default: None,
+                float_display: None,
+                comment: String::new(),
+            })
+            .collect(),
         primary: None,
         indexes: vec![],
         sequence: None,
@@ -99,28 +173,111 @@ pub(crate) struct Range {
     len: usize,
 }
 
+#[derive(Clone, Copy)]
+enum Interval {
+    Microsecond,
+    Second,
+    Minute,
+    Hour,
+    Day,
+    Week,
+    Month,
+    Quarter,
+    Year,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DateRange {
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+    step: i64,
+    interval: Interval,
+    scale: usize,
+    text: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RandomMethod {
+    Int64,
+    Int64N,
+    Float64,
+    Exp,
+    Normal,
+}
+
+#[derive(Clone)]
+pub(crate) struct RandomPlan {
+    total: i64,
+    seed: i64,
+    method: RandomMethod,
+    max: Option<i64>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Plan {
+    Integer(Range),
+    Datetime(DateRange),
+    Random(RandomPlan),
+}
+
 impl Source<'_> {
-    pub(crate) fn plan(&self, context: EvalContext<'_>, prepare: bool) -> Result<Option<Range>> {
+    pub(crate) fn plan(
+        &self,
+        context: EvalContext<'_>,
+        prepare: bool,
+    ) -> Result<(Option<Plan>, Schema)> {
+        self.plan_at(context, prepare, None, &[])
+    }
+
+    pub(crate) fn plan_at(
+        &self,
+        context: EvalContext<'_>,
+        prepare: bool,
+        outer_schema: Option<&Schema>,
+        outer_row: &[Cell],
+    ) -> Result<(Option<Plan>, Schema)> {
+        match self.kind {
+            SourceKind::Series => self.series(context, prepare, outer_schema, outer_row),
+            SourceKind::RandomInt | SourceKind::RandomFloat => {
+                self.random(context, prepare, outer_schema, outer_row)
+            }
+        }
+    }
+
+    fn series(
+        &self,
+        context: EvalContext<'_>,
+        prepare: bool,
+        outer_schema: Option<&Schema>,
+        outer_row: &[Cell],
+    ) -> Result<(Option<Plan>, Schema)> {
+        let first = crate::bind::validate_expr(self.args[0], outer_schema)?;
+        if matches!(
+            first,
+            Kind::Text | Kind::Char(_) | Kind::Varchar(_) | Kind::Date | Kind::DateTime(_)
+        ) && !matches!(self.args[0], Expr::Value(Value::Null))
+        {
+            self.datetime_series(context, prepare, outer_schema, outer_row)
+        } else {
+            self.integer_series(context, prepare, outer_schema, outer_row)
+        }
+    }
+
+    fn integer_series(
+        &self,
+        context: EvalContext<'_>,
+        prepare: bool,
+        outer_schema: Option<&Schema>,
+        outer_row: &[Cell],
+    ) -> Result<(Option<Plan>, Schema)> {
+        let schema = schema(vec![("result", Kind::Int)]);
         let mut values = Vec::new();
         for (index, arg) in self.args.iter().enumerate() {
-            let label = match (self.args.len(), index) {
-                (1, _) => "end",
-                (_, 0) => "start",
-                (_, 1) => "end",
-                _ => "step",
-            };
-            // A prepared placeholder is represented as NULL. Do not evaluate it
-            // or subqueries during preparation; correlated sources are unsupported.
+            let label = argument_label(self.args.len(), index);
             let null = matches!(arg, Expr::Value(Value::Null));
-            let kind = crate::bind::validate_expr(arg, None)?;
+            let kind = crate::bind::validate_expr(arg, outer_schema)?;
             if !null && !matches!(kind, Kind::Int | Kind::Int32) {
-                return Err(Error::new(
-                    20101,
-                    "HY000",
-                    format!(
-                        "invalid input: the type of generate_series {label} must be int32 or int64"
-                    ),
-                ));
+                return Err(integer_type_error(arg, &kind, label));
             }
             if prepare {
                 continue;
@@ -129,7 +286,7 @@ impl Source<'_> {
                 subqueries: None,
                 ..context
             };
-            let value = match crate::expr::eval(arg, None, &[], context)? {
+            let value = match crate::expr::eval(arg, outer_schema, outer_row, context)? {
                 Cell::Int(value) => value,
                 Cell::Null => {
                     return Err(Error::new(
@@ -140,20 +297,12 @@ impl Source<'_> {
                         ),
                     ));
                 }
-                _ => {
-                    return Err(Error::new(
-                        20101,
-                        "HY000",
-                        format!(
-                            "invalid input: the type of generate_series {label} must be int32 or int64"
-                        ),
-                    ));
-                }
+                _ => return Err(integer_type_error(arg, &kind, label)),
             };
             values.push(value);
         }
         if prepare {
-            return Ok(None);
+            return Ok((None, schema));
         }
         let (start, end) = if values.len() == 1 {
             (1, values[0])
@@ -179,12 +328,259 @@ impl Source<'_> {
         };
         let len = usize::try_from(len)
             .map_err(|_| Error::resource("generate_series exceeds addressable row count"))?;
-        Ok(Some(Range { start, step, len }))
+        Ok((Some(Plan::Integer(Range { start, step, len })), schema))
+    }
+
+    fn datetime_series(
+        &self,
+        context: EvalContext<'_>,
+        prepare: bool,
+        outer_schema: Option<&Schema>,
+        outer_row: &[Cell],
+    ) -> Result<(Option<Plan>, Schema)> {
+        if self.args.len() != 3 {
+            return Err(invalid_input(
+                "generate_series datetime must specify step using varchar",
+            ));
+        }
+        for (index, arg) in self.args.iter().enumerate() {
+            let kind = crate::bind::validate_expr(arg, outer_schema)?;
+            let null = matches!(arg, Expr::Value(Value::Null));
+            let valid = if index == 2 {
+                kind.is_text()
+            } else {
+                kind.is_text() || matches!(kind, Kind::Date | Kind::DateTime(_))
+            };
+            if !null && !valid {
+                return Err(Error::unsupported(
+                    "generate_series datetime argument type is not supported",
+                ));
+            }
+        }
+        let first_kind = crate::bind::validate_expr(self.args[0], outer_schema)?;
+        let prepared_scale = match first_kind {
+            Kind::DateTime(scale) => scale,
+            Kind::Date => 0,
+            _ => datetime_scale(self.args[0], self.args[1]).unwrap_or(6),
+        };
+        // MO plans VARCHAR for text arguments even though generation uses Datetime.
+        let text = !matches!(first_kind, Kind::Date | Kind::DateTime(_));
+        if prepare {
+            let kind = if text {
+                Kind::Text
+            } else {
+                Kind::DateTime(prepared_scale)
+            };
+            return Ok((None, schema(vec![("result", kind)])));
+        }
+        let (step, interval) =
+            parse_step(&self.eval(self.args[2], context, outer_schema, outer_row)?)?;
+        let start = self.eval(self.args[0], context, outer_schema, outer_row)?;
+        let end = self.eval(self.args[1], context, outer_schema, outer_row)?;
+        let start = datetime_argument(start, "start")?;
+        let end = datetime_argument(end, "end")?;
+        let scale = match first_kind {
+            Kind::DateTime(scale) => scale,
+            Kind::Date => 0,
+            _ => text_datetime_scale(&start, &end),
+        };
+        let parse = |value: &str, label: &str| {
+            let parsed = crate::datetime::parse(value, scale).ok_or_else(|| {
+                invalid_input(format!(
+                    "invalid generate_series datetime {label} '{value}'"
+                ))
+            })?;
+            NaiveDateTime::parse_from_str(&parsed, "%Y-%m-%d %H:%M:%S%.6f")
+                .map_err(|_| invalid_input("invalid generate_series datetime"))
+        };
+        let start = parse(&start, "start")?;
+        let end = parse(&end, "end")?;
+        let kind = if text {
+            Kind::Text
+        } else {
+            Kind::DateTime(scale)
+        };
+        Ok((
+            Some(Plan::Datetime(DateRange {
+                start,
+                end,
+                step,
+                interval,
+                scale,
+                text,
+            })),
+            schema(vec![("result", kind)]),
+        ))
+    }
+
+    fn eval(
+        &self,
+        expression: &Expr,
+        context: EvalContext<'_>,
+        outer_schema: Option<&Schema>,
+        outer_row: &[Cell],
+    ) -> Result<Cell> {
+        crate::expr::eval(
+            expression,
+            outer_schema,
+            outer_row,
+            EvalContext {
+                subqueries: None,
+                ..context
+            },
+        )
+    }
+
+    fn random(
+        &self,
+        context: EvalContext<'_>,
+        prepare: bool,
+        outer_schema: Option<&Schema>,
+        outer_row: &[Cell],
+    ) -> Result<(Option<Plan>, Schema)> {
+        let integer = self.kind == SourceKind::RandomInt;
+        let schema = schema(if integer {
+            vec![("nth", Kind::Int), ("i64", Kind::Int)]
+        } else {
+            vec![("nth", Kind::Int), ("f64", Kind::Float)]
+        });
+        if self.args.is_empty() {
+            return Err(invalid_input(
+                "random tvf: at least one argument is required",
+            ));
+        }
+        for (index, arg) in self.args.iter().enumerate() {
+            let kind = crate::bind::validate_expr(arg, outer_schema)?;
+            let null = matches!(arg, Expr::Value(Value::Null));
+            let valid = if index == 2 {
+                kind.is_text()
+            } else {
+                matches!(kind, Kind::Int | Kind::Int32)
+            };
+            if !null && !valid {
+                let label = match index {
+                    0 => "total",
+                    1 => "seed",
+                    2 => "method",
+                    _ => "iMax",
+                };
+                return Err(invalid_input(format!(
+                    "the type of gen_random {label} must be {}",
+                    if index == 2 {
+                        "varchar"
+                    } else {
+                        "int32 or int64"
+                    }
+                )));
+            }
+        }
+        if prepare {
+            return Ok((None, schema));
+        }
+        let integer_value = |index: usize, label: &str, nullable: bool| -> Result<Option<i64>> {
+            let Some(arg) = self.args.get(index) else {
+                return Ok(None);
+            };
+            match self.eval(arg, context, outer_schema, outer_row)? {
+                Cell::Int(value) => Ok(Some(value)),
+                Cell::Null if nullable => Ok(None),
+                Cell::Null => Err(invalid_input(format!(
+                    "the value of gen_random {label} can't be NULL"
+                ))),
+                _ => Err(invalid_input(format!(
+                    "the type of gen_random {label} must be int32 or int64"
+                ))),
+            }
+        };
+        let total = integer_value(0, "total", false)?.unwrap();
+        let seed = integer_value(1, "seed", true)?.unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_nanos() as i64)
+        });
+        let method_text = if let Some(arg) = self.args.get(2) {
+            match self.eval(arg, context, outer_schema, outer_row)? {
+                Cell::Text(value) => value,
+                Cell::Null => String::new(),
+                _ => return Err(invalid_input("gen_random method must be varchar")),
+            }
+        } else {
+            String::new()
+        };
+        let method_text = if method_text.is_empty() {
+            if integer { "int64" } else { "float64" }
+        } else {
+            method_text.as_str()
+        };
+        let method = match method_text {
+            "int64" if integer => RandomMethod::Int64,
+            "int64n" if integer => RandomMethod::Int64N,
+            "float64" if !integer => RandomMethod::Float64,
+            "exp" if !integer => RandomMethod::Exp,
+            "normal" if !integer => RandomMethod::Normal,
+            "int64" | "int64n" | "float64" | "exp" | "normal" => {
+                let target = if integer { "int64" } else { "float64" };
+                return Err(invalid_input(format!(
+                    "gen_random method {method_text} can't be used to generate {target} random numbers"
+                )));
+            }
+            _ => {
+                return Err(invalid_input(
+                    "gen_random method must be one of int64, int64n, float64, exp, normal",
+                ));
+            }
+        };
+        let max = integer_value(3, "iMax", false)?;
+        if max.is_some() && method != RandomMethod::Int64N {
+            return Err(invalid_input("only int64n can have a max value"));
+        }
+        if max.is_none() && method == RandomMethod::Int64N {
+            return Err(invalid_input("int64n must have a max value"));
+        }
+        if max.is_some_and(|max| max <= 0) {
+            return Err(invalid_input("gen_random iMax must be positive"));
+        }
+        Ok((
+            Some(Plan::Random(RandomPlan {
+                total,
+                seed,
+                method,
+                max,
+            })),
+            schema,
+        ))
+    }
+}
+
+impl Plan {
+    pub(crate) fn for_each(
+        &self,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+    ) -> Result<()> {
+        match self {
+            Self::Integer(range) => range.for_each(cancel, emit),
+            Self::Datetime(range) => range.for_each(cancel, emit),
+            Self::Random(random) => random.for_each(cancel, emit),
+        }
+    }
+
+    pub(crate) fn rows(&self, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
+        let capacity = match self {
+            Self::Integer(range) => range.len.min(100_000),
+            _ => 0,
+        };
+        let mut rows = Vec::with_capacity(capacity);
+        self.for_each(cancel, &mut |row| {
+            rows.push(row);
+            Ok(true)
+        })?;
+        Ok(rows)
     }
 }
 
 impl Range {
-    pub(crate) fn for_each(
+    fn for_each(
         self,
         cancel: &AtomicBool,
         emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
@@ -203,13 +599,212 @@ impl Range {
         }
         Ok(())
     }
+}
 
-    pub(crate) fn rows(self, cancel: &AtomicBool) -> Result<Vec<(String, Row)>> {
-        let mut rows = Vec::with_capacity(self.len.min(100_000));
-        self.for_each(cancel, &mut |row| {
-            rows.push(row);
-            Ok(true)
-        })?;
-        Ok(rows)
+impl DateRange {
+    fn for_each(
+        self,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+    ) -> Result<()> {
+        let mut value = self.start;
+        loop {
+            if (self.step > 0 && value > self.end) || (self.step < 0 && value < self.end) {
+                break;
+            }
+            check_cancel(cancel)?;
+            let text = value.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+            let cell = if self.text {
+                let end = if self.scale == 0 { 19 } else { 20 + self.scale };
+                Cell::Text(text[..end].into())
+            } else {
+                Cell::DateTime(text)
+            };
+            if !emit((String::new(), vec![cell]))? {
+                break;
+            }
+            value = add_interval(value, self.step, self.interval)?;
+        }
+        Ok(())
+    }
+}
+
+impl RandomPlan {
+    fn for_each(
+        &self,
+        cancel: &AtomicBool,
+        emit: &mut dyn FnMut((String, Row)) -> Result<bool>,
+    ) -> Result<()> {
+        let mut random = Rand::new(self.seed);
+        for index in 0..self.total {
+            check_cancel(cancel)?;
+            let value = match self.method {
+                RandomMethod::Int64 => Cell::Int(random.int63()),
+                RandomMethod::Int64N => Cell::Int(random.int63n(self.max.unwrap())),
+                RandomMethod::Float64 => Cell::Float(random.float64()),
+                RandomMethod::Exp => Cell::Float(random.exp_float64()),
+                RandomMethod::Normal => Cell::Float(random.norm_float64()),
+            };
+            if !emit((String::new(), vec![Cell::Int(index + 1), value]))? {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn argument_label(count: usize, index: usize) -> &'static str {
+    match (count, index) {
+        (1, _) => "end",
+        (_, 0) => "start",
+        (_, 1) => "end",
+        _ => "step",
+    }
+}
+
+fn integer_type_error(arg: &Expr, kind: &Kind, label: &str) -> Error {
+    let exponent = matches!(
+        arg,
+        Expr::Value(Value::Number(value, _)) if value.contains(['e', 'E'])
+    );
+    let prefix = if exponent || kind.is_text() {
+        ""
+    } else {
+        "the type of "
+    };
+    invalid_input(format!(
+        "{prefix}generate_series {label} must be int32 or int64"
+    ))
+}
+
+fn invalid_input(message: impl Into<String>) -> Error {
+    Error::new(20101, "HY000", format!("invalid input: {}", message.into()))
+}
+
+fn datetime_argument(value: Cell, label: &str) -> Result<String> {
+    match value {
+        Cell::Text(value) | Cell::Date(value) | Cell::DateTime(value) => Ok(value),
+        Cell::Null => Err(invalid_input(format!(
+            "generate_series datetime {label} can't be NULL"
+        ))),
+        _ => Err(Error::unsupported(
+            "generate_series datetime argument type is not supported",
+        )),
+    }
+}
+
+fn parse_step(value: &Cell) -> Result<(i64, Interval)> {
+    let Cell::Text(value) = value else {
+        return Err(invalid_input(
+            "generate_series datetime must specify step using varchar",
+        ));
+    };
+    let value = value.trim();
+    let value = value.strip_suffix('s').unwrap_or(value);
+    let value = value.strip_suffix("(s)").unwrap_or(value);
+    let parts = value.split(' ').collect::<Vec<_>>();
+    let [step, unit] = parts.as_slice() else {
+        return Err(invalid_input(format!("invalid step '{value}'")));
+    };
+    let step = step
+        .parse::<i64>()
+        .map_err(|_| invalid_input(format!("invalid step '{value}'")))?;
+    if step == 0 {
+        return Err(invalid_input("generate_series step cannot be zero"));
+    }
+    let interval = match unit.to_ascii_lowercase().as_str() {
+        "microsecond" => Interval::Microsecond,
+        "second" => Interval::Second,
+        "minute" => Interval::Minute,
+        "hour" => Interval::Hour,
+        "day" => Interval::Day,
+        "week" => Interval::Week,
+        "month" => Interval::Month,
+        "quarter" => Interval::Quarter,
+        "year" => Interval::Year,
+        _ => return Err(invalid_input(format!("invalid interval type '{unit}'"))),
+    };
+    Ok((step, interval))
+}
+
+fn literal_text(expr: &Expr) -> Option<&str> {
+    match crate::bind::unparenthesized(expr) {
+        Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
+            Some(value)
+        }
+        _ => None,
+    }
+}
+
+fn datetime_scale(start: &Expr, end: &Expr) -> Option<usize> {
+    Some(text_datetime_scale(
+        literal_text(start)?,
+        literal_text(end)?,
+    ))
+}
+
+fn text_datetime_scale(start: &str, end: &str) -> usize {
+    fn scale(value: &str) -> usize {
+        value
+            .rfind('.')
+            .map_or(0, |index| value.len().saturating_sub(index))
+            .min(6)
+    }
+    scale(start).max(scale(end))
+}
+
+fn add_interval(value: NaiveDateTime, step: i64, interval: Interval) -> Result<NaiveDateTime> {
+    let error = || invalid_input(format!("invalid step '{step}'"));
+    match interval {
+        Interval::Month | Interval::Quarter | Interval::Year => {
+            let months = match interval {
+                Interval::Month => i128::from(step),
+                Interval::Quarter => i128::from(step) * 3,
+                Interval::Year => i128::from(step) * 12,
+                _ => unreachable!(),
+            };
+            let current = i128::from(value.year()) * 12 + i128::from(value.month0());
+            let target = current.checked_add(months).ok_or_else(error)?;
+            let year = target.div_euclid(12);
+            let month = target.rem_euclid(12) as u32 + 1;
+            if !(1..=9999).contains(&year) {
+                return Err(error());
+            }
+            let year = year as i32;
+            NaiveDate::from_ymd_opt(year, month, 1).ok_or_else(error)?;
+            let next = if month == 12 {
+                NaiveDate::from_ymd_opt(year + 1, 1, 1)
+            } else {
+                NaiveDate::from_ymd_opt(year, month + 1, 1)
+            };
+            let last_day = next
+                .and_then(|next| next.pred_opt())
+                .map_or(28, |date| date.day());
+            let date = NaiveDate::from_ymd_opt(year, month, value.day().min(last_day))
+                .ok_or_else(error)?;
+            if date.year() < 1 {
+                return Err(error());
+            }
+            Ok(date.and_time(value.time()))
+        }
+        _ => {
+            let multiplier = match interval {
+                Interval::Microsecond => 1,
+                Interval::Second => 1_000_000,
+                Interval::Minute => 60 * 1_000_000,
+                Interval::Hour => 60 * 60 * 1_000_000,
+                Interval::Day => 24 * 60 * 60 * 1_000_000,
+                Interval::Week => 7 * 24 * 60 * 60 * 1_000_000,
+                _ => unreachable!(),
+            };
+            let micros = step.checked_mul(multiplier).ok_or_else(error)?;
+            let result = value
+                .checked_add_signed(Duration::microseconds(micros))
+                .ok_or_else(error)?;
+            if !(1..=9999).contains(&result.year()) {
+                return Err(error());
+            }
+            Ok(result)
+        }
     }
 }

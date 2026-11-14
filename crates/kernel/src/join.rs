@@ -203,19 +203,22 @@ fn push(rows: &mut Vec<Row>, row: Row, bytes: &mut usize) -> Result<()> {
     rows.push(row);
     Ok(())
 }
-enum Input {
+enum Input<'a> {
     Stored(String),
-    Series(Option<crate::series::Range>),
+    Generated(Option<crate::series::Plan>),
+    Applied(crate::series::Source<'a>),
 }
 
-fn scan(view: &View<'_>, input: &Input, cancel: &AtomicBool) -> Result<Vec<Row>> {
+fn scan(view: &View<'_>, input: &Input<'_>, cancel: &AtomicBool) -> Result<Vec<Row>> {
     let mut result = Vec::new();
     let mut bytes = 0;
     let rows = match input {
         Input::Stored(name) => view.rows(name, cancel, None)?,
-        Input::Series(range) => range
-            .expect("series scan during preparation")
+        Input::Generated(plan) => plan
+            .as_ref()
+            .expect("generated scan during preparation")
             .rows(cancel)?,
+        Input::Applied(_) => return Err(bad("correlated source requires its left row")),
     };
     for (_, row) in rows {
         check_cancel(cancel)?;
@@ -231,13 +234,67 @@ pub(crate) fn select(
     cancel: &AtomicBool,
     prepare: bool,
 ) -> Result<(Reply, Schema)> {
+    let apply = crate::series::is_apply(query);
     let tables = crate::sql::sources(query)?;
+    let bound_apply = if apply {
+        let left = &tables[0];
+        let left_schema =
+            view.schema(&table_name(crate::sql::relation(left)?, context.database)?)?;
+        let TableFactor::Table {
+            name: object,
+            alias,
+            ..
+        } = &left.relation
+        else {
+            unreachable!()
+        };
+        let alias = alias
+            .as_ref()
+            .map(|alias| alias.name.value.clone())
+            .unwrap_or_else(|| object.0.last().unwrap().value.clone());
+        let left_sources = [Source {
+            alias,
+            fields: left_schema.fields,
+        }];
+        let binder = Binder {
+            sources: &left_sources,
+            aliases: &[],
+            alias_first: false,
+        };
+        let mut bound = tables[1].clone();
+        let TableFactor::Table {
+            args: Some(args), ..
+        } = &mut bound.relation
+        else {
+            unreachable!()
+        };
+        for arg in &mut args.args {
+            let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
+                unreachable!()
+            };
+            binder.bind(expr)?;
+        }
+        Some(bound)
+    } else {
+        None
+    };
     let mut sources = Vec::new();
     let mut inputs = Vec::new();
-    for table in &tables {
-        let (alias, source_schema, input) = if let Some(series) = crate::series::source(table)? {
-            let range = series.plan(context, prepare)?;
-            (series.alias, crate::series::schema(), Input::Series(range))
+    for (index, original_table) in tables.iter().enumerate() {
+        let table = if apply && index == 1 {
+            bound_apply.as_ref().unwrap()
+        } else {
+            original_table
+        };
+        let (alias, source_schema, input) = if apply && index == 1 {
+            let series = crate::series::source(table)?.unwrap();
+            let left_schema = schema(&sources);
+            let (_, source_schema) = series.plan_at(context, true, Some(&left_schema), &[])?;
+            let alias = series.alias.clone();
+            (alias, source_schema, Input::Applied(series))
+        } else if let Some(series) = crate::series::source(table)? {
+            let (generated, source_schema) = series.plan(context, prepare)?;
+            (series.alias, source_schema, Input::Generated(generated))
         } else {
             let name = table_name(crate::sql::relation(table)?, context.database)?;
             let source_schema = view.schema(&name)?;
@@ -418,6 +475,7 @@ pub(crate) fn select(
                 JoinOperator::CrossJoin | JoinOperator::Inner(JoinConstraint::None) => {
                     (Mode::Inner, None)
                 }
+                JoinOperator::CrossApply if apply => (Mode::Inner, None),
                 JoinOperator::Inner(JoinConstraint::On(expr)) => (Mode::Inner, Some(expr.clone())),
                 JoinOperator::LeftOuter(JoinConstraint::On(expr)) => {
                     (Mode::Left, Some(expr.clone()))
@@ -453,6 +511,38 @@ pub(crate) fn select(
         }
     }
     let input = || -> Result<Vec<(String, Row)>> {
+        if apply {
+            let left = scan(view, &inputs[0], cancel)?;
+            let Input::Applied(series) = &inputs[1] else {
+                unreachable!()
+            };
+            let left_schema = schema(&sources[..1]);
+            let mut output = Vec::new();
+            let mut bytes = 0;
+            let mut pairs = 0usize;
+            let mut pair_bytes = 0usize;
+            for left in left {
+                let (generated, _) = series.plan_at(context, false, Some(&left_schema), &left)?;
+                generated.unwrap().for_each(cancel, &mut |(_, right)| {
+                    check_cancel(cancel)?;
+                    pairs = pairs.saturating_add(1);
+                    if pairs > MAX_PAIRS {
+                        return Err(Error::resource("join exceeds 1000000 candidate pairs"));
+                    }
+                    pair_bytes = pair_bytes
+                        .saturating_add(row_size(&left))
+                        .saturating_add(row_size(&right));
+                    if pair_bytes > MAX_PAIR_BYTES {
+                        return Err(Error::resource("join candidate processing exceeds 128 MiB"));
+                    }
+                    let mut row = left.clone();
+                    row.extend(right);
+                    push(&mut output, row, &mut bytes)?;
+                    Ok(true)
+                })?;
+            }
+            return Ok(output.into_iter().map(|row| (String::new(), row)).collect());
+        }
         let mut left = scan(view, &inputs[0], cancel)?;
         let mut width = sources[0].fields.len();
         let mut pairs = 0usize;

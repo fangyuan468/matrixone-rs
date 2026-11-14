@@ -556,7 +556,34 @@ impl Session {
                 crate::catalog_query::show_names(names, label, filter, context, prepare)
             }
             crate::sql::Command::ExplainSelect(query, parameters) => self.with_view(|view| {
-                if let Some(principal) = &self.principal {
+                let apply = crate::series::is_apply(&query);
+                if apply {
+                    for source in crate::sql::sources(&query)? {
+                        if crate::series::source(&source)?.is_some() {
+                            continue;
+                        }
+                        let name = crate::schema::table_name(
+                            crate::sql::relation(&source)?,
+                            &self.database,
+                        )?;
+                        view.check_system_table_visibility(&name)?;
+                        if let Some(principal) = &self.principal {
+                            let mut one = query.clone();
+                            let sqlparser::ast::SetExpr::Select(select) = one.body.as_mut() else {
+                                unreachable!()
+                            };
+                            select.from = vec![source];
+                            roles::authorize(
+                                &view,
+                                principal,
+                                &crate::sql::Command::Select(one, parameters),
+                                &self.database,
+                                self.secondary_roles,
+                                &self.cancel,
+                            )?;
+                        }
+                    }
+                } else if let Some(principal) = &self.principal {
                     roles::authorize(
                         &view,
                         principal,
@@ -566,12 +593,16 @@ impl Session {
                         &self.cancel,
                     )?;
                 }
-                crate::query::explain_scalar(&query, &view, context, &self.cancel, prepare).map(
-                    |mut reply| {
-                        reply.parameters = parameters;
-                        reply
-                    },
-                )
+                let result = if apply {
+                    crate::join::select(&query, &view, context, &self.cancel, true)?;
+                    crate::query::explain_apply(&query, &self.database, prepare)
+                } else {
+                    crate::query::explain_scalar(&query, &view, context, &self.cancel, prepare)
+                };
+                result.map(|mut reply| {
+                    reply.parameters = parameters;
+                    reply
+                })
             }),
             crate::sql::Command::ExplainTable(name) => {
                 if prepare {

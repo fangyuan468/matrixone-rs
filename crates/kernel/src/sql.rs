@@ -826,16 +826,22 @@ pub(crate) fn validate_from(from: &[TableWithJoins]) -> Result<()> {
         for join in &table.joins {
             one(&join.relation)?;
             count += 1;
+            let cross_apply = from.len() == 1
+                && table.joins.len() == 1
+                && matches!(table.relation, TableFactor::Table { args: None, .. })
+                && matches!(join.join_operator, JoinOperator::CrossApply)
+                && crate::series::is_apply_factor(&join.relation);
             if join.global
-                || !matches!(
-                    join.join_operator,
-                    JoinOperator::CrossJoin
-                        | JoinOperator::Inner(JoinConstraint::None)
-                        | JoinOperator::Inner(JoinConstraint::On(_))
-                        | JoinOperator::LeftOuter(JoinConstraint::On(_))
-                        | JoinOperator::RightOuter(JoinConstraint::On(_))
-                        | JoinOperator::FullOuter(JoinConstraint::On(_))
-                )
+                || !(cross_apply
+                    || matches!(
+                        join.join_operator,
+                        JoinOperator::CrossJoin
+                            | JoinOperator::Inner(JoinConstraint::None)
+                            | JoinOperator::Inner(JoinConstraint::On(_))
+                            | JoinOperator::LeftOuter(JoinConstraint::On(_))
+                            | JoinOperator::RightOuter(JoinConstraint::On(_))
+                            | JoinOperator::FullOuter(JoinConstraint::On(_))
+                    ))
             {
                 return Err(Error::unsupported(
                     "JOIN operator or constraint is not implemented",
@@ -1444,7 +1450,16 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             let SetExpr::Select(select) = query.body.as_ref() else {
                 return Err(Error::unsupported("EXPLAIN only supports scalar SELECT"));
             };
-            supported(inner, format!("SELECT {}", join(&select.projection)))?;
+            if crate::series::is_apply(query) {
+                if !matches!(
+                    classify(inner.as_ref().clone(), count, check_shape)?,
+                    Command::Select(_, _)
+                ) {
+                    return Err(Error::unsupported("EXPLAIN APPLY requires SELECT"));
+                }
+            } else {
+                supported(inner, format!("SELECT {}", join(&select.projection)))?;
+            }
             struct Scalar;
             impl Visitor for Scalar {
                 type Break = Error;

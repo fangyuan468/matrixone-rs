@@ -1,5 +1,17 @@
 # MO 替代能力矩阵
 
+Confirmed（generate_series 原文件块，`c2eea141…`）：旧已交付二进制 `9b7c953d…` 的未改官方 `function/table_func_generate_series.test` 基线为 **29/27/0/0**；中间候选 `f5075161…` 为 **55/1/0/0**。最终同一冻结候选只回放这一份原文件，结果 **56/0/0/0**，严格完整新增原 34 的 **1** 份。含忽略通过、异常、未执行、未报告、解析诊断及基础设施错误均为 **0**，tester exit 0。其余 **1008** 份未在本候选执行，其中原 34 剩余 **31** 份；不与历史候选加总。
+
+用户可见变化：日期时间 `generate_series` 支持原 case 的年/季度/月日历推进、月末裁剪及周到微秒固定间隔和正负方向。文本参数的计划输出为 VARCHAR，scale 取起止文本小数位最大值并封顶 6；显式 DATE/DATETIME 参数保持 DATETIME。`generate_random_int64/float64` 复现 Go `math/rand` 固定种子流及方法/参数错误；单存储表相关整数 `CROSS APPLY` 支持逐左行执行和对应 EXPLAIN，真实准备、权限及系统表检查保持生效。
+
+随机算法为保留 BSD 许可的 Go 源码移植，无新增 crates 依赖。通用 `LATERAL`、`OUTER APPLY`、多左表 APPLY、其他相关表函数、系列列别名及持久表函数视图仍拒绝。JOIN 对数/字节预算、取消和最终结果预算保持，未引入通用 spill。
+
+最终 **20 项 Rust、0 失败、0 忽略**，覆盖随机算法、日期/整数系列、APPLY 行结果和计划、权限、JOIN、派生及 INSERT SELECT。release build、严格库 Clippy、fmt、inventory 和 diff check 通过；inventory **402 个代码文件、96655 物理行**。`accepted_generate_series_file=true`、`selected_scope_accepted=true` 仅指这一份原文件，`string_expansion_stage_accepted=false`，`full_wire_metadata_verified=false`。
+
+官方 case/result SHA256 均为 `b36f4890…`，tester diff/classes/JAR 哈希与基线一致，本轮未修改官方输入、tester、比较器或 wire。首个 runner 的空日志启动超时和中间 55/1 失败均保留证据，未计入最终通过；修正后同一新候选重跑全部最终守护和原文件。未跑 make check、1009、历史长清单、已交付 INSERT/JSON/LIMIT 子块或全仓 Go 检查。无新增依赖、配置、部署或 ABI 变化，持久格式保持 v64，未清理 target，未触碰现有 MO 容器或数据。[基线](../compatibility/results/2026-11-14-series-baseline-regression-macos-arm64.json)；[最终回归](../compatibility/results/2026-11-14-series-final-regression-macos-arm64.json)；[逐文件与审计](mo-regression.md#2026-11-14-generate_series-完整原文件块)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（LIMIT/OFFSET 子块，`9b7c953d…`）：旧已交付二进制 `ae592551…` 的未改官方 `dml/select/limit.sql` 基线为 **7/20/0/0**；最终同一冻结候选只回放这一份原文件，结果 **27/0/0/0**，严格完整新增原 34 的 **1** 份。含忽略通过、异常、未执行、未报告、解析诊断及基础设施错误均为 **0**，tester exit 0。其余 **1008** 份未在本候选执行，其中原 34 剩余 **32** 份；不与历史候选加总。
 
 用户可见变化：逗号 `LIMIT offset,count` 与独立 OFFSET 共用完整 UINT64 绑定和执行，负 OFFSET/LIMIT 使用固定 MO 诊断。普通存储表、单派生来源、聚合和整数 generate_series 逐行消费输入；直接主键 ORDER BY 复用存储键正反向顺序，大偏移只保留返回行，其他排序使用稳定 Top-K。普通客户端最终结果预算、GROUP/DISTINCT/JOIN 和未改造 DML/DDL 预算保持。
