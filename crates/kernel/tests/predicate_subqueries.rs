@@ -100,6 +100,14 @@ fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
         .rows,
         vec![vec![Cell::Int(1)]]
     );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT EXISTS(SELECT id FROM b UNION SELECT id FROM a)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
     for statement in [
         "SELECT (1,2) IN (SELECT id FROM b)",
         "SELECT 1 IN (SELECT id,v FROM b)",
@@ -109,7 +117,6 @@ fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
         "SELECT 1 LIMIT (SELECT id FROM b)",
         "SELECT 1 LIMIT (EXISTS(SELECT id FROM b))",
         "SELECT EXISTS(SELECT id FROM b LIMIT 1 OFFSET 1)",
-        "SELECT EXISTS(SELECT id FROM b UNION SELECT id FROM a)",
         "SELECT NULL IN (SELECT j FROM typed)",
         "SELECT NULL IN (SELECT v FROM typed)",
         "SELECT v IN (SELECT NULL) FROM typed",
@@ -385,6 +392,116 @@ fn independent_row_in_hash_probe_avoids_quadratic_comparisons() {
         assert_eq!(result.rows.len(), 1001);
         assert!(result.rows.iter().all(|row| row == &[Cell::Null]));
     }
+}
+
+#[test]
+fn union_branches_align_column_types_and_nulls() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let reply = sql(&mut session, "SELECT 1 UNION SELECT 1");
+    assert_eq!(reply.columns[0].kind, "int");
+    assert_eq!(reply.rows, vec![vec![Cell::Int(1)]]);
+
+    let statement = "SELECT 5 UNION SELECT NULL";
+    let prepared = session.execute(statement, &[], true).unwrap();
+    assert!(prepared.rows.is_empty());
+    assert_eq!(prepared.columns[0].kind, "int");
+    assert_eq!(
+        sql(&mut session, statement).rows,
+        vec![vec![Cell::Int(5)], vec![Cell::Null]]
+    );
+    let reply = sql(&mut session, "SELECT NULL UNION SELECT NULL UNION SELECT 5");
+    assert_eq!(reply.columns[0].kind, "int");
+    assert_eq!(reply.rows, vec![vec![Cell::Null], vec![Cell::Int(5)]]);
+
+    let reply = sql(&mut session, "SELECT 1 UNION SELECT 2.5");
+    assert_eq!(reply.columns[0].kind, "float");
+    assert_eq!(
+        reply.rows,
+        vec![vec![Cell::Float(1.0)], vec![Cell::Float(2.5)]]
+    );
+    let reply = sql(&mut session, "SELECT 1 UNION SELECT '2'");
+    assert_eq!(reply.columns[0].kind, "varchar");
+    assert_eq!(
+        reply.rows,
+        vec![vec![Cell::Text("1".into())], vec![Cell::Text("2".into())]]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE decimals(a DECIMAL(20,2),b DECIMAL(38,4))",
+    );
+    sql(&mut session, "INSERT INTO decimals VALUES (1.20,2.3400)");
+    let reply = sql(
+        &mut session,
+        "SELECT a FROM decimals UNION SELECT b FROM decimals",
+    );
+    assert_eq!(reply.columns[0].kind, "decimal");
+    assert_eq!(reply.columns[0].length, Some(38));
+    assert_eq!(reply.columns[0].scale, Some(4));
+    assert_eq!(
+        reply.rows,
+        vec![
+            vec![Cell::Decimal("1.2000".into())],
+            vec![Cell::Decimal("2.3400".into())],
+        ]
+    );
+
+    let different_width = "SELECT 1,2 UNION SELECT 1";
+    assert!(session.execute(different_width, &[], true).is_err());
+    assert!(session.execute(different_width, &[], false).is_err());
+    let parenthesized = "SELECT 1 IN (SELECT 1 UNION (SELECT 1 UNION SELECT 1))";
+    assert!(session.execute(parenthesized, &[], true).is_ok());
+    assert_eq!(
+        sql(&mut session, parenthesized).rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn union_in_subqueries_preserves_membership_and_outer_scopes() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE a(id INT,k INT)",
+        "INSERT INTO a VALUES (1,1),(2,1),(NULL,2)",
+        "CREATE TABLE b(id INT,k INT)",
+        "INSERT INTO b VALUES (1,1),(NULL,1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM a WHERE id IN (SELECT 1 UNION SELECT 3) ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM a WHERE id NOT IN (SELECT 5 UNION SELECT 2) ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,id IN (SELECT b.id FROM b WHERE b.k=a.k UNION SELECT b.id FROM b WHERE b.k=a.k) FROM a WHERE id IS NOT NULL ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(1)], vec![Cell::Int(2), Cell::Null]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT NULL IN (SELECT 5 UNION SELECT 2),(1,2) IN (SELECT 1,2 UNION SELECT 3,4)"
+        )
+        .rows,
+        vec![vec![Cell::Null, Cell::Int(1)]]
+    );
 }
 
 #[test]

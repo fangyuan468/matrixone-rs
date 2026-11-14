@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — UNION 分支共同类型对齐
+
+- Added/Changed：对照固定 MO `query_builder.go::buildUnion`、`utils.go::getUnionSelects`、`coalesceCheck/coalesceDecimalResult` 和 `colexec/unionall`，在既有 `engine/derived_query.rs` 行式递归 UNION 中检查分支列数、推导共同 `Kind` 并按列转换值。相同类型、NULL、既有整数/浮点、DECIMAL+整数及文本/数值子范围复用原转换 owner；首分支列名保持，nullable 合并。`sql.rs::bare_query` 展开括号 SELECT 并保留其内部 ORDER/LIMIT。未移植 MO 计划树或向量算子，未改相关/独立 IN 的 OuterScope、MARK 或哈希缓存；无新依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `444a0177…` 串行回放未改 `subquery/subquery-with-in.sql` **671 成功/43 失败/21 官方忽略**，相对紧邻候选 10 条新增成功、0 条新增失败；原 11 条 UNION 类别中 9 条 TEXT 形状拒绝和 1 条括号 SELECT 分支拒绝通过，第 553 行双重括号解析边界保留。`join/join.sql` **172/8/0**，失败字段及整个成功日志逐字一致，第 187–188 行共享 IN 守护保持。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。新增 UNION 2 项、相关 2 项、独立行值 2 项、单列 IN 3 项、JOIN 9 项及文本/权限守护通过；完整 `predicate_subqueries` 为 **12 通过、3 失败**，保留未改的 EXISTS/写事务存储失败。release build、fmt、inventory、定向 Clippy 和 diff check 通过，inventory 为 408 个代码文件、103615 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-union-分支共同类型对齐)。
+- Limitations：`bounded_union_branch_type_alignment_subscope_accepted=true`、`parenthesized_select_union_branch_accepted=true`，既有独立/相关子查询子范围保持接受；两文件合范围、完整 UNION/子查询/JOIN/派生表和完整 wire 未验收。DECIMAL 与浮点混合、混合有符号/无符号整数、超过 65 位的 DECIMAL 对齐、双重括号标量 IN、VALUES 和其他集合操作保持边界；REAL、诊断、表达式混合桶、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议及持久恢复保持缺口。rightjoin/fullouterjoin 未重跑；定向 lib/test 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets` 严格门禁。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — 相关子查询外层引用共同机制
 
 - Added/Changed：对照固定 MO `base_binder.go::baseBindColRef/baseBindSubquery` 的 parent/`CorrColRef` 绑定、`flatten_subquery.go` 的相关谓词改写及 `having_binder.go` 分组约束，在既有 `engine/subquery.rs` 上增加外层作用域链和按外层行求值。本地列优先，限定/未限定引用逐层向外解析并标记经过的子查询 frame；相关条目逐行重绑定，禁止复用 rows/EXISTS/MARK 索引，独立条目继续复用原单列/行值缓存。派生表外层谓词可引用其输出，派生表内部保持非 LATERAL 隔离；HAVING 不豁免外层列。原事务 View、逐来源鉴权、取消、4 MiB 物化/哈希及比较预算保持，无新依赖、ABI、wire、spill 或格式变化，最大格式 v66。

@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（UNION 分支共同类型对齐，`444a0177…`）：固定 MO `query_builder.go::buildUnion` 逐分支绑定并检查投影列数，以 `coalesce` 隐式转换规则逐列推导目标类型并插入 CAST，输出名取首分支；`utils.go::getUnionSelects` 展开括号分支。实际执行目录为 `pkg/sql/colexec/unionall`，`UnionAll.Call` 转发子批次，共同类型不在该算子中推导。
+
+Rust 保留 `engine/derived_query.rs` 的递归行式 UNION，在分支 schema 和行已取得的现有边界上检查列数、推导共同 `Kind`、转换两分支值，再进入原 DISTINCT、ORDER/LIMIT 和子查询路径。相同类型与 NULL 直接对齐，文本/数值、整数/浮点和 DECIMAL 子范围复用既有 `string_cast`、`numeric_cast`、`decimal`；`sql.rs::bare_query` 展开括号 SELECT 并保留内部 ORDER/LIMIT。该改编对应当前 Rust 没有 MO 投影计划节点的行式物化边界，没有另起集合运算引擎，也未改 `engine/subquery.rs`、OuterScope、MARK 或单列/行值哈希。取消、事务 View、逐来源鉴权和资源预算保持，最大格式 v66。
+
+最终同一冻结二进制 `444a0177ff74bf55433627cd18905e251246cb68b5599dc7098551045a2e23ac` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-union-subquery-with-in-final-regression-macos-arm64.json) | 671 | 43 | 21 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-union-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 1 / failed |
+
+相对紧邻候选，subquery **10 条新增成功、0 条新增失败**：原 11 条 UNION 类别中 9 条 TEXT 形状拒绝和 1 条括号 SELECT 分支拒绝转为成功，第 553 行双重括号解析边界保持。其余 43 条的 SQL、expected、actual 不变，分类为 REAL 及缺表级联 12、其他表达式/子查询类型边界 15、诊断 10、结果/元数据 3、二级索引写预算 1、`mo_ctl FLUSH` 1、UNION 解析 1。join 第 187–188 行共享单列 IN/NOT IN 保持成功，8 条失败及整个成功日志逐字一致。完整逐行证据见[回归记录](mo-regression.md#2026-11-15-union-分支共同类型对齐)和[机器审计](../compatibility/results/2026-11-15-union-final-audit-macos-arm64.json)。
+
+新增 **2 项** UNION 窄测、相关 **2 项**、独立行值 **2 项**、单列 IN **3 项**、JOIN **9 项**及文本/权限守护通过；完整 `predicate_subqueries` 为 **12 通过、3 失败**，失败仍是未改的 EXISTS LIMIT/OFFSET 断言及两处写事务 redb 嵌套表句柄冲突。release build、fmt、inventory、定向库/测试 Clippy 和 diff check 通过；inventory 为 **408 个代码文件、103615 物理行**。定向检查使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets` 严格门禁。
+
+`bounded_union_branch_type_alignment_subscope_accepted=true`、`union_branch_column_count_check_accepted=true`、`parenthesized_select_union_branch_accepted=true`；既有独立单列/行值及相关子查询子范围保持接受。`full_union_support=false`、`correlated_union_general_accepted=false`、`nested_parenthesized_scalar_in_shape_accepted=false`、`selected_official_files_accepted=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。DECIMAL+浮点、混合有符号/无符号整数及其他未支持组合继续拒绝。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（相关子查询外层引用共同机制，`b1cc3765…`）：固定 MO `base_binder.go` 在本地绑定失败后沿 `BindContext.parent` 生成带 depth 的 `CorrColRef`，`flatten_subquery.go` 上提相关谓词并改写 SINGLE/MARK JOIN；`apply` 仅是 table-function 状态机。Rust 保留行式执行，在现有子查询缓存上增加 `OuterScope` 链，本地列优先，相关条目按当前外层行重绑定并执行，独立条目保留原缓存和 MARK/哈希路径，没有移植 MO 计划树或向量算子。
 
 `context.rs` 保存外层列描述和当前行，`relation_bind.rs`、`join.rs`、`query.rs` 建立当前 SELECT 作用域，`bind.rs`/`expr.rs` 解析外层类型和值。嵌套引用标记经过的每个 frame，避免父级/祖级相关查询错误复用结果。派生表外层谓词可引用其输出，派生表内部屏蔽 ancestor scope，保持非 LATERAL；`having_binder.go` 对应的分组规则对外层列同样生效。原 4 MiB 物化/哈希、8 层、32 个子查询、一百万次比较、取消、事务 View 和逐来源鉴权保持，最大格式 v66。

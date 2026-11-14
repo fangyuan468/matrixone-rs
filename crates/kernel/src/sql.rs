@@ -1970,6 +1970,9 @@ fn drop_index(sql: &str) -> Result<Option<Command>> {
 }
 
 pub(crate) fn bare_query(body: SetExpr) -> Query {
+    if let SetExpr::Query(query) = body {
+        return *query;
+    }
     Query {
         with: None,
         body: Box::new(body),
@@ -2012,7 +2015,7 @@ fn validate_union(query: &Query, count: usize, check_shape: bool, depth: usize) 
     };
     for operand in [left, right] {
         let branch = bare_query(operand.as_ref().clone());
-        match operand.as_ref() {
+        match branch.body.as_ref() {
             SetExpr::Select(_) => {
                 if !matches!(
                     classify(Statement::Query(Box::new(branch)), count, check_shape)?,
@@ -2026,7 +2029,7 @@ fn validate_union(query: &Query, count: usize, check_shape: bool, depth: usize) 
             }
             _ => {
                 return Err(Error::unsupported(
-                    "parenthesized or non-SELECT UNION branches are not implemented",
+                    "non-SELECT UNION branches are not implemented",
                 ));
             }
         }

@@ -572,7 +572,7 @@ TEXT 计划宽度为 0，复用 `Column.length` 和 Go 既有三倍字符宽度�
 
 sqlparser 0.53 的 UPDATE AST 没有 LIMIT 字段。方言只在解析/classify 之间将真实 LIMIT 表达式放在带 bracket quote 的临时 RETURNING marker 中，classify 完整形状复核后立即取出并清除；普通 MySQL RETURNING 不能伪造该 marker。执行复用 SELECT LIMIT 的非负 UINT64 求值和 UPDATE staged apply，LIMIT 只限制匹配行数，参数、0、负数失败原子性由原 write owner 保证，不引入另一套事务路径。
 
-GROUP BY 以 Vec 保存首次遇到组序、HashMap 保存键到组索引，保留原聚合与内存计费。RIGHT JOIN 改为右侧外层、当前左侧结果内层，INNER/LEFT/FULL 主序与 FULL 未匹配补行保持，候选对数/字节和结果预算不变。TEXT UNION/UNION ALL 仅接受相同列数且全为 TEXT 的 SELECT 分支；每分支仍在调用方事务视图内执行并鉴权，最终复用现有 DISTINCT、全局 ORDER BY/LIMIT/OFFSET。其他类型提升、INSERT SELECT UNION、持久 UNION 视图、CTE 及其他 set 操作明确拒绝，不新增通用执行框架或分布式协议。
+GROUP BY 以 Vec 保存首次遇到组序、HashMap 保存键到组索引，保留原聚合与内存计费。RIGHT JOIN 改为右侧外层、当前左侧结果内层，INNER/LEFT/FULL 主序与 FULL 未匹配补行保持，候选对数/字节和结果预算不变。该阶段 TEXT UNION/UNION ALL 仅接受相同列数且全为 TEXT 的 SELECT 分支；每分支仍在调用方事务视图内执行并鉴权，最终复用现有 DISTINCT、全局 ORDER BY/LIMIT/OFFSET。其他类型提升、INSERT SELECT UNION、持久 UNION 视图、CTE 及其他 set 操作明确拒绝，不新增通用执行框架或分布式协议。后续有界共同类型与括号分支接续见 [ADR 0106](0106-independent-predicate-subqueries.md#2026-11-15-union-分支共同类型对齐)，本段保留 TEXT 两文件块的历史边界。
 
 最终同一二进制 `111d5f11c9650d3bf82553d7cd00e78374a28abf7b929865c24f04cb7827e253` 上，TEXT **103 完整/0 忽略/0 失败/0 异常/0 未执行**，TEXT_1 **268/0/0/0/0**，两份均严格完整新增，tester exit 0，无未报告或 infra。44 项 Rust 通过、1 个既有 v53 旧读取器条件忽略，Go 7 项通过；build、严格库 Clippy、fmt、diff check、inventory 通过。首次 Clippy 枚举大小问题和两次 Cargo 过滤器编排均保留审计，0 项目标不计通过。
 

@@ -1,5 +1,30 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 UNION 分支共同类型对齐
+
+Confirmed（有界共同机制，`444a0177…`）：固定 MO `pkg/sql/plan/query_builder.go::buildUnion` 逐分支 `bindSelect`，检查 ProjectList 列数，逐列收集类型并以 `coalesce` 的函数匹配和隐式转换规则插入 CAST，输出名来自首分支；`utils.go::getUnionSelects` 展开 UnionClause/ParenSelect。`function/func_binary.go::coalesceCheck/coalesceDecimalResult` 与 `type_check.go` 决定文本/数值及 DECIMAL 对齐。固定源码实际执行目录为 `pkg/sql/colexec/unionall`，`UnionAll.Call` 只转发子批次；先前猜测的 `colexec/union` 不存在。
+
+Rust 保留 `engine/derived_query.rs` 的二分行式 UNION、外层 DISTINCT/ORDER/LIMIT 和事务 View。当前执行器直接递归物化分支行，没有 MO 的投影计划节点，因此在分支 schema 和行已取得的边界检查列数、推导目标 `Kind` 并转换两分支值，再进入原去重、IN/MARK 或外层表达式路径。首分支字段名保持，nullable 合并；`sql.rs::bare_query` 展开 `SetExpr::Query` 并保留括号查询自己的 ORDER/LIMIT，`validate_union` 递归校验嵌套集合操作。未移植 MO 计划树或向量算子，未改 `engine/subquery.rs`、OuterScope 或哈希实现。
+
+相同类型和纯 NULL 分支直接对齐，文本/数值使用 VARCHAR(65535)，整数/浮点、DECIMAL+整数及不同 DECIMAL precision/scale 复用 `string_cast`、`numeric_cast`、`decimal`。DECIMAL 取最大整数位和 scale，超过 65 位拒绝；DECIMAL+浮点、混合有符号/无符号整数及其他未支持组合继续拒绝。嵌套 NULL 仅在两个分支均为 NULL 时传播 NULL 来源。转换 prepare 校验并逐行检查取消，原结果、子查询和物化预算保持，无新依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终同一冻结二进制 `444a0177ff74bf55433627cd18905e251246cb68b5599dc7098551045a2e23ac`（mtime `2026-11-15 03:54:32 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-union-subquery-with-in-final-regression-macos-arm64.json) | 671 | 43 | 21 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-union-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。相对紧邻候选 `a59abb71…`，subquery **10 条新增成功、0 条新增失败**：原 11 条 UNION 类别中 9 条 TEXT 形状拒绝和第 552 行括号 SELECT 分支拒绝转为成功，第 553 行双重括号解析错误保持。新增成功行号为 **187、214、216、217、218、284、552、554、799、1114**；其余 43 条的 SQL、expected、actual 与上一候选全部一致，没有级联收益。完整行号、SQL、旧分类和成功日志位置见[机器审计](../compatibility/results/2026-11-15-union-final-audit-macos-arm64.json)。
+
+join 第 187–188 行共享单列 IN/NOT IN 保持成功，8 条失败及整个成功日志与上一候选逐字一致。subquery 剩余 **43** 条逐行归类为：REAL 及缺表级联 **12**、其他表达式或子查询类型边界 **15**、诊断差异 **10**、结果或元数据差异 **3**、二级索引写预算 **1**、`mo_ctl FLUSH` **1**、UNION 解析 **1**。REAL、诊断、表达式混合桶和 JOIN 其他类别均未扩围修复。
+
+新增 **2 项** UNION 窄测通过，覆盖 INT 去重、递归 NULL、INT+FLOAT、INT+文本、DECIMAL 精度/scale、列数拒绝、括号 UNION、独立/相关 IN/NOT IN、三态和行值 IN；相关 **2 项**、独立行值 **2 项**、单列 IN **3 项**、JOIN **9 项**及既有文本 UNION/权限守护通过。完整 `predicate_subqueries` 最终为 **12 通过、3 失败、0 忽略**：未改的 EXISTS LIMIT/OFFSET 预期拒绝断言 1 个，以及未改的 redb Write View 嵌套打开 `rows_v1` 冲突 2 个，不能宣称该测试二进制全通过。
+
+release build、fmt、inventory、定向库/测试 Clippy 和 diff check 通过；inventory 为 **408 个代码文件、103615 物理行**。定向 lib/test 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets` 严格门禁。开发期 NULL 三态测试期望和嵌套 NULL 来源传播已修正；最终验收只使用上述冻结二进制。
+
+`bounded_union_branch_type_alignment_subscope_accepted=true`、`union_branch_column_count_check_accepted=true`、`parenthesized_select_union_branch_accepted=true`，既有独立单列/行值与相关子查询子范围保持接受；`full_union_support=false`、`correlated_union_general_accepted=false`、`nested_parenthesized_scalar_in_shape_accepted=false`、`selected_official_files_accepted=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。两份结果不加总。rightjoin/fullouterjoin 未重跑。VALUES、INTERSECT/EXCEPT、完整类型系统、LATERAL/相关派生表、REAL、完整诊断、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议和持久恢复保持缺口。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 相关子查询外层引用共同机制
 
 Confirmed（有界共同机制，`b1cc3765…`）：固定 MO `pkg/sql/plan/base_binder.go::baseBindColRef/baseBindSubquery` 在当前 `BindContext` 未命中后沿 parent 递归，以 depth 生成 `CorrColRef`；`bind_context.go/query_builder.go` 保存嵌套作用域。`flatten_subquery.go::pullupCorrelatedPredicates/flattenSubquery/insertMarkJoin` 上提相关谓词并改写 SINGLE/MARK JOIN。`pkg/sql/colexec/apply` 是 CROSS/OUTER table-function 的 `ApplyStart/ApplyCall` 状态机，与谓词子查询执行器不同，本块未整段移植。`having_binder.go::BindColRef` 对外层列仍执行 GROUP BY/聚合位置规则。

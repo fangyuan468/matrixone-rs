@@ -1,7 +1,9 @@
 //! Execute non-lateral derived sources in the caller's existing transaction view.
 use super::*;
 use crate::types::Schema;
-use sqlparser::ast::{Distinct, Query, SetExpr, SetOperator, SetQuantifier};
+use sqlparser::ast::{
+    Distinct, Expr, Ident, Query, SelectItem, SetExpr, SetOperator, SetQuantifier,
+};
 
 pub(super) fn select(
     session: &Session,
@@ -39,6 +41,206 @@ fn forward(
     Ok((reply, schema))
 }
 
+fn union_column_expressions(body: &SetExpr, width: usize) -> Vec<Option<&Expr>> {
+    let select = match body {
+        SetExpr::Select(select) => select,
+        SetExpr::Query(query) => {
+            return union_column_expressions(query.body.as_ref(), width);
+        }
+        SetExpr::SetOperation {
+            left,
+            right,
+            op: SetOperator::Union,
+            ..
+        } => {
+            let left = union_column_expressions(left, width);
+            let right = union_column_expressions(right, width);
+            return left
+                .into_iter()
+                .zip(right)
+                .map(|(left, right)| {
+                    let left_null = left.is_some_and(crate::conditional::null_literal);
+                    let right_null = right.is_some_and(crate::conditional::null_literal);
+                    match (left_null, right_null) {
+                        (true, true) | (false, true) => left,
+                        (true, false) => right,
+                        (false, false) => left.or(right),
+                    }
+                })
+                .collect();
+        }
+        _ => return vec![None; width],
+    };
+    let wildcards = select
+        .projection
+        .iter()
+        .filter(|item| matches!(item, SelectItem::Wildcard(_)))
+        .count();
+    if wildcards > 1 {
+        return vec![None; width];
+    }
+    let direct = select.projection.len() - wildcards;
+    let wildcard_width = width.saturating_sub(direct);
+    let mut expressions = Vec::with_capacity(width);
+    for item in &select.projection {
+        match item {
+            SelectItem::Wildcard(_) => {
+                expressions.extend(std::iter::repeat_n(None, wildcard_width));
+            }
+            SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
+                expressions.push(Some(expr));
+            }
+            _ => return vec![None; width],
+        }
+    }
+    if expressions.len() == width {
+        expressions
+    } else {
+        vec![None; width]
+    }
+}
+
+fn union_decimal_kind(kinds: &[&Kind]) -> Result<Kind> {
+    let mut scale = 0usize;
+    let mut integral = 0usize;
+    for kind in kinds {
+        let (width, decimal_scale) = match kind {
+            Kind::Decimal(precision, scale) => (precision.saturating_sub(*scale), *scale),
+            Kind::Int8 | Kind::Uint8 => (3, 0),
+            Kind::Int16 | Kind::Uint16 => (5, 0),
+            Kind::Int24 | Kind::Uint24 | Kind::Int32 | Kind::Uint32 => (10, 0),
+            Kind::Int => (19, 0),
+            Kind::Uint64 => (20, 0),
+            _ => unreachable!(),
+        };
+        integral = integral.max(width);
+        scale = scale.max(decimal_scale);
+    }
+    let precision = integral.checked_add(scale).ok_or_else(|| {
+        Error::unsupported("UNION DECIMAL type alignment precision is not implemented")
+    })?;
+    if precision > 65 {
+        return Err(Error::unsupported(
+            "UNION DECIMAL type alignment beyond 65 digits is not implemented",
+        ));
+    }
+    Ok(Kind::Decimal(precision, scale))
+}
+
+fn union_kind(
+    left: &Kind,
+    left_expr: Option<&Expr>,
+    right: &Kind,
+    right_expr: Option<&Expr>,
+) -> Result<Kind> {
+    if left == right {
+        return Ok(left.clone());
+    }
+    if left_expr.is_some_and(crate::conditional::null_literal) {
+        return Ok(right.clone());
+    }
+    if right_expr.is_some_and(crate::conditional::null_literal) {
+        return Ok(left.clone());
+    }
+    let kinds = [left, right];
+    if kinds.iter().any(|kind| kind.is_text())
+        && kinds.iter().all(|kind| kind.is_text() || kind.is_number())
+    {
+        // MO mixedStringNumericToVarchar uses the maximum VARCHAR width.
+        return Ok(Kind::Varchar(65535));
+    }
+    if kinds.iter().all(|kind| kind.is_number()) {
+        let decimal = kinds.iter().any(|kind| matches!(kind, Kind::Decimal(..)));
+        let floating = kinds
+            .iter()
+            .any(|kind| matches!(kind, Kind::Float | Kind::Float32));
+        if decimal {
+            if floating {
+                return Err(Error::unsupported(
+                    "UNION mixed DECIMAL and floating types are not implemented",
+                ));
+            }
+            return union_decimal_kind(&kinds);
+        }
+        if kinds.iter().any(|kind| **kind == Kind::Float) {
+            return Ok(Kind::Float);
+        }
+        if kinds.iter().any(|kind| **kind == Kind::Float32) {
+            return Ok(Kind::Float32);
+        }
+    }
+    let fallback = Expr::Identifier(Ident::new("union_branch"));
+    crate::conditional::validate_function(
+        "coalesce",
+        &[
+            left_expr.unwrap_or(&fallback),
+            right_expr.unwrap_or(&fallback),
+        ],
+        &[left.clone(), right.clone()],
+    )
+}
+
+fn align_union_rows(
+    rows: Vec<crate::types::Row>,
+    source: &Schema,
+    expressions: &[Option<&Expr>],
+    targets: &[Kind],
+    context: EvalContext<'_>,
+) -> Result<Vec<crate::types::Row>> {
+    for ((field, expression), target) in source.fields.iter().zip(expressions).zip(targets) {
+        if expression.is_some_and(crate::conditional::null_literal) || field.kind == *target {
+            continue;
+        }
+        if target.is_text() {
+            crate::string_cast::validate(&field.kind, target.clone())?;
+        } else if matches!(target, Kind::Decimal(..)) {
+            crate::decimal::validate_cast(&field.kind, false, target.clone())?;
+        } else if target.is_number() {
+            crate::numeric_cast::validate(&field.kind, target.clone())?;
+        } else {
+            return Err(Error::unsupported(
+                "UNION branch result conversion is not implemented",
+            ));
+        }
+    }
+    rows.into_iter()
+        .map(|row| {
+            check_cancel(context.cancel)?;
+            if row.len() != targets.len() {
+                return Err(crate::types::bad(
+                    "UNION branch row has a different number of columns",
+                ));
+            }
+            row.into_iter()
+                .zip(&source.fields)
+                .zip(targets)
+                .map(|((value, field), target)| {
+                    if value == Cell::Null || field.kind == *target {
+                        return Ok(value);
+                    }
+                    if target.is_text() {
+                        crate::string_cast::convert(
+                            value,
+                            &field.kind,
+                            target,
+                            context.time_zone,
+                            true,
+                        )
+                    } else if matches!(target, Kind::Decimal(..)) {
+                        crate::decimal::cast(value, target)
+                    } else if target.is_number() {
+                        crate::numeric_cast::cast(value, target)
+                    } else {
+                        Err(Error::unsupported(
+                            "UNION branch result conversion is not implemented",
+                        ))
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute(
     session: &Session,
@@ -59,9 +261,11 @@ pub(super) fn execute(
     } = query.body.as_ref()
     {
         let branch = |body: &SetExpr| crate::sql::bare_query(body.clone());
+        let left_query = branch(left);
+        let right_query = branch(right);
         let (left, mut schema) = execute(
             session,
-            &branch(left),
+            &left_query,
             view,
             context,
             prepare,
@@ -71,7 +275,7 @@ pub(super) fn execute(
         )?;
         let (right, right_schema) = execute(
             session,
-            &branch(right),
+            &right_query,
             view,
             context,
             prepare,
@@ -79,26 +283,49 @@ pub(super) fn execute(
             None,
             depth,
         )?;
-        if schema.fields.len() != right_schema.fields.len()
-            || schema
-                .fields
-                .iter()
-                .zip(&right_schema.fields)
-                .any(|(left, right)| left.kind != Kind::Text || right.kind != Kind::Text)
-        {
+        if schema.fields.len() != right_schema.fields.len() {
             return Err(Error::unsupported(
-                "UNION requires the same number of TEXT columns in each branch",
+                "SELECT statements have different number of columns",
             ));
         }
-        for (field, right) in schema.fields.iter_mut().zip(right_schema.fields) {
+        let left_expressions =
+            union_column_expressions(left_query.body.as_ref(), schema.fields.len());
+        let right_expressions =
+            union_column_expressions(right_query.body.as_ref(), right_schema.fields.len());
+        let targets = schema
+            .fields
+            .iter()
+            .zip(&right_schema.fields)
+            .zip(left_expressions.iter().zip(&right_expressions))
+            .map(|((left, right), (left_expr, right_expr))| {
+                union_kind(&left.kind, *left_expr, &right.kind, *right_expr)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let left_rows = align_union_rows(left.rows, &schema, &left_expressions, &targets, context)?;
+        let right_rows = align_union_rows(
+            right.rows,
+            &right_schema,
+            &right_expressions,
+            &targets,
+            context,
+        )?;
+        for ((field, right), target) in schema
+            .fields
+            .iter_mut()
+            .zip(right_schema.fields)
+            .zip(targets)
+        {
+            if field.kind != target {
+                field.kind = target;
+                field.float_display = None;
+            }
             field.nullable |= right.nullable;
         }
-        let mut rows = left
-            .rows
+        let mut rows = left_rows
             .into_iter()
             .map(|row| (String::new(), row))
             .collect::<Vec<_>>();
-        rows.extend(right.rows.into_iter().map(|row| (String::new(), row)));
+        rows.extend(right_rows.into_iter().map(|row| (String::new(), row)));
         // This constant only constructs a synthetic wildcard SELECT. No user
         // SQL is reconstructed; the original outer clauses stay as AST nodes.
         let sqlparser::ast::Statement::Query(mut materialized) = crate::sql::parse("SELECT *")?

@@ -42,6 +42,18 @@ Rust 在既有 `engine/subquery.rs` 缓存上增加行值逐列比较和 `HashMa
 
 最终候选 `b1cc3765…` 的 `subquery/subquery-with-in.sql` 为 **661 成功、53 失败、21 官方忽略**，相对上一候选 59 条新增成功、0 条新增失败：原 58 条相关拒绝中 50 条直接通过、8 条仍由 UNION 或双重括号标量 IN 阻断，另有 9 条未限定外层名称错误通过；14 条仅改分类的未通过案例不计收益。`join/join.sql` 保持 **172 成功、8 失败**，失败字段和成功日志逐字不变。新增 2 项相关窄测、独立行值 2 项、单列 IN 3 项和 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 **10 通过、3 失败**，仍是未改的 EXISTS/写事务存储失败。详见[机器审计](../../compatibility/results/2026-11-15-correlated-final-audit-macos-arm64.json)。本接续接受 `bounded_correlated_outer_reference_subscope_accepted=true`，两份官方文件、完整子查询、JOIN、派生表和完整 wire 未验收。
 
+## 2026-11-15 UNION 分支共同类型对齐
+
+上文历史记录中的“通用 UNION 未实现”仅描述各自候选。本接续在现有行式递归 UNION 上接受有界分支形状与共同类型对齐，供直接查询及独立/相关子查询复用；完整 UNION、通用相关 UNION 和双重括号标量 IN 仍不在接受范围。
+
+固定 MO `query_builder.go::buildUnion` 逐分支绑定并检查 ProjectList 列数，以 `coalesce` 隐式转换规则逐列推导目标类型并插入 CAST，输出名取首分支；`utils.go::getUnionSelects` 展开 ParenSelect。`func_binary.go::coalesceCheck/coalesceDecimalResult` 和 `type_check.go` 决定文本/数值及 DECIMAL 对齐。实际执行目录是 `pkg/sql/colexec/unionall`，`UnionAll.Call` 只转发子批次，类型对齐属于计划阶段。
+
+当前 Rust 执行器直接递归物化分支行，没有 MO 的投影计划节点，因此在 `engine/derived_query.rs` 中于分支 schema 和行已取得的边界推导目标 `Kind`、校验并转换两分支值，再进入原 DISTINCT、ORDER/LIMIT、IN/MARK 或外层表达式路径。首分支字段名保持，nullable 合并。`sql.rs::bare_query` 展开 `SetExpr::Query` 并保留括号查询内部 ORDER/LIMIT，`validate_union` 递归校验。没有另起集合运算引擎，也没有改动本 ADR 的 OuterScope、物化缓存、MARK 三态或单列/行值哈希。
+
+相同类型与纯 NULL 分支直接对齐，文本/数值使用 VARCHAR(65535)，整数/浮点、DECIMAL+整数及不同 DECIMAL precision/scale 复用既有转换 owner。DECIMAL 取最大整数位和 scale，超过 65 位拒绝；DECIMAL+浮点、混合有符号/无符号整数及其他未支持组合继续拒绝。嵌套 NULL 仅在两个分支均为 NULL 时传播 NULL 来源。转换 prepare 校验并逐行检查取消，原事务 View、逐来源鉴权和资源预算保持，无新依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终候选 `444a0177…` 的 `subquery/subquery-with-in.sql` 为 **671 成功、43 失败、21 官方忽略**，相对上一候选 10 条新增成功、0 条新增失败；原 11 条 UNION 类别仅保留第 553 行双重括号解析边界，其余失败字段不变。`join/join.sql` 保持 **172 成功、8 失败**，失败字段和成功日志逐字不变。新增 2 项 UNION 窄测、相关 2 项、独立行值 2 项、单列 IN 3 项和 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 **12 通过、3 失败**，仍是未改的 EXISTS/写事务存储失败。详见[机器审计](../../compatibility/results/2026-11-15-union-final-audit-macos-arm64.json)。本接续接受 `bounded_union_branch_type_alignment_subscope_accepted=true` 和 `parenthesized_select_union_branch_accepted=true`，两份官方文件、完整 UNION、子查询、JOIN、派生表和完整 wire 未验收。
+
 ## 依据
 
 - 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`base_binder.go::baseBindSubquery`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L516) 为子查询建立嵌套绑定范围并保留输出列数和类型；[`flatten_subquery.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L74) 区分 EXISTS、IN、相关引用及其他量词。本实现适配现有事务与表达式执行器，不复制其计划树。
