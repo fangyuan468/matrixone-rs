@@ -1216,3 +1216,149 @@ fn scalar_subqueries_share_transaction_authorization_tenant_and_budget() {
         1037
     );
 }
+
+#[test]
+fn any_some_comparisons_preserve_nulls_empty_sets_and_outer_scopes() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE any_left(value INT)",
+        "INSERT INTO any_left VALUES(1),(2),(3),(NULL)",
+        "CREATE TABLE any_right(value INT)",
+        "INSERT INTO any_right VALUES(1),(2),(NULL)",
+    ] {
+        sql(&mut session, statement);
+    }
+
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT value,value=ANY(SELECT value FROM any_right),value>SOME(SELECT value FROM any_right),value<ANY(SELECT value FROM any_right),value>=ANY(SELECT value FROM any_right),value<=ANY(SELECT value FROM any_right),value<>ANY(SELECT value FROM any_right) FROM any_left ORDER BY value IS NULL,value",
+        )
+        .rows,
+        vec![
+            vec![
+                Cell::Int(1),
+                Cell::Int(1),
+                Cell::Null,
+                Cell::Int(1),
+                Cell::Int(1),
+                Cell::Int(1),
+                Cell::Int(1),
+            ],
+            vec![
+                Cell::Int(2),
+                Cell::Int(1),
+                Cell::Int(1),
+                Cell::Null,
+                Cell::Int(1),
+                Cell::Int(1),
+                Cell::Int(1),
+            ],
+            vec![
+                Cell::Int(3),
+                Cell::Null,
+                Cell::Int(1),
+                Cell::Null,
+                Cell::Int(1),
+                Cell::Null,
+                Cell::Int(1),
+            ],
+            vec![
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+                Cell::Null,
+            ],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT 2=ANY(SELECT value FROM any_right WHERE value<0),NULL=ANY(SELECT value FROM any_right WHERE value<0),2=SOME(SELECT value FROM any_right),NOT 2=ANY(SELECT value FROM any_right)",
+        )
+        .rows,
+        vec![vec![Cell::Int(0), Cell::Int(0), Cell::Int(1), Cell::Int(0)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT l.value,l.value=ANY(SELECT r.value FROM any_right r WHERE r.value<=l.value) FROM any_left l ORDER BY l.value IS NULL,l.value",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Int(0)],
+            vec![Cell::Null, Cell::Int(0)],
+        ]
+    );
+    let prepared = "SELECT ?=ANY(SELECT value FROM any_right)";
+    assert_eq!(session.execute(prepared, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        session
+            .execute(prepared, &[Cell::Int(2)], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn quantified_subqueries_preserve_where_and_having_semantics() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE t1(a INT,b INT,i INT)",
+        "CREATE TABLE t2(b INT,c INT,d INT)",
+        "CREATE TABLE t3(e INT)",
+        "CREATE TABLE t1s(i INT)",
+        "CREATE TABLE t2s(i INT)",
+    ] {
+        sql(&mut session, statement);
+    }
+
+    for statement in [
+        "SELECT a FROM t1 WHERE MAX(b)>20",
+        "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE MAX(b)>20)",
+        "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE MAX(b)<d)",
+        "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE MAX(b)>d)",
+        "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE d>=SOME(SELECT e FROM t3 WHERE MAX(b)=e))",
+        "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e<=d))",
+        "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE d>SOME(SELECT e FROM t3 WHERE MAX(b)=e))",
+        "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e<d))",
+        "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE MIN(b)<d AND EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e<=d))",
+    ] {
+        let function = if statement.contains("MIN(b)") {
+            "min"
+        } else {
+            "max"
+        };
+        for prepare in [false, true] {
+            let error = session.execute(statement, &[], prepare).unwrap_err();
+            assert_eq!(
+                error.message,
+                format!(
+                    "SQL syntax error: aggregate function {function} not allowed in WHERE clause"
+                ),
+                "{statement}, prepare={prepare}"
+            );
+        }
+    }
+    for statement in [
+        "SELECT * FROM t1 WHERE NOT t1.i=ANY(SELECT t2s.i FROM t1s LEFT OUTER JOIN t2s ON t2s.i=t1s.i HAVING t2s.i=999)",
+        "SELECT * FROM t1 WHERE t1.i=ANY(SELECT t2s.i FROM t1s LEFT OUTER JOIN t2s ON t2s.i=t1s.i HAVING t2s.i=999)",
+    ] {
+        for prepare in [false, true] {
+            let error = session.execute(statement, &[], prepare).unwrap_err();
+            assert_eq!(
+                error.message,
+                "SQL syntax error: column \"t2s.i\" must appear in the GROUP BY clause or be used in an aggregate function",
+                "{statement}, prepare={prepare}"
+            );
+        }
+    }
+}

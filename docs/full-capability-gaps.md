@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（SOME/ANY 量化比较与 WHERE/HAVING 聚合语义前置校验，`03b99395…`）：固定 MO 的 ANY/MARK 比较、WhereBinder 聚合拒绝和 HavingBinder 分组列约束已改编到现有 Rust AST 与子查询路径。等值 ANY 复用 IN 哈希/MARK，其余比较复用物化 rows 和比较预算；各查询自身的 WHERE 在参数与相关列绑定前拒绝聚合，HAVING 沿用既有 GROUP BY 检查。原 OuterScope、事务 View、鉴权、取消与预算保持，无新执行器、依赖、wire、spill 或格式变化。
+
+同一最终候选回放两份未改官方原文件：`subquery/subquery-with-in.sql` **706 成功/8 失败/21 官方忽略**，`join/join.sql` **172/8/0**，均为 0 异常、0 未执行。相对紧邻候选，subquery 第 746–753、944、952 行直接恢复，新增成功 10 条、丢失成功 0 条、新增失败 0 条，其余失败字段不变；join 成功/失败日志逐字不变。两项新增及八项既有 IN 守护、REAL 各 1 项通过，`aggregate` **10/10**；make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104476 行。完整 `predicate_subqueries` 未重跑，上一候选 14 通过/3 失败不转写为本块结果。
+
+本块接受 `bounded_any_some_scalar_quantified_comparison_accepted=true` 和有界 `any_some_quantified_comparison_accepted=true`，以及 `where_aggregate_semantic_validation_accepted=true`、`having_group_column_semantics_subscope_accepted=true`；既有 IN、REAL、DML IN、UNION 与相关引用子范围保持接受。行值 ANY、ALL、完整量化类型系统、完整 HAVING/诊断、子查询、JOIN、DML、REAL、UNION、派生表及 wire 未验收。通配符文案、括号 UNION、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议及持久恢复仍是缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-someany-量化比较与-wherehaving-聚合语义前置校验)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（IN 量化左操作数形状与 epoch 时间数值比较对齐，`e085fa80…`）：固定 MO 在量化谓词展开前拒绝左操作数子查询，并逐列绑定比较；Rust 在 `bind.rs` 复用只读 AST visitor 实现共同拒绝，在 `expr.rs` 复用 epoch 微秒和 DECIMAL 比较支持整数/DECIMAL 与 DATETIME/TIMESTAMP 双向组合。原 MARK、物化、哈希回退、OuterScope、事务 View 与预算不变，无新执行器、依赖、wire、spill 或格式变化。
 
 同一最终候选回放两份未改官方原文件：`subquery/subquery-with-in.sql` **696 成功/18 失败/21 官方忽略**，`join/join.sql` **172/8/0**，均为 0 异常、0 未执行。相对紧邻候选，subquery 第 339、624、634 行直接恢复，新增成功 3 条、丢失成功 0 条、新增失败 0 条，其余失败字段不变；join 成功/失败日志逐字不变。八项 IN 相关守护及 REAL 各 1 项通过；make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104162 行。完整 `predicate_subqueries` 未重跑，上一候选 14 通过/3 失败不转写为本块结果。

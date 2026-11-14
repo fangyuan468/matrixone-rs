@@ -1,0 +1,627 @@
+{
+  "date": "2026-11-15",
+  "scope": "SOME/ANY 量化比较与 WHERE/HAVING 聚合语义前置校验",
+  "conclusion": "Confirmed：标量 SOME/ANY 六种比较接入现有子查询物化、OuterScope、MARK/哈希与预算；各查询自身的 WHERE 聚合在参数和相关列绑定前拒绝，HAVING 复用既有 GROUP BY 列检查。官方目标 10 行直接成功，新增成功 10、丢失成功 0、新增失败 0，其余 8 条失败字段及 JOIN 成功/失败日志逐字不变。完整量化谓词、子查询、JOIN 和 wire 未验收。",
+  "base_head": "d60f47dfd41f36a08705ca9aa56a27652efc0cf6",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "03b993959bf69d16b9c7739075df2ea8e0fb8f151aa6872a65d8c484a03d22dc",
+  "binary_mtime": "2026-11-15 05:39:06 +0800",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "无新增依赖、ABI、wire、spill、存储字段或格式版本；仅调整 AST 绑定、WHERE 校验和现有子查询执行器，最大存储格式保持 v66",
+  "mo_source_functions": {
+    "pkg/sql/plan/flatten_subquery.go::flattenSubquery": "SubqueryRef_ANY 以原比较操作数生成 MARK 谓词；ANY/SOME 为空集返回 FALSE，TRUE 优先，无 TRUE 且存在 UNKNOWN 时返回 UNKNOWN。",
+    "pkg/sql/plan/flatten_subquery.go::generateRowComparison": "标量量化比较使用原比较运算符；本块只开放标量 SOME/ANY，不扩展行值或 ALL。",
+    "pkg/sql/plan/where_binder.go::BindAggFunc": "WhereBinder 在绑定聚合参数前返回 aggregate function ... not allowed in WHERE clause。",
+    "pkg/sql/plan/having_binder.go::BindColRef": "HAVING 非聚合列必须匹配 GROUP BY，否则返回共同分组列诊断。"
+  },
+  "rust_adaptation": "bind.rs 绑定 AnyOp 的单列子查询和六种比较，保留量化左操作数拒绝；expr.rs 通过 context.rs 的现有 Subqueries 边界调用 engine/subquery.rs。等值 ANY 直接复用 IN 哈希/MARK，其余比较复用同一物化缓存并逐行比较、累计原比较预算。aggregate.rs 在当前 WHERE AST 上前置拒绝聚合并以查询深度跳过嵌套子查询；最内层 WHERE 独立校验。HAVING 继续使用既有 aggregate Binder。",
+  "scope_boundaries": "接受标量 SOME/ANY 的 =、<>、>、<、>=、<=，独立/相关子查询、NULL、空集、NOT、prepare/execute，以及当前查询 WHERE 聚合拒绝和官方 HAVING 分组列子范围。行值 ANY、ALL、通用量化类型系统、完整 HAVING/诊断、括号 UNION、CTAS 和其他 JOIN 类别不在本块。",
+  "resource_boundaries": "没有新增执行器、依赖、线程或缓存。等值 ANY 复用独立单列哈希，非等值 ANY 复用物化 rows；相关查询按外行重绑定。原 8 层、32 条目、4 MiB 物化/哈希和一百万次比较限制保持。",
+  "accepted_semantics": {
+    "any_some_quantified_comparison_accepted": true,
+    "bounded_any_some_scalar_quantified_comparison_accepted": true,
+    "where_aggregate_semantic_validation_accepted": true,
+    "having_group_column_semantics_subscope_accepted": true,
+    "row_valued_any_all_quantified_comparison_accepted": false,
+    "quantified_in_left_operand_shape_accepted": true,
+    "in_epoch_temporal_numeric_comparison_accepted": true,
+    "full_in_comparison_type_support": false,
+    "nested_parenthesized_scalar_in_shape_accepted": true,
+    "nested_parenthesized_union_parser_accepted": false,
+    "correlated_outer_reference_error_diagnostic_parity": false,
+    "real_double_alias_subscope_accepted": true,
+    "real_column_declaration_accepted": true,
+    "real_float_display_declaration_accepted": true,
+    "bounded_update_delete_in_subquery_subscope_accepted": true,
+    "bounded_union_branch_type_alignment_subscope_accepted": true,
+    "bounded_correlated_outer_reference_subscope_accepted": true,
+    "bounded_independent_row_valued_in_mark_hash_subscope_accepted": true,
+    "bounded_independent_single_column_in_mark_hash_subscope_accepted": true,
+    "join_official_file_strict_accepted": false,
+    "subquery_with_in_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_subquery_support": false,
+    "full_join_support": false,
+    "full_derived_table_support": false,
+    "full_dml_support": false,
+    "full_real_type_semantics_accepted": false,
+    "full_wire_metadata_verified": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "subquery/subquery-with-in.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 706,
+        "failed": 8,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-any-some-final-subquery-with-in-20261115",
+      "runner_console": "target/mo-regression/any-some-final-20261115-console/subquery-with-in.txt",
+      "runner_console_sha256": "909ad61713972971917a08f718a870b20e6c62868490dd78a452e54d7a974079",
+      "record": "compatibility/results/2026-11-15-any-some-subquery-with-in-final-regression-macos-arm64.json",
+      "case_sha256": "55b306ad718695766b0d383f67e223c0ab5db926999d2f11603f8e615f9bf4f5",
+      "result_sha256": "b297078d7d5f0031adc2979553658fbe010f1c0968ffcc146bc58685220f68d8",
+      "case_result_sha256": "56d558172242617d1c5ab880adbf5ecd6e497451d95fff3bf950a98006a1b686",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "199c6f67e77d1f85ecac59b91be6df00aafad8e38d6b0fb342b344ae6a9e4c33",
+        "first-mismatches.json": "7d658b56559c62e134781fd35fef831c61c74b49d402b62a238249ead10ae2e0",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "2559517f686f9fe4247cd71db14cb526a059454429e9dc7d5d51ce9456b97835",
+        "server.log": "803831dcc4cee9e6cf36e652ca76a656c2ad1eaaf8ce4aa76a4f97b2e2b37a51",
+        "success.txt": "6fcd9bcbd8a923ce0ad190216e35a00dc73feafbb1846d523536ec753cce43c8",
+        "summary.json": "a17ddd4d9eb887374393774a52fb678c83af6ee9efb479361127fe1730f60f38",
+        "tester.log": "0535cc54e1a21d6d8e7e78b01d0fc66c7674d44686db890cf1f84176e6d9e1b6",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "join/join.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 172,
+        "failed": 8,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-any-some-final-join-20261115",
+      "runner_console": "target/mo-regression/any-some-final-20261115-console/join.txt",
+      "runner_console_sha256": "d39d4274ec7fdb6e2b93afb5a9dea8140eb9eb148f073969dd59495e97883c9a",
+      "record": "compatibility/results/2026-11-15-any-some-join-final-regression-macos-arm64.json",
+      "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+      "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1",
+      "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "d50f855fd31413b7fbada45bd29b8a1895faccf94121694e9b59de58bd1fbe3c",
+        "first-mismatches.json": "84c0f4ae60b64cd4f99e1b41354a03e33b647062da6aa8b148c68dc16f11d285",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "0c1e82c35bef0cd5c6d72f1cee47bce5f92283dd27bfcd886caceeb932466c4b",
+        "server.log": "c0c525831a5bd7e1f269cb7b4d51768f24fbee70d71c5049036e5d2749040221",
+        "success.txt": "eb5db3c0f56c58fb53c88c60257fd037a7f5a7e28cec01ea8b212233db8a5213",
+        "summary.json": "25424c2302f074e136655f2dd9501d0d5f08b91e2f9e725739438f7c74ba09d7",
+        "tester.log": "7ebb435a1d3e282a2c5bb9710bd69181510705b3af21f938b16c5c118707b6fb",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "subquery_previous_candidate_comparison": {
+    "previous_record": "compatibility/results/2026-11-15-in-comparison-subquery-with-in-final-regression-macos-arm64.json",
+    "previous_binary_sha256": "e085fa8039fefc2dca85e3fe1883683380e1482e63fc448555ac2812085f94cc",
+    "previous_summary": {
+      "file": "SUMMARY",
+      "total": 735,
+      "success": 696,
+      "failed": 18,
+      "ignored": 21,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 735,
+      "success": 706,
+      "failed": 8,
+      "ignored": 21,
+      "abnormal": 0
+    },
+    "added_success_rows": [
+      746,
+      747,
+      748,
+      749,
+      750,
+      751,
+      752,
+      753,
+      944,
+      952
+    ],
+    "added_success_sql": [
+      "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE MAX(b)>20);",
+      "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2 WHERE MAX(b)<d);",
+      "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2 WHERE MAX(b)>d);",
+      "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE d >= SOME(SELECT e FROM t3 WHERE MAX(b)=e));",
+      "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE  EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e <= d));",
+      "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE d > SOME(SELECT e FROM t3 WHERE MAX(b)=e));",
+      "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE  EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e < d));",
+      "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE MIN(b) < d AND EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e <= d));",
+      "SELECT * FROM t1\nWHERE NOT t1.I = ANY\n(\nSELECT t2s.i\nFROM\nt1s LEFT OUTER JOIN t2s ON t2s.i = t1s.i\nHAVING t2s.i = 999\n);",
+      "SELECT * FROM t1\nWHERE t1.i = ANY (\nSELECT t2s.i\nFROM\nt1s LEFT OUTER JOIN t2s ON t2s.i = t1s.i\nHAVING t2s.i = 999\n);"
+    ],
+    "direct_success_rows": [
+      746,
+      747,
+      748,
+      749,
+      750,
+      751,
+      752,
+      753,
+      944,
+      952
+    ],
+    "cascade_success_rows": [],
+    "new_failure_rows": [],
+    "removed_failure_rows": [
+      746,
+      747,
+      748,
+      749,
+      750,
+      751,
+      752,
+      753,
+      944,
+      952
+    ],
+    "unchanged_remaining_failure_rows": [
+      10,
+      11,
+      33,
+      34,
+      553,
+      1123,
+      1124,
+      1186
+    ],
+    "changed_remaining_failure_rows": [],
+    "unchanged_remaining_failures_byte_for_byte_fields_equal": true,
+    "lost_success_sql": [],
+    "previous_success_log_is_final_subsequence_with_only_ten_insertions": true,
+    "official_input_unchanged": true,
+    "attribution": "746–753 由当前查询 WHERE 聚合前置校验直接恢复，其中 749/751 同时需要 SOME/ANY 绑定；944/952 由 SOME/ANY 绑定接通既有 HAVING 分组列检查直接恢复。全部为预期语义错误成功，无级联收益。"
+  },
+  "join_previous_candidate_comparison": {
+    "previous_record": "compatibility/results/2026-11-15-in-comparison-join-final-regression-macos-arm64.json",
+    "previous_binary_sha256": "e085fa8039fefc2dca85e3fe1883683380e1482e63fc448555ac2812085f94cc",
+    "previous_summary": {
+      "file": "SUMMARY",
+      "total": 180,
+      "success": 172,
+      "failed": 8,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "final_summary": {
+      "file": "SUMMARY",
+      "total": 180,
+      "success": 172,
+      "failed": 8,
+      "ignored": 0,
+      "abnormal": 0
+    },
+    "added_success_sql": [],
+    "lost_success_sql": [],
+    "new_failure_rows": [],
+    "remaining_failures_byte_for_byte_fields_equal": true,
+    "success_log_byte_for_byte_equal": true,
+    "shared_single_column_in_guard": [
+      {
+        "row": 187,
+        "sql": "select * from t1 where t1.b in (select b from t2) order by t1.b desc limit 4;",
+        "success_log_line": 155
+      },
+      {
+        "row": 188,
+        "sql": "select * from t1 where t1.b not in (select b from t2) order by t1.b desc limit 4;",
+        "success_log_line": 156
+      }
+    ],
+    "official_input_unchanged": true
+  },
+  "any_some_success_observations": [
+    {
+      "row": 746,
+      "sql": "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE MAX(b)>20);",
+      "previous_actual": "invalid correlated outer column",
+      "success_log_line": 432,
+      "success_sql": "SELECT a FROM t1 GROUP BY a HAVING a IN (SELECT c FROM t2 WHERE MAX(b)>20);",
+      "recovery": "current-query WHERE aggregate rejection before correlated argument binding"
+    },
+    {
+      "row": 747,
+      "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2 WHERE MAX(b)<d);",
+      "previous_actual": "invalid correlated outer column",
+      "success_log_line": 433,
+      "success_sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2 WHERE MAX(b)<d);",
+      "recovery": "current-query WHERE aggregate rejection before correlated argument binding"
+    },
+    {
+      "row": 748,
+      "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2 WHERE MAX(b)>d);",
+      "previous_actual": "invalid correlated outer column",
+      "success_log_line": 434,
+      "success_sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2 WHERE MAX(b)>d);",
+      "recovery": "current-query WHERE aggregate rejection before correlated argument binding"
+    },
+    {
+      "row": 749,
+      "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE d >= SOME(SELECT e FROM t3 WHERE MAX(b)=e));",
+      "previous_actual": "expression is not implemented",
+      "success_log_line": 435,
+      "success_sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE d >= SOME(SELECT e FROM t3 WHERE MAX(b)=e));",
+      "recovery": "SOME/ANY binding and inner WHERE aggregate rejection"
+    },
+    {
+      "row": 750,
+      "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE  EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e <= d));",
+      "previous_actual": "invalid correlated outer column",
+      "success_log_line": 436,
+      "success_sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE  EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e <= d));",
+      "recovery": "current-query WHERE aggregate rejection before correlated argument binding"
+    },
+    {
+      "row": 751,
+      "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE d > SOME(SELECT e FROM t3 WHERE MAX(b)=e));",
+      "previous_actual": "expression is not implemented",
+      "success_log_line": 437,
+      "success_sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE d > SOME(SELECT e FROM t3 WHERE MAX(b)=e));",
+      "recovery": "SOME/ANY binding and inner WHERE aggregate rejection"
+    },
+    {
+      "row": 752,
+      "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE  EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e < d));",
+      "previous_actual": "invalid correlated outer column",
+      "success_log_line": 438,
+      "success_sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE  EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e < d));",
+      "recovery": "current-query WHERE aggregate rejection before correlated argument binding"
+    },
+    {
+      "row": 753,
+      "sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE MIN(b) < d AND EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e <= d));",
+      "previous_actual": "invalid correlated outer column",
+      "success_log_line": 439,
+      "success_sql": "SELECT a FROM t1 GROUP BY a  HAVING a IN (SELECT c FROM t2  WHERE MIN(b) < d AND EXISTS(SELECT e FROM t3 WHERE MAX(b)=e AND e <= d));",
+      "recovery": "current-query WHERE aggregate rejection before correlated argument binding"
+    },
+    {
+      "row": 944,
+      "sql": "SELECT * FROM t1\nWHERE NOT t1.I = ANY\n(\nSELECT t2s.i\nFROM\nt1s LEFT OUTER JOIN t2s ON t2s.i = t1s.i\nHAVING t2s.i = 999\n);",
+      "previous_actual": "expression is not implemented",
+      "success_log_line": 579,
+      "success_sql": "SELECT * FROM t1 WHERE NOT t1.I = ANY ( SELECT t2s.i FROM t1s LEFT OUTER JOIN t2s ON t2s.i = t1s.i HAVING t2s.i = 999 );",
+      "recovery": "SOME/ANY binding reaches the existing HAVING GROUP BY column check"
+    },
+    {
+      "row": 952,
+      "sql": "SELECT * FROM t1\nWHERE t1.i = ANY (\nSELECT t2s.i\nFROM\nt1s LEFT OUTER JOIN t2s ON t2s.i = t1s.i\nHAVING t2s.i = 999\n);",
+      "previous_actual": "expression is not implemented",
+      "success_log_line": 580,
+      "success_sql": "SELECT * FROM t1 WHERE t1.i = ANY ( SELECT t2s.i FROM t1s LEFT OUTER JOIN t2s ON t2s.i = t1s.i HAVING t2s.i = 999 );",
+      "recovery": "SOME/ANY binding reaches the existing HAVING GROUP BY column check"
+    }
+  ],
+  "remaining_failure_categories": {
+    "subquery/subquery-with-in.sql": {
+      "error_diagnostic_difference": 4,
+      "mo_ctl_flush_not_supported": 1,
+      "result_or_metadata_mismatch": 1,
+      "secondary_index_write_budget": 1,
+      "union_type_shape_or_parser": 1
+    },
+    "join/join.sql": {
+      "complete_mo_indexes_wildcard": 1,
+      "ctas_limit_direct": 1,
+      "ctas_missing_table_cascade": 3,
+      "numeric_division_insert_cascade": 2,
+      "numeric_division_insert_direct": 1
+    }
+  },
+  "remaining_failures": {
+    "subquery/subquery-with-in.sql": [
+      {
+        "row": 10,
+        "sql": "SELECT * FROM (SELECT 1) a  WHERE 1 IN (SELECT 1,1);",
+        "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+        "actual": "IN subquery must return one column",
+        "classification": "error_diagnostic_difference",
+        "caused_by": []
+      },
+      {
+        "row": 11,
+        "sql": "SELECT * FROM (SELECT 1) b WHERE 1 IN (SELECT *);",
+        "expected": "➤ SQL parser error: No tables used[12,0,0]",
+        "actual": "wildcard requires a table",
+        "classification": "error_diagnostic_difference",
+        "caused_by": []
+      },
+      {
+        "row": 33,
+        "sql": "select * from t3 where a in (select a,b from t2);",
+        "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+        "actual": "IN subquery must return one column",
+        "classification": "error_diagnostic_difference",
+        "caused_by": []
+      },
+      {
+        "row": 34,
+        "sql": "select * from t3 where a in (select * from t2);",
+        "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+        "actual": "IN subquery must return one column",
+        "classification": "error_diagnostic_difference",
+        "caused_by": []
+      },
+      {
+        "row": 553,
+        "sql": "SELECT * FROM t1 WHERE a IN    ( ( SELECT 1 UNION SELECT 1 )  UNION SELECT 1 );",
+        "expected": "➤ a[12,0,0]  𝄀\n1",
+        "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 67 near \"  UNION SELECT 1 );\";",
+        "classification": "union_type_shape_or_parser",
+        "caused_by": []
+      },
+      {
+        "row": 1123,
+        "sql": "update task_detail set task_id = task_id % 10000;",
+        "expected": "null",
+        "actual": "secondary index write exceeds local-alpha budget",
+        "classification": "secondary_index_write_budget",
+        "caused_by": []
+      },
+      {
+        "row": 1124,
+        "sql": "select 100000 - count(*) from task_detail where task_id in (select id from task where id > 1);",
+        "expected": "➤ 100000 - count(*)[12,0,0]  𝄀\n20",
+        "actual": "➤ 100000 - count(*)[-5,64,0]  𝄀\n90001",
+        "classification": "result_or_metadata_mismatch",
+        "caused_by": [
+          1123
+        ]
+      },
+      {
+        "row": 1186,
+        "sql": "select mo_ctl('dn','flush','test.test');",
+        "expected": "➤ mo_ctl(dn, flush, test.test)[12,0,0]  𝄀\n{\\n  \"method\": \"Flush\",\\n  \"result\": [\\n    {\\n      \"returnStr\": \"OK\"\\n    }\\n  ]\\n}\\n",
+        "actual": "not supported: command FLUSH not supported",
+        "classification": "mo_ctl_flush_not_supported",
+        "caused_by": []
+      }
+    ],
+    "join/join.sql": [
+      {
+        "row": 176,
+        "sql": "insert into t2 select result/100,result%100 from generate_series(1,10000,1) g;",
+        "expected": "null",
+        "actual": "Data truncation: value is out of range or has wrong type for a",
+        "classification": "numeric_division_insert_direct",
+        "caused_by": []
+      },
+      {
+        "row": 177,
+        "sql": "select t1.a,t1.b from t1 join t2 on t1.b=t2.a and t1.b=t2.b order by t1.a desc limit 4;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n49  ¦  99  𝄀\n49  ¦  49  𝄀\n48  ¦  48  𝄀\n48  ¦  98",
+        "actual": "➤ a[4,32,0]  ¦  b[4,32,0]",
+        "classification": "numeric_division_insert_cascade",
+        "caused_by": [
+          176
+        ]
+      },
+      {
+        "row": 178,
+        "sql": "select t2.a,t2.b from t2 join t1 on t2.a=t1.b and t2.b=t1.a order by t2.a desc limit 4;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  𝄀\n100  ¦  0  𝄀\n99  ¦  49  𝄀\n98  ¦  48  𝄀\n97  ¦  47",
+        "actual": "➤ a[4,32,0]  ¦  b[4,32,0]",
+        "classification": "numeric_division_insert_cascade",
+        "caused_by": [
+          176
+        ]
+      },
+      {
+        "row": 192,
+        "sql": "select * from mo_catalog.mo_indexes where name = 'idx1' and table_id = (select rel_id from mo_catalog.mo_tables where relname = 't1');",
+        "expected": "➤ id[12,0,0]  ¦  table_id[12,0,0]  ¦  database_id[12,0,0]  ¦  name[12,0,0]  ¦  type[12,0,0]  ¦  algo[12,0,0]  ¦  algo_table_type[12,0,0]  ¦  algo_params[12,0,0]  ¦  is_visible[12,0,0]  ¦  hidden[12,0,0]  ¦  comment[12,0,0]  ¦  column_name[12,0,0]  ¦  ordinal_position[12,0,0]  ¦  options[12,0,0]  ¦  index_table_name[12,0,0]",
+        "actual": "complete system table columns are not implemented",
+        "classification": "complete_mo_indexes_wildcard",
+        "caused_by": []
+      },
+      {
+        "row": 199,
+        "sql": "create table x2 as select * from x1 limit 10;",
+        "expected": "null",
+        "actual": "statement contains unsupported clauses",
+        "classification": "ctas_limit_direct",
+        "caused_by": []
+      },
+      {
+        "row": 200,
+        "sql": "select count(*) from x2 inner join x1 on x1.a = x2.a;",
+        "expected": "➤ count(*)[12,0,0]  𝄀\n100005",
+        "actual": "no such table join.x2",
+        "classification": "ctas_missing_table_cascade",
+        "caused_by": [
+          199
+        ]
+      },
+      {
+        "row": 201,
+        "sql": "select * from x2 inner join x1 on x1.a = x2.a order by x1.a limit 10;",
+        "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  1  ¦  1  ¦  1  𝄀\n2  ¦  2  ¦  2  ¦  2  𝄀\n3  ¦  3  ¦  3  ¦  3  𝄀\n10  ¦  10  ¦  10  ¦  10  𝄀\n20  ¦  20  ¦  20  ¦  20  𝄀\n42  ¦  2  ¦  42  ¦  1  𝄀\n42  ¦  1  ¦  42  ¦  1  𝄀\n42  ¦  5  ¦  42  ¦  1  𝄀\n42  ¦  4  ¦  42  ¦  1  𝄀\n42  ¦  3  ¦  42  ¦  1",
+        "actual": "no such table join.x2",
+        "classification": "ctas_missing_table_cascade",
+        "caused_by": [
+          199
+        ]
+      },
+      {
+        "row": 203,
+        "sql": "drop table x2;",
+        "expected": "null",
+        "actual": "no such table join.x2",
+        "classification": "ctas_missing_table_cascade",
+        "caused_by": [
+          199
+        ]
+      }
+    ]
+  },
+  "verification": {
+    "make_build": "passed; frozen bin/mors used by both official runners",
+    "cargo_fmt_check": "passed",
+    "git_diff_check": "passed before documentation generation",
+    "make_inventory": "passed: 408 code files, 104476 physical lines",
+    "clippy_kernel_lib_predicate_subqueries_scalar_float_and_aggregate": "passed with -D warnings and only the existing sql.rs collapsible_if allowance",
+    "rust_guards": {
+      "any_some_comparisons_preserve_nulls_empty_sets_and_outer_scopes": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "console": "target/mo-regression/any-some-final-20261115-console/any_some_comparisons_preserve_nulls_empty_sets_and_outer_scopes.txt"
+      },
+      "quantified_subqueries_preserve_where_and_having_semantics": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "console": "target/mo-regression/any-some-final-20261115-console/quantified_subqueries_preserve_where_and_having_semantics.txt"
+      },
+      "quantified_in_rejects_left_operands_containing_subqueries": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "console": "target/mo-regression/any-some-final-20261115-console/quantified_in_rejects_left_operands_containing_subqueries.txt"
+      },
+      "in_subqueries_align_epoch_temporal_and_numeric_values": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "console": "target/mo-regression/any-some-final-20261115-console/in_subqueries_align_epoch_temporal_and_numeric_values.txt"
+      },
+      "parenthesized_in_subqueries_preserve_membership_and_outer_scopes": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "console": "target/mo-regression/any-some-final-20261115-console/parenthesized_in_subqueries_preserve_membership_and_outer_scopes.txt"
+      },
+      "correlated_in_uses_outer_scopes_and_per_row_membership": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "console": "target/mo-regression/any-some-final-20261115-console/correlated_in_uses_outer_scopes_and_per_row_membership.txt"
+      },
+      "union_in_subqueries_preserves_membership_and_outer_scopes": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "console": "target/mo-regression/any-some-final-20261115-console/union_in_subqueries_preserves_membership_and_outer_scopes.txt"
+      },
+      "independent_in_hash_probe_avoids_quadratic_comparisons": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "console": "target/mo-regression/any-some-final-20261115-console/independent_in_hash_probe_avoids_quadratic_comparisons.txt"
+      },
+      "independent_row_in_preserves_mark_nulls_and_comparison_types": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "console": "target/mo-regression/any-some-final-20261115-console/independent_row_in_preserves_mark_nulls_and_comparison_types.txt"
+      },
+      "dml_in_subqueries_bind_target_rows_and_share_transaction_views": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "console": "target/mo-regression/any-some-final-20261115-console/dml_in_subqueries_bind_target_rows_and_share_transaction_views.txt"
+      }
+    },
+    "real_guard": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "console": "target/mo-regression/any-some-final-20261115-console/real_columns_share_double_assignment_and_membership.txt"
+    },
+    "aggregate_test_binary": {
+      "passed": 10,
+      "failed": 0,
+      "ignored": 0,
+      "console": "target/mo-regression/any-some-final-20261115-console/aggregate.txt"
+    },
+    "predicate_subqueries_previous_candidate": {
+      "command": "cargo test -p mors-kernel --test predicate_subqueries --locked -- --test-threads=1",
+      "passed": 14,
+      "failed": 3,
+      "ignored": 0,
+      "console": "target/mo-regression/dml-in-final-20261115-console/predicate-subqueries.txt",
+      "failures": [
+        {
+          "test": "independent_predicates_preserve_nulls_scopes_and_nested_queries",
+          "failure": "SELECT EXISTS(SELECT id FROM b UNION SELECT id FROM a): UNION branch row has a different number of columns"
+        },
+        {
+          "test": "independent_scalar_subqueries_preserve_types_cardinality_and_query_scopes",
+          "failure": "INSERT SELECT 标量子查询：storage.rs:583 Table rows_v1 already opened"
+        },
+        {
+          "test": "independent_subqueries_use_the_transaction_and_recheck_privileges",
+          "failure": "显式事务 SELECT EXISTS：storage.rs:583 Table rows_v1 already opened"
+        }
+      ],
+      "note": "新增两项 DML IN 测试通过；完整测试二进制仍有本块未改的 3 个失败，不能宣称全部通过"
+    },
+    "predicate_subqueries_note": "本块未运行完整 predicate_subqueries；两项新增与八项既有 IN 测试按 --exact 运行，REAL 单独运行，aggregate 完整测试二进制 10/10。上一候选历史失败不计为本块结果。",
+    "strict_clippy_d_warnings": "lib、predicate_subqueries、scalar_float 和 aggregate 使用 -D warnings，仅允许未改的 sql.rs collapsible_if；未运行 --all-targets 严格门禁",
+    "not_run": [
+      "make check",
+      "1009",
+      "历史长清单",
+      "rightjoin/fullouterjoin 官方回放",
+      "完整 predicate_subqueries",
+      "其他已交付 SQL 子块"
+    ]
+  },
+  "development_diagnostics": [
+    "首个三态窄测将含 NULL 右集且无 TRUE 的三项 SOME/ANY 结果误写为 FALSE；实际 SQL 三态结果为 UNKNOWN，修正夹具期望后同一测试通过，产品执行逻辑未因此改变。",
+    "首次 make build 后的 zsh 包装误用只读变量 status 而退出 1；日志显示 Rust/Go 构建已完成，随后以修正包装重新执行 make build 返回 0，最终只使用复核后的冻结二进制。",
+    "两个最终官方 runner 均因剩余官方失败返回 1；summary、success/error 日志和元数据完整，无基础设施失败。"
+  ],
+  "scope_limits": "两份官方结果不加总。只接受有界标量 SOME/ANY 与 WHERE/HAVING 共同语义子范围，不宣称 ALL、行值量化比较、完整类型系统、子查询、JOIN、DML、REAL、UNION 或协议元数据。通配符文案、括号 UNION、CTAS、spill、事务隔离与锁、协议和持久恢复保持缺口。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。"
+}

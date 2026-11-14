@@ -37,6 +37,38 @@ fn contains_aggregate(expr: &Expr) -> bool {
     expr.visit(&mut Find(0)).is_break()
 }
 
+fn reject_where_aggregate(expr: &Expr) -> Result<()> {
+    struct Find(usize);
+    impl Visitor for Find {
+        type Break = String;
+        fn pre_visit_query(&mut self, _: &Query) -> ControlFlow<String> {
+            self.0 += 1;
+            ControlFlow::Continue(())
+        }
+        fn post_visit_query(&mut self, _: &Query) -> ControlFlow<String> {
+            self.0 -= 1;
+            ControlFlow::Continue(())
+        }
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<String> {
+            if self.0 == 0
+                && let Expr::Function(function) = expr
+                && aggregate(expr)
+            {
+                return ControlFlow::Break(function.name.to_string().to_ascii_lowercase());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    if let ControlFlow::Break(name) = expr.visit(&mut Find(0)) {
+        return Err(Error::new(
+            20302,
+            "HY000",
+            format!("SQL syntax error: aggregate function {name} not allowed in WHERE clause"),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn normalized(expr: &Expr) -> Expr {
     struct Normalize;
     impl VisitorMut for Normalize {
@@ -522,6 +554,9 @@ pub(crate) fn plan(
         unreachable!()
     };
     if let Some(selection) = &select.selection {
+        // MO's WhereBinder rejects an aggregate before binding its arguments or
+        // descending into a separate subquery's WHERE clause.
+        reject_where_aggregate(selection)?;
         crate::bind::validate_predicate_in(selection, source, context)?;
     }
     let GroupByExpr::Expressions(keys, modifiers) = &select.group_by else {

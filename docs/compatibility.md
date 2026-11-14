@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（SOME/ANY 量化比较与 WHERE/HAVING 聚合语义前置校验，`03b99395…`）：固定 MO `plan/flatten_subquery.go::{flattenSubquery,generateRowComparison}` 以原操作数生成 ANY/MARK 比较，`plan/where_binder.go::BindAggFunc` 在参数绑定前拒绝 WHERE 聚合，`plan/having_binder.go::BindColRef` 执行 HAVING 分组列约束。
+
+`bind.rs`/`expr.rs` 绑定并执行标量 SOME/ANY 的六种比较，`context.rs` 沿用现有 Subqueries 边界。`engine/subquery.rs` 的等值 ANY 直接复用 IN 哈希/MARK，其余比较复用物化 rows、OuterScope、事务 View、鉴权、取消和原比较预算。`aggregate.rs` 在当前查询 WHERE 上前置拒绝聚合并跳过嵌套查询，使最内层违规 WHERE 独立报错；HAVING 继续使用既有 GROUP BY 列检查。无新执行器、依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终同一冻结二进制 `03b993959bf69d16b9c7739075df2ea8e0fb8f151aa6872a65d8c484a03d22dc` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-any-some-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-any-some-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 1 / failed |
+
+相对紧邻候选，subquery **10 条新增成功、0 条丢失成功、0 条新增失败**：第 746–753 行由 WHERE 聚合前置校验直接恢复，其中 749、751 同时需要 SOME/ANY 绑定；第 944、952 行由 SOME/ANY 接通既有 HAVING 分组列检查直接恢复，无级联收益。其余 8 条 SQL、expected、actual 逐字一致，分类为列数或通配符诊断 4、结果/元数据 1、二级索引写预算 1、`mo_ctl FLUSH` 1、UNION 解析 1。join 第 187–188 行共享 IN/NOT IN 保持成功，8 条失败及整个成功日志逐字一致。完整证据见[回归记录](mo-regression.md#2026-11-15-someany-量化比较与-wherehaving-聚合语义前置校验)和[机器审计](../compatibility/results/2026-11-15-any-some-final-audit-macos-arm64.json)。
+
+两项新增及八项既有 IN 相关守护、REAL 各 **1 项**通过，`aggregate` **10/10**。覆盖 SOME/ANY 三态、空集、NOT、相关引用、prepare/execute、WHERE 聚合顺序及 HAVING 分组列。make build、fmt、inventory、diff check 和定向 Clippy 通过；inventory 为 **408 个代码文件、104476 物理行**。lib+predicate_subqueries+scalar_float+aggregate 的 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。完整 `predicate_subqueries` 未重跑，上一候选 **14 通过/3 失败**仅作历史边界保留。
+
+`bounded_any_some_scalar_quantified_comparison_accepted=true`、`any_some_quantified_comparison_accepted=true` 仅指有界标量子范围，`where_aggregate_semantic_validation_accepted=true`、`having_group_column_semantics_subscope_accepted=true`；既有量化 IN 左操作数、epoch 时间数值比较、括号 IN、REAL 声明、DML IN、UNION 对齐、独立单列/行值 IN 和相关外层引用子范围保持接受。`row_valued_any_all_quantified_comparison_accepted=false`、`full_in_comparison_type_support=false`、`selected_official_files_accepted=false`、`full_dml_support=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_real_type_semantics_accepted=false`、`full_wire_metadata_verified=false`。ALL、行值 ANY、完整量化类型系统、完整 HAVING/诊断、括号 UNION、CTAS 和其他 JOIN 类别保持缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（IN 量化左操作数形状与 epoch 时间数值比较对齐，`e085fa80…`）：固定 MO `plan/flatten_subquery.go::flattenSubquery` 拒绝左操作数中的任意 SubqueryRef，`generateRowComparison` 再逐列绑定等值比较；`plan/function/type_check.go::fixedTypeCastRule1` 将整数/DECIMAL 与 DATETIME/TIMESTAMP 对齐到 DECIMAL，`container/types/{datetime,timestamp}.go` 使用 Unix epoch 微秒。
 
 `bind.rs` 在 IN 左右 schema 和列数绑定后，以 sqlparser 只读 visitor 检查左操作数的 Subquery/Exists/InSubquery，并按上述类型组合放行。`expr.rs::compare_epoch_temporal` 复用 `datetime::primary`、`timestamp::primary` 和 `decimal::{coerce,compare}`，整数按 DECIMAL64 范围转换，反向比较反转 Ordering。`engine/subquery.rs` 未改，哈希键不一致继续回退原 MARK 扫描；物化、OuterScope、事务 View、鉴权、取消和预算保持。无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

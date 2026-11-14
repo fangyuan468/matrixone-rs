@@ -648,6 +648,60 @@ fn validate_expr_with(
                 .schema(subquery, context, schema)?;
             Ok(Kind::Bool)
         }
+        Expr::AnyOp {
+            left: left_expr,
+            compare_op,
+            right,
+            ..
+        } => {
+            if !matches!(
+                compare_op,
+                BinaryOperator::Eq
+                    | BinaryOperator::NotEq
+                    | BinaryOperator::Gt
+                    | BinaryOperator::Lt
+                    | BinaryOperator::GtEq
+                    | BinaryOperator::LtEq
+            ) {
+                return Err(Error::unsupported(
+                    "ANY comparison operator is not implemented",
+                ));
+            }
+            let left = validate_expr(left_expr, schema)?;
+            reject_json(&left)?;
+            let Expr::Subquery(subquery) = unparenthesized(right) else {
+                return Err(Error::unsupported("ANY requires a subquery"));
+            };
+            let context = validation
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
+            let output = context
+                .subqueries
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
+                .schema(subquery, context, schema)?;
+            let [field] = output.fields.as_slice() else {
+                return Err(Error::new(
+                    1241,
+                    "21000",
+                    "Operand should contain 1 column(s)",
+                ));
+            };
+            if contains_subquery(left_expr) {
+                return Err(Error::unsupported(
+                    "not supported: a quantified subquery's left operand can't contain subquery",
+                ));
+            }
+            reject_json(&field.kind)?;
+            comparison_operand(&left, right, &field.kind)?;
+            comparison_operand(&field.kind, left_expr, &left)?;
+            let null_subquery = matches!(subquery.body.as_ref(), SetExpr::Select(select)
+                if matches!(select.projection.first(), Some(SelectItem::UnnamedExpr(value) | SelectItem::ExprWithAlias { expr: value, .. }) if null_literal(value)));
+            if !null_literal(left_expr) && !null_subquery && !comparable(&left, &field.kind) {
+                return Err(Error::unsupported(
+                    "ANY subquery comparison between these types is not implemented",
+                ));
+            }
+            Ok(Kind::Bool)
+        }
         Expr::InSubquery { expr, subquery, .. } => {
             let left = row_values(expr);
             let kinds = left

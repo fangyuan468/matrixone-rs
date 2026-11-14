@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — SOME/ANY 量化比较与 WHERE/HAVING 聚合语义前置校验
+
+- Added/Changed：对照固定 MO `flatten_subquery.go::{flattenSubquery,generateRowComparison}`、`where_binder.go::BindAggFunc` 和 `having_binder.go::BindColRef`，在 `bind.rs`/`expr.rs` 接入标量 SOME/ANY 的六种比较及三态 NULL、空集、NOT、独立/相关子查询和 prepare/execute。`context.rs` 复用现有 Subqueries 边界，`engine/subquery.rs` 的等值 ANY 直接走 IN 哈希/MARK，其余比较复用物化 rows 和原比较预算；`aggregate.rs` 在当前查询 WHERE 上先于参数及相关列绑定拒绝聚合，嵌套子查询各自校验，HAVING 继续复用既有 GROUP BY 列检查。无新执行器、依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `03b99395…` 串行回放未改 `subquery/subquery-with-in.sql` **706 成功/8 失败/21 官方忽略**，第 746–753、944、952 行直接成功，新增成功 10 条、丢失成功 0 条、新增失败 0 条，其余失败字段逐字一致。`join/join.sql` **172/8/0**，成功及失败日志逐字一致，第 187–188 行共享 IN 保持。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。两项新增及八项既有 IN 守护、REAL 各 1 项通过，`aggregate` **10/10**；make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104476 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-someany-量化比较与-wherehaving-聚合语义前置校验)。
+- Limitations：`bounded_any_some_scalar_quantified_comparison_accepted=true`、`any_some_quantified_comparison_accepted=true` 仅指本块有界标量子范围，已验证 INT 及现有比较路径；`where_aggregate_semantic_validation_accepted=true`、`having_group_column_semantics_subscope_accepted=true`。行值 ANY、ALL、完整量化类型系统、完整 HAVING/诊断、两文件合范围、子查询、JOIN、DML、REAL、UNION 和 wire 未验收。括号 UNION、通配符文案、CTAS、其他 JOIN 类别、spill、事务隔离与锁、协议及持久恢复保持缺口。完整 `predicate_subqueries` 未重跑，上一候选 14 通过/3 失败不计入本块。lib+predicate_subqueries+scalar_float+aggregate 的 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — IN 量化左操作数形状与 epoch 时间数值比较对齐
 
 - Added/Changed：对照固定 MO `flatten_subquery.go::flattenSubquery/generateRowComparison`、`type_check.go::fixedTypeCastRule1` 和 `datetime.go/timestamp.go` 的 epoch 微秒规则，在 `bind.rs` 对 IN 左操作数中的 Subquery/Exists/InSubquery 统一拒绝，并开放整数/DECIMAL 与 DATETIME/TIMESTAMP 的双向标量及行值比较。`expr.rs` 复用现有时间主键微秒和 DECIMAL 比较；`engine/subquery.rs` 的 MARK、物化、哈希回退、OuterScope、事务 View 和预算不变，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

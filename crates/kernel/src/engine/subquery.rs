@@ -3,7 +3,7 @@ use super::*;
 use crate::aggregate::Key;
 use crate::context::{OuterScope, Subqueries};
 use crate::types::{Cell, Row, Schema, bad};
-use sqlparser::ast::Query;
+use sqlparser::ast::{BinaryOperator, Query};
 use std::{cell::Cell as Counter, collections::HashMap, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -484,6 +484,61 @@ impl Subqueries for Execution<'_, '_> {
     ) -> Result<Rc<Vec<Row>>> {
         self.materialized(query, false, context, source, row)
             .map(|(rows, _)| rows)
+    }
+
+    fn any_subquery(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: &[Cell],
+        value: &Cell,
+        op: &BinaryOperator,
+    ) -> Result<Cell> {
+        if matches!(op, BinaryOperator::Eq) {
+            return self.in_subquery(
+                query,
+                context,
+                source,
+                row,
+                std::slice::from_ref(value),
+                false,
+            );
+        }
+        let (rows, _) = self.materialized(query, false, context, source, row)?;
+        let mut unknown = false;
+        for right in rows.iter() {
+            self.compare_row()?;
+            let [other] = right.as_slice() else {
+                return Err(bad("ANY subquery must return one column"));
+            };
+            if *value == Cell::Null || *other == Cell::Null {
+                unknown = true;
+                continue;
+            }
+            let ordering = crate::expr::compare(value, other)?;
+            let matched = match op {
+                BinaryOperator::NotEq => ordering.is_ne(),
+                BinaryOperator::Gt => ordering.is_gt(),
+                BinaryOperator::Lt => ordering.is_lt(),
+                BinaryOperator::GtEq => ordering.is_ge(),
+                BinaryOperator::LtEq => ordering.is_le(),
+                BinaryOperator::Eq => unreachable!("ANY equality uses the IN membership path"),
+                _ => {
+                    return Err(Error::unsupported(
+                        "ANY comparison operator is not implemented",
+                    ));
+                }
+            };
+            if matched {
+                return Ok(Cell::Int(1));
+            }
+        }
+        if unknown {
+            Ok(Cell::Null)
+        } else {
+            Ok(Cell::Int(0))
+        }
     }
 
     fn in_subquery(

@@ -1,7 +1,7 @@
 //! Session state needed while evaluating a statement.
 
 use crate::types::{Cell, Error, Kind, Result, Row, Schema, bad};
-use sqlparser::ast::Query;
+use sqlparser::ast::{BinaryOperator, Query};
 use std::rc::Rc;
 
 pub(crate) struct OuterColumn {
@@ -133,6 +133,15 @@ pub(crate) trait Subqueries {
         row: &[Cell],
         values: &[Cell],
         negated: bool,
+    ) -> Result<Cell>;
+    fn any_subquery(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        row: &[Cell],
+        value: &Cell,
+        op: &BinaryOperator,
     ) -> Result<Cell>;
 }
 

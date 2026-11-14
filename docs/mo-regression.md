@@ -1,5 +1,32 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 SOME/ANY 量化比较与 WHERE/HAVING 聚合语义前置校验
+
+Confirmed（有界共同机制，`03b99395…`）：固定 MO `pkg/sql/plan/flatten_subquery.go::flattenSubquery` 对 `SubqueryRef_ANY` 以原比较操作数生成 MARK 谓词，`generateRowComparison` 处理标量比较；`where_binder.go::BindAggFunc` 在绑定聚合参数前拒绝 WHERE 聚合，`having_binder.go::BindColRef` 对未匹配 GROUP BY 的 HAVING 列执行共同约束。ANY/SOME 使用 SQL 三态：空集为 FALSE，TRUE 短路，无 TRUE 且存在 UNKNOWN 时为 UNKNOWN。
+
+Rust 没有 MO 的计划展开节点，因此在 `bind.rs` 直接绑定 sqlparser `AnyOp` 的单列子查询及 `=、<>、>、<、>=、<=`，保留已交付的量化左操作数子查询拒绝。`expr.rs` 经 `context.rs` 既有 Subqueries 边界调用 `engine/subquery.rs`：等值 ANY 直接复用 IN 的独立单列哈希/MARK，其余比较复用同一物化 rows、OuterScope、事务 View、逐来源鉴权、取消和比较预算。相关条目仍按外层行重绑定，没有新增执行器或缓存。
+
+`aggregate.rs` 在当前查询 WHERE AST 上前置拒绝聚合，在绑定聚合参数或解析相关列之前返回对应语义错误，并按 query 深度跳过嵌套子查询，使每个子查询自身的 WHERE 独立进入同一校验。HAVING 非分组列继续使用既有 aggregate Binder；SOME/ANY 绑定接通后即可到达该路径。未移植 MO 计划树或向量算子，无新依赖、线程、ABI、wire、spill 或存储格式变化，最大格式 v66。
+
+只接受有界标量 SOME/ANY 的六种比较、独立/相关子查询、NULL、空集、NOT 和 prepare/execute，以及当前查询 WHERE 聚合拒绝和官方 HAVING 分组列子范围。窄测验证 INT 与现有比较路径；行值 ANY、ALL、通用量化类型系统、完整 HAVING/诊断、括号 UNION、CTAS 和其他 JOIN 类别不在本块。
+
+最终同一冻结二进制 `03b993959bf69d16b9c7739075df2ea8e0fb8f151aa6872a65d8c484a03d22dc`（mtime `2026-11-15 05:39:06 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-any-some-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-any-some-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。相对紧邻候选 `e085fa80…`，subquery **10 条新增成功、0 条丢失成功、0 条新增失败**：第 **746–753** 行由当前查询 WHERE 聚合前置校验直接恢复，其中 **749、751** 同时需要 SOME/ANY 绑定；第 **944、952** 行由 SOME/ANY 绑定接通既有 HAVING 分组列检查直接恢复。全部为预期语义错误成功，无级联收益。其余 **8** 条的 SQL、expected、actual 与上一候选逐字一致；旧成功日志是最终成功日志的严格子序列，仅插入上述十条。完整行号、SQL、旧 actual、成功日志位置及产物哈希见[机器审计](../compatibility/results/2026-11-15-any-some-final-audit-macos-arm64.json)。
+
+join 第 187–188 行共享单列 IN/NOT IN 保持成功，8 条失败及整个成功日志与上一候选逐字一致。subquery 剩余 **8** 条逐行归类为：列数或通配符诊断 **4**、结果或元数据差异 **1**、二级索引写预算 **1**、`mo_ctl FLUSH` **1**、UNION 解析 **1**。第 1124 行仍由第 1123 行写预算失败级联；通配符文案、括号 UNION、CTAS、完整 mo_indexes 和数值 INSERT 均未扩围修复。
+
+新增 `any_some_comparisons_preserve_nulls_empty_sets_and_outer_scopes` **1/1**，覆盖六种比较、SOME 同义、三态 NULL、空集、NOT、相关外层引用及 prepare 参数；新增 `quantified_subqueries_preserve_where_and_having_semantics` **1/1**，覆盖官方同形 WHERE 聚合顺序及 HAVING 分组列约束的 prepare/execute。既有八项 IN 相关守护及 REAL 各 **1/1** 通过；`aggregate` 完整测试二进制 **10 通过、0 失败、0 忽略**。完整 `predicate_subqueries` 本块未重跑，上一候选 **14 通过、3 失败**仅是历史记录，不计为本块结果。
+
+make build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、104476 物理行**。lib+predicate_subqueries+scalar_float+aggregate 的定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets` 严格门禁。开发期三态夹具将 UNKNOWN 误写为 FALSE，修正测试期望后通过，未改产品执行逻辑；首次 build 的 zsh 包装误用只读 `status`，实际构建日志完整，修正包装后 make build 返回 0。最终验收只使用上述冻结二进制。
+
+`bounded_any_some_scalar_quantified_comparison_accepted=true`、`any_some_quantified_comparison_accepted=true` 仅指上述有界标量子范围，`where_aggregate_semantic_validation_accepted=true`、`having_group_column_semantics_subscope_accepted=true`；既有多层括号 IN、量化 IN 左操作数、epoch 时间数值比较、REAL 声明、DML IN、UNION 对齐、独立单列/行值 IN 与相关外层引用子范围保持接受。`row_valued_any_all_quantified_comparison_accepted=false`、`full_in_comparison_type_support=false`、`nested_parenthesized_union_parser_accepted=false`、`selected_official_files_accepted=false`、`full_dml_support=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_real_type_semantics_accepted=false`、`full_wire_metadata_verified=false`。两份结果不加总，rightjoin/fullouterjoin 未重跑。ALL、行值量化比较、完整类型系统与诊断、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议和持久恢复保持缺口。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 IN 量化左操作数形状与 epoch 时间数值比较对齐
 
 Confirmed（有界共同机制，`e085fa80…`）：固定 MO `pkg/sql/plan/flatten_subquery.go::flattenSubquery` 在 `subquery.Child` 含任意 SubqueryRef 时返回 `not supported: a quantified subquery's left operand can't contain subquery`；`pkg/sql/plan/utils.go::hasSubquery` 递归检查函数参数和 List。随后 `generateRowComparison` 对 IN/NOT IN 逐列生成等值比较，行值逐列 AND，由普通函数绑定处理类型转换。

@@ -529,6 +529,21 @@ pub(crate) fn eval(
                 executor.exists(subquery, context, schema, row)? ^ negated,
             )))
         }
+        Expr::AnyOp {
+            left,
+            compare_op,
+            right,
+            ..
+        } => {
+            let Expr::Subquery(query) = crate::bind::unparenthesized(right) else {
+                return Err(Error::unsupported("ANY requires a subquery"));
+            };
+            let executor = context
+                .subqueries
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
+            let value = recurse(left)?;
+            executor.any_subquery(query, context, schema, row, &value, compare_op)
+        }
         Expr::InSubquery {
             expr,
             subquery,
