@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（REAL → DOUBLE 容器类型声明共同机制，`9fbf8c5d…`）：固定 MO `mysql_sql.y::column_type(REAL float_length_opt)` 生成 `FloatFamily`、`Width=64`、`MYSQL_TYPE_DOUBLE` 并保留显示参数；`type_check.go::fixedTypeCastRule1` 的 FLOAT64 规则是现有转换边界，本块没有扩展 IN 比较类型。
+
+`schema.rs::float_declaration` 将原生 REAL 及带参数 real 声明接入现有 `Kind::Float` 和 `FloatDisplay`；`sql.rs` 将 real 加入 CREATE/ALTER 的浮点声明参数 sidecar，形状校验前恢复 AST。`numeric_cast.rs` 已有 `DataType::Real -> Kind::Float`，DOUBLE 写入、行值 IN 直接数值比较、哈希、UNION、视图及重开路径均保持原实现。无新 Cell/Kind、依赖、ABI、wire、spill 或存储格式变化，最大格式 v66。
+
+最终同一冻结二进制 `9fbf8c5dd6fb834b0eec7c03db98815c1f795f1b26f515527cf41f6e83c34787` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-real-subquery-with-in-final-regression-macos-arm64.json) | 687 | 27 | 21 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-real-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 1 / failed |
+
+相对紧邻候选，subquery **12 条新增成功、0 条丢失成功、0 条新增失败**：第 290 行 REAL 建表直接成功，第 291–300、302 行共 11 条缺表级联恢复；其余 27 条 SQL、expected、actual 逐字一致，分类为其他表达式/子查询类型边界 13、诊断 10、结果/元数据 1、二级索引写预算 1、`mo_ctl FLUSH` 1、UNION 解析 1。join 第 187–188 行共享 IN/NOT IN 保持成功，8 条失败及整个成功日志逐字一致。完整证据见[回归记录](mo-regression.md#2026-11-15-real--double-容器类型声明共同机制)和[机器审计](../compatibility/results/2026-11-15-real-final-audit-macos-arm64.json)。
+
+`scalar_float` **3 通过/0 失败/0 忽略**，覆盖普通 REAL、DOUBLE 元数据、MO 原行值 IN、REAL(M,D)、CAST、非法精度及持久重开；固定浮点守护 **1/1** 通过。release build、fmt、inventory、diff check 和定向 Clippy 通过；inventory 为 **408 个代码文件、103948 物理行**。lib+scalar_float 的 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`；insert_function 目标另允许其既有 `unused_imports` 与 `approx_constant`，未运行 `--all-targets`。完整 `predicate_subqueries` 未重跑，上一候选 **14 通过/3 失败**仅作历史边界保留。
+
+`real_double_alias_subscope_accepted=true`、`real_column_declaration_accepted=true`、`real_float_display_declaration_accepted=true`，既有 DML IN、UNION 对齐、独立单列/行值 IN 和相关外层引用子范围保持接受；`full_real_type_semantics_accepted=false`、`selected_official_files_accepted=false`、`full_dml_support=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。IN 比较类型扩展、ANY/SOME、双重括号、诊断和其他 JOIN 类别保持缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（UPDATE/DELETE IN/NOT IN 子查询共同机制，`e22f2639…`）：固定 MO `bind_update.go::bindUpdate` 与 `bind_delete.go::bindDelete` 将目标列和原 WHERE 组成 SELECT 后绑定，使写入谓词复用普通查询的子查询绑定与执行语义；`compile.go::compileMultiUpdate/compileDelete` 消费已绑定计划。Rust 保留行式 staged write，不移植计划树或向量算子。
 
 `relation_bind.rs` 的 DML 专用 visitor 仅在外层 WHERE 放行 IN/NOT IN 子查询，目标表名/别名及 schema 复用现有 `OuterColumn` 映射。`write.rs` 在 prepare/execute 共用 selection 校验；`engine.rs` 在持久 prepare、临时目标、显式事务和自动提交路径注入同一 `engine/subquery.rs` 执行器。目标行先物化并释放 redb 扫描句柄，子查询自读与 staged write 使用调用方 View。独立条目保留单列/行值哈希缓存，相关条目按目标行重绑定，MARK 三态、事务 View、逐来源鉴权、取消及预算不变。SET、外层 EXISTS/标量子查询和其他写入形状保持原边界，最大格式 v66。

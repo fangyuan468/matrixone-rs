@@ -940,8 +940,8 @@ fn normalize_index_option_tokens(tokens: &mut Vec<TokenWithSpan>) -> Vec<IndexOp
     options
 }
 
-// sqlparser 0.53 has FLOAT(M) but unit DOUBLE, so neither native variant can
-// retain MO's FLOAT/DOUBLE(M,D). Carry declaration arguments through a
+// sqlparser 0.53 has FLOAT(M) but unit DOUBLE/REAL, so native variants cannot
+// retain MO's FLOAT/DOUBLE/REAL declaration arguments. Carry them through a
 // transient custom type, then restore a canonical AST before shape validation.
 fn normalize_float_declaration_tokens(tokens: &mut Vec<TokenWithSpan>) {
     let positions = tokens
@@ -974,7 +974,7 @@ fn normalize_float_declaration_tokens(tokens: &mut Vec<TokenWithSpan>) {
     }
     let mut replacements = Vec::new();
     for (n, start) in positions.iter().copied().enumerate() {
-        let Some(name) = ["float", "double"]
+        let Some(name) = ["float", "double", "real"]
             .into_iter()
             .find(|name| word(start, name))
         else {
@@ -1044,7 +1044,7 @@ fn restore_float_declaration(data_type: &mut DataType) {
         return;
     }
     let value = &name.0[0].value;
-    let Some((base, arguments)) = ["float", "double"].into_iter().find_map(|base| {
+    let Some((base, arguments)) = ["float", "double", "real"].into_iter().find_map(|base| {
         value
             .strip_prefix(&format!("__mors_{base}_"))
             .map(|args| (base, args))

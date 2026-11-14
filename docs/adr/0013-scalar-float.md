@@ -11,9 +11,17 @@ MySQL `FLOAT`，值先舍入为 IEEE 754 binary32；普通查询与预处理分�
 与浮点字面量比较时参考结果体现单精度舍入，与整数比较时不会把整数舍入为单精度。
 `FLOAT + FLOAT` 生成单精度结果，和双精度列、字面量或整数相加生成双精度结果。
 文本赋值按已验证的十进制前缀转换，无数字前缀转零、溢出钳位，数值表达式溢出报错；
-文本中的 NaN/Inf 和十六进制继续拒绝。`FLOAT(n)`、`REAL`、标量除法、更多隐式
-转换以及大整数混合运算仍有缺口。本地仅承诺实测覆盖的操作，不将这些观察推广为
-完整的 MO 隐式类型转换规则。
+文本中的 NaN/Inf 和十六进制继续拒绝。初始 `REAL` 声明缺口由下文的 2026-11-15
+补充收窄，`FLOAT(n)` 的固定显示参数见 [ADR 0119](0119-string-expansion.md)；标量除法、
+更多隐式转换以及大整数混合运算仍有缺口。本地仅承诺实测覆盖的操作，不将这些观察
+推广为完整的 MO 隐式类型转换规则。
+
+2026-11-15 补充：固定 MO `mysql_sql.y::column_type(REAL float_length_opt)` 将 REAL
+归一为 `Width=64`、`MYSQL_TYPE_DOUBLE` 并保留显示参数。Rust `schema.rs` 因此让普通
+REAL 和 REAL(M,D) 复用现有 DOUBLE 的 `Kind::Float`、`FloatDisplay`、赋值及持久路径，
+`numeric_cast.rs` 既有 `DataType::Real -> Kind::Float` 继续负责 CAST；没有新增 Cell、
+Kind、存储格式或 ABI，最大格式保持 v66。这里只接受 REAL 作为 DOUBLE 的声明子范围，
+不扩展 IN 比较类型或完整浮点隐式转换。[逐行验证与边界](../mo-regression.md#2026-11-15-real--double-容器类型声明共同机制)。
 
 在现有 schema 增加 Float32，行值沿用精确扩展到 f64 的 Cell::Float，不引入新存储
 组件或行格式。创建包含该类型的表必须在同一个事务把最低读取版本提升到 6；

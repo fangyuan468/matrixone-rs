@@ -1,5 +1,30 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 REAL → DOUBLE 容器类型声明共同机制
+
+Confirmed（有界共同机制，`9fbf8c5d…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y::column_type` 的 `REAL float_length_opt` 明确生成 `FloatFamily`、`Width=64`、`MYSQL_TYPE_DOUBLE`，并保留 `DisplayWith/Scale`；REAL 是 DOUBLE 的容器声明入口。`pkg/sql/plan/function/type_check.go::fixedTypeCastRule1` 给出 FLOAT64 与整数、FLOAT32、DECIMAL 和文本的比较/转换目标，本块不扩展 Rust 既有 IN 比较类型白名单。
+
+`schema.rs::float_declaration` 将 `DataType::Real` 和 custom real 参数声明接入现有 `Kind::Float` 与 `FloatDisplay`，REAL(M,D) 复用 DOUBLE 的宽度、scale 校验和舍入。`sql.rs` 的 CREATE/ALTER token 归一化把 real 加入既有 float/double 声明参数 sidecar，再恢复 AST；sidecar 不进入持久 SQL。`numeric_cast.rs` 已有 `DataType::Real -> Kind::Float`，无需新增 CAST owner。DOUBLE 写入、行值 IN 直接数值比较、哈希、UNION、视图和重开路径保持原实现，没有另起类型或执行引擎。
+
+只接受普通 REAL、REAL(M,D) 列声明和 CAST 复用现有 DOUBLE 语义的子范围。单列整数对 REAL 的 IN 比较类型扩展、ANY/SOME、双重括号、诊断及其他 JOIN 类别不在本块。无新 Cell/Kind、依赖、线程、ABI、wire、spill 或存储格式变化，最大格式 v66；事务 View、鉴权、取消、内存预算和 staged write 保持。
+
+最终同一冻结二进制 `9fbf8c5dd6fb834b0eec7c03db98815c1f795f1b26f515527cf41f6e83c34787`（mtime `2026-11-15 04:37:11 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-real-subquery-with-in-final-regression-macos-arm64.json) | 687 | 27 | 21 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-real-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。相对紧邻候选 `e22f2639…`，subquery **12 条新增成功、0 条丢失成功、0 条新增失败**：第 290 行 `create table t1 (a int, b real, c varchar(10));` 原 `type REAL is not implemented` 直接转为成功，第 291–300、302 行共 **11** 条缺表或表不存在失败全部因该表恢复而级联成功。其余 **27** 条的 SQL、expected、actual 与上一候选逐字一致，没有其他级联收益。完整行号、SQL、旧分类、成功日志位置及产物哈希见[机器审计](../compatibility/results/2026-11-15-real-final-audit-macos-arm64.json)。
+
+join 第 187–188 行共享单列 IN/NOT IN 保持成功，8 条失败及整个成功日志与上一候选逐字一致。subquery 剩余 **27** 条逐行归类为：其他表达式或子查询类型边界 **13**、诊断差异 **10**、结果或元数据差异 **1**、二级索引写预算 **1**、`mo_ctl FLUSH` **1**、UNION 解析 **1**。第 1124 行仍由第 1123 行写预算失败级联，未当作独立缺陷扩围；IN 类型、ANY/SOME、双重括号、诊断和 JOIN 其他类别均未修复。
+
+`scalar_float` 完整测试二进制为 **3 通过、0 失败、0 忽略**：新增 REAL 测试覆盖普通写入、DOUBLE 元数据、MO 原行值 IN 形状、REAL(M,D)、CAST、非法精度及持久重开，两个既有 FLOAT32 测试保持。既有 `fixed_float_metadata_assignment_views_and_format_gate` **1/1** 通过。完整 `predicate_subqueries` 本块未重跑，上一候选 **14 通过、3 失败**仅是历史记录，不计为本块通过或新增失败；三个旧失败仍是 EXISTS UNION 列数错误和两处 `rows_v1` 嵌套打开。
+
+release build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、103948 物理行**。lib+scalar_float 的定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过；insert_function 目标保留源码，另允许其既有 `unused_imports` 和十进制舍入夹具的 `approx_constant` 后通过，未运行 `--all-targets` 严格门禁。首次 Clippy 命中新增测试的 3.14 及上述既有告警，新增夹具改用 6.254→6.25 后重跑通过；产品代码和冻结二进制未因此变化，初次日志保留为 `clippy-initial.txt`。
+
+`real_double_alias_subscope_accepted=true`、`real_column_declaration_accepted=true`、`real_float_display_declaration_accepted=true`，既有 DML IN、UNION 对齐、独立单列/行值 IN 与相关外层引用子范围保持接受；`full_real_type_semantics_accepted=false`、`selected_official_files_accepted=false`、`full_dml_support=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。两份结果不加总，rightjoin/fullouterjoin 未重跑。完整 REAL/浮点隐式转换、IN 类型扩展、ANY/SOME、双重括号、完整诊断、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议和持久恢复保持缺口。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 UPDATE/DELETE IN/NOT IN 子查询共同机制
 
 Confirmed（有界共同机制，`e22f2639…`）：固定 MO `pkg/sql/plan/bind_update.go::bindUpdate` 以 `DMLContext.ResolveUpdateTables` 解析目标，将旧列、更新表达式和原 WHERE 组成 SELECT 后调用 `bindSelect`；`bind_delete.go::bindDelete` 同样以目标别名和原 FROM/WHERE 建立 SELECT。`compile.go::compileMultiUpdate/compileDelete` 消费已绑定计划。Rust 保留行式写入，不移植 MO 计划树、向量算子或删除管道。

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — REAL → DOUBLE 容器类型声明共同机制
+
+- Added/Changed：对照固定 MO `mysql_sql.y::column_type(REAL float_length_opt)` 的 `Width=64`、`MYSQL_TYPE_DOUBLE` 与显示参数规则，在 `schema.rs` 将普通 REAL 和 REAL(M,D) 接入现有 DOUBLE 的 `Kind::Float`、`FloatDisplay`、赋值及持久路径；`sql.rs` 复用 FLOAT/DOUBLE 的 DDL 声明参数归一化，`numeric_cast.rs` 既有 REAL→FLOAT CAST 不变。写入、行值 IN、哈希、UNION、视图和重开均复用原 owner；无新 Cell/Kind、依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `9fbf8c5d…` 串行回放未改 `subquery/subquery-with-in.sql` **687 成功/27 失败/21 官方忽略**，相对紧邻候选第 290 行 REAL 建表直接成功，第 291–300、302 行共 11 条缺表级联恢复；新增成功 12 条、丢失成功 0 条、新增失败 0 条，其余失败字段逐字一致。`join/join.sql` **172/8/0**，成功及失败日志逐字一致，第 187–188 行共享 IN 保持。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。`scalar_float` **3/3**、固定浮点守护 **1/1** 通过；release build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、103948 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-real--double-容器类型声明共同机制)。
+- Limitations：`real_double_alias_subscope_accepted=true`、`real_column_declaration_accepted=true`、`real_float_display_declaration_accepted=true`；完整 REAL 语义、类型系统、两文件合范围、DML、子查询、JOIN、派生表和 wire 未验收。IN 比较类型扩展、ANY/SOME、双重括号、诊断、其他 JOIN 类别、spill、事务隔离与锁、协议及持久恢复保持缺口。完整 `predicate_subqueries` 未重跑，上一候选 14 通过/3 失败不计入本块。lib+scalar_float 的 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`；insert_function 目标另允许其既有 `unused_imports` 与十进制舍入夹具的 `approx_constant`，未运行 `--all-targets`。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — UPDATE/DELETE IN/NOT IN 子查询共同机制
 
 - Added/Changed：对照固定 MO `bind_update.go::bindUpdate`、`bind_delete.go::bindDelete` 将目标列和原 WHERE 交给 SELECT 绑定的机制，在既有行式写入上开放 UPDATE/DELETE 外层谓词中的独立及相关 IN/NOT IN 子查询。`relation_bind.rs` 将目标表名/别名映射成 `OuterColumn`，visitor 仅放行 IN 子查询；`write.rs` 共用 prepare/execute 校验，`engine.rs` 在持久 prepare、临时目标、显式事务和自动提交路径注入同一 `engine/subquery.rs` 执行器。复用物化缓存、OuterScope、MARK 三态、独立哈希、事务 View、鉴权、取消和预算；SET 标量子查询、外层 EXISTS/标量子查询、INSERT VALUES 及 LIMIT 边界不变。无新依赖、ABI、wire、spill 或格式变化，最大格式 v66。

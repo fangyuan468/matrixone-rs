@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（REAL → DOUBLE 容器类型声明共同机制，`9fbf8c5d…`）：固定 MO 将 REAL 声明归一为 64 位 DOUBLE 并保留显示参数；Rust 在 `schema.rs` 复用 `Kind::Float`、`FloatDisplay`、赋值和持久路径，`sql.rs` 复用 DDL 浮点参数归一化，CAST 继续由 `numeric_cast.rs` 既有 REAL→FLOAT 负责。行值 IN、哈希、UNION、视图和重开路径未改，无新类型、依赖、wire、spill 或格式变化。
+
+同一最终候选回放两份未改官方原文件：`subquery/subquery-with-in.sql` **687 成功/27 失败/21 官方忽略**，`join/join.sql` **172/8/0**，均为 0 异常、0 未执行。相对紧邻候选，subquery 第 290 行直接成功，第 291–300、302 行共 11 条缺表级联恢复，新增成功 12 条、丢失成功 0 条、新增失败 0 条，其余失败字段不变；join 成功/失败日志逐字不变。`scalar_float` 3/3、固定浮点守护 1/1、release build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、103948 行。完整 `predicate_subqueries` 未重跑，上一候选 14 通过/3 失败不转写为本块结果。
+
+本块只接受 REAL 作为 DOUBLE 的列声明、显示参数及现有执行复用子范围；完整 REAL 语义、类型系统、两文件合范围和完整 DML、子查询、JOIN、派生表及 wire 未验收。单列整数对 REAL 的 IN 类型扩展、ANY/SOME、双重括号、诊断、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议及持久恢复仍是缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-real--double-容器类型声明共同机制)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（UPDATE/DELETE IN/NOT IN 子查询共同机制，`e22f2639…`）：固定 MO 将 UPDATE/DELETE 目标列和原 WHERE 交给 SELECT 绑定；Rust 在行式写入路径复用既有子查询执行器，支持外层谓词中的独立及相关 IN/NOT IN。目标名/别名映射为 OuterColumn，持久 prepare、临时目标、显式事务和自动提交共用 selection 校验及执行器。独立哈希、相关按行求值、MARK 三态、事务 View、鉴权、取消和预算保持，无新引擎、依赖、wire、spill 或格式变化。
 
 同一最终候选回放两份未改官方原文件：`subquery/subquery-with-in.sql` **675 成功/39 失败/21 官方忽略**，`join/join.sql` **172/8/0**，均为 0 异常、0 未执行。相对紧邻候选，subquery 第 651/653 行直接成功，第 652/654 行结果级联恢复，新增成功 4 条、新增失败 0 条，其余失败字段不变；join 成功/失败日志逐字不变。新增 DML IN 2 项、JOIN 9 项和 relation binding 2 项守护通过；完整 `predicate_subqueries` 为 14 通过、3 失败，保留 EXISTS UNION 列数错误及两处 `rows_v1` 嵌套打开。release build、fmt、inventory、定向 Clippy 和 diff check 通过，inventory 为 408 个代码文件、103880 行。

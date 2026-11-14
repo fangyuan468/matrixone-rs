@@ -147,6 +147,74 @@ fn float32_rounding_comparison_arithmetic_and_transactions() {
     assert_eq!(sql(&mut s, "SELECT x FROM t ORDER BY id").rows, values.rows);
 }
 
+#[test]
+fn real_columns_share_double_assignment_and_membership() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE real_values(a INT,b REAL,c VARCHAR(10))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO real_values VALUES(1,1,'a'),(2,2,'b'),(NULL,2,'b')",
+    );
+    let values = sql(&mut session, "SELECT b FROM real_values");
+    assert_eq!(values.columns[0].kind, "float");
+    assert_eq!(
+        (values.columns[0].length, values.columns[0].scale),
+        (None, None)
+    );
+    assert_eq!(
+        values.rows,
+        vec![
+            vec![Cell::Float(1.0)],
+            vec![Cell::Float(2.0)],
+            vec![Cell::Float(2.0)],
+        ]
+    );
+    for (expression, expected) in [
+        ("(1,1,'a') IN (SELECT a,b,c FROM real_values)", 1),
+        ("(1,2,'a') IN (SELECT a,b,c FROM real_values)", 0),
+        (
+            "(1,1,'a') IN (SELECT b,a,c FROM real_values WHERE a IS NOT NULL)",
+            1,
+        ),
+        ("(1,2,'a') IN (SELECT b,a,c FROM real_values LIMIT 2)", 0),
+    ] {
+        let result = sql(&mut session, &format!("SELECT {expression}"));
+        assert_eq!(result.rows, vec![vec![Cell::Int(expected)]], "{expression}");
+    }
+
+    let rounded = sql(&mut session, "CREATE TABLE real_rounded(v REAL(6,2))");
+    assert_eq!(rounded.affected, 0);
+    sql(&mut session, "INSERT INTO real_rounded VALUES(6.254)");
+    let value = sql(&mut session, "SELECT v,CAST(v AS REAL) FROM real_rounded");
+    assert_eq!(
+        value
+            .columns
+            .iter()
+            .map(|column| (column.kind.as_str(), column.length, column.scale))
+            .collect::<Vec<_>>(),
+        vec![("float", Some(6), Some(2)), ("float", None, None)],
+    );
+    assert_eq!(value.rows, vec![vec![Cell::Float(6.25), Cell::Float(6.25)]]);
+    assert!(
+        session
+            .execute("CREATE TABLE invalid_real(v REAL(2,3))", &[], false)
+            .is_err()
+    );
+
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(
+        sql(&mut session, "SELECT v FROM real_rounded").rows,
+        vec![vec![Cell::Float(6.25)]]
+    );
+}
+
 fn version(f: &mut Fixture) -> u64 {
     f.engine.take();
     let db = redb::Database::open(f.path.join("mors.redb")).unwrap();

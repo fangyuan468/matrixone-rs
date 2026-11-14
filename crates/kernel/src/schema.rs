@@ -123,7 +123,7 @@ pub(crate) fn vector_kind(data_type: &DataType) -> Result<Kind> {
 }
 fn float_declaration(data_type: &DataType) -> Result<Option<(Kind, Option<FloatDisplay>)>> {
     let (name, precision, scale) = match data_type {
-        DataType::Double | DataType::DoublePrecision => {
+        DataType::Double | DataType::DoublePrecision | DataType::Real => {
             return Ok(Some((Kind::Float, None)));
         }
         DataType::Float(None) => return Ok(Some((Kind::Float32, None))),
@@ -133,7 +133,7 @@ fn float_declaration(data_type: &DataType) -> Result<Option<(Kind, Option<FloatD
                 && name.0[0].quote_style.is_none()
                 && matches!(
                     name.0[0].value.to_ascii_lowercase().as_str(),
-                    "float" | "double"
+                    "float" | "double" | "real"
                 )
                 && (1..=2).contains(&sizes.len()) =>
         {
