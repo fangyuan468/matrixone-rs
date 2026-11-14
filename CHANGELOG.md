@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — 相关子查询外层引用共同机制
+
+- Added/Changed：对照固定 MO `base_binder.go::baseBindColRef/baseBindSubquery` 的 parent/`CorrColRef` 绑定、`flatten_subquery.go` 的相关谓词改写及 `having_binder.go` 分组约束，在既有 `engine/subquery.rs` 上增加外层作用域链和按外层行求值。本地列优先，限定/未限定引用逐层向外解析并标记经过的子查询 frame；相关条目逐行重绑定，禁止复用 rows/EXISTS/MARK 索引，独立条目继续复用原单列/行值缓存。派生表外层谓词可引用其输出，派生表内部保持非 LATERAL 隔离；HAVING 不豁免外层列。原事务 View、逐来源鉴权、取消、4 MiB 物化/哈希及比较预算保持，无新依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `b1cc3765…` 串行回放未改 `subquery/subquery-with-in.sql` **661 成功/53 失败/21 官方忽略**，相对紧邻候选 59 条新增成功、0 条新增失败：原 58 条相关拒绝中 50 条直接通过、8 条仍由 UNION 或双重括号标量 IN 阻断，另有 9 条未限定外层名称错误通过；改分类但未通过的 14 条不计收益。`join/join.sql` **172/8/0** 保持，失败字段及成功日志逐字一致。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。新增 2 项相关窄测、独立行值 2 项、单列 IN 3 项及 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 **10 通过、3 失败**，保留未改的 EXISTS/写事务存储失败。release build、fmt、inventory、定向 Clippy 和 diff check 通过，inventory 为 408 个代码文件、103268 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-相关子查询外层引用共同机制)。
+- Limitations：`bounded_correlated_outer_reference_subscope_accepted=true`，既有独立单列/行值 IN 子范围保持接受；两文件合范围、完整子查询/JOIN/派生表和完整 wire 未验收。通用 UNION、双重括号标量 IN、LATERAL/相关派生表、REAL、完整错误诊断、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议及持久恢复保持缺口。rightjoin/fullouterjoin 未重跑；定向 lib/test 使用 `-D warnings` 并仅允许未改的 `sql.rs:900 collapsible_if` 后通过，未运行 `--all-targets` 严格门禁。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方输入/tester，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — 独立行值 IN/NOT IN 共同机制
 
 - Added/Changed：对照固定 MO `flatten_subquery.go::generateRowComparison/insertMarkJoin` 与 loopjoin MARK 三态，在既有子查询物化缓存上增加独立行值逐列比较和 `HashMap<Vec<aggregate::Key>, Vec<usize>>` 复合键探测。任一列确定不等优先于其他列 NULL；无确定不等且存在 UNKNOWN 比较时整行为 UNKNOWN，匹配优先于 NULL，NOT IN 只否定最终非 NULL MARK。含 NULL 右行保留残差复验，不兼容类型回退原扫描和比较预算；单列键路径、4 MiB 物化/哈希累计上限、取消、事务 View 和逐来源鉴权保持。无新依赖、ABI、wire、spill 或存储格式变化，最大格式 v66。

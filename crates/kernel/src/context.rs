@@ -1,14 +1,139 @@
 //! Session state needed while evaluating a statement.
 
-use crate::types::{Cell, Result, Row, Schema};
+use crate::types::{Cell, Error, Kind, Result, Row, Schema, bad};
 use sqlparser::ast::Query;
 use std::rc::Rc;
 
+pub(crate) struct OuterColumn {
+    pub qualifier: Option<String>,
+    pub name: String,
+    pub storage_name: String,
+    pub index: usize,
+}
+
+pub(crate) struct OuterScope<'a> {
+    pub schema: Option<&'a Schema>,
+    pub columns: &'a [OuterColumn],
+    pub row: Option<&'a [Cell]>,
+    pub parent: Option<&'a OuterScope<'a>>,
+    // This flag belongs to the child subquery which created the scope frame.
+    pub correlated: &'a std::cell::Cell<bool>,
+}
+
+pub(crate) struct ResolvedOuter<'a> {
+    scope: &'a OuterScope<'a>,
+    column: &'a OuterColumn,
+}
+
+impl ResolvedOuter<'_> {
+    fn field(&self) -> Result<&crate::types::Field> {
+        let field = self
+            .scope
+            .schema
+            .and_then(|schema| schema.fields.get(self.column.index))
+            .ok_or_else(|| bad("invalid correlated outer column"))?;
+        if field.name != self.column.storage_name {
+            return Err(Error::unsupported(
+                "correlated references at this query stage are not implemented",
+            ));
+        }
+        Ok(field)
+    }
+
+    pub(crate) fn kind(&self) -> Result<Kind> {
+        Ok(self.field()?.kind.clone())
+    }
+
+    pub(crate) fn value(&self) -> Result<Cell> {
+        self.field()?;
+        self.scope
+            .row
+            .and_then(|row| row.get(self.column.index))
+            .cloned()
+            .ok_or_else(|| bad("correlated outer column requires its row"))
+    }
+}
+
+/// Resolve through enclosing query scopes, marking every child query whose
+/// execution depends on the selected outer row. Local columns are handled first.
+pub(crate) fn resolve_outer<'a>(
+    mut current: Option<&'a OuterScope<'a>>,
+    qualifier: Option<&str>,
+    name: &str,
+) -> Result<Option<ResolvedOuter<'a>>> {
+    while let Some(scope) = current {
+        scope.correlated.set(true);
+        let mut matches = scope.columns.iter().filter(|column| {
+            qualifier.is_none_or(|qualifier| {
+                column
+                    .qualifier
+                    .as_deref()
+                    .is_some_and(|candidate| crate::schema::name_eq(candidate, qualifier))
+            }) && crate::schema::name_eq(&column.name, name)
+        });
+        if let Some(column) = matches.next() {
+            if matches.next().is_some() {
+                return Err(Error::new(
+                    20301,
+                    "HY000",
+                    format!("invalid input: ambiguous column reference to '{name}'"),
+                ));
+            }
+            return Ok(Some(ResolvedOuter { scope, column }));
+        }
+        current = scope.parent;
+    }
+    Ok(None)
+}
+
+pub(crate) fn outer_qualifier_exists(
+    mut current: Option<&OuterScope<'_>>,
+    qualifier: &str,
+) -> bool {
+    while let Some(scope) = current {
+        if scope.columns.iter().any(|column| {
+            column
+                .qualifier
+                .as_deref()
+                .is_some_and(|candidate| crate::schema::name_eq(candidate, qualifier))
+        }) {
+            return true;
+        }
+        current = scope.parent;
+    }
+    false
+}
+
 pub(crate) trait Subqueries {
-    fn schema(&self, query: &Query) -> Result<Schema>;
-    fn rows(&self, query: &Query) -> Result<Rc<Vec<Row>>>;
-    fn exists(&self, query: &Query) -> Result<bool>;
-    fn in_subquery(&self, query: &Query, values: &[Cell], negated: bool) -> Result<Cell>;
+    fn schema(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+    ) -> Result<Schema>;
+    fn rows(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        row: &[Cell],
+    ) -> Result<Rc<Vec<Row>>>;
+    fn exists(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        row: &[Cell],
+    ) -> Result<bool>;
+    fn in_subquery(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        schema: Option<&Schema>,
+        row: &[Cell],
+        values: &[Cell],
+        negated: bool,
+    ) -> Result<Cell>;
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +157,9 @@ pub(crate) struct EvalContext<'a> {
     pub like_patterns: &'a crate::like::Patterns,
     pub regexp_patterns: &'a crate::regexp::Patterns,
     pub subqueries: Option<&'a dyn Subqueries>,
+    pub outer: Option<&'a OuterScope<'a>>,
+    // Visible relation columns for the current SELECT's expression scope.
+    pub scope_columns: Option<&'a [OuterColumn]>,
     // Applies only to the current SELECT, never to its derived/view sources.
     pub exists_only: bool,
 }

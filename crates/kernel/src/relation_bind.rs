@@ -1,4 +1,5 @@
 //! Bind qualified columns to the one supported source before evaluating rows.
+use crate::context::OuterColumn;
 use crate::sql::{Command, relation};
 use crate::types::{Error, Result};
 use sqlparser::ast::*;
@@ -103,6 +104,12 @@ impl Source {
                         part.quote_style.is_none() && part.value.starts_with('@')
                     })
                 {
+                    if let [.., table, _] = parts.as_slice()
+                        && !self.source.matches(table)
+                    {
+                        // The expression binder resolves an enclosing query scope.
+                        return ControlFlow::Continue(());
+                    }
                     match self.source.column(parts) {
                         Ok(column) => {
                             *expression = Expr::Identifier(column);
@@ -144,6 +151,30 @@ impl Source {
         }
         Ok(())
     }
+}
+
+pub(crate) fn scope_columns(
+    query: &Query,
+    schema: Option<&crate::types::Schema>,
+) -> Result<Vec<OuterColumn>> {
+    let Some(schema) = schema else {
+        return Ok(Vec::new());
+    };
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return Err(Error::unsupported("only SELECT is implemented"));
+    };
+    let source = Source::new(select.from.first())?;
+    Ok(schema
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| OuterColumn {
+            qualifier: source.name.clone(),
+            name: field.name.clone(),
+            storage_name: field.name.clone(),
+            index,
+        })
+        .collect())
 }
 
 /// For stored views, remove the alias after binding so older readers can parse

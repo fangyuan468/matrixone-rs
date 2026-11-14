@@ -92,8 +92,15 @@ fn independent_predicates_preserve_nulls_scopes_and_nested_queries() {
             .rows,
         vec![vec![Cell::Int(1)]]
     );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM a WHERE EXISTS(SELECT id FROM b WHERE b.id=a.id)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
     for statement in [
-        "SELECT id FROM a WHERE EXISTS(SELECT id FROM b WHERE b.id=a.id)",
         "SELECT (1,2) IN (SELECT id FROM b)",
         "SELECT 1 IN (SELECT id,v FROM b)",
         "SELECT id FROM a WHERE id IN (SELECT v FROM b)",
@@ -381,6 +388,123 @@ fn independent_row_in_hash_probe_avoids_quadratic_comparisons() {
 }
 
 #[test]
+fn correlated_in_uses_outer_scopes_and_per_row_membership() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE a(id INT,k INT,o INT)",
+        "INSERT INTO a VALUES (1,1,1),(2,1,1),(3,2,2),(NULL,2,2)",
+        "CREATE TABLE b(id INT,k INT)",
+        "INSERT INTO b VALUES (1,1),(NULL,1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,k,id IN (SELECT id FROM b WHERE b.k=a.k),id NOT IN (SELECT id FROM b WHERE b.k=a.k),(id,k) IN (SELECT id,k FROM b WHERE b.k=a.k),(id,k) NOT IN (SELECT id,k FROM b WHERE b.k=a.k) FROM a ORDER BY k,id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(1), Cell::Int(0), Cell::Int(1), Cell::Int(0)],
+            vec![Cell::Int(2), Cell::Int(1), Cell::Null, Cell::Null, Cell::Null, Cell::Null],
+            vec![Cell::Null, Cell::Int(2), Cell::Int(0), Cell::Int(1), Cell::Int(0), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Int(2), Cell::Int(0), Cell::Int(1), Cell::Int(0), Cell::Int(1)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM a WHERE EXISTS(SELECT 1 FROM b WHERE b.id=o) ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id FROM a WHERE id IN (SELECT MAX(id) FROM b WHERE b.k=a.k GROUP BY b.k HAVING MAX(id)>0)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    let correlated_having =
+        "SELECT id FROM a WHERE id IN (SELECT COUNT(*) FROM b GROUP BY b.k HAVING b.k=a.k)";
+    assert!(session.execute(correlated_having, &[], false).is_err());
+    assert!(session.execute(correlated_having, &[], true).is_err());
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT c1.id FROM a c1 WHERE c1.id IN (SELECT c2.id FROM b c2 WHERE c2.id IN (SELECT c3.id FROM b c3 WHERE c3.id=c2.id AND c2.id=c1.id)) ORDER BY c1.id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.id FROM a WHERE EXISTS(SELECT 1 FROM b x JOIN b y ON x.k=y.k WHERE x.id=a.id AND y.id=a.id) ORDER BY a.id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.id FROM a JOIN b x ON x.id=a.id WHERE EXISTS(SELECT 1 FROM b y WHERE y.k=a.k AND y.id=x.id) ORDER BY a.id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.id FROM a WHERE EXISTS(SELECT 1 FROM (SELECT id FROM b) d WHERE d.id=a.id) ORDER BY a.id"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+    let non_lateral = "SELECT id FROM a WHERE EXISTS(SELECT 1 FROM (SELECT a.k) d)";
+    assert!(session.execute(non_lateral, &[], false).is_err());
+    assert!(session.execute(non_lateral, &[], true).is_err());
+    let statement = "SELECT id FROM a WHERE id IN (SELECT id FROM b WHERE b.k=a.k AND id>?)";
+    assert_eq!(session.execute(statement, &[], true).unwrap().parameters, 1);
+    assert_eq!(
+        session
+            .execute(statement, &[Cell::Int(0)], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(1)]]
+    );
+}
+
+#[test]
+fn correlated_scalar_subqueries_project_the_current_outer_row() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE a(id INT,k INT)",
+        "INSERT INTO a VALUES (1,1),(2,1),(3,2)",
+        "CREATE TABLE b(id INT,k INT)",
+        "INSERT INTO b VALUES (1,1),(NULL,1)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT id,(SELECT MAX(id) FROM b WHERE b.k=a.k),(SELECT a.k FROM b WHERE b.id=a.id) FROM a ORDER BY id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1), Cell::Null],
+            vec![Cell::Int(3), Cell::Null, Cell::Null],
+        ]
+    );
+}
+
+#[test]
 fn independent_in_scan_comparison_budget_remains_bounded() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -563,9 +687,16 @@ fn independent_scalar_subqueries_preserve_types_cardinality_and_query_scopes() {
         error.message,
         "internal error: scalar subquery returns more than 1 row"
     );
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT id FROM scalar_values x WHERE id=(SELECT id FROM scalar_values y WHERE y.id=x.id)"
+        )
+        .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)]]
+    );
     for query in [
         "SELECT (SELECT id,s FROM scalar_values WHERE id=99)",
-        "SELECT id FROM scalar_values x WHERE id=(SELECT id FROM scalar_values y WHERE y.id=x.id)",
         "SELECT 1 WHERE 1=0 AND (SELECT missing FROM scalar_values)=1",
         "SELECT (SELECT id FROM missing)",
         "SELECT 1 LIMIT (SELECT 1)",

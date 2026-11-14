@@ -1,5 +1,5 @@
 use crate::conditional::null_literal;
-use crate::context::{EvalContext, Subqueries};
+use crate::context::{EvalContext, outer_qualifier_exists};
 use crate::schema::{field_index, vector_kind};
 use crate::types::*;
 use sqlparser::ast::*;
@@ -48,11 +48,11 @@ fn metric_args(
     name: &str,
     values: &[&Expr],
     schema: Option<&Schema>,
-    subqueries: Option<&dyn Subqueries>,
+    validation: Option<EvalContext<'_>>,
 ) -> Result<()> {
     let kinds = values
         .iter()
-        .map(|e| validate_expr_with(e, schema, subqueries))
+        .map(|e| validate_expr_with(e, schema, validation))
         .collect::<Result<Vec<_>>>()?;
     if kinds.iter().any(Kind::is_number) {
         let labels = values
@@ -206,7 +206,7 @@ pub(crate) fn validate_expr_in(
     context: EvalContext<'_>,
 ) -> Result<Kind> {
     crate::variables::validate_user_reads(expr, context.user_variables)?;
-    validate_expr_with(expr, schema, context.subqueries)
+    validate_expr_with(expr, schema, Some(context))
 }
 
 // Direct decimal literals are converted exactly by string expansion. A decimal
@@ -215,7 +215,7 @@ pub(crate) fn validate_expr_in(
 fn validate_expansion_argument(
     expr: &Expr,
     schema: Option<&Schema>,
-    subqueries: Option<&dyn Subqueries>,
+    validation: Option<EvalContext<'_>>,
 ) -> Result<()> {
     if matches!(
         expr,
@@ -224,7 +224,7 @@ fn validate_expansion_argument(
             ..
         }
     ) && matches!(
-        validate_expr_with(expr, schema, subqueries)?,
+        validate_expr_with(expr, schema, validation)?,
         Kind::Decimal(..)
     ) {
         return Ok(());
@@ -236,17 +236,17 @@ fn validate_expansion_argument(
         Expr::Nested(inner)
         | Expr::UnaryOp { expr: inner, .. }
         | Expr::Cast { expr: inner, .. } => {
-            return validate_expansion_argument(inner, schema, subqueries);
+            return validate_expansion_argument(inner, schema, validation);
         }
         Expr::BinaryOp {
             left,
             op: BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply,
             right,
         } => {
-            let l = validate_expr_with(left, schema, subqueries)?;
-            let r = validate_expr_with(right, schema, subqueries)?;
-            validate_expansion_argument(left, schema, subqueries)?;
-            validate_expansion_argument(right, schema, subqueries)?;
+            let l = validate_expr_with(left, schema, validation)?;
+            let r = validate_expr_with(right, schema, validation)?;
+            validate_expansion_argument(left, schema, validation)?;
+            validate_expansion_argument(right, schema, validation)?;
             let actual_float = |expr: &Expr, kind: &Kind| {
                 matches!(kind, Kind::Float | Kind::Float32)
                     && crate::decimal::literal(expr).is_none_or(|value| value.contains(['e', 'E']))
@@ -269,15 +269,42 @@ pub(crate) fn validate_string_conversion(
 ) -> Result<Kind> {
     let kind = validate_expr_in(expr, schema, context)?;
     if matches!(kind, Kind::Float | Kind::Float32 | Kind::Decimal(..)) {
-        validate_expansion_argument(expr, schema, context.subqueries)?;
+        validate_expansion_argument(expr, schema, Some(context))?;
     }
     Ok(kind)
+}
+
+pub(crate) fn outer_reference<'a>(
+    expr: &Expr,
+    outer: Option<&'a crate::context::OuterScope<'a>>,
+) -> Result<Option<crate::context::ResolvedOuter<'a>>> {
+    match expr {
+        Expr::Identifier(name) if !(name.quote_style.is_none() && name.value.starts_with('@')) => {
+            crate::context::resolve_outer(outer, None, &name.value)
+        }
+        Expr::CompoundIdentifier(parts)
+            if !parts
+                .first()
+                .is_some_and(|part| part.quote_style.is_none() && part.value.starts_with('@')) =>
+        {
+            if !(2..=3).contains(&parts.len()) {
+                return Err(Error::unsupported("qualified column is not implemented"));
+            }
+            crate::context::resolve_outer(
+                outer,
+                Some(&parts[parts.len() - 2].value),
+                &parts[parts.len() - 1].value,
+            )
+        }
+        Expr::Nested(inner) => outer_reference(inner, outer),
+        _ => Ok(None),
+    }
 }
 
 fn validate_expr_with(
     expr: &Expr,
     schema: Option<&Schema>,
-    subqueries: Option<&dyn Subqueries>,
+    validation: Option<EvalContext<'_>>,
 ) -> Result<Kind> {
     if let Some(name) = crate::variables::user_name(expr) {
         name?;
@@ -285,9 +312,9 @@ fn validate_expr_with(
         return Ok(Kind::Text);
     }
     let validate_expr =
-        |expr: &Expr, schema: Option<&Schema>| validate_expr_with(expr, schema, subqueries);
+        |expr: &Expr, schema: Option<&Schema>| validate_expr_with(expr, schema, validation);
     let validate_predicate = |expr: &Expr, schema: Option<&Schema>| {
-        reject_json(&validate_expr_with(expr, schema, subqueries)?)
+        reject_json(&validate_expr_with(expr, schema, validation)?)
     };
     if let Some(value) = crate::variables::block_encryption_mode(expr) {
         value?;
@@ -316,9 +343,36 @@ fn validate_expr_with(
                     format!("invalid input: column {} does not exist", name.value),
                 )
             };
-            let schema = schema.ok_or_else(missing)?;
-            let index = field_index(schema, &name.value).map_err(|_| missing())?;
-            Ok(schema.fields[index].kind.clone())
+            if let Some(index) = schema.and_then(|schema| field_index(schema, &name.value).ok()) {
+                return Ok(schema.unwrap().fields[index].kind.clone());
+            }
+            if let Some(resolved) =
+                outer_reference(expr, validation.and_then(|context| context.outer))?
+            {
+                return resolved.kind();
+            }
+            Err(missing())
+        }
+        Expr::CompoundIdentifier(parts) => {
+            if !(2..=3).contains(&parts.len()) {
+                return Err(Error::unsupported("qualified column is not implemented"));
+            }
+            if let Some(resolved) =
+                outer_reference(expr, validation.and_then(|context| context.outer))?
+            {
+                return resolved.kind();
+            }
+            let table = &parts[parts.len() - 2].value;
+            let message =
+                if outer_qualifier_exists(validation.and_then(|context| context.outer), table) {
+                    format!(
+                        "invalid input: column '{}' does not exist",
+                        parts[parts.len() - 1].value
+                    )
+                } else {
+                    format!("invalid input: missing FROM-clause entry for table '{table}'")
+                };
+            Err(Error::new(20301, "HY000", message))
         }
         Expr::Value(Value::Number(value, _)) => {
             if value.contains(['.', 'e', 'E']) {
@@ -386,7 +440,7 @@ fn validate_expr_with(
             }
             if let Some(target) = crate::string_cast::target(data_type, true)? {
                 if matches!(input, Kind::Float | Kind::Float32 | Kind::Decimal(..)) {
-                    validate_expansion_argument(expr, schema, subqueries)?;
+                    validate_expansion_argument(expr, schema, validation)?;
                 }
                 crate::string_cast::validate(&input, target)
             } else if let Some(target) = crate::decimal::target(data_type)? {
@@ -532,7 +586,7 @@ fn validate_expr_with(
                     return Err(Error::unsupported("LIKE requires string operands"));
                 }
                 if kind.is_number() {
-                    validate_expansion_argument(value, schema, subqueries)?;
+                    validate_expansion_argument(value, schema, validation)?;
                 }
             }
             Ok(Kind::Bool)
@@ -556,10 +610,13 @@ fn validate_expr_with(
             Ok(Kind::Bool)
         }
         Expr::Subquery(query) => {
-            let schema = subqueries
+            let context = validation
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
+            let output = context
+                .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
-                .schema(query)?;
-            let [field] = schema.fields.as_slice() else {
+                .schema(query, context, schema)?;
+            let [field] = output.fields.as_slice() else {
                 return Err(Error::new(
                     1241,
                     "21000",
@@ -569,9 +626,12 @@ fn validate_expr_with(
             Ok(field.kind.clone())
         }
         Expr::Exists { subquery, .. } => {
-            subqueries
+            let context = validation
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
+            context
+                .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
-                .schema(subquery)?;
+                .schema(subquery, context, schema)?;
             Ok(Kind::Bool)
         }
         Expr::InSubquery { expr, subquery, .. } => {
@@ -580,9 +640,12 @@ fn validate_expr_with(
                 .iter()
                 .map(|value| validate_expr(value, schema))
                 .collect::<Result<Vec<_>>>()?;
-            let right = subqueries
+            let context = validation
+                .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
+            let right = context
+                .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?
-                .schema(subquery)?;
+                .schema(subquery, context, schema)?;
             if left.len() != right.fields.len() {
                 if left.len() == 1 {
                     return Err(bad("IN subquery must return one column"));
@@ -885,7 +948,7 @@ fn validate_expr_with(
                             crate::numeric_cast::cast(number?, &Kind::Int)?;
                             continue;
                         }
-                        validate_expansion_argument(value, schema, subqueries)?;
+                        validate_expansion_argument(value, schema, validation)?;
                         crate::numeric_cast::validate(kind, Kind::Int)?;
                     }
                     Ok(Kind::Int)
@@ -909,7 +972,7 @@ fn validate_expr_with(
                 .map(|value| {
                     let kind = validate_expr(value, schema)?;
                     if matches!(kind, Kind::Float | Kind::Float32 | Kind::Decimal(..)) {
-                        validate_expansion_argument(value, schema, subqueries)?;
+                        validate_expansion_argument(value, schema, validation)?;
                     }
                     Ok(kind)
                 })
@@ -932,7 +995,7 @@ fn validate_expr_with(
                 .map(|value| {
                     let kind = validate_expr(value, schema)?;
                     if matches!(kind, Kind::Float | Kind::Float32 | Kind::Decimal(..)) {
-                        validate_expansion_argument(value, schema, subqueries)?;
+                        validate_expansion_argument(value, schema, validation)?;
                     }
                     reject_json(&kind)?;
                     Ok(kind)
@@ -988,7 +1051,7 @@ fn validate_expr_with(
                     if name == "from_unixtime" {
                         for (value, kind) in values.iter().zip(&kinds) {
                             if matches!(kind, Kind::Float | Kind::Float32) {
-                                validate_expansion_argument(value, schema, subqueries)?;
+                                validate_expansion_argument(value, schema, validation)?;
                             }
                         }
                     }
@@ -1011,7 +1074,7 @@ fn validate_expr_with(
                     if !crate::string_codecs::is_serial(name) {
                         for (value, kind) in values.iter().zip(&kinds) {
                             if matches!(kind, Kind::Float | Kind::Float32) {
-                                validate_expansion_argument(value, schema, subqueries)?;
+                                validate_expansion_argument(value, schema, validation)?;
                             }
                         }
                     }
@@ -1020,7 +1083,7 @@ fn validate_expr_with(
                 name if crate::string_functions::is_string_function(name) => {
                     for (value, kind) in values.iter().zip(&kinds) {
                         if matches!(kind, Kind::Float | Kind::Float32) {
-                            validate_expansion_argument(value, schema, subqueries)?;
+                            validate_expansion_argument(value, schema, validation)?;
                         }
                     }
                     crate::string_functions::validate(name, &values, &kinds)
@@ -1063,15 +1126,15 @@ fn validate_expr_with(
                 name @ ("inner_product" | "cosine_similarity" | "cosine_distance")
                     if values.len() == 2 =>
                 {
-                    metric_args(name, &values, schema, subqueries)?;
+                    metric_args(name, &values, schema, validation)?;
                     Ok(Kind::Float)
                 }
                 name @ ("summation" | "l1_norm" | "l2_norm") if values.len() == 1 => {
-                    metric_args(name, &values, schema, subqueries)?;
+                    metric_args(name, &values, schema, validation)?;
                     Ok(Kind::Float)
                 }
                 "normalize_l2" if values.len() == 1 => {
-                    metric_args("normalize_l2", &values, schema, subqueries)?;
+                    metric_args("normalize_l2", &values, schema, validation)?;
                     Ok(match validate_expr(values[0], schema)? {
                         kind @ (Kind::Vector(_) | Kind::Vector64(_)) => kind,
                         _ => Kind::Vector(65535),

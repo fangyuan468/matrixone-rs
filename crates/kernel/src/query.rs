@@ -202,6 +202,11 @@ where
             "complete system table columns are not implemented",
         ));
     }
+    let scope_columns = crate::relation_bind::scope_columns(query, schema.as_ref())?;
+    let context = EvalContext {
+        scope_columns: Some(&scope_columns),
+        ..context
+    };
     let input_schema = schema.clone();
     let input = move |order: Option<bool>,
                       materialize: bool,

@@ -32,6 +32,16 @@ Rust 在既有 `engine/subquery.rs` 缓存上增加行值逐列比较和 `HashMa
 
 最终候选 `72955c7c…` 的 `subquery/subquery-with-in.sql` 为 **602 成功、112 失败、21 官方忽略**，相对上一候选 36 条原行值拒绝转为成功、0 条新增失败，另 27 条仍由相关、REAL 级联、名称绑定或类型边界阻断；`join/join.sql` 保持 **172 成功、8 失败**，失败字段与成功日志不变。新增 2 项行值窄测、单列 IN 3 项和 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 **8 通过、3 失败**，仍是未改的 EXISTS/写事务存储失败。详见[机器审计](../../compatibility/results/2026-11-15-row-in-final-audit-macos-arm64.json)。本接续只接受 `bounded_independent_row_valued_in_mark_hash_subscope_accepted=true`，完整子查询、相关外层引用和完整 wire 未验收。
 
+## 2026-11-15 相关外层作用域接续
+
+上文“相关子查询不属于本阶段”仅描述初始交付。本接续在既有行式执行器上支持有界相关外层引用：本地列优先，未命中后沿 `OuterScope.parent` 逐层解析限定或未限定列，按当前外层行执行相关 `EXISTS`、标量和单列/行值 `IN/NOT IN`。独立子查询的物化、存在性和 MARK 索引缓存保持不变；通用 UNION、双重括号标量 IN、LATERAL/相关派生表及完整子查询仍不在接受范围。
+
+固定 MO `base_binder.go::baseBindColRef/baseBindSubquery` 沿 `BindContext.parent` 递归并生成带 depth 的 `CorrColRef`；`flatten_subquery.go::pullupCorrelatedPredicates/flattenSubquery` 将相关谓词上提后改写 SINGLE/MARK JOIN。Rust 不复制计划树或向量算子，而在 `context.rs` 保存外层 schema、列描述、行和父级指针，`relation_bind.rs`、`join.rs`、`query.rs` 建立当前 SELECT 的可见列，`bind.rs`/`expr.rs` 分别解析外层类型和值。`colexec/apply` 已核为 table-function 状态机，未作为谓词子查询执行器移植。
+
+`engine/subquery.rs` 对每个相关条目按外层行重新 prepare/execute，并清理 rows、EXISTS 和 membership 缓存；经过的每个嵌套 frame 都标记 correlated，父级/祖级依赖不会误判为独立。EXISTS 的 exists-only 探测不写入完整 rows 缓存。派生表外层谓词可以引用其输出，派生表内部执行屏蔽 ancestor scope，保持非 LATERAL。固定 MO `having_binder.go::BindColRef` 的分组约束不因外层引用而豁免。原事务 View、逐来源鉴权、取消、4 MiB 物化/哈希、8 层、32 个子查询和一百万次比较预算保持，无新依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终候选 `b1cc3765…` 的 `subquery/subquery-with-in.sql` 为 **661 成功、53 失败、21 官方忽略**，相对上一候选 59 条新增成功、0 条新增失败：原 58 条相关拒绝中 50 条直接通过、8 条仍由 UNION 或双重括号标量 IN 阻断，另有 9 条未限定外层名称错误通过；14 条仅改分类的未通过案例不计收益。`join/join.sql` 保持 **172 成功、8 失败**，失败字段和成功日志逐字不变。新增 2 项相关窄测、独立行值 2 项、单列 IN 3 项和 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 **10 通过、3 失败**，仍是未改的 EXISTS/写事务存储失败。详见[机器审计](../../compatibility/results/2026-11-15-correlated-final-audit-macos-arm64.json)。本接续接受 `bounded_correlated_outer_reference_subscope_accepted=true`，两份官方文件、完整子查询、JOIN、派生表和完整 wire 未验收。
+
 ## 依据
 
 - 固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb` 的 [`base_binder.go::baseBindSubquery`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/base_binder.go#L516) 为子查询建立嵌套绑定范围并保留输出列数和类型；[`flatten_subquery.go`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/plan/flatten_subquery.go#L74) 区分 EXISTS、IN、相关引用及其他量词。本实现适配现有事务与表达式执行器，不复制其计划树。

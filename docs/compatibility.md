@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（相关子查询外层引用共同机制，`b1cc3765…`）：固定 MO `base_binder.go` 在本地绑定失败后沿 `BindContext.parent` 生成带 depth 的 `CorrColRef`，`flatten_subquery.go` 上提相关谓词并改写 SINGLE/MARK JOIN；`apply` 仅是 table-function 状态机。Rust 保留行式执行，在现有子查询缓存上增加 `OuterScope` 链，本地列优先，相关条目按当前外层行重绑定并执行，独立条目保留原缓存和 MARK/哈希路径，没有移植 MO 计划树或向量算子。
+
+`context.rs` 保存外层列描述和当前行，`relation_bind.rs`、`join.rs`、`query.rs` 建立当前 SELECT 作用域，`bind.rs`/`expr.rs` 解析外层类型和值。嵌套引用标记经过的每个 frame，避免父级/祖级相关查询错误复用结果。派生表外层谓词可引用其输出，派生表内部屏蔽 ancestor scope，保持非 LATERAL；`having_binder.go` 对应的分组规则对外层列同样生效。原 4 MiB 物化/哈希、8 层、32 个子查询、一百万次比较、取消、事务 View 和逐来源鉴权保持，最大格式 v66。
+
+最终同一冻结二进制 `b1cc37657205a4f7b414c88576d20b403c17260cce12672ecb380d8fdee301db` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-correlated-subquery-with-in-final-regression-macos-arm64.json) | 661 | 53 | 21 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-correlated-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 1 / failed |
+
+相对紧邻候选，subquery **59 条新增成功、0 条新增失败**：原 58 条相关拒绝有 **50 条转为成功、8 条进入既有 UNION 或双重括号标量 IN 类别**，另有 **9 条**原未限定外层名称错误通过；原相关剩余 8 条及原名称类别改归诊断的 6 条均不计收益。join 第 187–188 行共享单列 IN/NOT IN 保持成功，8 条失败及整个成功/失败日志与上一候选逐字一致。subquery 剩余 53 条为 REAL 及缺表级联 12、UNION 11、其他表达式/子查询类型边界 15、诊断 10、结果/元数据 3、二级索引写预算 1、`mo_ctl FLUSH` 1。完整逐行证据见[回归记录](mo-regression.md#2026-11-15-相关子查询外层引用共同机制)和[机器审计](../compatibility/results/2026-11-15-correlated-final-audit-macos-arm64.json)。
+
+新增 **2 项**相关窄测、独立行值 **2 项**、单列 IN **3 项**及 JOIN **9 项**守护通过；完整 `predicate_subqueries` 为 **10 通过、3 失败**，失败仍是未改的 EXISTS LIMIT/OFFSET 断言及两处写事务 redb 嵌套表句柄冲突。release build、fmt、inventory、定向库/测试 Clippy 和 diff check 通过；inventory 为 **408 个代码文件、103268 物理行**。定向检查使用 `-D warnings` 并仅允许未改的 `sql.rs:900 collapsible_if`，未运行 `--all-targets` 严格门禁。
+
+`bounded_correlated_outer_reference_subscope_accepted=true`、`correlated_outer_reference_accepted=true`；既有独立单列/行值子范围保持接受。`selected_official_files_accepted=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（独立行值 IN/NOT IN 共同机制，`72955c7c…`）：固定 MO `generateRowComparison("=")` 将行值等值展开为逐列 `=` 的 `AND`，IN/NOT IN 共用 MARK 谓词，NOT IN 对 MARK 结果取反；loopjoin 以 `hasTrue/hasNull` 保留三态。Rust 复用 `engine/subquery.rs` 的物化缓存和单列 MARK 路径，增加逐列求值、arity/类型绑定和复合键 `HashMap<Vec<aggregate::Key>, Vec<usize>>`，没有移植 MO 计划树、向量算子或 table-function APPLY。
 
 行值比较中任一列确定不等即为 FALSE，即使其他列为 NULL；没有确定不等且至少一个比较 UNKNOWN 时整行为 UNKNOWN。非空可哈希行进入复合键 bucket，含 NULL 右行保留位置作残差复验，桶内和残差仍调用原 `expr::compare`。左行含 NULL、左键不兼容或任一非空右值不具备一致键表示时回退原扫描与比较预算。单列 typed-key、null-only 和 `has_null` 快路径保持；4 MiB 物化/哈希累计限制、取消、事务 View 和逐来源鉴权不变，最大格式 v66。
@@ -541,7 +560,7 @@ MO 与 MySQL 并非所有行为一致，见
 
 数据库和表目录查询支持 `LIKE`、有限 `WHERE`，以及 `SHOW TABLES FROM/IN` 指定库；复用租户事务视图和指定库的权限检查。`SHOW FULL TABLES`、参数化过滤、快照和发布订阅等仍未实现，结果元数据与隔离 MO 参考仍不同；范围、参考及原始回归见 [ADR 0105](adr/0105-show-catalog-filters.md)。
 
-SELECT 中不引用外层列的 `EXISTS` / `NOT EXISTS` 和独立单列、行值 `IN` / `NOT IN` 有有限实现，复用事务视图并在预处理及执行时检查底层对象权限。行值 IN 使用逐列三态比较和有界复合键探测，含 NULL 右行残差复验，不兼容类型回退原扫描预算。普通 `EXISTS` 跳过未使用的投影；含聚合和 HAVING 的表达式消除、数字序号排序等仍有已知求值差异。相关子查询、标量子查询完整能力、UPDATE/DELETE 谓词及持久视图、完整类型转换及资源溢写仍未完成；预算、参考和差异见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。
+SELECT 中独立及相关的 `EXISTS` / `NOT EXISTS`、单列和行值 `IN` / `NOT IN` 有有限实现，相关标量子查询也可按外层行求值。本地列优先后沿外层作用域链绑定，相关条目逐行执行，独立条目复用缓存；行值 IN 使用逐列三态比较和有界复合键探测，含 NULL 右行残差复验，不兼容类型回退原扫描预算。普通 `EXISTS` 跳过未使用的投影；含聚合和 HAVING 的表达式消除、数字序号排序等仍有已知求值差异。通用 UNION、双重括号标量 IN、LATERAL/相关派生表、标量子查询完整能力、UPDATE/DELETE 谓词及持久视图、完整类型转换及资源溢写仍未完成；预算、参考和差异见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)。
 
 `INSERT ... SELECT` 有有限实现：复用既有查询能力，在写入前于同一事务视图物化来源，预处理和执行时检查目标与来源权限。自读、失败原子性、空结果列数和事务回滚有定向覆盖；大于 4 MiB 的来源结果拒绝，CTE、UNION、完整表函数、IGNORE、冲突更新和完整类型转换仍未实现。非相关整数 `generate_series` 来源支持已有过滤、聚合、JOIN、预处理及写入路径；日期时间系列、相关 APPLY、其他表函数、流式大结果和部分参数类型仍是缺口，详见 [ADR 0115](adr/0115-integer-series.md)。多次插入可使表超过既有查询扫描预算；删表和删库已改为事务内范围清理，限制见 [ADR 0114](adr/0114-range-cleanup.md)。单写者事务与 MO 并发重试不同。NULL 与列数错误码、元数据同隔离 MO 参考有差异；范围和参考见 [ADR 0113](adr/0113-insert-select.md)。
 
@@ -558,7 +577,7 @@ P0–P7 见 [路线图](roadmap.md)。未列出的新能力应在跟进上游时
 | DDL、目录、系统表 | `ddl`、`database`、`table`、`metadata`、`view`、`temporary` | 建库/删库/建表与目录查询子集 Verified；系统表/DDL 提交 Gap | 已核对样例的目录结果及执行字段，大小写、其余 metadata 和建库 affected rows 仍有差异；内建 default 不可删；依赖、原子变更、隐式提交、information_schema；P1/P2 |
 | DML、主键、约束和索引 | `dml`、`replace_statement`、`foreign_key`、`auto_increment`、`sequence`、`fake_pk` | BOOL、整数、DATE、DATETIME、TIMESTAMP 或 TIME 单列主键、无主键重复行 CRUD、有限整数自增及二级索引子集；非自增单列主键更新支持有限子集；完整自增/其他约束/索引 Gap | 二级索引条目事务性维护并检查唯一性，可展示、创建和删除已支持索引；优化器不使用索引，ALTER INDEX、独立 INDEX 权限和外键缺失。删除与回滚、范围清理和参考差异见 [ADR 0094](adr/0094-drop-index.md)、[ADR 0114](adr/0114-range-cleanup.md)，其余见 [ADR 0091](adr/0091-secondary-indexes.md)、[ADR 0092](adr/0092-show-index.md)、[ADR 0093](adr/0093-create-index.md)；P1/P2 |
 | 事务与隔离、锁、取消 | `pkg/vm/engine/tae/`；`optimistic`、`pessimistic_transaction`、`disttae` | 本地单写者自动提交、隐式及显式事务与部分事务 DDL 子集 Verified；MO 隔离/锁 Gap | 已支持库、表、视图及索引 DDL 复用显式事务，可随行修改提交或回滚，限制见 [ADR 0095](adr/0095-explicit-transaction-ddl.md)。自动提交关闭时 SELECT 也占用唯一写者；事务内删库/删表/截表/删索引的范围清理见 [ADR 0114](adr/0114-range-cleanup.md)，修改开始后不响应取消。并发历史、死锁和未知提交结果仍待验证；P1/P2/P6 |
-| 连接、聚合、子查询、CTE、窗口 | `join`、`subquery`、`cte`、`recursive_cte`、`window`、`union`、`time_window` | 普通表及非 LATERAL 派生来源有界连接、COUNT/MIN/MAX/SUM/AVG/GROUP_CONCAT/ANY_VALUE、有界分组、派生表及独立谓词子查询有子集；完整连接、聚合和其他查询形态仍未完成 | [ADR 0099](adr/0099-bounded-table-joins.md)：普通表及非 LATERAL 派生来源以递归 Node 树支持括号、逗号/CROSS 与 ON 内外连接，逐层绑定 ON、逐表鉴权并限定来源数和工作量；USING/NATURAL、LATERAL/相关派生表、多来源持久视图与 spill 尚未实现，虚拟系统目录按既有投影接入。[ADR 0103](adr/0103-derived-table-sources.md)：单个非 LATERAL 派生来源复用同一事务视图和逐表鉴权，支持嵌套、部分列别名及既有分组；LATERAL、完整相关子查询和持久视图未实现，内层结果累计超 4 MiB 拒绝。[ADR 0106](adr/0106-independent-predicate-subqueries.md)记录独立谓词子查询的作用域、权限、逻辑预算及相关/行值缺口。[ADR 0078](adr/0078-bounded-grouped-aggregation.md)、[ADR 0098](adr/0098-numeric-aggregates.md)：过滤、NULL、单表达式 DISTINCT、组键/别名/位置、HAVING、排序、prepare/参数和授权撤销已有有限路径；分组状态超 4 MiB 拒绝，未 spill。数值聚合以固定源码的整数返回类型为基线，与所测 4.2.8 镜像不同；完整类型/转换、聚合持久视图、collation、标签及错误未对齐。官方结果见[回归记录](mo-regression.md)；P3 |
+| 连接、聚合、子查询、CTE、窗口 | `join`、`subquery`、`cte`、`recursive_cte`、`window`、`union`、`time_window` | 普通表及非 LATERAL 派生来源有界连接、COUNT/MIN/MAX/SUM/AVG/GROUP_CONCAT/ANY_VALUE、有界分组、派生表及独立/相关谓词子查询有子集；完整连接、聚合和其他查询形态仍未完成 | [ADR 0099](adr/0099-bounded-table-joins.md)：普通表及非 LATERAL 派生来源以递归 Node 树支持括号、逗号/CROSS 与 ON 内外连接，逐层绑定 ON、逐表鉴权并限定来源数和工作量；USING/NATURAL、LATERAL/相关派生表、多来源持久视图与 spill 尚未实现，虚拟系统目录按既有投影接入。[ADR 0103](adr/0103-derived-table-sources.md)：单个非 LATERAL 派生来源复用同一事务视图和逐表鉴权，支持嵌套、部分列别名及既有分组；LATERAL、完整相关子查询和持久视图未实现，内层结果累计超 4 MiB 拒绝。[ADR 0106](adr/0106-independent-predicate-subqueries.md)记录独立及相关谓词子查询的作用域、权限、逻辑预算和剩余查询形状缺口。[ADR 0078](adr/0078-bounded-grouped-aggregation.md)、[ADR 0098](adr/0098-numeric-aggregates.md)：过滤、NULL、单表达式 DISTINCT、组键/别名/位置、HAVING、排序、prepare/参数和授权撤销已有有限路径；分组状态超 4 MiB 拒绝，未 spill。数值聚合以固定源码的整数返回类型为基线，与所测 4.2.8 镜像不同；完整类型/转换、聚合持久视图、collation、标签及错误未对齐。官方结果见[回归记录](mo-regression.md)；P3 |
 | 优化器、统计、EXPLAIN、计划缓存 | `optimizer`、`analyze`、`hint`、`plan_cache` | Planned | 语义等价、失效、真实计划、关键业务性能；P3 |
 | 多租户、账号、角色、权限 | `tenant`、`security`、`zz_accesscontrol`、`sql_inject` | 账号、初始管理员、系统及非系统普通用户默认角色、库/表所有权和有限删除有子集；部分[原始文件通过](mo-regression.md#单机提交可见性屏障阶段复测)，完整账号与连接能力 Gap | public 与批量用户直接角色成员仅有子集（[ADR 0032](adr/0032-batch-role-membership.md)），多级继承仅支持部分建库和对象权限（[ADR 0033](adr/0033-role-inheritance.md)），普通用户会话支持有限主副角色切换（[ADR 0034](adr/0034-set-role.md)、[ADR 0036](adr/0036-secondary-roles.md)），库级建表授权/撤销有子集（[ADR 0035](adr/0035-database-create-table-grants.md)）；管理员及事务角色切换、完整副角色、其他通用对象授权、账号状态、主动断连、所有对象与旁路隔离、完整撤权及重绑定待实现；P2，[ADR 0029](adr/0029-public-and-role-membership.md) |
 | 数组、向量类型/函数及检索 | `pkg/vectorindex/`；`array`、`vector` | VECF32/VECF64、CAST、算术/比较、向量 abs/sqrt、切片、距离、范数、余弦、负内积与归一化子集已实现；完整向量/ANN Gap | array 795/1272、vector 352/974 语句匹配，整体失败；标量重载、余弦批处理及部分输入/错误仍有差异；P4 完整 SQL/融合验收 |

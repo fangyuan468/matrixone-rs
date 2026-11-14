@@ -1,7 +1,7 @@
-//! Independent scalar and predicate subqueries within the caller's transaction view.
+//! Bounded correlated and independent subqueries in the caller's transaction view.
 use super::*;
 use crate::aggregate::Key;
-use crate::context::Subqueries;
+use crate::context::{OuterScope, Subqueries};
 use crate::types::{Cell, Row, Schema, bad};
 use sqlparser::ast::Query;
 use std::{cell::Cell as Counter, collections::HashMap, rc::Rc};
@@ -78,6 +78,7 @@ enum Membership {
 struct Entry {
     query: Query,
     schema: Schema,
+    correlated: bool,
     rows: Option<Rc<Vec<Row>>>,
     exists: Option<bool>,
     membership: Option<Membership>,
@@ -86,7 +87,6 @@ struct Entry {
 pub(super) struct Execution<'a, 'v> {
     session: &'a Session,
     view: &'a View<'v>,
-    context: EvalContext<'a>,
     entries: RefCell<Vec<Entry>>,
     depth: Counter<usize>,
     bytes: Counter<usize>,
@@ -102,11 +102,10 @@ impl Drop for Depth<'_> {
 }
 
 impl<'a, 'v> Execution<'a, 'v> {
-    pub(super) fn new(session: &'a Session, view: &'a View<'v>, context: EvalContext<'a>) -> Self {
+    pub(super) fn new(session: &'a Session, view: &'a View<'v>, _context: EvalContext<'a>) -> Self {
         Self {
             session,
             view,
-            context,
             entries: RefCell::new(Vec::new()),
             depth: Counter::new(0),
             bytes: Counter::new(0),
@@ -124,20 +123,101 @@ impl<'a, 'v> Execution<'a, 'v> {
         Ok(Depth(&self.depth))
     }
 
-    fn execute(&self, query: &Query, prepare: bool, exists_only: bool) -> Result<(Reply, Schema)> {
+    fn execute(
+        &self,
+        query: &Query,
+        prepare: bool,
+        exists_only: bool,
+        caller: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: Option<&[crate::types::Cell]>,
+    ) -> Result<(Reply, Schema, bool)> {
         let _depth = self.enter()?;
         crate::sql::validate_subquery(query)?;
+        let correlated = Counter::new(false);
+        let outer = OuterScope {
+            schema: source,
+            columns: caller.scope_columns.unwrap_or(&[]),
+            row,
+            parent: caller.outer,
+            correlated: &correlated,
+        };
         let context = EvalContext {
             subqueries: Some(self),
+            outer: Some(&outer),
+            scope_columns: None,
             exists_only,
-            ..self.context
+            ..caller
         };
-        derived_query::select(self.session, query, self.view, context, prepare)
+        let (reply, schema) =
+            derived_query::select(self.session, query, self.view, context, prepare)?;
+        Ok((reply, schema, correlated.get()))
     }
 
-    fn materialize(&self, query: &Query, exists_only: bool) -> Result<Vec<Row>> {
-        let expected = self.schema(query)?;
-        let (reply, actual) = self.execute(query, false, exists_only)?;
+    fn prepare(
+        &self,
+        query: &Query,
+        caller: EvalContext<'_>,
+        source: Option<&Schema>,
+    ) -> Result<(Schema, bool)> {
+        if let Some((schema, correlated)) = self
+            .entries
+            .borrow()
+            .iter()
+            .find(|entry| &entry.query == query)
+            .map(|entry| (entry.schema.clone(), entry.correlated))
+            && !correlated
+        {
+            return Ok((schema, false));
+        }
+        let (_, schema, correlated) = self.execute(query, true, false, caller, source, None)?;
+        let mut entries = self.entries.borrow_mut();
+        if let Some(entry) = entries.iter_mut().find(|entry| &entry.query == query) {
+            entry.schema = schema.clone();
+            entry.correlated = correlated;
+            if correlated {
+                entry.rows = None;
+                entry.exists = None;
+                entry.membership = None;
+            }
+        } else {
+            if entries.len() >= 32 {
+                return Err(Error::resource("more than 32 independent subqueries"));
+            }
+            entries.push(Entry {
+                query: query.clone(),
+                schema: schema.clone(),
+                correlated,
+                rows: None,
+                exists: None,
+                membership: None,
+            });
+        }
+        Ok((schema, correlated))
+    }
+
+    fn materialized(
+        &self,
+        query: &Query,
+        exists_only: bool,
+        caller: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: &[crate::types::Cell],
+    ) -> Result<(Rc<Vec<Row>>, bool)> {
+        let (expected, mut correlated) = self.prepare(query, caller, source)?;
+        if !correlated
+            && let Some(rows) = self
+                .entries
+                .borrow()
+                .iter()
+                .find(|entry| &entry.query == query)
+                .and_then(|entry| entry.rows.clone())
+        {
+            return Ok((rows, false));
+        }
+        let (reply, actual, execution_correlated) =
+            self.execute(query, false, exists_only, caller, source, Some(row))?;
+        correlated |= execution_correlated;
         if expected.fields.len() != actual.fields.len()
             || expected
                 .fields
@@ -157,7 +237,21 @@ impl<'a, 'v> Execution<'a, 'v> {
             ));
         }
         self.bytes.set(bytes);
-        Ok(reply.rows)
+        let rows = Rc::new(reply.rows);
+        let mut entries = self.entries.borrow_mut();
+        let entry = entries
+            .iter_mut()
+            .find(|entry| &entry.query == query)
+            .unwrap();
+        if correlated {
+            entry.correlated = true;
+            entry.rows = None;
+            entry.exists = None;
+            entry.membership = None;
+        } else if !exists_only {
+            entry.rows = Some(rows.clone());
+        }
+        Ok((rows, correlated))
     }
 
     fn compare_row(&self) -> Result<()> {
@@ -207,24 +301,33 @@ impl<'a, 'v> Execution<'a, 'v> {
         }
     }
 
-    fn membership(&self, query: &Query) -> Result<(Rc<Vec<Row>>, Membership)> {
-        let rows = self.rows(query)?;
-        if let Some(membership) = self
-            .entries
-            .borrow()
-            .iter()
-            .find(|entry| &entry.query == query)
-            .and_then(|entry| entry.membership.clone())
+    fn membership(
+        &self,
+        query: &Query,
+        caller: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: &[crate::types::Cell],
+    ) -> Result<(Rc<Vec<Row>>, Membership)> {
+        let (rows, correlated) = self.materialized(query, false, caller, source, row)?;
+        if !correlated
+            && let Some(membership) = self
+                .entries
+                .borrow()
+                .iter()
+                .find(|entry| &entry.query == query)
+                .and_then(|entry| entry.membership.clone())
         {
             return Ok((rows, membership));
         }
         let membership = self.build_membership(&rows)?;
-        let mut entries = self.entries.borrow_mut();
-        let entry = entries
-            .iter_mut()
-            .find(|entry| &entry.query == query)
-            .unwrap();
-        entry.membership = Some(membership.clone());
+        if !correlated {
+            let mut entries = self.entries.borrow_mut();
+            let entry = entries
+                .iter_mut()
+                .find(|entry| &entry.query == query)
+                .unwrap();
+            entry.membership = Some(membership.clone());
+        }
         Ok((rows, membership))
     }
 
@@ -362,53 +465,37 @@ impl<'a, 'v> Execution<'a, 'v> {
 }
 
 impl Subqueries for Execution<'_, '_> {
-    fn schema(&self, query: &Query) -> Result<Schema> {
-        if let Some(schema) = self
-            .entries
-            .borrow()
-            .iter()
-            .find(|entry| &entry.query == query)
-            .map(|entry| entry.schema.clone())
-        {
-            return Ok(schema);
-        }
-        let (_, schema) = self.execute(query, true, false)?;
-        let mut entries = self.entries.borrow_mut();
-        if entries.len() >= 32 {
-            return Err(Error::resource("more than 32 independent subqueries"));
-        }
-        entries.push(Entry {
-            query: query.clone(),
-            schema: schema.clone(),
-            rows: None,
-            exists: None,
-            membership: None,
-        });
-        Ok(schema)
+    fn schema(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        source: Option<&Schema>,
+    ) -> Result<Schema> {
+        self.prepare(query, context, source)
+            .map(|(schema, _)| schema)
     }
 
-    fn rows(&self, query: &Query) -> Result<Rc<Vec<Row>>> {
-        if let Some(rows) = self
-            .entries
-            .borrow()
-            .iter()
-            .find(|entry| &entry.query == query)
-            .and_then(|entry| entry.rows.clone())
-        {
-            return Ok(rows);
-        }
-        let rows = Rc::new(self.materialize(query, false)?);
-        let mut entries = self.entries.borrow_mut();
-        let entry = entries
-            .iter_mut()
-            .find(|entry| &entry.query == query)
-            .unwrap();
-        entry.rows = Some(rows.clone());
-        Ok(rows)
+    fn rows(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: &[Cell],
+    ) -> Result<Rc<Vec<Row>>> {
+        self.materialized(query, false, context, source, row)
+            .map(|(rows, _)| rows)
     }
 
-    fn in_subquery(&self, query: &Query, values: &[Cell], negated: bool) -> Result<Cell> {
-        let (rows, membership) = self.membership(query)?;
+    fn in_subquery(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: &[Cell],
+        values: &[Cell],
+        negated: bool,
+    ) -> Result<Cell> {
+        let (rows, membership) = self.membership(query, context, source, row)?;
         if rows.is_empty() {
             return Ok(Cell::Int(i64::from(negated)));
         }
@@ -487,29 +574,40 @@ impl Subqueries for Execution<'_, '_> {
         self.scan_in(&rows, values, negated)
     }
 
-    fn exists(&self, query: &Query) -> Result<bool> {
-        if let Some(exists) = self
-            .entries
-            .borrow()
-            .iter()
-            .find(|entry| &entry.query == query)
-            .and_then(|entry| {
-                entry
-                    .rows
-                    .as_ref()
-                    .map(|rows| !rows.is_empty())
-                    .or(entry.exists)
-            })
+    fn exists(
+        &self,
+        query: &Query,
+        context: EvalContext<'_>,
+        source: Option<&Schema>,
+        row: &[Cell],
+    ) -> Result<bool> {
+        let (_, correlated) = self.prepare(query, context, source)?;
+        if !correlated
+            && let Some(exists) = self
+                .entries
+                .borrow()
+                .iter()
+                .find(|entry| &entry.query == query)
+                .and_then(|entry| {
+                    entry
+                        .rows
+                        .as_ref()
+                        .map(|rows| !rows.is_empty())
+                        .or(entry.exists)
+                })
         {
             return Ok(exists);
         }
-        let exists = !self.materialize(query, true)?.is_empty();
-        let mut entries = self.entries.borrow_mut();
-        let entry = entries
-            .iter_mut()
-            .find(|entry| &entry.query == query)
-            .unwrap();
-        entry.exists = Some(exists);
+        let (rows, correlated) = self.materialized(query, true, context, source, row)?;
+        let exists = !rows.is_empty();
+        if !correlated {
+            let mut entries = self.entries.borrow_mut();
+            let entry = entries
+                .iter_mut()
+                .find(|entry| &entry.query == query)
+                .unwrap();
+            entry.exists = Some(exists);
+        }
         Ok(exists)
     }
 }

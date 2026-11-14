@@ -211,6 +211,8 @@ pub(super) fn execute(session: &mut Session, sql: &str) -> Result<Option<Reply>>
                             like_patterns: &like_patterns,
                             regexp_patterns: &regexp_patterns,
                             subqueries: None,
+                            outer: None,
+                            scope_columns: None,
                             exists_only: false,
                         },
                     )?,

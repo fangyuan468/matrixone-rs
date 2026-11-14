@@ -496,6 +496,8 @@ impl Session {
             like_patterns: &like_patterns,
             regexp_patterns: &regexp_patterns,
             subqueries: None,
+            outer: None,
+            scope_columns: None,
             exists_only: false,
         };
         let drops_current = !prepare
@@ -739,6 +741,8 @@ impl Session {
                                         &view,
                                         EvalContext {
                                             exists_only: false,
+                                            outer: None,
+                                            scope_columns: None,
                                             ..context
                                         },
                                         prepare,

@@ -1,5 +1,30 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 相关子查询外层引用共同机制
+
+Confirmed（有界共同机制，`b1cc3765…`）：固定 MO `pkg/sql/plan/base_binder.go::baseBindColRef/baseBindSubquery` 在当前 `BindContext` 未命中后沿 parent 递归，以 depth 生成 `CorrColRef`；`bind_context.go/query_builder.go` 保存嵌套作用域。`flatten_subquery.go::pullupCorrelatedPredicates/flattenSubquery/insertMarkJoin` 上提相关谓词并改写 SINGLE/MARK JOIN。`pkg/sql/colexec/apply` 是 CROSS/OUTER table-function 的 `ApplyStart/ApplyCall` 状态机，与谓词子查询执行器不同，本块未整段移植。`having_binder.go::BindColRef` 对外层列仍执行 GROUP BY/聚合位置规则。
+
+Rust 复用 `engine/subquery.rs` 物化缓存和既有 MARK 路径。`context.rs` 增加 `OuterColumn/OuterScope/ResolvedOuter`，`relation_bind.rs`、`join.rs` 和 `query.rs` 为当前 SELECT 建立列描述；JOIN 使用合成 `storage_name` 防止改写后错用行形。`bind.rs` 在本地列未命中后逐层解析外层类型，`expr.rs` 取当前外层行值。经过的每个子查询 frame 都标记 correlated，支持父级和祖级引用；本地同名列保持遮蔽优先级。
+
+相关条目按外层行重新 prepare/execute，禁止复用 rows、EXISTS 和 membership；独立条目保留原查询缓存、单列/行值哈希及 NULL 三态。派生表外层谓词可引用派生输出，派生表内部执行屏蔽 `outer/scope_columns`，保持非 LATERAL。EXISTS 的 exists-only 探测行不再写入完整 rows 缓存。原 4 MiB 物化/哈希、8 层、32 个子查询、一百万次比较、取消、事务 View 和逐来源鉴权保持，无新依赖、ABI、wire、spill 或存储格式变化，最大格式 v66。
+
+最终同一冻结二进制 `b1cc37657205a4f7b414c88576d20b403c17260cce12672ecb380d8fdee301db`（mtime `2026-11-15 03:07:28 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-correlated-subquery-with-in-final-regression-macos-arm64.json) | 661 | 53 | 21 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-correlated-join-final-regression-macos-arm64.json) | 172 | 8 | 0 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。相对紧邻候选 `72955c7c…`，subquery **59 条新增成功、0 条新增失败**：原 **58** 条 `correlated_outer_reference_not_implemented` 中 **50** 条进入成功日志，剩余 **8** 条只进入既有 UNION 或双重括号标量 IN 类别；另有 **9** 条原 `name_binding_or_column_resolution` 因未限定外层列解析而成功。原名称类别另有 **6** 条进入聚合阶段后改归诊断差异，仍失败。上述 **14** 条仅改分类的案例不计收益，新增成功行号、SQL、旧分类和成功日志位置全部保存在机器审计中。
+
+join 第 187–188 行共享单列 IN/NOT IN 保持成功，**8** 条失败的行号、SQL、expected、actual 及整个成功/失败日志均与上一候选逐字一致。subquery 剩余 **53** 条逐行归类为：REAL 及缺表级联 **12**、UNION 类型/形状/解析 **11**、其他表达式或子查询类型边界 **15**、诊断差异 **10**、结果或元数据差异 **3**、二级索引写预算 **1**、`mo_ctl FLUSH` **1**。原相关剩余 8 条不计直接成功；通用 UNION、双重括号标量 IN、REAL 和其他类别未扩围修复。完整行号、SQL、expected、actual、前后分类和级联关系见[机器审计](../compatibility/results/2026-11-15-correlated-final-audit-macos-arm64.json)。
+
+新增 **2 项**相关窄测通过，覆盖普通/行值 IN/NOT IN 三态、未限定 outer-only 列、三层父级/祖级引用、聚合/GROUP BY/HAVING、相关 HAVING 拒绝、内外 JOIN、派生表外层谓词、非 LATERAL 隔离、prepare 参数及相关标量投影。独立行值 **2 项**、单列 IN **3 项**及既有 `joins` **9 项**通过。完整 `predicate_subqueries` 最终为 **10 通过、3 失败、0 忽略**：未改的 EXISTS LIMIT/OFFSET 预期拒绝断言 1 个，以及未改的 redb Write View 嵌套打开 `rows_v1` 冲突 2 个。本块未扩围修复这些 EXISTS/存储问题，不能宣称该测试二进制全通过。
+
+release build、fmt、inventory、定向库/测试 Clippy 和 diff check 通过；inventory 为 **408 个代码文件、103268 物理行**。定向 lib/test 使用 `-D warnings` 并仅允许未改的 `sql.rs:900 collapsible_if` 后通过，未运行 `--all-targets` 严格门禁。开发期未限定列遮蔽夹具、EXISTS/scalar 缓存生命周期及第 791 行 HAVING 分组规则均已修正；最终验收只使用上述冻结二进制。
+
+`bounded_correlated_outer_reference_subscope_accepted=true`、`correlated_outer_reference_accepted=true`、`bounded_independent_row_valued_in_mark_hash_subscope_accepted=true`、`bounded_independent_single_column_in_mark_hash_subscope_accepted=true`；`selected_official_files_accepted=false`、`full_subquery_support=false`、`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。两份结果不加总，级联和改分类失败不算独立收益。rightjoin/fullouterjoin 未在本候选重跑。通用 UNION、双重括号标量 IN、LATERAL/相关派生表、REAL、完整诊断、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议和持久恢复保持缺口。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 独立行值 IN/NOT IN 共同机制
 
 Confirmed（有界共同机制，`72955c7c…`）：固定 MO `pkg/sql/plan/flatten_subquery.go::generateRowComparison("=")` 将行值等值展开为逐列 `=` 并以 `AND` 连接，IN/NOT IN 都使用该等值 MARK 谓词，`insertMarkJoin` 仅对 NOT IN 的最终 mark 取反。`pkg/sql/colexec/loopjoin/join.go` 以 `hasTrue/hasNull` 实现匹配短路和 UNKNOWN；`hashjoin/join.go` 的 Build→Probe 生命周期作为缓存参照。`apply` 是 CROSS/OUTER table-function 的逐行状态机，与独立行值 IN 无直接对应，本块未移植；`query_builder.go/bind_context.go` 的外层绑定机制也未扩成相关子查询。

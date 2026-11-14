@@ -1,5 +1,5 @@
 //! Bounded multi-source SELECT over the caller's transaction snapshot.
-use crate::context::EvalContext;
+use crate::context::{EvalContext, OuterColumn};
 use crate::expr::{eval, truth};
 use crate::schema::table_name;
 use crate::storage::View;
@@ -68,17 +68,9 @@ impl Binder<'_> {
             }
             offset += source.fields.len();
         }
-        if let Some(qualifier) = qualifier
-            && !seen_source
-        {
-            return Err(Error::new(
-                20301,
-                "HY000",
-                format!(
-                    "invalid input: missing FROM-clause entry for table '{}'",
-                    qualifier.value
-                ),
-            ));
+        if qualifier.is_some() && !seen_source {
+            // The expression binder may resolve this qualifier in a parent query.
+            return Ok(None);
         }
         if matches.len() > 1 {
             return Err(Error::new(
@@ -95,22 +87,14 @@ impl Binder<'_> {
                 "__mors_join_{index}"
             )))));
         }
-        if qualifier.is_none()
-            && self
-                .aliases
-                .iter()
-                .any(|a| crate::schema::name_eq(a, &column.value))
-        {
+        if qualifier.is_none() {
+            // Preserve SELECT aliases and let the expression binder try outer scopes.
             return Ok(None);
         }
         Err(Error::new(
             20301,
             "HY000",
-            if qualifier.is_some() {
-                format!("invalid input: column '{}' does not exist", column.value)
-            } else {
-                format!("invalid input: column {} does not exist", column.value)
-            },
+            format!("invalid input: column '{}' does not exist", column.value),
         ))
     }
     fn bind(&self, expr: &mut Expr) -> Result<()> {
@@ -1087,6 +1071,22 @@ pub(crate) fn select(
         inputs.push(input);
     }
     let combined = schema(&sources);
+    let mut scope_columns = Vec::with_capacity(combined.fields.len());
+    for source in &sources {
+        for field in &source.fields {
+            let index = scope_columns.len();
+            scope_columns.push(OuterColumn {
+                qualifier: Some(source.alias.clone()),
+                name: field.name.clone(),
+                storage_name: format!("__mors_join_{index}"),
+                index,
+            });
+        }
+    }
+    let context = EvalContext {
+        scope_columns: Some(&scope_columns),
+        ..context
+    };
     let mut rewritten = query.clone();
     let SetExpr::Select(original) = query.body.as_ref() else {
         unreachable!()

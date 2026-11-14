@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（相关子查询外层引用共同机制，`b1cc3765…`）：固定 MO 的 parent/`CorrColRef` 外层绑定已改编为 Rust `OuterScope` 链。本地列优先，限定/未限定引用可解析父级和祖级；相关子查询按当前外层行重绑定并执行，独立子查询保留物化、EXISTS 和 MARK 索引缓存。派生表内部保持非 LATERAL，HAVING 对外层列仍执行分组规则；原事务 View、逐来源鉴权、取消和资源预算不变。
+
+同一最终候选回放两份未改官方原文件：`subquery/subquery-with-in.sql` **661 成功/53 失败/21 官方忽略**，`join/join.sql` **172/8/0**，均为 0 异常、0 未执行。相对紧邻候选，subquery 59 条新增成功、0 条新增失败；原相关拒绝 50 条直接通过、8 条改由 UNION 或双重括号标量 IN 阻断，另有 9 条未限定外层名称错误通过，改分类未通过案例不计收益。join 日志逐字不变。新增 2 项相关窄测、独立行值 2 项、单列 IN 3 项和 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 10 通过、3 失败，保留未改的 EXISTS/写事务存储失败。release build、fmt、inventory、定向 Clippy 和 diff check 通过，inventory 为 408 个代码文件、103268 行。
+
+本块接受 `bounded_correlated_outer_reference_subscope_accepted=true`，既有独立单列/行值 IN 子范围保持接受；两文件合范围和完整子查询、JOIN、派生表及 wire 未验收。剩余 53 条包括 REAL 及级联 12、UNION 11、其他表达式/类型 15、诊断 10、结果/元数据 3 和两个单项类别；通用 UNION、双重括号标量 IN、LATERAL、REAL、CTAS、完整 mo_indexes、数值 INSERT、spill、事务隔离与锁、协议及持久恢复仍是缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-相关子查询外层引用共同机制)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（独立行值 IN/NOT IN 共同机制，`72955c7c…`）：固定 MO 的行比较展开和 MARK 三态已改编到现有 Rust 子查询缓存。多列非空可哈希行使用复合键 bucket，含 NULL 右行逐行残差复验；任一列确定不等优先于其他列 NULL，匹配优先于 UNKNOWN，NOT IN 只否定最终非 NULL MARK。不兼容类型回退原扫描与比较预算，单列路径、4 MiB 上限、取消、事务 View 和逐来源鉴权保持，无 spill 或格式变化。
 
 同一最终候选回放两份未改官方原文件：`subquery/subquery-with-in.sql` **602 成功/112 失败/21 官方忽略**，`join/join.sql` **172/8/0**，均为 0 异常、0 未执行。相对紧邻候选，subquery 原行值拒绝有 36 条转为成功、27 条仍由其他类别阻断、0 条新增失败；join 结果与失败字段不变。新增 2 项行值窄测、单列 IN 3 项和 JOIN 9 项守护通过；完整 `predicate_subqueries` 为 8 通过、3 失败，保留未改的 EXISTS/写事务存储失败。release build、fmt、inventory、定向 Clippy 和 diff check 通过，inventory 为 408 个代码文件、102756 行。
@@ -436,7 +444,7 @@ CREATE/DROP/ALTER USER 和 CREATE/DROP/ALTER ROLE 的账号级授权已有普通
 | DML、约束、索引 | 基础行写入及有限二级索引的创建、删除存在，复合主键、外键、ALTER INDEX、多表 DML 等缺口影响数据完整性和执行 | `dml/insert/on_duplicate_key_edge.sql`、`dml/update/update_index.test`、`ddl/desc_table_with_foreign_key.sql` | 完整约束、索引事务和恢复是**前置**；有限索引的事务和恢复证据见 [ADR 0091](adr/0091-secondary-indexes.md)、[ADR 0093](adr/0093-create-index.md)、[ADR 0094](adr/0094-drop-index.md)，存储以 R5 为基础，不照搬 MO 物理格式。 |
 | 事务与隔离 | 当前单写者及事务子集无法保证 MO 所有并发、savepoint、DDL 和隔离语义 | `optimistic/isolation_1.sql`、`optimistic/isolation_2.sql`、`prepare/prepare_transaction.sql` | **前置**：事务历史、错误原子性、冲突、崩溃恢复；R5 只提供存储事务，不替代 MO 语义验证。 |
 | 跨库/跨授权租户统一事务 | 当前会话绑定不可变单租户，只有单写许可；没有共享一致快照并整体提交/回滚的统一事务 | 现有隔离、权限及跨租户负向用例，另需多库/多租户原子性和故障注入 | 后续增强：同一 MO 体系内统一快照和提交事实，跨租户显式授权，授权执行上下文与数据租户身份分离；多连接独立提交或补偿不算完成。单机稳定后专项实施，跨实例 Data Branch 不扩成跨独立实例分布式事务。 |
-| IN、连接、聚合、子查询、窗口、优化 | 标量及行值 IN 列表有有限子集；独立单列和行值 IN/NOT IN 子查询已有有界 MARK 执行与复合键探测，相关子查询、完整转换、多表与分析查询和计划选择仍缺失 | `operator/row_constructor.sql`、`optimizer/in_domain.test`、`join/join.sql`、`subquery/subquery-with-in.sql`、`window/window.sql`、`optimizer/joinorder.test` | 可与账号开发**并行**，正式组合查询依赖类型/快照/授权；IN 取舍见 [ADR 0024](adr/0024-in-list.md)，独立子查询执行见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)，连接/聚合仍须实验 R4 的 planner、内存和取消，避免重写成熟算子。 |
+| IN、连接、聚合、子查询、窗口、优化 | 标量及行值 IN 列表有有限子集；独立单列和行值 IN/NOT IN 子查询已有有界 MARK 执行与复合键探测，相关外层引用支持按行 EXISTS、标量和 IN/NOT IN 子范围；通用 UNION、双重括号标量 IN、完整转换、多表与分析查询和计划选择仍缺失 | `operator/row_constructor.sql`、`optimizer/in_domain.test`、`join/join.sql`、`subquery/subquery-with-in.sql`、`window/window.sql`、`optimizer/joinorder.test` | 可与账号开发**并行**，正式组合查询依赖类型/快照/授权；IN 取舍见 [ADR 0024](adr/0024-in-list.md)，独立/相关子查询执行见 [ADR 0106](adr/0106-independent-predicate-subqueries.md)，连接/聚合仍须实验 R4 的 planner、内存和取消，避免重写成熟算子。 |
 | 向量、ANN、全文融合 | 当前是部分 f32/f64 精确距离，无索引、全文或事务一致的融合检索 | `vector/vector_ivf.sql`、`vector/vector_index.sql`、`fulltext/fulltext.sql`、`fulltext/fulltext_bm25.sql` | 可**并行**实验，交付依赖行版本、授权和恢复；R6 已有本地实验，R7 为全文候选。验证过滤召回、更新/删除/回滚和重建，不能只测搜索速度。 |
 | JSON 与扩展函数 | JSON 类型/路径/函数、文本/时间及其他扩展函数缺失 | `dtype/json.test`、`function/func_json_length2.test`、`function/func_upper_lower.sql` | 可**并行**；R4/已有 Rust 库只处理通用部分，路径、类型、NULL 和错误须经原始结果验证。 |
 | 导入、导出、备份恢复 | CSV/JSONL/Parquet 导入、快照和一致恢复缺失；不能安全搬运或恢复数据 | `load_data/load_data.sql`、`load_data/load_data_parquet.sql`、`snapshot/snapshot_restore_table_level.sql` | **替换前置**；R4 的格式 reader/writer、R8 的一致快照思路可评估，恢复须覆盖目录、索引、权限和版本。 |

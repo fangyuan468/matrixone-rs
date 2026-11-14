@@ -120,6 +120,11 @@ pub(super) fn execute(
                 ));
             }
         };
+        let scope_columns = crate::relation_bind::scope_columns(&materialized, Some(&schema))?;
+        let context = EvalContext {
+            scope_columns: Some(&scope_columns),
+            ..context
+        };
         return crate::query::select_rows_with(
             &materialized,
             Some(schema),
@@ -150,6 +155,8 @@ pub(super) fn execute(
             view,
             EvalContext {
                 exists_only: false,
+                outer: None,
+                scope_columns: None,
                 ..context
             },
             true,
@@ -159,6 +166,11 @@ pub(super) fn execute(
         )?;
         let schema = crate::sql::aliased_schema(schema, alias)?;
         let bound = crate::relation_bind::query(query, false)?;
+        let scope_columns = crate::relation_bind::scope_columns(&bound, Some(&schema))?;
+        let context = EvalContext {
+            scope_columns: Some(&scope_columns),
+            ..context
+        };
         if crate::aggregate::needed(&bound) {
             let (rewritten, output, plan) =
                 crate::aggregate::plan(&bound, Some(&schema), context, &[])?;
@@ -187,6 +199,8 @@ pub(super) fn execute(
                                     view,
                                     EvalContext {
                                         exists_only: false,
+                                        outer: None,
+                                        scope_columns: None,
                                         ..context
                                     },
                                     false,
@@ -232,6 +246,8 @@ pub(super) fn execute(
                             view,
                             EvalContext {
                                 exists_only: false,
+                                outer: None,
+                                scope_columns: None,
                                 ..context
                             },
                             false,
@@ -259,6 +275,8 @@ pub(super) fn execute(
                         view,
                         EvalContext {
                             exists_only: false,
+                            outer: None,
+                            scope_columns: None,
                             ..context
                         },
                         false,
@@ -288,6 +306,11 @@ pub(super) fn execute(
         let series = crate::series::source(&select.from[0])?.unwrap();
         let (generated, schema) = series.plan(context, prepare)?;
         let bound = crate::relation_bind::query(query, false)?;
+        let scope_columns = crate::relation_bind::scope_columns(&bound, Some(&schema))?;
+        let context = EvalContext {
+            scope_columns: Some(&scope_columns),
+            ..context
+        };
         if crate::aggregate::needed(&bound) {
             let (rewritten, output, plan) =
                 crate::aggregate::plan(&bound, Some(&schema), context, &[])?;
@@ -403,6 +426,8 @@ pub(super) fn execute(
                 view,
                 EvalContext {
                     exists_only: false,
+                    outer: None,
+                    scope_columns: None,
                     ..context
                 },
                 prepare,

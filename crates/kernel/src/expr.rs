@@ -230,7 +230,30 @@ pub(crate) fn eval(
     let recurse = |e| eval(e, schema, row, context);
     match expr {
         Expr::Identifier(name) => {
-            Ok(row[field_index(schema.ok_or_else(|| bad("missing table"))?, &name.value)?].clone())
+            if let Some(index) = schema.and_then(|schema| field_index(schema, &name.value).ok()) {
+                return row
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| bad("invalid row for column reference"));
+            }
+            if let Some(resolved) = crate::bind::outer_reference(expr, context.outer)? {
+                return resolved.value();
+            }
+            let schema = schema.ok_or_else(|| bad("missing table"))?;
+            Err(field_index(schema, &name.value).unwrap_err())
+        }
+        Expr::CompoundIdentifier(parts) => {
+            if let Some(resolved) = crate::bind::outer_reference(expr, context.outer)? {
+                return resolved.value();
+            }
+            let table = parts
+                .get(parts.len().saturating_sub(2))
+                .map_or("", |part| part.value.as_str());
+            Err(Error::new(
+                20301,
+                "HY000",
+                format!("invalid input: missing FROM-clause entry for table '{table}'"),
+            ))
         }
         Expr::Value(Value::Null) => Ok(Cell::Null),
         Expr::Value(Value::Boolean(v)) => Ok(Cell::Int(i64::from(*v))),
@@ -458,7 +481,7 @@ pub(crate) fn eval(
             let executor = context
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
-            let rows = executor.rows(query)?;
+            let rows = executor.rows(query, context, schema, row)?;
             match rows.as_slice() {
                 [] => Ok(Cell::Null),
                 [row] if row.len() == 1 => Ok(row[0].clone()),
@@ -478,7 +501,9 @@ pub(crate) fn eval(
             let executor = context
                 .subqueries
                 .ok_or_else(|| Error::unsupported("subqueries are not implemented here"))?;
-            Ok(Cell::Int(i64::from(executor.exists(subquery)? ^ negated)))
+            Ok(Cell::Int(i64::from(
+                executor.exists(subquery, context, schema, row)? ^ negated,
+            )))
         }
         Expr::InSubquery {
             expr,
@@ -492,7 +517,7 @@ pub(crate) fn eval(
                 .iter()
                 .map(recurse)
                 .collect::<Result<Vec<_>>>()?;
-            executor.in_subquery(subquery, &values, *negated)
+            executor.in_subquery(subquery, context, schema, row, &values, *negated)
         }
         Expr::InList {
             expr,
