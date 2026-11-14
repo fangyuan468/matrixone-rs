@@ -730,6 +730,71 @@ fn equi_join_hashes_composite_keys_without_enumerating_the_cartesian_product() {
 }
 
 #[test]
+fn join_streams_matches_into_aggregates_top_n_and_early_limit() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE x1(a INT,b INT)",
+        "INSERT INTO x1 VALUES(1,1),(2,2),(3,3)",
+        "INSERT INTO x1 SELECT 42,result FROM generate_series(1,20000,1) g",
+        "INSERT INTO x1 VALUES(10,10),(20,20)",
+        "CREATE TABLE x2(a INT,b INT)",
+        "INSERT INTO x2 VALUES(1,1),(2,2),(3,3),(42,1),(42,2),(42,3),(42,4),(42,5),(10,10),(20,20)",
+    ] {
+        sql(&mut session, statement);
+    }
+    let join = "x2 INNER JOIN x1 ON x1.a=x2.a";
+    assert_eq!(
+        sql(&mut session, &format!("SELECT COUNT(*) FROM {join}")).rows,
+        vec![vec![Cell::Int(100005)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!("SELECT x2.a,COUNT(*) FROM {join} GROUP BY x2.a ORDER BY x2.a"),
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(1)],
+            vec![Cell::Int(3), Cell::Int(1)],
+            vec![Cell::Int(10), Cell::Int(1)],
+            vec![Cell::Int(20), Cell::Int(1)],
+            vec![Cell::Int(42), Cell::Int(100000)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            &format!(
+                "SELECT x2.a,x2.b,x1.a,x1.b FROM {join} ORDER BY x1.a,x2.b,x1.b LIMIT 4 OFFSET 5"
+            ),
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(1)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(2)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(3)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(4)],
+        ]
+    );
+
+    sql(&mut session, "CREATE TABLE many_values(v INT)");
+    sql(
+        &mut session,
+        "INSERT INTO many_values SELECT result FROM generate_series(1,1001,1) g",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.v,b.v FROM many_values a CROSS JOIN many_values b LIMIT 1",
+        )
+        .rows,
+        vec![vec![Cell::Int(1), Cell::Int(1)]]
+    );
+}
+
+#[test]
 fn join_enforces_work_budget_even_when_no_pairs_match() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

@@ -396,39 +396,6 @@ pub(crate) fn json_result_metadata(
     Ok((reply, output))
 }
 
-pub(crate) fn select_rows<F>(
-    query: &Query,
-    schema: Option<Schema>,
-    context: EvalContext<'_>,
-    cancel: &AtomicBool,
-    prepare: bool,
-    input: F,
-) -> Result<(Reply, Schema)>
-where
-    F: FnOnce() -> Result<Vec<(String, Row)>>,
-{
-    select_rows_with(
-        query,
-        schema,
-        context,
-        cancel,
-        prepare,
-        false,
-        true,
-        None,
-        move |_, _, emit, precheck| {
-            let rows = input()?;
-            precheck(&rows)?;
-            for row in rows {
-                if !emit(row)? {
-                    break;
-                }
-            }
-            Ok(())
-        },
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn select_rows_with<F>(
     query: &Query,

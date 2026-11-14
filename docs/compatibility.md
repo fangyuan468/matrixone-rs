@@ -1,5 +1,24 @@
 # MO 替代能力矩阵
 
+Confirmed（JOIN 最终产出流式聚合与有界 Top-N，`b4acd343…`）：固定 MO `pkg/sql/colexec/hashbuild/build.go::Call` 构建 JoinMap，`hashjoin/join.go::Call` 以 Build→Probe→Finalize 按批产出，`loopjoin/join.go::Call` 暂停并恢复 Probe；`top/top.go::{Call,processBatch}` 持续消费输入并维护定容堆，`limit/limit.go::Call` 达到数量后停止上游。
+
+`join.rs::execute_node` 保留现有行式 HashMap/嵌套循环、候选对和字节预算、完整 ON 残差复验及外连接 matched 补行，以 `RowVisitor` 逐行产出。最终节点接入 `aggregate.rs::execute_with` 和 `query.rs::select_rows_with`，复用已有聚合状态、定容 BinaryHeap Top-N 和 LIMIT 提前停止。子 JOIN 仍是父节点的有界物化输入，叶子扫描、哈希构建、聚合状态及客户端结果预算不变。Rust 行式回调对应 MO 批次产出边界，没有移植计划树或向量算子；无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终同一冻结二进制 `b4acd343fedfb397cb673c0d90c548c4e93b669ab4708d72a73da1b644915ef0` 串行回放两份未改官方原文件，均为 0 异常、0 未执行，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-join-stream-join-final-regression-macos-arm64.json) | 177 | 3 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-join-stream-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 1 / failed |
+
+join **0 条新增成功、0 条丢失成功、0 条新增失败**，成功日志逐字一致。第 192 行完整 `mo_indexes` 通配不变；第 200/201 行已从 `join intermediate exceeds 4 MiB` 改为实际 COUNT/Top-N 结果，但 CTAS LIMIT 无 ORDER BY 的既有物理行序使结果与官方期望不同，分别保留结果和结果/元数据失败。subquery 的成功和失败日志均逐字一致。完整证据见[回归记录](mo-regression.md#2026-11-15-join-最终产出流式聚合与有界-top-n)和[机器审计](../compatibility/results/2026-11-15-join-stream-final-audit-macos-arm64.json)。
+
+定向 Rust **36 通过/0 失败/0 忽略**：`joins` 10/10、`insert_select` 7/7、`scalar_division` 4/4、`aggregate` 10/10、`scalar_float` 3/3、`numeric_cast` 2/2。新增守护覆盖 100005 行匹配到 COUNT/分组聚合、ORDER BY+LIMIT/OFFSET，以及一百万候选对路径上 LIMIT 1 提前停止；既有外连接、USING/NATURAL、权限、预算、CTAS 和数值赋值守护保持。make build、fmt、inventory、diff check 和定向 Clippy 通过；inventory 为 **408 个代码文件、104905 物理行**。定向 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。
+
+`bounded_join_output_streaming_subscope_accepted=true`、`bounded_join_streaming_aggregation_subscope_accepted=true`、`bounded_join_top_n_streaming_subscope_accepted=true`、`join_limit_early_stop_subscope_accepted=true` 仅接受最终 JOIN 到 COUNT/分组聚合、ORDER BY+LIMIT/OFFSET 和无排序 LIMIT 的有界子范围。`nested_join_fully_streaming_accepted=false`、`join_streaming_spill_accepted=false`、`ctas_follow_on_join_accepted=false`、`join_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_join_support=false`、`full_wire_metadata_verified=false`。既有数值赋值、CTAS、SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围保持接受。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（数值除法/取余结果的整数目标列共同转换，`fa16b07f…`）：固定 MO `pkg/sql/plan/bind_insert.go::initInsertReplaceStmt` 对 INSERT SELECT 的来源投影调用 `build_constraint_util.go::forceCastExpr`，生成目标列 CAST；`pkg/sql/plan/function/func_cast.go::{floatToInteger,overflowForNumericToNumeric}` 对浮点到整数执行有符号舍入及目标范围检查。
 
 `schema.rs::coerce` 是 VALUES、INSERT SELECT 和 UPDATE 的共同目标转换边界，现将有限 `Cell::Float` 接入现有 `numeric_cast::cast`，复用有符号 `f64::round`、整数宽度检查、负值无符号拒绝和原错误路径。MO 整数 `/` 的计划类型走 DECIMAL；Rust 保留当前已验证的 Float 除法执行与结果元数据，只在写入边界改编目标 CAST，没有移植 MO 计划树或向量算子。无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

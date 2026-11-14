@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（JOIN 最终产出流式聚合与有界 Top-N，`b4acd343…`）：固定 MO 的 Build/Probe/Finalize、定容 Top-N 和 LIMIT ExecStop 已改编到现有 Rust 行式路径。`join.rs::execute_node` 最终通过 `RowVisitor` 接入 `aggregate.rs::execute_with` 与 `query.rs::select_rows_with`，保留哈希/嵌套循环、残差复验、外连接补行、APPLY 和候选预算。子 JOIN 输入继续有界物化，原聚合、Top-N 和结果预算保持，无新执行器、依赖、wire、spill 或格式变化。
+
+同一最终候选回放两份未改官方原文件：`join/join.sql` **177 成功/3 失败/0 官方忽略**，`subquery/subquery-with-in.sql` **706/8/21**，均为 0 异常、0 未执行。join 成功日志逐字不变，新增成功 0、丢失成功 0、新增失败 0；第 192 行不变，第 200/201 行从 JOIN 中间物化预算错误改分类为 CTAS 物理行序导致的结果/元数据差，仍保留失败。subquery 成功/失败日志逐字不变。定向 Rust **36 通过/0 失败/0 忽略**，make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104905 行。
+
+本块接受 `bounded_join_output_streaming_subscope_accepted=true`、`bounded_join_streaming_aggregation_subscope_accepted=true`、`bounded_join_top_n_streaming_subscope_accepted=true` 和 `join_limit_early_stop_subscope_accepted=true`，范围为最终 JOIN 到 COUNT/分组聚合、ORDER BY+LIMIT/OFFSET 和无排序 LIMIT。叶子/子 JOIN 输入、哈希构建、聚合状态和客户端结果仍受原预算；全管线流式、通用 spill、完整 JOIN 和 wire 未验收。官方 CTAS 后续 JOIN 结果差、完整 mo_indexes、subquery 原 8 条、事务隔离与锁、协议和持久恢复仍是缺口。既有数值赋值、CTAS、SOME/ANY、WHERE/HAVING、IN/UNION/REAL 子范围保持接受。两份结果不加总，rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-join-最终产出流式聚合与有界-top-n)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（数值除法/取余结果的整数目标列共同转换，`fa16b07f…`）：固定 MO 的 INSERT SELECT 目标 `forceCastExpr`、浮点整数 `math.Round` 和范围检查已改编到 `schema.rs::coerce`。VALUES、INSERT SELECT 和 UPDATE 的共同写入边界将有限 `Cell::Float` 交给现有 `numeric_cast::cast`，复用有符号舍入、目标宽度检查、负值无符号拒绝和错误路径。现有 Float 除法、浮点取余、结果元数据、事务 View、鉴权、取消和预算保持，无新执行器、依赖、wire、spill 或格式变化。
 
 同一最终候选回放两份未改官方原文件：`join/join.sql` **177 成功/3 失败/0 官方忽略**，`subquery/subquery-with-in.sql` **706/8/21**，均为 0 异常、0 未执行。相对紧邻候选，join 第 176–178 行恢复，新增成功 3 条、丢失成功 0 条、新增失败 0 条；第 192、200、201 行失败字段不变，仍分别是完整 mo_indexes 通配和 JOIN 4 MiB 中间物化限制。subquery 成功/失败日志逐字不变。定向 Rust **21 通过/0 失败/2 个既有条件忽略**，make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、104832 行。

@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — JOIN 最终产出流式聚合与有界 Top-N
+
+- Added/Changed：对照固定 MO `hashbuild/build.go`、`hashjoin/join.go`、`loopjoin/join.go`、`top/top.go` 和 `limit/limit.go`，`join.rs::execute_node` 以 `RowVisitor` 逐行产出最终 JOIN，接入 `aggregate.rs::execute_with` 和 `query.rs::select_rows_with` 的流式聚合、既有定容 BinaryHeap Top-N 及 LIMIT 提前停止。保留哈希/嵌套循环、残差复验、外连接补行、APPLY、子节点物化输入和候选预算；移除失去调用方的物化包装。无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `b4acd343…` 串行回放未改 `join/join.sql` **177 成功/3 失败/0 官方忽略**，成功日志逐字一致，新增成功 0、丢失成功 0、新增失败 0；第 192 行不变，第 200/201 行从 JOIN 中间物化预算错误改分类为 CTAS 物理行序导致的结果/元数据差，仍保留失败。`subquery/subquery-with-in.sql` **706/8/21**，成功及失败日志逐字一致。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。定向 Rust **36 通过/0 失败/0 忽略**，定向 Clippy、make build、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、104905 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-join-最终产出流式聚合与有界-top-n)。
+- Limitations：`bounded_join_output_streaming_subscope_accepted=true`、`bounded_join_streaming_aggregation_subscope_accepted=true`、`bounded_join_top_n_streaming_subscope_accepted=true`、`join_limit_early_stop_subscope_accepted=true` 仅指最终 JOIN 到 COUNT/分组聚合、ORDER BY+LIMIT/OFFSET 和无排序 LIMIT 的有界子范围。叶子/子 JOIN 输入、哈希构建、聚合状态和结果仍受原预算；全管线流式、通用 spill、完整 JOIN 和 wire 未验收。官方第 200/201 行 CTAS 无序扫描结果差及第 192 行完整 mo_indexes 通配保持缺口，`ctas_follow_on_join_accepted=false`。既有数值赋值、CTAS、SOME/ANY、WHERE/HAVING、IN/UNION/REAL 子范围保持。未跑 make check、1009、历史长清单、rightjoin/fullouterjoin 或其他已交付 SQL 子块；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — 数值除法/取余结果的整数目标列共同转换
 
 - Added/Changed：对照固定 MO `bind_insert.go::initInsertReplaceStmt`、`build_constraint_util.go::forceCastExpr` 和 `func_cast.go::{floatToInteger,overflowForNumericToNumeric}`，在 `schema.rs::coerce` 的 VALUES、INSERT SELECT、UPDATE 共同写入边界，将有限 `Cell::Float` 复用到现有 `numeric_cast::cast`，按目标整数类型有符号舍入并检查范围及负值无符号。保留现有 Float `/`、浮点 `%` 执行和结果元数据，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

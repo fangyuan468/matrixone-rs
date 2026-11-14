@@ -867,30 +867,6 @@ impl Plan {
             seen: self.aggregates.iter().map(|_| BTreeSet::new()).collect(),
         })
     }
-    pub(crate) fn execute(
-        &self,
-        input: Vec<(String, Row)>,
-        source: Option<&Schema>,
-        selection: Option<&Expr>,
-        context: EvalContext<'_>,
-        cancel: &AtomicBool,
-    ) -> Result<Vec<(String, Row)>> {
-        self.execute_with(
-            |emit| {
-                for row in input {
-                    if !emit(row)? {
-                        break;
-                    }
-                }
-                Ok(())
-            },
-            source,
-            selection,
-            context,
-            cancel,
-        )
-    }
-
     pub(crate) fn execute_with<F>(
         &self,
         input: F,

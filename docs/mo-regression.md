@@ -1,5 +1,31 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 JOIN 最终产出流式聚合与有界 Top-N
+
+Confirmed（有界共同机制，`b4acd343…`）：固定 MO `pkg/sql/colexec/hashbuild/build.go::Call` 在 BuildHashMap 阶段构建 JoinMap；`hashjoin/join.go::Call` 以 Build→Probe→SyncBitmap/Finalize 按批产出并处理 FULL 未匹配行；`loopjoin/join.go::Call` 按批暂停和恢复 Probe。`top/top.go::{Call,processBatch}` 在 Build 阶段持续消费输入并维护定容堆，`limit/limit.go::Call` 达到 LIMIT 后返回 ExecStop。
+
+Rust 没有 MO 的批次计划树和向量算子，因此在现有行式边界改编。`join.rs::execute_node` 保留 HashMap/嵌套循环、完整 ON 残差复验、matched 位图、候选对和字节预算，以 `RowVisitor` 逐行产出。最终节点接入 `aggregate.rs::execute_with` 和 `query.rs::select_rows_with`，复用已有聚合状态、定容 BinaryHeap Top-N 及 LIMIT 提前停止。子 JOIN 继续作为父节点的有界物化输入；叶子扫描、哈希构建、聚合状态、DISTINCT 和客户端结果预算不变。移除因此失去调用方的 `query::select_rows` 与 `Plan::execute` 物化包装。无新依赖、执行器、线程、ABI、wire、spill、持久字段或格式变化，最大格式 v66。
+
+只接受最终 JOIN 输出到 COUNT/分组聚合、ORDER BY+LIMIT/OFFSET 和无排序 LIMIT 的有界流式子范围，覆盖哈希及嵌套循环、外连接补行、APPLY 和提前停止。最终 JOIN 输出不再累计 `join intermediate exceeds 4 MiB` 的整表物化预算；候选对仍限 1000000 和 128 MiB，叶子/子 JOIN 输入与哈希构建各保留 4 MiB，聚合和结果/排序保留原预算。全管线流式、通用 spill、完整大结果 JOIN 和完整 wire 不在本块。
+
+最终同一冻结二进制 `b4acd343fedfb397cb673c0d90c548c4e93b669ab4708d72a73da1b644915ef0`（mtime `2026-11-15 06:57:48 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-join-stream-join-final-regression-macos-arm64.json) | 177 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-join-stream-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误；tester exit 1 对应真实剩余失败。相对紧邻候选 `fa16b07f…`，join **0 条新增成功、0 条丢失成功、0 条新增失败**，整个成功日志逐字一致。第 **176–178、187–188、199、203** 行保持成功。
+
+join 第 **192** 行完整 `mo_indexes` 通配的 SQL、expected、actual 逐字不变。第 **200/201** 行不再是 `join intermediate exceeds 4 MiB`：COUNT 已执行为 actual **140003**，Top-N 已返回 1/2/3 及七个 42 来源行；expected 不变，分别保留结果和结果/元数据失败。该差异来自上一块已登记的 CTAS LIMIT 无 ORDER BY 物理行序边界，本块没有修改 CTAS 扫描顺序、排序 tie 语义或官方期望，两行不计新增成功或预算类收益。subquery 第 **10、11、33、34、553、1123、1124、1186** 行及整个成功/失败日志逐字一致。详见[机器审计](../compatibility/results/2026-11-15-join-stream-final-audit-macos-arm64.json)。
+
+定向 Rust 共 **36 通过、0 失败、0 忽略**：`joins` 10/10、`insert_select` 7/7、`scalar_division` 4/4、`aggregate` 10/10、`scalar_float` 3/3、`numeric_cast` 2/2。新增 `join_streams_matches_into_aggregates_top_n_and_early_limit` 用确定性输入验证 100005 行匹配流入 COUNT 和分组聚合、ORDER BY+LIMIT/OFFSET，并验证 CROSS JOIN 一百万候选对预算路径上的 LIMIT 1 提前停止。既有外连接、USING/NATURAL、哈希残差、权限、工作预算、CTAS 和数值赋值守护保持。
+
+make build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、104905 物理行**。lib+joins 的定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets`。新增测试首次把重复排序键中的 `x2.b` 期望误写为递增，按实际 ORDER BY 键修正测试后通过；产品首轮现有 9 项 JOIN 测试通过。Clippy 发现的两个失效物化包装已删除，最终真实退出码为 0。
+
+`bounded_join_output_streaming_subscope_accepted=true`、`bounded_join_streaming_aggregation_subscope_accepted=true`、`bounded_join_top_n_streaming_subscope_accepted=true`、`join_limit_early_stop_subscope_accepted=true` 仅指上述子范围；`nested_join_fully_streaming_accepted=false`、`join_streaming_spill_accepted=false`、`ctas_follow_on_join_accepted=false`、`join_official_file_strict_accepted=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_join_support=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`。既有数值除法整数目标转换、CTAS、SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围保持接受。完整 mo_indexes、CTAS 后续结果、subquery 原 8 条、spill、事务隔离与锁、协议和持久恢复保持缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+
 ## 2026-11-15 数值除法/取余结果的整数目标列共同转换
 
 Confirmed（有界共同机制，`fa16b07f…`）：固定 MO `pkg/sql/plan/bind_insert.go::initInsertReplaceStmt` 对 INSERT SELECT 的每个来源投影调用 `pkg/sql/plan/build_constraint_util.go::forceCastExpr`，把来源值 CAST 到目标列；`pkg/sql/plan/function/list_operator.go` 与 `type_check.go::fixedTypeCastRule2` 决定 DIV/MOD 的操作数及结果类型，`pkg/sql/plan/function/func_cast.go::{floatToInteger,overflowForNumericToNumeric}` 对浮点到有符号整数使用 `math.Round` 并检查目标范围。

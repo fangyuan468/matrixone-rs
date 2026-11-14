@@ -774,7 +774,8 @@ fn execute_node(
     sources: &[Source],
     pairs: &mut usize,
     pair_bytes: &mut usize,
-) -> Result<Vec<Row>> {
+    emit: &mut RowVisitor<'_>,
+) -> Result<bool> {
     let NodeKind::Join {
         left,
         right,
@@ -785,44 +786,47 @@ fn execute_node(
         let NodeKind::Leaf(index) = &node.kind else {
             unreachable!()
         };
-        return scan(
+        for row in scan(
             view,
             &inputs[*index],
             cancel,
             depth,
             execute_derived,
             execute_system,
-        );
+        )? {
+            if !emit((String::new(), row))? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
     };
-    let left_rows = execute_node(
-        left,
-        view,
-        context,
-        cancel,
-        depth,
-        execute_derived,
-        execute_system,
-        inputs,
-        sources,
-        pairs,
-        pair_bytes,
-    )?;
-    let right_rows = execute_node(
-        right,
-        view,
-        context,
-        cancel,
-        depth,
-        execute_derived,
-        execute_system,
-        inputs,
-        sources,
-        pairs,
-        pair_bytes,
-    )?;
+    // Child joins remain bounded inputs to their parent. Only the final join
+    // streams into aggregation, Top-N, or LIMIT instead of materializing output.
+    let collect = |node: &Node, pairs: &mut usize, pair_bytes: &mut usize| {
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        execute_node(
+            node,
+            view,
+            context,
+            cancel,
+            depth,
+            execute_derived,
+            execute_system,
+            inputs,
+            sources,
+            pairs,
+            pair_bytes,
+            &mut |(_, row)| {
+                push(&mut rows, row, &mut bytes)?;
+                Ok(true)
+            },
+        )?;
+        Ok::<_, Error>(rows)
+    };
+    let left_rows = collect(left, pairs, pair_bytes)?;
+    let right_rows = collect(right, pairs, pair_bytes)?;
     let mut matched = vec![false; right_rows.len()];
-    let mut output = Vec::new();
-    let mut bytes = 0;
     let current_schema = schema(&sources[node.start..node.end]);
     let mut pair = |l: &Row, r: &Row| -> Result<Option<Row>> {
         check_cancel(cancel)?;
@@ -873,7 +877,9 @@ fn execute_node(
                         if build_right {
                             matched[index] = true;
                         }
-                        push(&mut output, row, &mut bytes)?;
+                        if !emit((String::new(), row))? {
+                            return Ok(false);
+                        }
                     }
                 }
             }
@@ -892,7 +898,9 @@ fn execute_node(
                     row.extend(probe.iter().cloned());
                     row
                 };
-                push(&mut output, row, &mut bytes)?;
+                if !emit((String::new(), row))? {
+                    return Ok(false);
+                }
             }
         }
     } else if matches!(mode, Mode::Right) {
@@ -902,13 +910,17 @@ fn execute_node(
             for l in &left_rows {
                 if let Some(row) = pair(l, r)? {
                     any = true;
-                    push(&mut output, row, &mut bytes)?;
+                    if !emit((String::new(), row))? {
+                        return Ok(false);
+                    }
                 }
             }
             if !any {
                 let mut row = vec![Cell::Null; left.width];
                 row.extend(r.iter().cloned());
-                push(&mut output, row, &mut bytes)?;
+                if !emit((String::new(), row))? {
+                    return Ok(false);
+                }
             }
         }
     } else {
@@ -918,13 +930,17 @@ fn execute_node(
                 if let Some(row) = pair(l, r)? {
                     any = true;
                     matched[i] = true;
-                    push(&mut output, row, &mut bytes)?;
+                    if !emit((String::new(), row))? {
+                        return Ok(false);
+                    }
                 }
             }
             if !any && matches!(mode, Mode::Left | Mode::Full) {
                 let mut row = l.clone();
                 row.extend(std::iter::repeat_n(Cell::Null, right.width));
-                push(&mut output, row, &mut bytes)?;
+                if !emit((String::new(), row))? {
+                    return Ok(false);
+                }
             }
         }
     }
@@ -934,11 +950,13 @@ fn execute_node(
                 check_cancel(cancel)?;
                 let mut row = vec![Cell::Null; left.width];
                 row.extend(r);
-                push(&mut output, row, &mut bytes)?;
+                if !emit((String::new(), row))? {
+                    return Ok(false);
+                }
             }
         }
     }
-    Ok(output)
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1231,7 +1249,7 @@ pub(crate) fn select(
     if let Some(limit) = &mut rewritten.limit {
         binder.bind(limit)?;
     }
-    let input = || -> Result<Vec<(String, Row)>> {
+    let input = |emit: &mut RowVisitor<'_>| -> Result<()> {
         if apply {
             let left = scan(
                 view,
@@ -1245,10 +1263,9 @@ pub(crate) fn select(
                 unreachable!()
             };
             let left_schema = schema(&sources[..1]);
-            let mut output = Vec::new();
-            let mut bytes = 0;
             let mut pairs = 0usize;
             let mut pair_bytes = 0usize;
+            let mut stopped = false;
             for left in left {
                 let (generated, _) = series.plan_at(context, false, Some(&left_schema), &left)?;
                 generated.unwrap().for_each(cancel, &mut |(_, right)| {
@@ -1265,11 +1282,17 @@ pub(crate) fn select(
                     }
                     let mut row = left.clone();
                     row.extend(right);
-                    push(&mut output, row, &mut bytes)?;
+                    if !emit((String::new(), row))? {
+                        stopped = true;
+                        return Ok(false);
+                    }
                     Ok(true)
                 })?;
+                if stopped {
+                    break;
+                }
             }
-            return Ok(output.into_iter().map(|row| (String::new(), row)).collect());
+            return Ok(());
         }
         let mut pairs = 0usize;
         let mut pair_bytes = 0usize;
@@ -1285,8 +1308,9 @@ pub(crate) fn select(
             &sources,
             &mut pairs,
             &mut pair_bytes,
+            emit,
         )
-        .map(|rows| rows.into_iter().map(|row| (String::new(), row)).collect())
+        .map(|_| ())
     };
     if crate::aggregate::needed(&rewritten) {
         let labels = sources
@@ -1306,27 +1330,68 @@ pub(crate) fn select(
         return crate::query::json_result_metadata(
             &rewritten,
             Some(&combined),
-            crate::query::select_rows(&grouped, Some(output), context, cancel, prepare, || {
-                plan.execute(
-                    input()?,
-                    Some(&combined),
-                    select.selection.as_ref(),
-                    context,
-                    cancel,
-                )
-            }),
+            crate::query::select_rows_with(
+                &grouped,
+                Some(output),
+                context,
+                cancel,
+                prepare,
+                false,
+                true,
+                None,
+                |_, _, emit, precheck| {
+                    let rows = plan.execute_with(
+                        input,
+                        Some(&combined),
+                        select.selection.as_ref(),
+                        context,
+                        cancel,
+                    )?;
+                    precheck(&rows)?;
+                    for row in rows {
+                        if !emit(row)? {
+                            break;
+                        }
+                    }
+                    Ok(())
+                },
+            ),
         );
     }
     crate::query::json_result_metadata(
         &rewritten,
         Some(&combined),
-        crate::query::select_rows(
+        crate::query::select_rows_with(
             &rewritten,
             Some(combined.clone()),
             context,
             cancel,
             prepare,
-            input,
+            false,
+            true,
+            None,
+            |_, materialize, emit, precheck| {
+                if materialize {
+                    let mut collected = Vec::new();
+                    let mut bytes = 0;
+                    input(&mut |(_, row)| {
+                        push(&mut collected, row, &mut bytes)?;
+                        Ok(true)
+                    })?;
+                    let rows = collected
+                        .into_iter()
+                        .map(|row| (String::new(), row))
+                        .collect::<Vec<_>>();
+                    precheck(&rows)?;
+                    for row in rows {
+                        if !emit(row)? {
+                            break;
+                        }
+                    }
+                    return Ok(());
+                }
+                input(emit)
+            },
         ),
     )
 }

@@ -1,0 +1,288 @@
+{
+  "date": "2026-11-15",
+  "scope": "JOIN最终产出的有界流式聚合、Top-N与LIMIT提前停止",
+  "conclusion": "Confirmed（有界共同机制）：最终JOIN节点逐行接入现有聚合和Top-N/LIMIT，解除最终中间行整表物化；十万零五行匹配窄测通过。官方join成功日志逐字不变，第200/201行从join intermediate exceeds 4 MiB改分类为CTAS物理行序导致的结果/元数据差，新增成功0、丢失成功0、新增失败0；第192行不变。完整JOIN、CTAS后续结果和wire未验收。",
+  "base_head": "740f9135b84d8d4658b83a224f751fbaf304a720",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "b4acd343fedfb397cb673c0d90c548c4e93b669ab4708d72a73da1b644915ef0",
+  "binary_mtime": "2026-11-15 06:57:48 +0800",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "无新增依赖、执行器、ABI、wire、spill、持久字段或格式版本；最大存储格式保持v66",
+  "mo_source_functions": {
+    "pkg/sql/colexec/hashbuild/build.go::Call": "BuildHashMap阶段消费输入批次并构建JoinMap。",
+    "pkg/sql/colexec/hashjoin/join.go::Call": "Build→Probe→SyncBitmap/Finalize状态机按批产出，FULL最后补未匹配行。",
+    "pkg/sql/colexec/loopjoin/join.go::Call": "Build后按批Probe，并按DefaultBatchSize暂停和恢复。",
+    "pkg/sql/colexec/top/top.go::{Call,processBatch}": "Build阶段持续消费输入，以定容堆保留Top-N，Eval阶段排序输出。",
+    "pkg/sql/colexec/limit/limit.go::Call": "达到LIMIT后ExecStop，截断当前批次并停止上游。"
+  },
+  "rust_adaptation": "Rust没有MO批次计划树和向量算子。join.rs::execute_node保留现有行式HashMap/嵌套循环、残差复验、matched位图和候选预算，以RowVisitor逐行产出；最终节点接入aggregate.rs::execute_with及query.rs::select_rows_with。子JOIN仍作为父节点的有界物化输入。query.rs原有BinaryHeap Top-N和LIMIT提前停止复用，无新增引擎。移除因此失去调用方的select_rows与Plan::execute物化包装。",
+  "scope_boundaries": "接受最终JOIN输出到COUNT/分组聚合、ORDER BY+LIMIT/OFFSET和无排序LIMIT的有界流式子范围，覆盖哈希及嵌套循环、外连接补行、APPLY和提前停止。叶子扫描、子JOIN输入、哈希构建、聚合状态、DISTINCT及客户端结果仍走原预算；通用spill、全管线流式、完整大结果JOIN和完整wire未验收。",
+  "resource_boundaries": "最终JOIN输出不再累计join intermediate 4 MiB物化预算；叶子/子JOIN输入与哈希构建各保留4 MiB，候选对保留1000000及128 MiB，聚合/结果/排序保留原预算。没有抬高预算或新增spill。",
+  "accepted_semantics": {
+    "bounded_join_output_streaming_subscope_accepted": true,
+    "bounded_join_streaming_aggregation_subscope_accepted": true,
+    "bounded_join_top_n_streaming_subscope_accepted": true,
+    "join_limit_early_stop_subscope_accepted": true,
+    "nested_join_fully_streaming_accepted": false,
+    "join_streaming_spill_accepted": false,
+    "ctas_follow_on_join_accepted": false,
+    "division_remainder_integer_target_assignment_accepted": true,
+    "bounded_numeric_division_insert_assignment_subscope_accepted": true,
+    "bounded_ctas_query_clause_subscope_accepted": true,
+    "ctas_limit_offset_query_clause_accepted": true,
+    "ctas_schema_inference_subscope_accepted": true,
+    "ctas_direct_column_default_inheritance_subscope_accepted": true,
+    "any_some_quantified_comparison_accepted": true,
+    "bounded_any_some_scalar_quantified_comparison_accepted": true,
+    "where_aggregate_semantic_validation_accepted": true,
+    "having_group_column_semantics_subscope_accepted": true,
+    "quantified_in_left_operand_shape_accepted": true,
+    "in_epoch_temporal_numeric_comparison_accepted": true,
+    "nested_parenthesized_scalar_in_shape_accepted": true,
+    "nested_parenthesized_union_parser_accepted": false,
+    "real_double_alias_subscope_accepted": true,
+    "bounded_update_delete_in_subquery_subscope_accepted": true,
+    "bounded_union_branch_type_alignment_subscope_accepted": true,
+    "bounded_correlated_outer_reference_subscope_accepted": true,
+    "bounded_independent_row_valued_in_mark_hash_subscope_accepted": true,
+    "bounded_independent_single_column_in_mark_hash_subscope_accepted": true,
+    "join_official_file_strict_accepted": false,
+    "subquery_with_in_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_join_support": false,
+    "full_subquery_support": false,
+    "full_wire_metadata_verified": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "join/join.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 177,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-join-stream-final-join-20261115",
+      "runner_console": "target/mo-regression/join-stream-final-20261115-console/join.txt",
+      "runner_console_sha256": "80eecd297a2a16eeb163a89bbde9b2fe379e5d32cc05c8b340e7c91f094c99f5",
+      "record": "compatibility/results/2026-11-15-join-stream-join-final-regression-macos-arm64.json",
+      "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+      "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1",
+      "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "851318fca9137d60e892e025c0d4ef26a9f8b2dcef83deed9ab072dde66086f8",
+        "first-mismatches.json": "74da717d26eb4423b4ea3cf30acf1b5dc2ece2947ccf53d066f38a333520df8d",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "ee53e9b4f731baf2867bb18d7cd396170f7b4de681e6ee65cbe381f750132f3c",
+        "server.log": "ea5580aad7b0b6121c57a97c8c77ce87ec935751984c3d32f6d0956da17ae96d",
+        "success.txt": "d6a0e2ab39f1fa2e651028fe5a8458fbc532d69d1bdd934829c485bfeb786db1",
+        "summary.json": "ac28789fb0e780751f827d24d29ace3c2a3f65f4867a632027dde842a1b9c0a7",
+        "tester.log": "b93d16a82d63a17a9f5c3de58db2127f9770ad2759fd23f361a06060d1731cf2",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "subquery/subquery-with-in.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 706,
+        "failed": 8,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-join-stream-final-subquery-with-in-20261115",
+      "runner_console": "target/mo-regression/join-stream-final-20261115-console/subquery-with-in.txt",
+      "runner_console_sha256": "4a43678721650e782d59a1784c3b060880d7a6d996f0d1f0b51dd119825e8f53",
+      "record": "compatibility/results/2026-11-15-join-stream-subquery-with-in-final-regression-macos-arm64.json",
+      "case_sha256": "55b306ad718695766b0d383f67e223c0ab5db926999d2f11603f8e615f9bf4f5",
+      "result_sha256": "b297078d7d5f0031adc2979553658fbe010f1c0968ffcc146bc58685220f68d8",
+      "case_result_sha256": "56d558172242617d1c5ab880adbf5ecd6e497451d95fff3bf950a98006a1b686",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "199c6f67e77d1f85ecac59b91be6df00aafad8e38d6b0fb342b344ae6a9e4c33",
+        "first-mismatches.json": "7d658b56559c62e134781fd35fef831c61c74b49d402b62a238249ead10ae2e0",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "6b921aab357cc5c8a99df58d734509e7c298875145b68f804ffe0d1189dcae9c",
+        "server.log": "9f833807f9b8a2f523c64a232e10844968239a69fb055fe42989d91147e6bcd3",
+        "success.txt": "6fcd9bcbd8a923ce0ad190216e35a00dc73feafbb1846d523536ec753cce43c8",
+        "summary.json": "4fa516102dddccdd810f0e2e575f94f96ae6b61cc9e4e5af09ff2b385c1c2d42",
+        "tester.log": "984ebfd026839fa9956dbb9a1832fabd56447ecf71c657ad974bc0bf6143155d",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "line_comparison": {
+    "join/join.sql": {
+      "baseline_evidence": "target/mo-regression/gg-numeric-division-final-join-20261115",
+      "final_evidence": "target/mo-regression/gg-join-stream-final-join-20261115",
+      "baseline_summary": {
+        "success": 177,
+        "failed": 3,
+        "ignored": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 177,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "recovered_failures": [],
+      "new_failure_rows": [],
+      "lost_successes": [],
+      "added_successes": [],
+      "unchanged_failure_rows": [
+        192
+      ],
+      "reclassified_failures": [
+        {
+          "row": 200,
+          "sql": "select count(*) from x2 inner join x1 on x1.a = x2.a;",
+          "expected_unchanged": true,
+          "baseline_actual": "join intermediate exceeds 4 MiB",
+          "final_actual": "➤ count(*)[-5,64,0]  𝄀\n140003"
+        },
+        {
+          "row": 201,
+          "sql": "select * from x2 inner join x1 on x1.a = x2.a order by x1.a limit 10;",
+          "expected_unchanged": true,
+          "baseline_actual": "join intermediate exceeds 4 MiB",
+          "final_actual": "➤ a[4,32,0]  ¦  b[4,32,0]  ¦  a[4,32,0]  ¦  b[4,32,0]  𝄀\n1  ¦  1  ¦  1  ¦  1  𝄀\n2  ¦  2  ¦  2  ¦  2  𝄀\n3  ¦  3  ¦  3  ¦  3  𝄀\n42  ¦  1  ¦  42  ¦  1  𝄀\n42  ¦  1  ¦  42  ¦  2  𝄀\n42  ¦  1  ¦  42  ¦  3  𝄀\n42  ¦  1  ¦  42  ¦  4  𝄀\n42  ¦  1  ¦  42  ¦  5  𝄀\n42  ¦  1  ¦  42  ¦  6  𝄀\n42  ¦  1  ¦  42  ¦  7"
+        }
+      ],
+      "old_success_is_strict_subsequence": true,
+      "success_log_byte_identical": true,
+      "error_log_byte_identical": false
+    },
+    "subquery/subquery-with-in.sql": {
+      "baseline_evidence": "target/mo-regression/gg-numeric-division-final-subquery-with-in-20261115",
+      "final_evidence": "target/mo-regression/gg-join-stream-final-subquery-with-in-20261115",
+      "baseline_summary": {
+        "success": 706,
+        "failed": 8,
+        "ignored": 21
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 706,
+        "failed": 8,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "recovered_failures": [],
+      "new_failure_rows": [],
+      "lost_successes": [],
+      "added_successes": [],
+      "unchanged_failure_rows": [
+        10,
+        11,
+        33,
+        34,
+        553,
+        1123,
+        1124,
+        1186
+      ],
+      "reclassified_failures": [],
+      "old_success_is_strict_subsequence": true,
+      "success_log_byte_identical": true,
+      "error_log_byte_identical": true
+    }
+  },
+  "official_row_200_201_boundary": "第200行actual COUNT为140003，第201行返回1/2/3及七个42来源行；二者已越过JOIN中间物化预算，但CTAS LIMIT无ORDER BY的既有物理行序与官方期望不同，仍保留失败。未修改CTAS扫描顺序、官方期望或tie语义。",
+  "tests": [
+    {
+      "command": "cargo test -p mors-kernel --test joins --test insert_select --test scalar_division --test aggregate --test scalar_float --test numeric_cast",
+      "targets": {
+        "joins": {
+          "passed": 10,
+          "failed": 0,
+          "ignored": 0
+        },
+        "insert_select": {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        },
+        "scalar_division": {
+          "passed": 4,
+          "failed": 0,
+          "ignored": 0
+        },
+        "aggregate": {
+          "passed": 10,
+          "failed": 0,
+          "ignored": 0
+        },
+        "scalar_float": {
+          "passed": 3,
+          "failed": 0,
+          "ignored": 0
+        },
+        "numeric_cast": {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      "console": "target/mo-regression/join-stream-final-20261115-console/tests.txt",
+      "console_sha256": "18b77af129da3d92b8e56f351f7f2cd051329fc35adadb716b55be0422807ea4"
+    },
+    {
+      "command": "cargo clippy -p mors-kernel --lib --test joins --locked -- -D warnings -A clippy::collapsible_if",
+      "passed": true,
+      "console": "target/mo-regression/join-stream-final-20261115-console/clippy.txt",
+      "console_sha256": "4cf86278c1e6d659943a46a3d7e3da429ac15be90f0f17742e24ef85228e7d3e"
+    }
+  ],
+  "verification": {
+    "make_build": true,
+    "build_console": "target/mo-regression/join-stream-final-20261115-console/build.txt",
+    "build_console_sha256": "14efd060b9c75ddf894b410645040ddbd44cf8cb6a55c3a5b0fc6aa3209ef5a8",
+    "cargo_fmt": true,
+    "make_inventory": true,
+    "inventory": {
+      "code_files": 408,
+      "physical_lines": 104905
+    },
+    "git_diff_check": true,
+    "make_check": false,
+    "suite_1009": false,
+    "rightjoin_fullouterjoin": false
+  },
+  "development_notes": "现有9项JOIN测试首轮通过；新增测试首次断言把x2.b误写成递增值，实际ORDER BY键正确要求首行x2.b=1及递增x1.b，修正测试后通过。定向Clippy先后发现已失去调用方的query::select_rows和aggregate::Plan::execute，删除包装后真实退出码0。一次shell核验使用zsh只读status变量导致包装退出1，Clippy日志实际成功，改用rc后退出0。"
+}
