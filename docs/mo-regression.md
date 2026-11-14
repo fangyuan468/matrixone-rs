@@ -1,5 +1,77 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 BASE64/SERIAL 与无别名单来源派生表
+
+Confirmed（BASE64/SERIAL 与无别名单来源派生表，`46e2ad26…`）：在当前头先复现 `function/func_encode_decode.sql` **46/61/0/0**，实现后该原文件 **107/0/0/0**，新增严格完整 **1** 份，在原 34 外。与已通过的另一份 `func_decode_encode.sql` 不同。最终同一冻结二进制串行回放 **47** 份未改官方原文件，其中 **46** 份严格完整，旧 45 份在本候选直接重跑保持、不计新增；OCT **45/0/1/0** 仍含一条官方忽略、不算严格完整。原 34 在最终范围仍执行 **12** 份、新增 **0** 份，另 **22** 份未在最终范围执行；其余 **962** 份未在最终 47 范围执行，包含那 22 份，不相加。
+
+最终 SHA256 `46e2ad26d647de063b0fc61e5dde2eb605a37073d7a3263d2313ef0d0203d627`，执行时 HEAD `5ba99317ac9b9be94c60d0a605c2e9920d596600`，记录时间 `2026-11-14T04:12:36.738453+00:00`。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。
+
+| 官方原文件 | 成功/失败/忽略/异常 | 本轮结论 |
+|---|---:|---|
+| `function/func_ascii.sql` | 41/0/0/0 | 保持；不计新增 |
+| `function/func_crc32.sql` | 68/0/0/0 | 保持；不计新增 |
+| `function/func_decode_encode.sql` | 13/0/0/0 | 保持；不计新增 |
+| `function/func_encode_decode.sql` | 107/0/0/0 | 新增严格完整；BASE64/SERIAL 与无别名单来源派生表 |
+| `function/func_hex.test` | 9/0/0/0 | 保持；不计新增 |
+| `function/func_locate.sql` | 95/0/0/0 | 保持；不计新增 |
+| `function/func_md5.sql` | 19/0/0/0 | 保持；不计新增 |
+| `function/func_other_conv.test` | 27/0/0/0 | 保持；不计新增 |
+| `function/func_regular_instr.test` | 101/0/0/0 | 保持；不计新增 |
+| `function/func_regular_like.test` | 60/0/0/0 | 保持；不计新增 |
+| `function/func_regular_substr.test` | 52/0/0/0 | 保持；不计新增 |
+| `function/func_sha1.sql` | 28/0/0/0 | 保持；不计新增 |
+| `function/func_string_aes.test` | 32/0/0/0 | 保持；不计新增 |
+| `function/func_string_char.test` | 21/0/0/0 | 保持；不计新增 |
+| `function/func_string_concat_ws.test` | 53/0/0/0 | 保持；不计新增 |
+| `function/func_string_elt.test` | 52/0/0/0 | 保持；不计新增 |
+| `function/func_string_empty.test` | 11/0/0/0 | 保持；不计新增 |
+| `function/func_string_export_set.test` | 37/0/0/0 | 保持；不计新增 |
+| `function/func_string_format.test` | 219/0/0/0 | 保持；不计新增 |
+| `function/func_string_insert.test` | 22/0/0/0 | 保持；不计新增 |
+| `function/func_string_instr.test` | 30/0/0/0 | 保持；不计新增 |
+| `function/func_string_left.sql` | 100/0/0/0 | 保持；不计新增 |
+| `function/func_string_length.test` | 55/0/0/0 | 保持；不计新增 |
+| `function/func_string_lpad_rpad.test` | 110/0/0/0 | 保持；不计新增 |
+| `function/func_string_make_set.test` | 33/0/0/0 | 保持；不计新增 |
+| `function/func_string_oct.test` | 45/0/1/0 | 含上游忽略，不算严格完整 |
+| `function/func_string_octet_length.test` | 23/0/0/0 | 保持；不计新增 |
+| `function/func_string_ord.test` | 16/0/0/0 | 保持；不计新增 |
+| `function/func_string_position.test` | 19/0/0/0 | 保持；不计新增 |
+| `function/func_string_quote.test` | 18/0/0/0 | 保持；不计新增 |
+| `function/func_string_replace.test` | 119/0/0/0 | 保持；不计新增 |
+| `function/func_string_reverse.test` | 79/0/0/0 | 保持；不计新增 |
+| `function/func_string_right.test` | 28/0/0/0 | 保持；不计新增 |
+| `function/func_string_soundex.test` | 21/0/0/0 | 保持；不计新增 |
+| `function/func_string_split_part.test` | 22/0/0/0 | 保持；不计新增 |
+| `function/func_string_startsWith_endsWith.test` | 31/0/0/0 | 保持；不计新增 |
+| `function/func_string_strcmp.test` | 50/0/0/0 | 保持；不计新增 |
+| `function/func_string_substringindex.test` | 81/0/0/0 | 保持；不计新增 |
+| `function/func_string_uuid2.test` | 61/0/0/0 | 保持；不计新增 |
+| `function/func_substr.sql` | 89/0/0/0 | 保持；不计新增 |
+| `function/func_unhex.sql` | 7/0/0/0 | 保持；不计新增 |
+| `function/func_upper_lower.sql` | 28/0/0/0 | 保持；不计新增 |
+| `function/function_instr.sql` | 91/0/0/0 | 保持；不计新增 |
+| `function/function_mid.sql` | 91/0/0/0 | 保持；不计新增 |
+| `function/function_sha2.sql` | 12/0/0/0 | 保持；不计新增 |
+| `function/function_split_part.sql` | 102/0/0/0 | 保持；不计新增 |
+| `function/function_substring_index.sql` | 97/0/0/0 | 保持；不计新增 |
+
+用户可见变化：TO_BASE64/FROM_BASE64 支持既有有界文本转换、NULL 与无效编码；TO_BASE64 也接受向量原始小端字节。保留固定 MO 的标准有 padding 编码、解码忽略 CR/LF、允许非零尾部未用位、无效编码返回 NULL，以及 FROM_BASE64 按原输入 DecodedLen 返回整个缓冲区（padding/换行可能留下尾 NUL）的行为。内核返回类型为 TEXT/BLOB，沿用现有网关映射，不改 wire。SERIAL 任一值 NULL 则返回 NULL，SERIAL_FULL 编码 NULL；来源整数宽度/符号、BOOL、FLOAT32/64、DECIMAL64/128、文本/二进制及 VECF32/64 按固定 MO 元组格式编码，输出 VARCHAR 并保留任意字节。MIN/MAX 复用既有字节比较。SERIAL_EXTRACT(data, index AS type) 用真实 AST 保存目标类型；NULL 传播、负/越界索引诊断、固定类型不匹配诊断，以及 Varlena 按目标字节解释均有验证。小端向量使用安全字节读取，不按声明维度补字节。
+
+单个非 LATERAL 派生来源现在允许省略别名，复用现有事务视图、权限/租户检查、八层深度与 4 MiB 物化预算；无别名来源只能使用非限定列名，重复列名仍拒绝。未新增派生表连接或 LATERAL 能力。SERIAL_EXTRACT 公开语法要求 AS 类型，直接公开内部三个参数的写法仍拒绝。
+
+固定 MO f964de9bf3494da9afed7e001f0b44ba23b6f8eb：func_unary.go 的 ToBase64/FromBase64、list_builtIn.go 的返回类型及 SERIAL 注册，func_builtin.go 的 SerialHelper/serialExtract，types/packer.go 与 tuple.go 的有序编码，mysql_sql.y 的 SERIAL_EXTRACT 与可选派生表别名语法。使用 Rust base64 完成标准编码/解码；新 string_codecs owner 实现安全元组编解码，bind/expr 接入并复用 string_functions 的转换工具，模块无直接依赖环。SQL 类型标签保留 AST，未引入文本 SQL 替换、通用编码框架或 unsafe。
+
+407 项构建输入冻结。固定 MO 编码方法仅替换分配器为 Go append，431 组编码与 Rust 原型及原型解码往返一致；其中两组 DECIMAL64 原始系数超出 SQL DECIMAL(18) 精度，未冒充可接受 SQL。429 组合法 SERIAL 样本及 274 组 Go 标准 BASE64/MO 缓冲区样本，共 703 组在最终生产 SQL 路径核对一致；未运行完整 MO 引擎。32 项不同 Rust 窄测（含未信任字节前缀、取消、预算、失败写入原子性、聚合、绑定、派生表和预处理），1 项普通/预处理真实客户端，以及 build、库 Clippy、fmt、inventory、diff 检查通过；重复回放/测试次数不加总。inventory 为 398 个代码文件、91360 物理行，每个文件行数见 code-size-report.md。
+
+`accepted_encode_decode_file=true` 仅指新原文件；`accepted_oct_file=false`、`selected_scope_accepted=false`（47 合范围含 OCT 忽略）、`prior29_scope_accepted=false`、`string_expansion_stage_accepted=false`。SERIAL/提取限已验收的数值、文本/二进制和向量；日期/时间、JSON、DECIMAL256 等仍拒绝，不宣称完整 MO 隐式类型推断、批次错误顺序或完整元组类型。负索引、截断/未知格式和非有限/非整元素向量安全拒绝；目标 DECIMAL 采用声明 scale 解读编码系数。每值输入/输出限 4 MiB，循环分块检查取消，无新的持久化函数视图或存储格式。
+
+本轮另行探索的 `function/func_like.test` **40/8/0/0** 未纳入最终范围、不提升：原行 13 值正确，但正确标签/BOOL 与旧期望标签/VARCHAR 冲突；原行 46–52 的七处 JSON_EXTRACT/JSON_UNQUOTE 仍未实现，不将 JSON 扩成共同前置。其余历史 CONV/BIN/FIND_IN_SET/REGEXP_REPLACE、RTRIM/LTRIM/REPEAT/SPACE/SUBSTRING/LIKE operator/FIELD/TEXT 等未在本轮最终回放，不提升状态。OCT 的官方 issue#3156 忽略保持。
+
+官方 case/result/resources、固定 tester、比较器和 wire 均未改；每份原文件串行独立引擎/JVM，不是跨领域端到端。metadata_compared=true、full_wire_metadata_verified=false。遵从用户要求未跑 make check、1009、历史守护、全仓 Go race/vet、旧读取器或 make experiments。新增 base64 0.22.1（MIT OR Apache-2.0，无新增传递依赖；纯内存转换，不新增 I/O/网络或凭证），复用既有预算与取消；NOTICE 保留 MO/FoundationDB 编码许可。无 ABI、持久格式、配置或部署变更，未触碰现有 MO 容器。编译接入失误、测试假设与更正均留在审计，不改官方 tester 迎合。
+
+[2026-11-14-string-json-like-codecs-baseline-regression-macos-arm64.json](../compatibility/results/2026-11-14-string-json-like-codecs-baseline-regression-macos-arm64.json)；[2026-11-14-string-codecs-candidate-regression-macos-arm64.json](../compatibility/results/2026-11-14-string-codecs-candidate-regression-macos-arm64.json)；[2026-11-14-string-codecs-final-regression-macos-arm64.json](../compatibility/results/2026-11-14-string-codecs-final-regression-macos-arm64.json)；[2026-11-14-string-codecs-audit-macos-arm64.json](../compatibility/results/2026-11-14-string-codecs-audit-macos-arm64.json)。
+
 ## 2026-11-14 SPLIT_PART 计数列转换与四文件验收
 
 Confirmed（SPLIT_PART 计数列转换与四文件验收，`5ebc737c…`）：当前头十份原文件基线中，另一个 SPLIT_PART 文件 **21/1/0/0**，HEX/INSTR/SUBSTRINGINDEX 三份已完整；后者只补验收、未重做实现。修复后同一冻结二进制串行回放 **46** 份未改官方原文件，其中 **45** 份严格完整，OCT **45/0/1/0** 仍含一条官方忽略、不算严格完整。仅新增四份完整验收，旧 41 份在本候选直接重跑保持，不计新增。原 34 在最终范围仍执行 **12** 份、新增严格完整 **0** 份，另 **22** 份未在最终范围执行；其余 **963** 份未在最终 46 范围执行，包含那 22 份，不相加。

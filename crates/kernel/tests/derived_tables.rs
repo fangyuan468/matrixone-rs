@@ -68,8 +68,18 @@ fn derived_sources_preserve_binding_types_grouping_and_parameters() {
         sql(&mut session, "SELECT * FROM (SELECT NULL AS n) x").rows,
         vec![vec![Cell::Null]]
     );
+    assert_eq!(
+        sql(&mut session, "SELECT * FROM (SELECT id FROM t) ORDER BY id").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(3)]]
+    );
+    assert_eq!(
+        session
+            .execute("SELECT id FROM (SELECT id FROM t WHERE id>?)", &[], true)
+            .unwrap()
+            .parameters,
+        1
+    );
     for invalid in [
-        "SELECT * FROM (SELECT id FROM t)",
         "SELECT * FROM (SELECT id,id FROM t) x",
         "SELECT * FROM (SELECT id FROM t) x(a,b)",
         "SELECT t.id FROM (SELECT id FROM t) x",

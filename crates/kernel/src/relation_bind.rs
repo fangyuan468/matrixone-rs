@@ -17,9 +17,11 @@ impl Source {
                 match &table.relation {
                     TableFactor::Derived {
                         lateral: false,
-                        alias: Some(alias),
+                        alias,
                         ..
-                    } if table.joins.is_empty() => Some(alias.name.value.clone()),
+                    } if table.joins.is_empty() => {
+                        alias.as_ref().map(|alias| alias.name.value.clone())
+                    }
                     _ => {
                         let name = relation(table)?;
                         let TableFactor::Table { alias, .. } = &table.relation else {

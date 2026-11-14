@@ -67,7 +67,16 @@ at that reference commit, using crc32fast for the IEEE checksum. The bounded
 ByteJSON encoder in crates/kernel/src/json.rs follows pkg/container/bytejson;
 Copyright 2021 - 2022 Matrix Origin, Apache-2.0. It does not change persisted JSON.
 
+crates/kernel/src/string_codecs.rs adapts tuple encoding from MatrixOne
+pkg/container/types/packer.go and tuple.go at the reference commit above.
+Copyright 2024 Matrix Origin; Copyright 2013-2018 Apple Inc. and the FoundationDB
+project authors; Copyright (C) 2022 Matrix Origin. Apache-2.0, with source
+attribution retained in the Rust file. BASE64 semantics follow func_unary.go
+ToBase64/FromBase64, Copyright 2021 - 2022 Matrix Origin, Apache-2.0; base64
+implements encoding/decoding with checked buffers and no unsafe kernel code.
+
 Runtime implementation dependencies (source distributions retain their licenses):
+- base64 0.22.1: MIT OR Apache-2.0, https://github.com/marshallpierce/rust-base64
 - crc32fast 1.5.3: MIT OR Apache-2.0, https://github.com/srijs/rust-crc32fast
 - regex 1.13.1 / regex-syntax 0.8.11: MIT OR Apache-2.0, https://github.com/rust-lang/regex
 - redb 4.5.0: MIT OR Apache-2.0, https://github.com/cberner/redb

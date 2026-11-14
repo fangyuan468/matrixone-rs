@@ -9,6 +9,7 @@ experiments = ["dep:rusqlite", "dep:usearch"]
 
 [dependencies]
 aes = "=0.8.4"
+base64 = "=0.22.1"
 bigdecimal = "=0.4.11"
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }

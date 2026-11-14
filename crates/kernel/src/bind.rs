@@ -887,6 +887,16 @@ fn validate_expr_with(
                 name @ ("if" | "ifnull" | "nullif" | "coalesce") => {
                     crate::conditional::validate_function(name, &values, &kinds)
                 }
+                name if crate::string_codecs::supports(name) => {
+                    if !crate::string_codecs::is_serial(name) {
+                        for (value, kind) in values.iter().zip(&kinds) {
+                            if matches!(kind, Kind::Float | Kind::Float32) {
+                                validate_expansion_argument(value, schema, subqueries)?;
+                            }
+                        }
+                    }
+                    crate::string_codecs::validate(name, &values, &kinds)
+                }
                 name if crate::string_functions::is_string_function(name) => {
                     for (value, kind) in values.iter().zip(&kinds) {
                         if matches!(kind, Kind::Float | Kind::Float32) {

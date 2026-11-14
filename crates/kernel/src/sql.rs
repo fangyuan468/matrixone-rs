@@ -77,13 +77,54 @@ impl Dialect for MoDialect {
         if word.quote_style.is_some()
             || !matches!(
                 word.value.to_ascii_lowercase().as_str(),
-                "mid" | "substr" | "position"
+                "mid" | "substr" | "position" | "serial_extract"
             )
             || parser.peek_nth_token(1).token != Token::LParen
         {
             return None;
         }
         parser.next_token();
+        if word.value.eq_ignore_ascii_case("serial_extract") && !self.canonical {
+            return Some((|| {
+                parser.expect_token(&Token::LParen)?;
+                let data = parser.parse_expr()?;
+                parser.expect_token(&Token::Comma)?;
+                let index = parser.parse_expr()?;
+                parser.expect_keyword(Keyword::AS)?;
+                let data_type = parser.parse_data_type()?;
+                parser.expect_token(&Token::RParen)?;
+                // Keep the type as a real AST child for binding, visitors and
+                // sanitized-shape round trips; never rewrite SQL text.
+                let target = Expr::Cast {
+                    kind: CastKind::Cast,
+                    expr: Box::new(Expr::Value(Value::Null)),
+                    data_type,
+                    format: None,
+                };
+                Ok(Expr::Function(Function {
+                    name: ObjectName(vec![Ident::new(word.value)]),
+                    uses_odbc_syntax: false,
+                    parameters: FunctionArguments::None,
+                    args: FunctionArguments::List(FunctionArgumentList {
+                        duplicate_treatment: None,
+                        args: [data, index, target]
+                            .into_iter()
+                            .map(|expr| FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)))
+                            .collect(),
+                        clauses: vec![],
+                    }),
+                    filter: None,
+                    null_treatment: None,
+                    over: None,
+                    within_group: vec![],
+                }))
+            })());
+        }
+        if word.value.eq_ignore_ascii_case("serial_extract") {
+            // Canonical function grammar is handled by the ordinary parser.
+            parser.prev_token();
+            return None;
+        }
         let position = word.value.eq_ignore_ascii_case("position");
         let parsed = if position {
             parser.parse_position_expr(Ident::new(&word.value))
@@ -588,7 +629,7 @@ pub(crate) fn is_multi(query: &Query) -> bool {
     matches!(query.body.as_ref(), SetExpr::Select(s) if s.from.len() > 1 || s.from.first().is_some_and(|f| !f.joins.is_empty()))
 }
 
-pub(crate) fn derived(query: &Query) -> Option<(&Query, &TableAlias)> {
+pub(crate) fn derived(query: &Query) -> Option<(&Query, Option<&TableAlias>)> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return None;
     };
@@ -599,8 +640,8 @@ pub(crate) fn derived(query: &Query) -> Option<(&Query, &TableAlias)> {
         TableFactor::Derived {
             lateral: false,
             subquery,
-            alias: Some(alias),
-        } if table.joins.is_empty() => Some((subquery, alias)),
+            alias,
+        } if table.joins.is_empty() => Some((subquery, alias.as_ref())),
         _ => None,
     }
 }
@@ -1658,16 +1699,10 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
                             "lateral derived tables are not implemented",
                         ));
                     }
-                    let Some(alias) = alias else {
-                        return Err(Error::new(
-                            1248,
-                            "42000",
-                            "Every derived table must have its own alias",
-                        ));
-                    };
                     if alias
-                        .columns
-                        .iter()
+                        .as_ref()
+                        .into_iter()
+                        .flat_map(|alias| &alias.columns)
                         .any(|column| column.data_type.is_some())
                     {
                         return Err(Error::unsupported(

@@ -33,6 +33,7 @@ mod series;
 mod sql;
 mod storage;
 mod string_cast;
+mod string_codecs;
 mod string_functions;
 mod table_privileges;
 mod temporal_components;

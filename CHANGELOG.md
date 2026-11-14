@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-11-14 — BASE64/SERIAL 与无别名单来源派生表
+
+- Added：有界 TO_BASE64/FROM_BASE64、SERIAL/SERIAL_FULL、SERIAL_EXTRACT 的真实 AS 类型语法；保留固定 MO 尾 NUL、类型与字节排序语义，安全解码不可信字节。
+- Changed：单个非 LATERAL 派生来源允许省略别名，复用既有权限、事务视图和物化预算；原有别名/限定列与连接门闩保持。
+- Validation：同一 `46e2ad26…` 串行 47 份原文件，46 份严格完整、OCT 45/0/1/0 含忽略；新增 func_encode_decode.sql 107/0/0/0，旧 45 保持。703 组生产 SQL 源码对照、32 Rust/1 客户端及 build/Clippy/fmt/inventory 通过。
+- Limitations：47 合范围、原 34 与字符串整块仍未接受；JSON LIKE 探索失败与历史失败不提升。SERIAL 不支持时间/JSON/DECIMAL256，不新增持久视图；完整 wire 未核，未跑 make check/1009/历史守护。新增 base64 0.22.1，无 ABI、格式、配置或部署变更。[逐文件与审计](docs/mo-regression.md#2026-11-14-base64serial-与无别名单来源派生表)。
+
 ### 2026-11-14 — SPLIT_PART 计数列转换与四文件验收
 
 - Fixed：有界直接 SPLIT_PART 投影先验证整数计数列的 UINT32 范围，匹配固定 MO 的转换阶段、整数宽度诊断与零值错误优先级；保留 scalar 拆分和持久 gate。

@@ -9,7 +9,12 @@ use std::ops::ControlFlow;
 pub(crate) fn is_string_function(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "length"
+        "to_base64"
+            | "from_base64"
+            | "serial"
+            | "serial_full"
+            | "serial_extract"
+            | "length"
             | "octet_length"
             | "char_length"
             | "lengthutf8"
@@ -2517,7 +2522,34 @@ pub(crate) fn label(expr: &Expr) -> Option<String> {
     } else if !args.clauses.is_empty() {
         return None;
     }
+    if name.eq_ignore_ascii_case("serial_extract") && labels.len() == 3 {
+        let FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Cast { data_type, .. })) =
+            &args.args[2]
+        else {
+            return None;
+        };
+        return Some(format!(
+            "{name}({}, {} as {})",
+            labels[0],
+            labels[1],
+            type_label(data_type)
+        ));
+    }
     Some(format!("{name}({})", labels.join(", ")))
+}
+
+fn type_label(data_type: &sqlparser::ast::DataType) -> String {
+    use sqlparser::ast::{DataType, ExactNumberInfo};
+    match data_type {
+        DataType::Decimal(ExactNumberInfo::None)
+        | DataType::Numeric(ExactNumberInfo::None)
+        | DataType::Dec(ExactNumberInfo::None) => "decimal(38)".into(),
+        DataType::Decimal(_) | DataType::Numeric(_) | DataType::Dec(_) => data_type
+            .to_string()
+            .to_ascii_lowercase()
+            .replace(',', ", "),
+        _ => data_type.to_string().to_ascii_lowercase(),
+    }
 }
 
 fn string_function_argument(expr: &Expr) -> String {
@@ -2543,17 +2575,7 @@ fn string_function_argument(expr: &Expr) -> String {
             data_type,
             format: None,
         } => {
-            let mut target = data_type.to_string().to_ascii_lowercase();
-            // MO tree.InternalType.Format separates decimal precision and
-            // scale with comma-space, independently of the original spelling.
-            if matches!(
-                data_type,
-                sqlparser::ast::DataType::Decimal(_)
-                    | sqlparser::ast::DataType::Numeric(_)
-                    | sqlparser::ast::DataType::Dec(_)
-            ) {
-                target = target.replace(',', ", ");
-            }
+            let target = type_label(data_type);
             format!("cast({} as {target})", string_function_argument(expr))
         }
         _ => label(expr).unwrap_or_else(|| expr.to_string()),

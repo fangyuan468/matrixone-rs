@@ -40,10 +40,11 @@ fn execute(
             depth + 1,
             materialized,
         )?;
-        if alias.columns.len() > schema.fields.len() {
+        let columns = alias.map_or(&[][..], |alias| alias.columns.as_slice());
+        if columns.len() > schema.fields.len() {
             return Err(bad("too many derived column aliases"));
         }
-        for (field, alias) in schema.fields.iter_mut().zip(&alias.columns) {
+        for (field, alias) in schema.fields.iter_mut().zip(columns) {
             field.name = alias.name.value.clone();
         }
         let mut names = HashSet::new();
@@ -53,8 +54,11 @@ fn execute(
                     20301,
                     "HY000",
                     format!(
-                        "invalid input: ambiguous column reference '{}.{}'",
-                        alias.name.value, field.name
+                        "invalid input: ambiguous column reference '{}'",
+                        alias.map_or_else(
+                            || field.name.clone(),
+                            |alias| format!("{}.{}", alias.name.value, field.name)
+                        )
                     ),
                 ));
             }

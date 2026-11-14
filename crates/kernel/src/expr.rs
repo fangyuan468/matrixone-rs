@@ -1007,6 +1007,16 @@ pub(crate) fn eval(
                     crate::conditional::coerce(value, &kind)
                 }
                 name if crate::string_functions::is_string_function(name) => {
+                    if crate::string_codecs::supports(name) {
+                        crate::bind::validate_expr_in(expr, schema, context)?;
+                        let kinds = values
+                            .iter()
+                            .map(|value| crate::bind::validate_expr_in(value, schema, context))
+                            .collect::<Result<Vec<_>>>()?;
+                        return crate::string_codecs::evaluate(
+                            name, &values, &kinds, context, recurse,
+                        );
+                    }
                     if name == "crc32" {
                         crate::bind::validate_expr_in(expr, schema, context)?;
                         return crate::string_functions::crc32(recurse(values[0])?, context.cancel);
