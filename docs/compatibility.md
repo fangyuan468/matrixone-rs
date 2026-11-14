@@ -1,5 +1,15 @@
 # MO 替代能力矩阵
 
+Confirmed（SPACE 原文件 tester 块，`af3e9590…`）：当前已交付 FIND_IN_SET 候选的未改 `function/func_string_space.test` 基线为 **55 成功/0 失败/2 官方忽略/0 异常**。产品与测试源码无需改动；最终在同一冻结二进制 `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` 完整回放该原文件，结果仍为 **55 成功/0 失败/2 官方忽略/0 异常/0 未执行**，tester exit 0。未报告、上游跳过、超时、解析诊断和基础设施错误均为 0。这是原 34 新增的**含 2 条上游忽略的官方 tester 通过**，零忽略严格完整为 false。
+
+现有 SPACE 复用精确数值计数、结果预算、字符串拼接、列转换和表达式执行，覆盖原 case 的非忽略标量、NULL、极值、INSERT SELECT、HAVING、WHERE、JOIN ON、DISTINCT、中文和 TO_DATE 组合。没有新增用户可见执行语义、依赖、ABI、持久格式或部署变化；本块只新增该官方文件的分类验收。
+
+最终 **7 项 Rust、0 失败、0 忽略**，覆盖数值计数、边界、列写入、预处理、谓词及组合表达式；release build、严格库 Clippy、fmt、inventory 和 diff check 通过，inventory **404 个代码文件、97682 物理行**。官方 case/result 联合摘要为 `2a6e7e46…`，独立 SHA256 分别为 `29631cfe…`、`9efba86e…`；tester diff/classes/JAR 哈希与基线一致，未修改官方输入、tester 或比较器。
+
+`accepted_space_file=true`、`selected_scope_tester_passed=true` 仅指该文件 tester 结果；`selected_scope_accepted=false`、`strict_complete=false`。两条忽略是 `-- @bvt:issue#3743` 块中的 `SPACE(18446744073709551616)` 和 `SPACE(18446744073709551617)`。原 34 本次执行 1 份、新增含忽略 tester 通过 1 份、新增严格完整 0 份、另 33 份未执行；其余 **1008** 份 case 未执行且包含这 33 份，不相加。`string_expansion_stage_accepted=false`、`full_wire_metadata_verified=false`。未跑 make check、1009、历史长清单、已交付其他 SQL 子块或全仓 Go race/vet，未清理 target，未触碰现有 MO 容器或数据。[基线](../compatibility/results/2026-11-14-string-space-baseline-regression-macos-arm64.json)；[最终回归](../compatibility/results/2026-11-14-string-space-final-regression-macos-arm64.json)；[逐文件与审计](mo-regression.md#2026-11-14-space-原文件-tester-块)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（FIND_IN_SET 原文件块，`af3e9590…`）：旧二进制 `12ded7fd…` 的未改 `function/func_string_findinset.test` 基线为 **29 成功/7 失败/0 官方忽略/0 异常**，两处命名主键建表拒绝引起五处后续级联。最终同一冻结二进制 `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` 完整回放该原文件，结果 **36 完整/0 忽略/0 失败/0 异常/0 未执行**，tester exit 0；未报告、上游跳过、解析诊断和基础设施错误均为 0。这是零忽略严格完整通过。该文件在原 34 外；原 34 本次执行 0 份，其余 1008 份未执行，不跨候选加总。
 
 用户可见变化：表级单列主键接受可选 `CONSTRAINT` 约束名及 `PRIMARY KEY idx (col)` 索引名，名称不改变既有主键列绑定、NULL/默认值、支持类型、唯一性和持久主键表示。多列主键、显式索引类型、索引选项和约束 characteristics 仍明确拒绝。FIND_IN_SET 的既有标量、中文、NULL、WHERE、INNER/LEFT JOIN、INSERT SELECT、DISTINCT、HAVING、预处理及算术路径无需改动，复用同一最终候选验收。

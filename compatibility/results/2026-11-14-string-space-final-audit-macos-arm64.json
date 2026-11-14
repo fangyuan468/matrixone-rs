@@ -1,0 +1,157 @@
+{
+  "date": "2026-11-14",
+  "scope": "function/func_string_space.test",
+  "base_commit": "fee0b569e2ca72f45b999d41082e8334f2d6d39d",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "final_binary_sha256": "af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e",
+  "native_archive_sha256": "b4413dc758f3ea031cb3a7555c71b1c42507e4387adf8f990a0e4a154d64914b",
+  "native_header_sha256": "d813a933be3f9a7915d7cfd94e01f33c3b5a195c8487524203a4ff4055a1b514",
+  "product_source_changed": false,
+  "test_source_changed": false,
+  "official": {
+    "evidence": "2026-11-14-string-space-final-regression-macos-arm64.json",
+    "runner_label": "t72-space-final",
+    "status": "passed",
+    "tester_exit_code": 0,
+    "success": 55,
+    "ignored": 2,
+    "failed": 0,
+    "abnormal": 0,
+    "total": 57,
+    "unexecuted_files": 0,
+    "unreported_files": 0,
+    "upstream_skipped_files": 0,
+    "result_parser_diagnostics": 0,
+    "file_infrastructure_errors": 0,
+    "global_infrastructure_errors": 0,
+    "infrastructure_errors": 0,
+    "timed_out": false,
+    "case_result_sha256": "2a6e7e4617edbdf118c8e4cebbd47bad55587b1785337d9923446fa6ae9aa54e",
+    "case_sha256": "29631cfe7aadf0a6bb394f88c82af156830547bd51dc4b7f17c2a59874f1ecb3",
+    "result_sha256": "9efba86ec7531ddc61dfc4cc113e8fe07577cbb89fef9c8889833af4fa8a67c2",
+    "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+    "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+    "metadata_compared": true,
+    "official_case_result_unchanged_from_baseline": true,
+    "ignored_statements": [
+      {
+        "line": 34,
+        "issue": "3743",
+        "sql": "select space(18446744073709551616);"
+      },
+      {
+        "line": 39,
+        "issue": "3743",
+        "sql": "select space(18446744073709551617);"
+      }
+    ]
+  },
+  "baseline": {
+    "evidence": "2026-11-14-string-space-baseline-regression-macos-arm64.json",
+    "runner_label": "t72-space-baseline",
+    "binary_sha256": "af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e",
+    "tester_exit_code": 0,
+    "success": 55,
+    "ignored": 2,
+    "failed": 0,
+    "abnormal": 0,
+    "unexecuted_files": 0,
+    "unreported_files": 0,
+    "result_parser_diagnostics": 0,
+    "infrastructure_errors": 0
+  },
+  "final_rust_guards": {
+    "command": "rtk proxy cargo test --locked -p mors-kernel --test string_functions expansion",
+    "exit_code": 0,
+    "passed": 7,
+    "failed": 0,
+    "ignored": 0,
+    "filtered_out": 12,
+    "coverage": "SPACE numeric counts, limits, columns, writes, prepared queries, predicates and composed scalar expressions"
+  },
+  "static_checks": {
+    "kernel_lib_clippy_deny_warnings": "passed",
+    "cargo_fmt_check": "passed",
+    "make_build": "passed",
+    "make_inventory": "passed",
+    "code_files": 404,
+    "physical_lines": 97682
+  },
+  "development_failures": [
+    {
+      "command": "rtk make build && shasum -a 256 target/release/mors",
+      "exit_code": 1,
+      "cause": "make build succeeded; the subsequent digest command used the wrong binary path",
+      "resolution": "Read the actual bin/mors path; its SHA256 matched the frozen baseline binary"
+    },
+    {
+      "command": "python3 heredoc evidence-consistency assertions (three attempts)",
+      "exit_code": 1,
+      "cause": "The audit script incorrectly omitted SUMMARY.file, expected console count fields in summary.json, and expected global_infrastructure_errors to be an object",
+      "resolution": "Inspected the actual JSON values, then validated the summary object, empty arrays, empty file-error object and matching hashes successfully"
+    }
+  ],
+  "rejected_explorations_not_in_final_scope": [
+    {
+      "scope": "function/builtin.sql",
+      "success": 201,
+      "failed": 46,
+      "ignored": 0,
+      "abnormal": 0,
+      "reason": "Mixed scalar, aggregate, statistics and internal maintenance dependencies exceed one minimal block"
+    },
+    {
+      "scope": "operator/like_operator.sql",
+      "success": 157,
+      "failed": 3,
+      "ignored": 0,
+      "abnormal": 0,
+      "reason": "Derived-table comma joins and SHOW VARIABLES filtering remain; the official MatrixOne version_comment also conflicts with the implemented mo-rust local-alpha value"
+    },
+    {
+      "scope": "dtype/text_blob.sql",
+      "success": 99,
+      "failed": 44,
+      "ignored": 0,
+      "abnormal": 0,
+      "reason": "LOAD DATA, external tables, set operations, quantified subqueries, composite keys and LOAD_FILE remain"
+    }
+  ],
+  "acceptance": {
+    "accepted_space_file": true,
+    "selected_scope_tester_passed": true,
+    "selected_scope_accepted": false,
+    "strict_complete": false,
+    "passed_with_upstream_ignored": true,
+    "original_34_executed": 1,
+    "original_34_newly_tester_passed": 1,
+    "original_34_newly_strict_complete": 0,
+    "original_34_unexecuted": 33,
+    "other_case_files_unexecuted": 1008,
+    "other_case_files_unexecuted_includes_original_34_unexecuted": true,
+    "string_expansion_stage_accepted": false,
+    "full_wire_metadata_verified": false,
+    "semantics": "The unchanged official SPACE file passes the tester with 55 successful statements and two official issue#3743 ignores; ignored statements do not count as strict-complete passes"
+  },
+  "not_run": [
+    "make check",
+    "1009-file suite",
+    "historical long guard lists",
+    "delivered FIND_IN_SET, ABS, TEXT, generate_series, JSON arrow, LIMIT/OFFSET, INSERT function and other SQL blocks",
+    "repository-wide Go race/vet",
+    "make experiments",
+    "full string-expansion target list"
+  ],
+  "unchanged": [
+    "product and test source from base_commit",
+    "official case/result/resources",
+    "tester and result comparator",
+    "C ABI and wire packet structures",
+    "persistent format v64",
+    "transaction/storage architecture and ADR 0122 boundaries",
+    "existing MO containers and data",
+    "target directory was not cleaned"
+  ],
+  "new_dependencies": 0
+}

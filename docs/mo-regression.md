@@ -1,5 +1,26 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 SPACE 原文件 tester 块
+
+Confirmed（SPACE 原文件 tester 块，`af3e9590…`）：当前 FIND_IN_SET 已交付候选的未改 `function/func_string_space.test` 基线为 **55 成功/0 失败/2 官方忽略/0 异常**。现有实现已覆盖全部非忽略语句，因此没有产品或测试源码变更；最终在同一冻结二进制 `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` 再次完整回放原文件，分类保持一致，tester exit 0。
+
+| 候选 | 二进制 SHA256 | 成功 | 官方忽略 | 失败 | 异常 | 未执行 | tester / 文件状态 |
+|---|---|---:|---:|---:|---:|---:|---|
+| 基线 | `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` | 55 | 2 | 0 | 0 | 0 | 0 / passed |
+| 最终 | `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` | 55 | 2 | 0 | 0 | 0 | 0 / passed |
+
+最终另无未报告、上游跳过、超时、结果解析诊断、文件级或全局基础设施错误。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。官方 case/result 联合摘要 `2a6e7e4617edbdf118c8e4cebbd47bad55587b1785337d9923446fa6ae9aa54e`，独立 SHA256 分别为 `29631cfe7aadf0a6bb394f88c82af156830547bd51dc4b7f17c2a59874f1ecb3`、`9efba86ec7531ddc61dfc4cc113e8fe07577cbb89fef9c8889833af4fa8a67c2`；tester diff `5fa21d78…`、classes/JAR `bbd7ae12…` 与基线一致。[基线](../compatibility/results/2026-11-14-string-space-baseline-regression-macos-arm64.json)、[最终回归](../compatibility/results/2026-11-14-string-space-final-regression-macos-arm64.json)及[机器审计](../compatibility/results/2026-11-14-string-space-final-audit-macos-arm64.json)分别留档。
+
+两条官方忽略来自原文件 `-- @bvt:issue#3743` 块：第 34 行 `SPACE(18446744073709551616)` 和第 39 行 `SPACE(18446744073709551617)`。它们不由本候选执行，不能计为严格完整通过。其余 55 条覆盖普通及负计数、UINT64 边界内输入、NULL、VARCHAR INSERT SELECT、字符串拼接、精确小数与文本计数、日期文本、HAVING、WHERE、JOIN ON、DISTINCT、中文及 TO_DATE 组合，均由现有实现通过；本块没有重写 SPACE 或扩大共同依赖。
+
+最终 `cargo test --locked -p mors-kernel --test string_functions expansion` 为 **7 通过/0 失败/0 忽略**，另 12 项过滤未执行，覆盖数值计数、结果边界、列写入、预处理、谓词及组合表达式。release build、严格库 Clippy、fmt 和 inventory 通过；inventory 为 **404 个代码文件、97682 物理行**，报告无变化。一次 `rtk make build && shasum -a 256 target/release/mors` 返回 1：build 已成功，后续摘要命令使用错误路径；改读实际 `bin/mors` 后与冻结摘要一致。证据交叉校验脚本另有三次断言失败，分别来自遗漏 `SUMMARY.file`、把控制台计数字段当成 summary.json 字段，以及把 `global_infrastructure_errors` 空数组当成对象；读取实际 JSON 后修正，最终一致性校验通过。这些命令/脚本假设错误均不计产品失败或通过证据。
+
+选块探索不纳入最终验收：`function/builtin.sql` 为 **201/46/0/0**，横跨标量、聚合、统计和内部运维依赖；`operator/like_operator.sql` 为 **157/3/0/0**，除派生表逗号连接及 SHOW VARIABLES 过滤外，原结果还要求与真实 `mo-rust local-alpha` 不同的 `MatrixOne` version_comment；`dtype/text_blob.sql` 为 **99/44/0/0**，仍需 LOAD DATA、外部表、集合运算、量化子查询、复合主键和 LOAD_FILE。三者均保持失败，不通过修改官方期望或伪造变量值收口。
+
+`accepted_space_file=true`、`selected_scope_tester_passed=true` 仅指该原文件的 tester 结果；`selected_scope_accepted=false`、`strict_complete=false`。原 34 本次执行 1 份、新增含忽略 tester 通过 1 份、新增严格完整 **0** 份、另 **33** 份未执行；其余 **1008** 份 case 未执行且包含这 33 份，不相加。`string_expansion_stage_accepted=false`，`metadata_compared=true`、`full_wire_metadata_verified=false`，不与历史候选或其他忽略文件加总。
+
+未跑 make check、1009、历史长清单、已交付 FIND_IN_SET/ABS/TEXT/generate_series/JSON/LIMIT/INSERT 等子块、全仓 Go race/vet 或 make experiments。无新增依赖、配置、ABI、持久格式或部署变化，格式保持 v64；未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。统一事务和 Data Branch 继续仅是路线图/ADR 后续边界，本块没有相关实现。
+
 ## 2026-11-14 FIND_IN_SET 原文件与命名单列主键
 
 Confirmed（FIND_IN_SET 原文件块，`af3e9590…`）：旧已交付二进制 `12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3` 的基线为 **29 成功/7 失败/0 官方忽略/0 异常**。两处 `PRIMARY KEY idx/idx1 (…)` 建表被拒绝，后续 INSERT、JOIN SELECT 和 DROP 共五处级联失败。最终实现只放开命名单列主键，并在同一冻结二进制 `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` 上完整回放未改原文件，达到零忽略严格完整。

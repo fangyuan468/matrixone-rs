@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — SPACE 原文件 tester 块
+
+- Changed：补齐原 34 的 `function/func_string_space.test` 官方验收；现有 SPACE 的精确计数、NULL、列写入、预处理、过滤、分组和组合表达式已覆盖全部非忽略原 case，无产品或测试源码改动。
+- Validation：基线与最终同一 `af3e9590…` 均为 **55 成功/0 失败/2 官方忽略/0 异常/0 未执行**，tester exit 0；未报告、上游跳过、解析诊断和基础设施错误均为 0。7 项 Rust 守护通过，release build、严格库 Clippy、fmt、inventory 和 diff check 通过；inventory 为 404 个代码文件、97682 行。
+- Limitations：两条 `-- @bvt:issue#3743` 超 UINT64 正数字面量保持官方忽略，因此这是含忽略 tester 通过，零忽略严格完整为 false。原 34 本次执行 1 份、新增含忽略 tester 通过 1 份、新增严格完整 0 份，另 33 份未执行；其余 1008 份 case 未执行且包含这 33 份，不相加。字符串整块未验收，未跑 make check、1009、历史通过清单或已交付其他 SQL 子块，不跨候选加总。[逐文件与审计](docs/mo-regression.md#2026-11-14-space-原文件-tester-块)。
+
 ### 2026-11-14 — FIND_IN_SET 原文件与命名单列主键
 
 - Added/Fixed：表级单列主键接受可选 `CONSTRAINT` 约束名和主键索引名，复用既有主键列绑定、非空、类型及唯一性检查；继续拒绝多列主键、索引类型、索引选项和约束 characteristics。FIND_IN_SET 沿用既有逗号字节拆分及 1 起始位置语义，无新依赖、ABI 或持久格式变化。

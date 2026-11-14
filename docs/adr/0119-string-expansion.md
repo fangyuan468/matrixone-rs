@@ -1,5 +1,11 @@
 # ADR 0119：字符串扩展及共同表达式依赖
 
+## SPACE 原文件 tester 验收（2026-11-14）
+
+当前 `af3e9590…` 已覆盖未改 `function/func_string_space.test` 的全部非忽略语句，复用既有精确数值计数、结果预算、文本转换、列写入和表达式 owner，无需产品或测试源码变更。基线与最终同一候选均为 **55 成功/0 失败/2 官方忽略/0 异常/0 未执行**，tester exit 0；7 项最小 Rust 守护及 build、严格库 Clippy、fmt、inventory、diff check 通过。
+
+两条 `-- @bvt:issue#3743` 超 UINT64 正数字面量保持官方忽略，故 `accepted_space_file=true`、`selected_scope_tester_passed=true`，但 `selected_scope_accepted=false`、`strict_complete=false`。本块只新增原 34 的一份含忽略 tester 通过，新增严格完整为 0；另 33 份原目标未执行，字符串整块仍未验收。未跑 make check、1009、历史长清单或已交付其他 SQL 子块，不跨候选加总，无依赖、ABI、格式或部署变化。[逐文件与审计](../mo-regression.md#2026-11-14-space-原文件-tester-块)。
+
 ## JSON 箭头、构造与共同依赖（2026-11-14）
 
 用户可见变化：`->`/`->>` 分别复用 JSON 提取与文本解引用，JSON_OBJECT/ARRAY/EXTRACT/UNQUOTE 支持本官方文件所需值、NULL、嵌套对象和数组路径。`MoDialect::prec_value` 将 `PgOther` 定为 25，使箭头先于比较绑定；固定 MO `mysql_sql.y:10866–10887` 分别将两类箭头改写为 JSON_EXTRACT 和 JSON_UNQUOTE(JSON_EXTRACT)。Rust 在既有 AST、bind/expr owner 中实现，不做 SQL 文本替换。
