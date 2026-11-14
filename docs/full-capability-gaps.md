@@ -395,13 +395,15 @@ CREATE/DROP/ALTER USER 和 CREATE/DROP/ALTER ROLE 的账号级授权已有普通
 | 类型、转换和 DDL | 字符/数值/时间/JSON/向量等只有部分类型，ALTER、默认值、排序规则等会影响建表和读取 | `dtype/char.test`、`dtype/decimal_256.test`、`ddl/alter_table_change_column.sql` | 类型和目录是查询/迁移**前置**，可分类型并行；R4 的列式类型可复用，但转换/错误须按 MO 验证。 |
 | DML、约束、索引 | 基础行写入及有限二级索引的创建、删除存在，复合主键、外键、ALTER INDEX、多表 DML 等缺口影响数据完整性和执行 | `dml/insert/on_duplicate_key_edge.sql`、`dml/update/update_index.test`、`ddl/desc_table_with_foreign_key.sql` | 完整约束、索引事务和恢复是**前置**；有限索引的事务和恢复证据见 [ADR 0091](adr/0091-secondary-indexes.md)、[ADR 0093](adr/0093-create-index.md)、[ADR 0094](adr/0094-drop-index.md)，存储以 R5 为基础，不照搬 MO 物理格式。 |
 | 事务与隔离 | 当前单写者及事务子集无法保证 MO 所有并发、savepoint、DDL 和隔离语义 | `optimistic/isolation_1.sql`、`optimistic/isolation_2.sql`、`prepare/prepare_transaction.sql` | **前置**：事务历史、错误原子性、冲突、崩溃恢复；R5 只提供存储事务，不替代 MO 语义验证。 |
+| 跨库/跨授权租户统一事务 | 当前会话绑定不可变单租户，只有单写许可；没有共享一致快照并整体提交/回滚的统一事务 | 现有隔离、权限及跨租户负向用例，另需多库/多租户原子性和故障注入 | 后续增强：同一 MO 体系内统一快照和提交事实，跨租户显式授权，授权执行上下文与数据租户身份分离；多连接独立提交或补偿不算完成。单机稳定后专项实施，跨实例 Data Branch 不扩成跨独立实例分布式事务。 |
 | IN、连接、聚合、子查询、窗口、优化 | 标量及行值 IN 列表有有限子集；类型转换、IN 子查询、多表与分析查询、相关子查询和计划选择缺失 | `operator/row_constructor.sql`、`optimizer/in_domain.test`、`join/join.sql`、`subquery/subquery-with-in.sql`、`window/window.sql`、`optimizer/joinorder.test` | 可与账号开发**并行**，正式组合查询依赖类型/快照/授权；IN 取舍见 [ADR 0024](adr/0024-in-list.md)，连接/聚合仍须实验 R4 的 planner、内存和取消，避免重写成熟算子。 |
 | 向量、ANN、全文融合 | 当前是部分 f32/f64 精确距离，无索引、全文或事务一致的融合检索 | `vector/vector_ivf.sql`、`vector/vector_index.sql`、`fulltext/fulltext.sql`、`fulltext/fulltext_bm25.sql` | 可**并行**实验，交付依赖行版本、授权和恢复；R6 已有本地实验，R7 为全文候选。验证过滤召回、更新/删除/回滚和重建，不能只测搜索速度。 |
 | JSON 与扩展函数 | JSON 类型/路径/函数、文本/时间及其他扩展函数缺失 | `dtype/json.test`、`function/func_json_length2.test`、`function/func_upper_lower.sql` | 可**并行**；R4/已有 Rust 库只处理通用部分，路径、类型、NULL 和错误须经原始结果验证。 |
 | 导入、导出、备份恢复 | CSV/JSONL/Parquet 导入、快照和一致恢复缺失；不能安全搬运或恢复数据 | `load_data/load_data.sql`、`load_data/load_data_parquet.sql`、`snapshot/snapshot_restore_table_level.sql` | **替换前置**；R4 的格式 reader/writer、R8 的一致快照思路可评估，恢复须覆盖目录、索引、权限和版本。 |
 | 迁移、校验与回退 | 现有 redb 和自增 sidecar 无 MO 数据迁移或新库写后回传；直接换镜像会丢失原有数据语义 | `load_data/load_data.sql`、`snapshot/snapshot_database_level.sql`；迁移/回退没有单个原始 case 可完全覆盖 | **替换前置**；原 case 验证相关能力，另在隔离数据上演练一致导出、schema/数据/索引/权限校验与写后回退；参考 R8，不假设 MO 支持 MySQL 专属锁语义。 |
 | 同负载资源验收 | 只有组件/空服务测量，没有与 MO 同数据、功能和持久性下的 CPU/RSS、吞吐和尾延迟对比 | 使用已通过的上述原始 case 作为正确性门槛；无单一原始 case 能证明资源目标 | **替换前置**；测冷启动、空闲、读写/向量混合及恢复，固定版本、并发、预算和原始数据；不以关闭功能或降低召回换取资源数字。 |
-| 快照/PITR、分支、发布订阅、CDC、过程/UDF、集群 | 历史、共享、扩展及分布式能力尚未完整实现或验证；单机子集不代表全功能替代 | `snapshot/snapshot.sql`、`git4data/branch/privilege/branch_privilege.sql`、`tenant/pub_sub.sql` | 与单机基础可**并行**设计；正式能力依赖事务、权限和恢复；单机不强制启动 MO 的 CN/TN/LogService 拓扑。 |
+| 快照/PITR、发布订阅、CDC、过程/UDF、集群 | 历史、共享、扩展及分布式能力尚未完整实现或验证；单机子集不代表全功能替代 | `snapshot/snapshot.sql`、`tenant/pub_sub.sql` | 与单机基础可**并行**设计；正式能力依赖事务、权限和恢复；单机不强制启动 MO 的 CN/TN/LogService 拓扑。 |
+| 租户级、实例级及跨实例 Data Branch | 当前没有 Data Branch、snapshot 或 PITR 实现；redb COW 不是低成本整体分支，`mors.redb` 与 `sequences.redb` 尚未纳入共同分支点 | `git4data/branch/privilege/branch_privilege.sql`、固定 MO 的 snapshot/clone 层级及 branch protect snapshot 设计，另需整体闭包和恢复验收 | 单机稳定后的重点：统一时间点、源版本保留/GC、元数据/数据/序号/依赖闭包、凭据与外部任务安全、格式兼容、加密传输及恢复验证；源写隔离且源回收不损分支。逐表复制不冒充整体分支，合并另行验收，不对生产数据操作；当前只保留 ADR 0122 边界，不预选技术栈。 |
 
 ## 来源、复用与取舍
 

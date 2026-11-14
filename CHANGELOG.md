@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — 统一事务与整体 Data Branch 后续边界
+
+- Added：在[路线图](docs/roadmap.md)、[全功能差距清单](docs/full-capability-gaps.md)和 [ADR 0122](docs/adr/0122-single-node-transaction-evolution.md) 登记跨库/跨显式授权租户统一事务，以及单机稳定后的租户级、实例级尤其跨实例整体可写 Data Branch；明确一致快照与原子提交、身份分离、两文件一致点、保留/GC、安全闭包、传输和恢复验收。
+- Reference：基于固定 MO `f964de9b…` 的 snapshot/clone parser、frontend 与 Data Branch 设计，记录其表/库/账号/集群层级、跨账号 `TO ACCOUNT` 及 branch protect snapshot 的 MVCC 历史保留机制；未采用“MO 只有表级分支”的说法。
+- Validation / Limitations：仅文档变更，检查内部链接和 diff；不实现统一事务、Data Branch、分布式或存储底座改动，不预选技术栈。当前仍无 snapshot/PITR/Data Branch 实现，redb 不代表低成本整体分支；未运行产品测试、官方全量或历史长清单，未修改官方输入/tester，未触碰 MO 容器、生产数据或 target。
+
 ### 2026-11-14 — 事务存储设计取舍与候选采用门禁
 
 - Added/Changed：扩充 [ADR 0122](docs/adr/0122-single-node-transaction-evolution.md)，按单写与锁、持久事务身份/unknown、自主序号、COW/WAL、部署拓扑、隔离报告、执行/存储形态七项记录固定 MO 证据、保留/不沿用/待验证理由、最小迁移边界及验证失败条件。新增 redb/SQLite/PostgreSQL/TiKV/DuckDB/DataFusion/Neon/raft-rs 分场景候选登记，核对许可证和维护成本；同步 ADR 0002/0004、架构及拓扑评估的交叉引用，明确完整 MO 对外能力范围不缩减。

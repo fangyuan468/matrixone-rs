@@ -113,6 +113,8 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 所有客户端实际使用的变量和协议能力必须识别，不支持时明确拒绝。
 账号元数据持久化与 Go 策略保持唯一来源；禁止出现绕过租户过滤的管理捷径。
 
+后续统一事务目标：同一 MO 体系内，跨数据库及跨显式授权租户的一个事务共享一致快照并整体提交或回滚；授权执行上下文与数据租户身份分离，多连接各自提交或事后补偿不满足目标。当前会话绑定不可变单租户且只有单写许可，没有该实现；单机阶段仅遵守 [ADR 0122](adr/0122-single-node-transaction-evolution.md) 的身份、快照和提交边界，稳定后再按事务历史、授权和故障矩阵专项实现。跨实例 Data Branch 不扩展为跨独立实例分布式事务。
+
 ## P3 — OLAP 与资源控制
 
 普通 SELECT DISTINCT 已有[有界子集](adr/0104-select-distinct.md)，复用分组相等键，支持有限排序、聚合结果和派生来源；完整排序规则、向量/JSON 去重、持久视图和 spill 仍待实现。阶段原文件结果不能代替全量验收。
@@ -135,11 +137,16 @@ CREATE/DROP/ALTER VIEW 的[数据库权限授撤子集](adr/0062-view-privileges
 
 ## P5 — 历史与生态能力
 
-补齐导入导出、外部 Stage、备份/增量恢复、快照、PITR、分支/合并、publication/subscription、所需 CDC、UDF/过程与其余扩展函数。
+补齐导入导出、外部 Stage、备份/增量恢复、快照、PITR、Data Branch、publication/subscription、所需 CDC、UDF/过程与其余扩展函数；分支合并另行设计和验收，不属于当前分支目标。
 各项可独立立设计，但共享提交事实、权限与保留水位；具体协议与行为尚需补充取证。
 
+固定 MO `f964de9b…` 已有[表/库/账号/集群 snapshot](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/parsers/tree/snapshot.go) 与[同层级 clone、跨账号 `TO ACCOUNT`](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/pkg/sql/parsers/tree/clone.go)，Data Branch 也以[保护 snapshot 钉住分支时间点、防止 GC 回收所需 MVCC 历史](https://github.com/matrixorigin/matrixone/blob/f964de9bf3494da9afed7e001f0b44ba23b6f8eb/docs/design/data_branch_protect_snapshot.md)；后续应对齐并复用这些一致点和保留机制，不能将 MO 描述为只有表级分支。
+
+单机稳定后的增强重点是易用的租户级、实例级整体可写分支，尤其跨实例分支：统一一致时间点，覆盖元数据、数据、序号及依赖闭包，保证源写与分支写隔离且源回收不损分支；同时验收源版本保留/GC、权限/凭据/外部任务安全处理、格式兼容、传输加密和恢复验证，不盲目复制生产凭据或定时任务。分支与备份、恢复、复制、合并分别定义，逐表复制不代表整体分支，不对生产数据执行分支操作。
+当前没有 Data Branch、snapshot 或 PITR 实现，redb COW 不代表已具备低成本整体分支；`mors.redb` 与 `sequences.redb` 必须纳入同一分支/恢复点。现在只保留 [ADR 0122](adr/0122-single-node-transaction-evolution.md) 边界，稳定后依次实现隔离环境的一致点与依赖闭包、保留/GC、跨实例传输及恢复验证，不预选技术栈或改动存储底座。
+
 门禁：导入失败恢复、备份一致点、恢复后索引与目录校验、时间线/分支冲突、GC 不越保留水位、位点重放及外部代码权限/资源测试。
-不能用文件复制成功证明备份可用；不能用 MVCC 版本存在证明 PITR 或分支合并正确。
+不能用文件复制成功证明备份可用；不能用 MVCC 版本存在证明 PITR、整体分支或分支合并正确。
 
 ## P6 — 分布式能力
 
