@@ -7,6 +7,7 @@ pub(crate) fn supports(name: &str) -> bool {
     matches!(
         name,
         "from_unixtime"
+            | "unix_timestamp"
             | "to_date"
             | "str_to_date"
             | "date"
@@ -85,6 +86,43 @@ fn string_kind(kind: &Kind) -> bool {
 }
 
 pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<Kind> {
+    if name == "unix_timestamp" {
+        return match values {
+            [] => Ok(Kind::Int),
+            [value] => {
+                let mut literal = *value;
+                while let Expr::Nested(inner) = literal {
+                    literal = inner;
+                }
+                match (&kinds[0], literal) {
+                    (Kind::Timestamp(_), _) => Ok(Kind::Int),
+                    (kind, Expr::Value(Value::Null)) if kind.is_text() => Ok(Kind::Decimal(38, 6)),
+                    (
+                        kind,
+                        Expr::Value(
+                            Value::SingleQuotedString(value) | Value::DoubleQuotedString(value),
+                        ),
+                    ) if kind.is_text() => {
+                        if value
+                            .rsplit_once('.')
+                            .is_some_and(|(_, fraction)| !fraction.is_empty())
+                        {
+                            Ok(Kind::Decimal(38, 6))
+                        } else {
+                            Ok(Kind::Int)
+                        }
+                    }
+                    (kind, _) if kind.is_text() => Ok(Kind::Decimal(38, 6)),
+                    _ => Err(Error::unsupported(
+                        "UNIX_TIMESTAMP requires no argument, TIMESTAMP or a string",
+                    )),
+                }
+            }
+            _ => Err(Error::unsupported(
+                "UNIX_TIMESTAMP accepts at most one argument",
+            )),
+        };
+    }
     if name == "utc_timestamp" {
         let scale = match values {
             [] => 0,
@@ -190,6 +228,59 @@ pub(crate) fn utc_timestamp(now: std::time::SystemTime, scale: usize) -> Result<
     Ok(Cell::DateTime(
         time.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
     ))
+}
+
+pub(crate) fn unix_timestamp(
+    now: std::time::SystemTime,
+    value: Option<Cell>,
+    result: &Kind,
+    zone: &crate::time_zone::TimeZone,
+) -> Result<Cell> {
+    let Some(value) = value else {
+        let seconds = now
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| bad("invalid UTC clock"))?
+            .as_secs();
+        return Ok(Cell::Int(
+            i64::try_from(seconds).map_err(|_| bad("UTC clock out of range"))?,
+        ));
+    };
+    if value == Cell::Null {
+        return Ok(Cell::Null);
+    }
+    let utc = if let Cell::Timestamp(value) = value {
+        let seconds = crate::timestamp::primary(&value)?.div_euclid(1_000_000);
+        return if seconds < 0 {
+            Ok(Cell::Null)
+        } else {
+            Ok(Cell::Int(seconds))
+        };
+    } else {
+        let Cell::Text(value) = value else {
+            return Err(Error::unsupported(
+                "UNIX_TIMESTAMP input type is not implemented",
+            ));
+        };
+        let Some(local) = crate::datetime::parse(&value, 6) else {
+            return Ok(Cell::Null);
+        };
+        let local = chrono::NaiveDateTime::parse_from_str(&local, "%Y-%m-%d %H:%M:%S%.6f")
+            .map_err(|_| bad("invalid UNIX_TIMESTAMP datetime"))?;
+        zone.to_utc(local)?.and_utc()
+    };
+    let seconds = utc.timestamp();
+    if seconds < 0 {
+        return Ok(Cell::Null);
+    }
+    if *result == Kind::Decimal(38, 6) {
+        let micros = utc.timestamp_subsec_micros();
+        if seconds == 0 && micros == 0 {
+            return Ok(Cell::Null);
+        }
+        Ok(Cell::Decimal(format!("{seconds}.{micros:06}")))
+    } else {
+        Ok(Cell::Int(seconds))
+    }
 }
 
 pub(crate) fn date_format(

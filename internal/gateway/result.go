@@ -29,6 +29,21 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 	rs := mysql.NewResultset(len(reply.Columns))
 	for i, col := range reply.Columns {
 		field := &mysql.Field{Name: []byte(col.Name), Charset: 63, ColumnLength: 20, Flag: mysql.NUM_FLAG | mysql.BINARY_FLAG}
+		setFloatDisplay := func() error {
+			if col.Length != nil {
+				if *col.Length > 255 {
+					return fmt.Errorf("invalid native floating display width")
+				}
+				field.ColumnLength = *col.Length
+			}
+			if col.Scale != nil {
+				if *col.Scale > 30 || (col.Length != nil && *col.Scale > *col.Length) {
+					return fmt.Errorf("invalid native floating display scale")
+				}
+				field.Decimal = uint8(*col.Scale)
+			}
+			return nil
+		}
 		switch col.Kind {
 		case "int", "uint64":
 			field.Type = mysql.MYSQL_TYPE_LONGLONG
@@ -58,10 +73,18 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 			field.Type = mysql.MYSQL_TYPE_DOUBLE
 			field.ColumnLength = 53
 			field.Flag = 0
+			if col.Kind == "float" {
+				if err := setFloatDisplay(); err != nil {
+					return nil, err
+				}
+			}
 		case "float32":
 			field.Type = mysql.MYSQL_TYPE_FLOAT
 			field.ColumnLength = 23
 			field.Flag = 0
+			if err := setFloatDisplay(); err != nil {
+				return nil, err
+			}
 		case "decimal":
 			if col.Length == nil || col.Scale == nil || *col.Length < 1 || *col.Length > 65 || *col.Scale > *col.Length {
 				return nil, fmt.Errorf("invalid native DECIMAL precision or scale")
@@ -299,13 +322,13 @@ func encodeCell(cell kernel.Cell, column kernel.Column, binaryRow bool) ([]byte,
 			if binaryRow {
 				return binary.LittleEndian.AppendUint32(nil, math.Float32bits(narrow)), nil
 			}
-			text = strconv.AppendFloat(nil, n, 'g', -1, 32)
+			text = strconv.AppendFloat(nil, n, 'f', -1, 32)
 			break
 		}
 		if binaryRow {
 			return binary.LittleEndian.AppendUint64(nil, math.Float64bits(n)), nil
 		}
-		text = strconv.AppendFloat(nil, n, 'g', -1, 64)
+		text = strconv.AppendFloat(nil, n, 'f', -1, 64)
 	case "text":
 		if kind != "text" && kind != "char" && kind != "varchar" && kind != "catalog" && kind != "catalog_collation" {
 			return nil, fmt.Errorf("text/schema mismatch")

@@ -861,6 +861,14 @@ fn validate_expr_with(
                 })
                 .collect::<Result<Vec<_>>>()?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
+                "date_add" | "date_sub"
+                    if values.len() == 2
+                        && matches!(unparenthesized(values[1]), Expr::Value(Value::Null)) =>
+                {
+                    Err(bad(
+                        "SQL syntax error: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'null)' at line 1",
+                    ))
+                }
                 name if crate::scalar_math::supports(name) => {
                     crate::scalar_math::validate(name, &values, &kinds)
                 }

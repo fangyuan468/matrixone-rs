@@ -133,11 +133,20 @@ pub(crate) struct ColumnDefault {
     pub display: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct FloatDisplay {
+    pub precision: usize,
+    // None is MO's Scale=-1: display width without fixed-scale assignment.
+    pub scale: Option<usize>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Field {
     pub name: String,
     pub kind: Kind,
     pub nullable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub float_display: Option<FloatDisplay>,
     #[serde(default)]
     pub auto_increment: bool,
     // Legacy schemas use the column position as their sidecar counter key.
@@ -180,6 +189,17 @@ pub struct Column {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale: Option<usize>,
 }
+impl Field {
+    pub(crate) fn result_column(&self, name: String) -> Column {
+        let mut column = Column::new(name, &self.kind);
+        if let Some(display) = self.float_display {
+            column.length = Some(display.precision);
+            column.scale = display.scale;
+        }
+        column
+    }
+}
+
 impl Column {
     pub(crate) fn new(name: String, kind: &Kind) -> Self {
         Self {

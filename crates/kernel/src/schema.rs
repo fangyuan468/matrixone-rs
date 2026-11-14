@@ -93,6 +93,72 @@ pub(crate) fn vector_kind(data_type: &DataType) -> Result<Kind> {
         "type {data_type} is not implemented"
     )))
 }
+fn float_declaration(data_type: &DataType) -> Result<Option<(Kind, Option<FloatDisplay>)>> {
+    let (name, precision, scale) = match data_type {
+        DataType::Double | DataType::DoublePrecision => {
+            return Ok(Some((Kind::Float, None)));
+        }
+        DataType::Float(None) => return Ok(Some((Kind::Float32, None))),
+        DataType::Float(Some(precision)) => ("float", *precision, None),
+        DataType::Custom(name, sizes)
+            if name.0.len() == 1
+                && name.0[0].quote_style.is_none()
+                && matches!(
+                    name.0[0].value.to_ascii_lowercase().as_str(),
+                    "float" | "double"
+                )
+                && (1..=2).contains(&sizes.len()) =>
+        {
+            let precision = sizes[0]
+                .parse::<u64>()
+                .map_err(|_| bad("invalid floating display width"))?;
+            let scale = sizes
+                .get(1)
+                .map(|value| {
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| bad("invalid floating display scale"))
+                })
+                .transpose()?;
+            (
+                if name.0[0].value.eq_ignore_ascii_case("float") {
+                    "float"
+                } else {
+                    "double"
+                },
+                precision,
+                scale,
+            )
+        }
+        _ => return Ok(None),
+    };
+    if precision > 255 {
+        return Err(bad(format!(
+            "Display width for {name} out of range (max = 255)"
+        )));
+    }
+    if scale.is_some_and(|scale| scale > 30) {
+        return Err(bad(format!(
+            "Display scale for {name} out of range (max = 30)"
+        )));
+    }
+    if scale.is_some_and(|scale| scale > precision) {
+        return Err(bad(
+            "For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'a'))",
+        ));
+    }
+    let kind = if name == "float" && precision < 24 {
+        Kind::Float32
+    } else {
+        Kind::Float
+    };
+    let display = (precision != 0 || scale.is_some()).then_some(FloatDisplay {
+        precision: precision as usize,
+        scale: scale.map(|scale| scale as usize),
+    });
+    Ok(Some((kind, display)))
+}
+
 pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Result<Schema> {
     if create.columns.is_empty() || create.columns.len() > 64 {
         return Err(Error::unsupported("table requires 1..64 columns"));
@@ -109,80 +175,83 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
         if column.collation.is_some() {
             return Err(Error::unsupported("column collation is not implemented"));
         }
-        let kind = match &column.data_type {
-            DataType::Bool | DataType::Boolean => Kind::Bool,
-            DataType::BigInt(width) if valid_integer_width(*width) => Kind::Int,
-            DataType::UnsignedBigInt(width) if valid_integer_width(*width) => Kind::Uint64,
-            DataType::Int(width) | DataType::Integer(width) if valid_integer_width(*width) => {
-                Kind::Int32
-            }
-            DataType::UnsignedInt(width) | DataType::UnsignedInteger(width)
-                if valid_integer_width(*width) =>
-            {
-                Kind::Uint32
-            }
-            DataType::MediumInt(width) if valid_integer_width(*width) => Kind::Int24,
-            DataType::UnsignedMediumInt(width) if valid_integer_width(*width) => Kind::Uint24,
-            DataType::TinyInt(width) if valid_integer_width(*width) => Kind::Int8,
-            DataType::UnsignedTinyInt(width) if valid_integer_width(*width) => Kind::Uint8,
-            DataType::SmallInt(width) if valid_integer_width(*width) => Kind::Int16,
-            DataType::UnsignedSmallInt(width) if valid_integer_width(*width) => Kind::Uint16,
-            DataType::Double | DataType::DoublePrecision => Kind::Float,
-            DataType::Float(None) => Kind::Float32,
-            DataType::Decimal(_) | DataType::Numeric(_) | DataType::Dec(_) => {
-                crate::decimal::target(&column.data_type)?.unwrap()
-            }
-            DataType::Date => Kind::Date,
-            DataType::JSON => Kind::Json,
-            DataType::Datetime(scale) => Kind::DateTime(crate::datetime::precision(*scale)?),
-            DataType::Time(scale, TimezoneInfo::None) => {
-                Kind::Time(crate::time::precision(*scale)?)
-            }
-            DataType::Timestamp(scale, TimezoneInfo::None) => {
-                Kind::Timestamp(crate::datetime::precision(*scale)?)
-            }
-            // MO normalizes every TEXT spelling to the same internal type.
-            DataType::Text | DataType::TinyText | DataType::MediumText | DataType::LongText => {
-                Kind::Text
-            }
-            DataType::Char(length) => {
-                let length = match length {
-                    None => 1,
-                    Some(CharacterLength::IntegerLength { length, unit: None }) => *length,
-                    _ => {
-                        return Err(Error::unsupported(
-                            "CHAR length units/MAX are not implemented",
+        let float = float_declaration(&column.data_type)?;
+        let kind = if let Some((kind, _)) = &float {
+            kind.clone()
+        } else {
+            match &column.data_type {
+                DataType::Bool | DataType::Boolean => Kind::Bool,
+                DataType::BigInt(width) if valid_integer_width(*width) => Kind::Int,
+                DataType::UnsignedBigInt(width) if valid_integer_width(*width) => Kind::Uint64,
+                DataType::Int(width) | DataType::Integer(width) if valid_integer_width(*width) => {
+                    Kind::Int32
+                }
+                DataType::UnsignedInt(width) | DataType::UnsignedInteger(width)
+                    if valid_integer_width(*width) =>
+                {
+                    Kind::Uint32
+                }
+                DataType::MediumInt(width) if valid_integer_width(*width) => Kind::Int24,
+                DataType::UnsignedMediumInt(width) if valid_integer_width(*width) => Kind::Uint24,
+                DataType::TinyInt(width) if valid_integer_width(*width) => Kind::Int8,
+                DataType::UnsignedTinyInt(width) if valid_integer_width(*width) => Kind::Uint8,
+                DataType::SmallInt(width) if valid_integer_width(*width) => Kind::Int16,
+                DataType::UnsignedSmallInt(width) if valid_integer_width(*width) => Kind::Uint16,
+                DataType::Decimal(_) | DataType::Numeric(_) | DataType::Dec(_) => {
+                    crate::decimal::target(&column.data_type)?.unwrap()
+                }
+                DataType::Date => Kind::Date,
+                DataType::JSON => Kind::Json,
+                DataType::Datetime(scale) => Kind::DateTime(crate::datetime::precision(*scale)?),
+                DataType::Time(scale, TimezoneInfo::None) => {
+                    Kind::Time(crate::time::precision(*scale)?)
+                }
+                DataType::Timestamp(scale, TimezoneInfo::None) => {
+                    Kind::Timestamp(crate::datetime::precision(*scale)?)
+                }
+                // MO normalizes every TEXT spelling to the same internal type.
+                DataType::Text | DataType::TinyText | DataType::MediumText | DataType::LongText => {
+                    Kind::Text
+                }
+                DataType::Char(length) => {
+                    let length = match length {
+                        None => 1,
+                        Some(CharacterLength::IntegerLength { length, unit: None }) => *length,
+                        _ => {
+                            return Err(Error::unsupported(
+                                "CHAR length units/MAX are not implemented",
+                            ));
+                        }
+                    };
+                    if length > 255 {
+                        return Err(Error::new(
+                            1690,
+                            "22001",
+                            "data out of range: data type char,  typeLen is over the MaxCharLen: 255",
                         ));
                     }
-                };
-                if length > 255 {
-                    return Err(Error::new(
-                        1690,
-                        "22001",
-                        "data out of range: data type char,  typeLen is over the MaxCharLen: 255",
-                    ));
+                    Kind::Char(length as usize)
                 }
-                Kind::Char(length as usize)
-            }
-            DataType::Varchar(length) => {
-                let length = match length {
-                    None => 65535,
-                    Some(CharacterLength::IntegerLength { length, unit: None }) => *length,
-                    _ => {
-                        return Err(Error::unsupported(
-                            "VARCHAR length units/MAX are not implemented",
-                        ));
+                DataType::Varchar(length) => {
+                    let length = match length {
+                        None => 65535,
+                        Some(CharacterLength::IntegerLength { length, unit: None }) => *length,
+                        _ => {
+                            return Err(Error::unsupported(
+                                "VARCHAR length units/MAX are not implemented",
+                            ));
+                        }
+                    };
+                    if !(1..=65535).contains(&length) {
+                        return Err(Error::unsupported("VARCHAR length must be 1..65535"));
                     }
-                };
-                if !(1..=65535).contains(&length) {
-                    return Err(Error::unsupported("VARCHAR length must be 1..65535"));
+                    Kind::Varchar(length as usize)
                 }
-                Kind::Varchar(length as usize)
+                _ => match crate::string_cast::target(&column.data_type, false)? {
+                    Some(kind) => kind,
+                    None => vector_kind(&column.data_type)?,
+                },
             }
-            _ => match crate::string_cast::target(&column.data_type, false)? {
-                Some(kind) => kind,
-                None => vector_kind(&column.data_type)?,
-            },
         };
         let mut nullable = true;
         let mut auto_increment = false;
@@ -250,6 +319,7 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
             kind,
             nullable,
             auto_increment,
+            float_display: float.and_then(|(_, display)| display),
             sequence_slot: None,
             default: None,
             comment,
@@ -666,6 +736,13 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
         (kind, value) if kind.is_binary() || kind.is_text() => {
             crate::string_cast::assignment(value, kind)
         }
+        (kind @ (Kind::Float | Kind::Float32), value)
+            if field
+                .float_display
+                .is_some_and(|display| display.precision > 0 && display.scale.is_some()) =>
+        {
+            fixed_float(value, kind, field.float_display.unwrap())
+        }
         (Kind::Int, v @ Cell::Int(_)) | (Kind::Float, v @ Cell::Float(_)) => Ok(v),
         (Kind::Uint64, v @ Cell::UInt(_)) => Ok(v),
         (kind, value @ Cell::UInt(_)) if kind.is_integer() => {
@@ -724,6 +801,43 @@ pub(crate) fn coerce(value: Cell, field: &Field) -> Result<Cell> {
             "22003",
             format!("value is out of range or has wrong type for {}", field.name),
         )),
+    }
+}
+
+fn fixed_float(value: Cell, kind: &Kind, display: FloatDisplay) -> Result<Cell> {
+    let origin = match &value {
+        Cell::Int(value) => value.to_string(),
+        Cell::UInt(value) => value.to_string(),
+        Cell::Float(value) => value.to_string(),
+        Cell::Decimal(value) | Cell::Text(value) => value.clone(),
+        _ => String::new(),
+    };
+    let Cell::Float(number) = crate::numeric_cast::cast(value, &Kind::Float)? else {
+        unreachable!()
+    };
+    let scale = display.scale.unwrap() as i32;
+    let pow = 10f64.powi(scale);
+    let max = 10f64.powi(display.precision as i32 - scale) - 1.0 / pow;
+    let range = || {
+        Error::new(
+            1690,
+            "22001",
+            format!("data out of range: data type float, value '{origin}'"),
+        )
+    };
+    // MO checks the source, then floor plus rounded positive fraction. The
+    // floor formulation is observably different for negative half-way values.
+    if number < -max || number > max {
+        return Err(range());
+    }
+    let rounded = number.floor() + ((number - number.floor()) * pow).round() / pow;
+    if !rounded.is_finite() || rounded < -max || rounded > max {
+        return Err(range());
+    }
+    if *kind == Kind::Float32 {
+        float32(rounded)
+    } else {
+        Ok(Cell::Float(rounded))
     }
 }
 

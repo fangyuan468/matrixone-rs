@@ -132,7 +132,9 @@ pub(super) fn materialize(
             .fields
             .iter()
             .zip(&actual.fields)
-            .any(|(expected, actual)| expected.kind != actual.kind)
+            .any(|(expected, actual)| {
+                expected.kind != actual.kind || expected.float_display != actual.float_display
+            })
     {
         return Err(storage(
             "INSERT SELECT source schema changed during execution",

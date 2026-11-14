@@ -257,6 +257,7 @@ impl Binder<'_, '_> {
             auto_increment: false,
             sequence_slot: None,
             default: None,
+            float_display: None,
             comment: String::new(),
         });
         Expr::Identifier(Ident::new(name))

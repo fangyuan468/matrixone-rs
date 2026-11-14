@@ -19,6 +19,7 @@ pub(crate) fn show_names(
             auto_increment: false,
             sequence_slot: None,
             default: None,
+            float_display: None,
             comment: String::new(),
         }],
         primary: None,
@@ -161,8 +162,9 @@ pub(crate) fn show_index(
     })
 }
 
-fn type_name(kind: &Kind, show_create: bool) -> String {
-    match (kind, show_create) {
+fn type_name(field: &Field, show_create: bool) -> String {
+    let kind = &field.kind;
+    let name = match (kind, show_create) {
         (Kind::Binary, _) => "binary".into(),
         (Kind::FixedBinary(n), true) => format!("binary({n})"),
         (Kind::Varbinary(n), true) => format!("varbinary({n})"),
@@ -219,7 +221,28 @@ fn type_name(kind: &Kind, show_create: bool) -> String {
         (Kind::Varchar(n), false) => format!("VARCHAR({n})"),
         (Kind::Vector(n), false) => format!("VECF32({n})"),
         (Kind::Vector64(n), false) => format!("VECF64({n})"),
+    };
+    if let Some(display) = field.float_display {
+        let base = if *kind == Kind::Float32 {
+            if show_create { "float" } else { "FLOAT" }
+        } else if show_create {
+            "double"
+        } else {
+            "DOUBLE"
+        };
+        if show_create {
+            if display.precision > 0
+                && let Some(scale) = display.scale
+            {
+                return format!("{base}({},{scale})", display.precision);
+            }
+        } else if let Some(scale) = display.scale {
+            return format!("{base}({},{scale})", display.precision);
+        } else {
+            return format!("{base}({})", display.precision);
+        }
     }
+    name
 }
 
 pub(crate) fn describe(
@@ -249,7 +272,7 @@ pub(crate) fn describe(
             .map(|(index, field)| {
                 let mut row = vec![
                     Cell::Text(field.name.clone()),
-                    Cell::Text(type_name(&field.kind, false)),
+                    Cell::Text(type_name(field, false)),
                 ];
                 if full {
                     row.push(Cell::Null);
@@ -330,7 +353,7 @@ pub(crate) fn show_create(
             .fields
             .iter()
             .map(|field| {
-                let mut definition = format!("  `{}` {}", field.name, type_name(&field.kind, true));
+                let mut definition = format!("  `{}` {}", field.name, type_name(field, true));
                 if field.auto_increment {
                     definition.push_str(" NOT NULL AUTO_INCREMENT");
                 } else {

@@ -305,6 +305,7 @@ fn parse_with_dialect(sql: &str, legacy: bool, canonical: bool) -> Result<Statem
             }
         }
         normalize_cast_integer_aliases(sql, &mut tokens)?;
+        normalize_float_declaration_tokens(&mut tokens);
         for token in &mut tokens {
             if let Token::Word(word) = &token.token
                 && word.quote_style.is_none()
@@ -338,7 +339,10 @@ fn parse_with_dialect(sql: &str, legacy: bool, canonical: bool) -> Result<Statem
     if statements.len() != 1 {
         return Err(Error::unsupported("exactly one SQL statement is required"));
     }
-    let statement = statements.remove(0);
+    let mut statement = statements.remove(0);
+    if !legacy {
+        restore_float_declarations(&mut statement);
+    }
     if statement.visit(&mut ExpressionDepth(0)).is_break() {
         return Err(bad(EXPRESSION_DEPTH_ERROR));
     }
@@ -488,6 +492,149 @@ fn normalize_cast_integer_aliases(sql: &str, tokens: &mut Vec<TokenWithSpan>) ->
         tokens.remove(integer);
     }
     Ok(())
+}
+
+// sqlparser 0.53 has FLOAT(M) but unit DOUBLE, so neither native variant can
+// retain MO's FLOAT/DOUBLE(M,D). Carry declaration arguments through a
+// transient custom type, then restore a canonical AST before shape validation.
+fn normalize_float_declaration_tokens(tokens: &mut Vec<TokenWithSpan>) {
+    let positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            (!matches!(token.token, Token::Whitespace(_) | Token::EOF)).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    let word = |index: usize, name: &str| {
+        matches!(&tokens[index].token, Token::Word(word)
+            if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(name))
+    };
+    let first = positions.first().copied();
+    let ddl = first.is_some_and(|first| {
+        if word(first, "alter") {
+            positions.get(1).is_some_and(|index| word(*index, "table"))
+        } else if word(first, "create") {
+            positions
+                .iter()
+                .copied()
+                .take_while(|index| !matches!(tokens[*index].token, Token::LParen))
+                .any(|index| word(index, "table"))
+        } else {
+            false
+        }
+    });
+    if !ddl {
+        return;
+    }
+    let mut replacements = Vec::new();
+    for (n, start) in positions.iter().copied().enumerate() {
+        let Some(name) = ["float", "double"]
+            .into_iter()
+            .find(|name| word(start, name))
+        else {
+            continue;
+        };
+        let Some(open) = positions.get(n + 1).copied() else {
+            continue;
+        };
+        if tokens[open].token != Token::LParen {
+            continue;
+        }
+        let Some(precision) = positions.get(n + 2).copied() else {
+            continue;
+        };
+        let Token::Number(precision_value, _) = &tokens[precision].token else {
+            continue;
+        };
+        if precision_value.is_empty() || !precision_value.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let mut scale = None;
+        if positions
+            .get(n + 3)
+            .is_some_and(|index| tokens[*index].token == Token::Comma)
+        {
+            let Some(scale_index) = positions.get(n + 4).copied() else {
+                continue;
+            };
+            let Token::Number(value, _) = &tokens[scale_index].token else {
+                continue;
+            };
+            if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            scale = Some((scale_index, value));
+        }
+        let consumed = if scale.is_some() { 5 } else { 3 };
+        let Some(close) = positions.get(n + consumed).copied() else {
+            continue;
+        };
+        if tokens[close].token != Token::RParen {
+            continue;
+        }
+        let mut value = format!("__mors_{name}_{precision_value}");
+        if let Some((_, scale)) = scale {
+            value.push('_');
+            value.push_str(scale);
+        }
+        replacements.push((start, close, value));
+    }
+    for (start, close, value) in replacements.into_iter().rev() {
+        let mut replacement = tokens[start].clone();
+        replacement.token = Token::Word(Word {
+            value,
+            quote_style: None,
+            keyword: Keyword::NoKeyword,
+        });
+        tokens.splice(start..=close, [replacement]);
+    }
+}
+
+fn restore_float_declaration(data_type: &mut DataType) {
+    let DataType::Custom(name, sizes) = data_type else {
+        return;
+    };
+    if name.0.len() != 1 || name.0[0].quote_style.is_some() || !sizes.is_empty() {
+        return;
+    }
+    let value = &name.0[0].value;
+    let Some((base, arguments)) = ["float", "double"].into_iter().find_map(|base| {
+        value
+            .strip_prefix(&format!("__mors_{base}_"))
+            .map(|args| (base, args))
+    }) else {
+        return;
+    };
+    let arguments = arguments.split('_').collect::<Vec<_>>();
+    if !(1..=2).contains(&arguments.len())
+        || arguments
+            .iter()
+            .any(|value| value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return;
+    }
+    *data_type = DataType::Custom(
+        ObjectName(vec![Ident::new(base)]),
+        arguments.into_iter().map(str::to_owned).collect(),
+    );
+}
+
+fn restore_float_declarations(statement: &mut Statement) {
+    match statement {
+        Statement::CreateTable(create) => {
+            for column in &mut create.columns {
+                restore_float_declaration(&mut column.data_type);
+            }
+        }
+        Statement::AlterTable { operations, .. } => {
+            for operation in operations {
+                if let AlterTableOperation::AddColumn { column_def, .. } = operation {
+                    restore_float_declaration(&mut column_def.data_type);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn tokenize(sql: &str, legacy: bool) -> Result<Vec<TokenWithSpan>> {

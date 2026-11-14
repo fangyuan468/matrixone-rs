@@ -394,19 +394,26 @@ fn column_string_cast_errors_preserve_source_types_and_statement_atomicity() {
             vec![vec![text("old")]]
         );
     }
-    // Column diagnostics must not mislabel constants or change the separate
-    // direct VALUES, explicit CAST, numeric, or invalid UTF-8 error paths.
+    // Row and non-VALUES diagnostics must not change. VALUES constant vectors
+    // use formatCastError, distinct from SetInsertValueString for literals.
     for query in [
         "UPDATE cast_source SET dst='four'",
         "UPDATE cast_source SET dst=REPEAT('x',4)",
         "INSERT INTO cast_target SELECT REPEAT('x',4) FROM cast_source",
-        "INSERT INTO cast_target VALUES(REPEAT('x',4))",
         "UPDATE cast_source SET dst=CAST(src AS CHAR(3))",
         "UPDATE cast_source SET dst=id+1000",
     ] {
         let error = s.execute(query, &[], false).unwrap_err();
         assert_eq!(error.code, 1406, "{query}: {error:?}");
     }
+    let error = s
+        .execute("INSERT INTO cast_target VALUES(REPEAT('x',4))", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (20101, "HY000"));
+    assert_eq!(
+        error.message,
+        "internal error: Can't cast 'xxxx' from VARCHAR type to CHAR type. Src length 4 is larger than Dest length 3"
+    );
     let error = s
         .execute("UPDATE cast_source SET dst=?", &[text("four")], false)
         .unwrap_err();

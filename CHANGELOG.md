@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — INSERT 函数与固定精度浮点
+
+- Added/Fixed：VALUES 常量表达式转换诊断、UNIX_TIMESTAMP 重载、DATE_ADD/DATE_SUB NULL 语法诊断，以及 FLOAT/DOUBLE(M,D) 声明、舍入、范围检查和全链路显示元数据；持久格式升至 v64，C ABI 与协议包结构不变。
+- Validation：同一 `2da7f4d5…` 仅回放未改 `dml/insert/insert_with_function.sql`，从旧二进制 40/9/0/0 转为 **49/0/0/0**，新增原 34 严格完整 1 份。8 组类型声明与 6 组时间戳固定 MO 探针、12 Rust、4 Go（含普通/预处理客户端）及 build/Clippy/fmt/inventory/diff check 通过。
+- Limitations：其余 33 份原目标和全部其他 1008 份未执行，字符串整块未验收。epoch 前 Decimal128 wrapping、仅 M 完整 wire 和全部宽松转换未接受；未跑 make check/1009/历史长清单。无新增依赖、配置、部署或 ABI 变化，未触碰容器。[逐文件与审计](docs/mo-regression.md#2026-11-14-insert-函数与固定精度浮点)。
+
 ### 2026-11-14 — BASE64/SERIAL 与无别名单来源派生表
 
 - Added：有界 TO_BASE64/FROM_BASE64、SERIAL/SERIAL_FULL、SERIAL_EXTRACT 的真实 AS 类型语法；保留固定 MO 尾 NUL、类型与字节排序语义，安全解码不可信字节。

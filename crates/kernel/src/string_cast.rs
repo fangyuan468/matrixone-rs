@@ -136,7 +136,14 @@ pub(crate) fn insert_text(
         _ => None,
     };
     let Some(literal) = literal else {
-        return convert(value, input, target, zone, false);
+        return convert_in(
+            value,
+            input,
+            target,
+            zone,
+            false,
+            AssignmentDiagnostic::Constant,
+        );
     };
     // The caller has already evaluated/validated numeric literals, including
     // the shared decimal scale and finite-float bounds.
@@ -166,6 +173,13 @@ pub(crate) fn insert_text(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssignmentDiagnostic {
+    Plain,
+    Constant,
+    Column,
+}
+
 pub(crate) fn convert(
     value: Cell,
     input: &Kind,
@@ -173,7 +187,14 @@ pub(crate) fn convert(
     zone: &crate::time_zone::TimeZone,
     explicit: bool,
 ) -> Result<Cell> {
-    convert_in(value, input, target, zone, explicit, false)
+    convert_in(
+        value,
+        input,
+        target,
+        zone,
+        explicit,
+        AssignmentDiagnostic::Plain,
+    )
 }
 
 // Row-dependent vectors use MO's column diagnostic. Constants retain their
@@ -185,7 +206,18 @@ pub(crate) fn convert_assignment(
     zone: &crate::time_zone::TimeZone,
     column: bool,
 ) -> Result<Cell> {
-    convert_in(value, input, target, zone, false, column)
+    convert_in(
+        value,
+        input,
+        target,
+        zone,
+        false,
+        if column {
+            AssignmentDiagnostic::Column
+        } else {
+            AssignmentDiagnostic::Plain
+        },
+    )
 }
 
 fn convert_in(
@@ -194,7 +226,7 @@ fn convert_in(
     target: &Kind,
     zone: &crate::time_zone::TimeZone,
     explicit: bool,
-    column: bool,
+    diagnostic: AssignmentDiagnostic,
 ) -> Result<Cell> {
     let Some(mut bytes) = bytes(value, input, zone)? else {
         return Ok(Cell::Null);
@@ -263,7 +295,7 @@ fn convert_in(
             "22001",
             format!("string value exceeds {n} characters"),
         );
-        return Err(assignment_overflow(error, &text, input, target, column));
+        return Err(assignment_overflow(error, &text, input, target, diagnostic));
     }
     Ok(Cell::Text(text))
 }
@@ -273,9 +305,9 @@ fn assignment_overflow(
     value: &str,
     input: &Kind,
     target: &Kind,
-    column: bool,
+    diagnostic: AssignmentDiagnostic,
 ) -> Error {
-    if !column {
+    if diagnostic == AssignmentDiagnostic::Plain {
         return error;
     }
     let input = match input {
@@ -293,11 +325,23 @@ fn assignment_overflow(
         Kind::Varchar(n) => ("VARCHAR", n),
         _ => return error,
     };
+    let message = if diagnostic == AssignmentDiagnostic::Column {
+        format!(
+            "Can't cast column from {input} type to {target} type because of one or more values in that column."
+        )
+    } else {
+        let display = value.trim_start_matches('[').trim_end_matches(']');
+        let mut short = display.chars().take(100).collect::<String>();
+        if display.chars().count() > 100 {
+            short.push_str("...");
+        }
+        format!("Can't cast '{short}' from {input} type to {target} type.")
+    };
     Error::new(
         20101,
         "HY000",
         format!(
-            "internal error: Can't cast column from {input} type to {target} type because of one or more values in that column. Src length {} is larger than Dest length {width}",
+            "internal error: {message} Src length {} is larger than Dest length {width}",
             value.len()
         ),
     )

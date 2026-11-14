@@ -1,0 +1,136 @@
+{
+  "recorded_at": "2026-11-14T04:46:06.327457+00:00",
+  "head_at_execution": "6879c8dfca100771b7a261c7187f183536c78f69",
+  "product_commit_at_execution": false,
+  "binary_sha256": "2da7f4d54e8baa1770c00542bf052e0ac8ba42a8fb2ddf4a6dc56b59d2ab31a8",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "official_case_result_unchanged": true,
+  "case_result_sha256": "e949f710ca0e28f9a65a2111ac1b551fa3be088f6c7b8c1e3a7d59a7d5921f81",
+  "selected": [
+    {
+      "file": "dml/insert/insert_with_function.sql",
+      "case_sha256": "f687553c3b4435e4a682d2d63942f3e9f381c4c8228aa9d94f3f69a61669c384",
+      "result_sha256": "805ef8e08a9455c2ea16cbc5b1bb0563cf4e05ed61b4a851553b3ffb13b5c0ce"
+    }
+  ],
+  "results": [
+    {
+      "file": "dml/insert/insert_with_function.sql",
+      "case_sha256": "f687553c3b4435e4a682d2d63942f3e9f381c4c8228aa9d94f3f69a61669c384",
+      "result_sha256": "805ef8e08a9455c2ea16cbc5b1bb0563cf4e05ed61b4a851553b3ffb13b5c0ce",
+      "status": "passed",
+      "infrastructure_blocked": false,
+      "counts": {
+        "total": 49,
+        "success": 49,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "evidence": "gg-insert-function-final-20261114",
+      "strict_complete": true
+    }
+  ],
+  "strict_complete_files": 1,
+  "passed_with_ignored_files": 0,
+  "file_status_counts": {
+    "passed": 1,
+    "failed": 0,
+    "upstream_ignored": 0,
+    "abnormal": 0,
+    "unexecuted": 0
+  },
+  "infrastructure_blocked_files": 0,
+  "records": [
+    {
+      "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+      "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+      "scope": "dml/insert/insert_with_function.sql",
+      "case_files": 1,
+      "case_result_sha256": "e949f710ca0e28f9a65a2111ac1b551fa3be088f6c7b8c1e3a7d59a7d5921f81",
+      "metadata_compared": true,
+      "known_issue_blocks_ignored": true,
+      "binary_sha256": "2da7f4d54e8baa1770c00542bf052e0ac8ba42a8fb2ddf4a6dc56b59d2ab31a8",
+      "tester_builtin_databases": [
+        "default",
+        "mo_catalog",
+        "mo_task",
+        "information_schema",
+        "mysql",
+        "system_metrics",
+        "system",
+        "query_result",
+        "mo_debug"
+      ],
+      "java": "see java-version.txt",
+      "fixture_user": "fixture",
+      "fixture_password_source": "synthetic",
+      "driver_timezone": "UTC",
+      "socket_timeout_ms": 6000,
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "timed_out": false,
+      "tester_exit_code": 0,
+      "seconds": 0.46030383463948965,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 49,
+        "success": 49,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "files": [
+        {
+          "file": "cases/dml/insert/insert_with_function.sql",
+          "total": 49,
+          "success": 49,
+          "failed": 0,
+          "ignored": 0,
+          "abnormal": 0
+        }
+      ],
+      "unreported_files": [],
+      "unexecuted_files": [],
+      "status": "passed",
+      "upstream_skipped_files": [],
+      "file_infrastructure_errors": {},
+      "global_infrastructure_errors": [],
+      "result_parser_diagnostics": [],
+      "infrastructure_errors": [],
+      "evidence": "gg-insert-function-final-20261114",
+      "wrapper_exit_code": 0,
+      "comparison_errors": "",
+      "first_mismatches": [],
+      "artifacts_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "a480eb64a3a1cfdd4ff7fb369faeaf26e19101f779035ff52272f3536479fce8",
+        "server.log": "5256506ad2c3aa5ed3971a7343bda07a40c9a2a89eda9ab626bcafcd308dad1b",
+        "success.txt": "1dfb8c9dc8b13c9fe018062e8168a1cae58d17c72248b63a9123e4c1678a0a2c",
+        "summary.json": "d9b6acffaf6cb2b322c24668809904e8af9f7468d9f7ba8dbf5ca3cb1e4531ed",
+        "tester.log": "000bc82ccfdc67efb2acf6b442595f836506914d140400f8661d27316d70d45e",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "selected_scope_accepted": true,
+  "accepted_insert_with_function_file": true,
+  "string_expansion_stage_accepted": false,
+  "original_34": {
+    "executed": 1,
+    "newly_strict_complete": 1,
+    "unexecuted": 33
+  },
+  "other_official_files_unexecuted": 1008,
+  "total_official_case_files": 1009,
+  "tester_state": {
+    "preexisting_diff_present": true,
+    "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+    "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b"
+  }
+}

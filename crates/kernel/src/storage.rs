@@ -34,6 +34,20 @@ pub(crate) fn validate_schema_version(tx: &WriteTransaction, version: u64) -> Re
             return Err(storage("Unicode schema name requires storage format v63"));
         }
         for field in &schema.fields {
+            if field.float_display.is_some() && version < 64 {
+                return Err(storage(
+                    "floating display metadata requires storage format v64",
+                ));
+            }
+            if let Some(display) = field.float_display
+                && (!matches!(field.kind, Kind::Float | Kind::Float32)
+                    || display.precision > 255
+                    || display
+                        .scale
+                        .is_some_and(|scale| scale > 30 || scale > display.precision))
+            {
+                return Err(storage("invalid persisted floating display metadata"));
+            }
             if !field.comment.is_empty() && version < 62 {
                 return Err(storage("column comment requires storage format v62"));
             }
@@ -199,6 +213,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        float_display: None,
                         comment: String::new(),
                     },
                     Field {
@@ -208,6 +223,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        float_display: None,
                         comment: String::new(),
                     },
                     Field {
@@ -217,6 +233,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        float_display: None,
                         comment: String::new(),
                     },
                     Field {
@@ -226,6 +243,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        float_display: None,
                         comment: String::new(),
                     },
                 ],
@@ -239,6 +257,7 @@ impl View<'_> {
                     kind: Kind::Varchar(300),
                     nullable: true,
                     auto_increment: false,
+                    float_display: None,
                     sequence_slot: None,
                     default: None,
                     comment: String::new(),
@@ -251,6 +270,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        float_display: None,
                         comment: String::new(),
                     }];
                     let names: &[&str] = if table == SystemTable::Database {
@@ -265,6 +285,7 @@ impl View<'_> {
                         auto_increment: false,
                         sequence_slot: None,
                         default: None,
+                        float_display: None,
                         comment: String::new(),
                     }));
                     fields

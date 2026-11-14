@@ -151,12 +151,13 @@ where
                     .fields
                 {
                     expressions.push(Expr::Identifier(Ident::new(&field.name)));
-                    columns.push(Column::new(field.name.clone(), &field.kind));
+                    columns.push(field.result_column(field.name.clone()));
                     fields.push(Field {
                         name: field.name.clone(),
                         kind: field.kind.clone(),
                         nullable: field.nullable,
                         auto_increment: false,
+                        float_display: field.float_display,
                         sequence_slot: None,
                         default: None,
                         comment: String::new(),
@@ -204,7 +205,24 @@ where
                         })
                         .unwrap_or_else(|| heading.to_string()),
                 };
-                let mut column = Column::new(name, &kind);
+                let float_display = match heading {
+                    Expr::Identifier(name) => schema.as_ref().and_then(|schema| {
+                        let index = crate::schema::field_index(schema, &name.value).ok()?;
+                        schema.fields[index].float_display
+                    }),
+                    _ => None,
+                };
+                let field = Field {
+                    name: name.clone(),
+                    kind: kind.clone(),
+                    nullable: true,
+                    auto_increment: false,
+                    float_display,
+                    sequence_slot: None,
+                    default: None,
+                    comment: String::new(),
+                };
+                let mut column = field.result_column(name);
                 if variable.is_some() {
                     column.kind = "system_bool".into();
                 } else if policy_variable.is_some() {
@@ -224,15 +242,7 @@ where
                 {
                     column.kind = "varchar".into();
                 }
-                fields.push(Field {
-                    name: column.name.clone(),
-                    kind,
-                    nullable: true,
-                    auto_increment: false,
-                    sequence_slot: None,
-                    default: None,
-                    comment: String::new(),
-                });
+                fields.push(field);
                 columns.push(column);
                 expressions.push(e.clone());
             }

@@ -903,6 +903,13 @@ pub(crate) fn eval(
                             crate::string_functions::expansion_value(values[0], &recurse)?,
                             context.time_zone,
                         )
+                    } else if name == "unix_timestamp" {
+                        crate::temporal_conversion::unix_timestamp(
+                            context.statement_time,
+                            values.first().map(|value| recurse(value)).transpose()?,
+                            &kind,
+                            context.time_zone,
+                        )
                     } else if matches!(name, "date" | "time" | "timestamp") {
                         let input = crate::bind::validate_expr_in(values[0], schema, context)?;
                         crate::temporal_conversion::unary(

@@ -1,5 +1,29 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 INSERT 函数与固定精度浮点
+
+Confirmed（INSERT function 子块，`2da7f4d5…`）：旧已交付二进制 `46e2ad26…` 的基线为 **40/9/0/0**；最终同一冻结二进制只回放 `dml/insert/insert_with_function.sql` 一份未改官方原文件，结果 **49/0/0/0**，严格完整新增 **1** 份，属于原 34。其余原 34 的 **33** 份及全部其他 **1008** 份未在最终候选执行；历史候选通过结果不相加，本轮未重跑旧 47 份清单。
+
+最终 SHA256 `2da7f4d54e8baa1770c00542bf052e0ac8ba42a8fb2ddf4a6dc56b59d2ab31a8`，执行时 HEAD `6879c8dfca100771b7a261c7187f183536c78f69`。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。
+
+| 官方原文件 | 基线成功/失败/忽略/异常 | 最终成功/失败/忽略/异常 | 本轮结论 |
+|---|---:|---:|---|
+| `dml/insert/insert_with_function.sql` | 40/9/0/0 | 49/0/0/0 | 新增严格完整；原 34 |
+
+用户可见变化：VALUES 中的常量表达式（非直接字面量）按固定 MO 常量向量转换诊断报告源值、来源类型和目标宽度；直接字面量、UPDATE 与 INSERT SELECT 的各自诊断路径保持独立。UNIX_TIMESTAMP 支持无参数、TIMESTAMP、文本及小数文本返回类型，复用 statement time、会话时区和微秒舍入；无效日期及负 epoch 整数返回 NULL。DATE_ADD/DATE_SUB 第二参数为 NULL 时保留官方语法错误。FLOAT/DOUBLE(M,D) 支持声明校验、FLOAT(24) 提升、写入范围检查与固定 scale 舍入，并将显示元数据贯穿直接列、视图、ALTER、INSERT SELECT、SHOW CREATE、DESCRIBE 和普通/预处理 wire。
+
+固定 MO `mysql_sql.y:13028–13087` 给出 M≤255、D≤30、D≤M 和 FLOAT 提升；`eval_expr_util.go::checkOverFlow/floatNumToFixFloat/SetInsertValueString` 与 `func_cast.go::formatCastError` 给出写入及诊断规则；`list_builtIn.go`、`func_builtin.go` 和 `timestamp.go` 给出 UNIX_TIMESTAMP 重载与执行规则。Rust 复用 sqlparser AST、现有表达式/时区/转换/存储 owner；DDL token 阶段的临时类型 marker 在解析后恢复，不进入持久 SQL。持久 `Field.float_display` 将格式版本升至 **v64**，旧 reader 拒绝带新元数据的 v63 数据，C ABI 结构未变。
+
+固定 MO 源码探针实际执行 **8 组类型声明和 6 组时间戳输入**：FLOAT(23,2) 为 float32、FLOAT(24,2) 为 float64，仅 M 时 Scale=-1；`.1234567` 舍入为 `.123457`，无效日期报错。探针另观察到固定 MO 在 UTC+08 对 `1969-12-31 23:59:59` 的 Decimal128 源码结果为 `18446744044908.551616`（无符号 wrapping）；当前实现对 epoch 前小数文本返回 NULL，该异常边界未纳入本子块验收，不宣称完整 UNIX_TIMESTAMP 兼容。探针直接调用固定 parser/types，未运行完整 MO 引擎。
+
+验证：同一产品候选完成 build，**12 项 Rust**（3 项新 INSERT function、7 项 string assignment、2 项 scalar float）和 **4 项 Go**（2 项编码、2 项普通/预处理真实客户端）通过；库 Clippy、fmt、diff check、inventory 通过。inventory 为 **399 个代码文件、92263 物理行**，构建输入清单 **408** 份。初次 `kind` 所有权编译错误、VALUES 诊断覆盖 UPDATE 的守护失败均已修复；VALUES(REPEAT) 本地旧断言按固定 MO 常量向量语义更新。真实客户端测试最初误将精度预期为 6，驱动源码确认浮点 `DecimalSize` 的 precision 固定为 `math.MaxInt64`，原始 wire ColumnLength=6、scale=2 已由编码测试核验；仅修正测试假设，冻结二进制未变。
+
+`accepted_insert_with_function_file=true`、`selected_scope_accepted=true` 仅指这一份原文件；`original_34_executed=1`、`original_34_newly_strict_complete=1`、`original_34_unexecuted=33`，`string_expansion_stage_accepted=false`。完整字符串扩展、其余 33 份原目标及完整 MO 替换仍未验收。仅 M 的完整 wire、固定 MO 异常 Decimal128 边界、所有宽松日期语法和全量浮点隐式转换未宣称完成；`metadata_compared=true`、`full_wire_metadata_verified=false`。
+
+官方 case/result 未改；tester 带有一处继承的 `RSMetaData` 防空补丁，基线与最终 `tester_diff_sha256=5fa21d78…`、classes/JAR 哈希完全一致，本轮未修改 tester 或比较器。按节奏未跑 make check、1009、历史长清单、全仓 Go race/vet 或 make experiments。无新增依赖、配置、部署或 ABI 变化；持久格式从 v63 升至 v64，未触碰现有 MO 容器或数据。
+
+[基线](../compatibility/results/2026-11-14-insert-function-baseline-regression-macos-arm64.json)；[最终回归](../compatibility/results/2026-11-14-insert-function-final-regression-macos-arm64.json)；[审计](../compatibility/results/2026-11-14-insert-function-audit-macos-arm64.json)。
+
 ## 2026-11-14 BASE64/SERIAL 与无别名单来源派生表
 
 Confirmed（BASE64/SERIAL 与无别名单来源派生表，`46e2ad26…`）：在当前头先复现 `function/func_encode_decode.sql` **46/61/0/0**，实现后该原文件 **107/0/0/0**，新增严格完整 **1** 份，在原 34 外。与已通过的另一份 `func_decode_encode.sql` 不同。最终同一冻结二进制串行回放 **47** 份未改官方原文件，其中 **46** 份严格完整，旧 45 份在本候选直接重跑保持、不计新增；OCT **45/0/1/0** 仍含一条官方忽略、不算严格完整。原 34 在最终范围仍执行 **12** 份、新增 **0** 份，另 **22** 份未在最终范围执行；其余 **962** 份未在最终 47 范围执行，包含那 22 份，不相加。

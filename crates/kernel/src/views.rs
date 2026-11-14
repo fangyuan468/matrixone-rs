@@ -531,6 +531,7 @@ pub(crate) fn schema(
                         kind: field.kind.clone(),
                         nullable: field.nullable,
                         auto_increment: false,
+                        float_display: field.float_display,
                         sequence_slot: None,
                         default: None,
                         comment: String::new(),
@@ -552,11 +553,19 @@ pub(crate) fn schema(
                 if !names.insert(name.clone()) {
                     return Err(Error::new(1060, "42S21", "duplicate column"));
                 }
+                let float_display = match expr {
+                    Expr::Identifier(name) => source.as_ref().and_then(|schema| {
+                        let index = crate::schema::field_index(schema, &name.value).ok()?;
+                        schema.fields[index].float_display
+                    }),
+                    _ => None,
+                };
                 fields.push(Field {
                     name,
                     kind: crate::bind::validate_expr(expr, source.as_ref())?,
                     nullable: true,
                     auto_increment: false,
+                    float_display,
                     sequence_slot: None,
                     default: None,
                     comment: String::new(),

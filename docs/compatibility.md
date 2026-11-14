@@ -1,5 +1,19 @@
 # MO 替代能力矩阵
 
+Confirmed（INSERT function 子块，`2da7f4d5…`）：旧已交付二进制基线中 `dml/insert/insert_with_function.sql` 为 **40/9/0/0**；最终同一冻结候选只回放这一份未改官方原文件，结果 **49/0/0/0**，严格完整新增 **1** 份，属于原 34。其余原 34 的 **33** 份和全部其他 **1008** 份未在最终候选执行，历史结果不累计。
+
+用户可见变化：VALUES 常量表达式转换诊断、UNIX_TIMESTAMP 的无参数/TIMESTAMP/文本/小数文本重载、DATE_ADD/DATE_SUB 第二参数 NULL 语法诊断，以及 FLOAT/DOUBLE(M,D) 的声明、舍入、范围检查和结果元数据已接入。浮点显示元数据覆盖直接列、视图、ALTER、INSERT SELECT、SHOW CREATE、DESCRIBE 和普通/预处理客户端；持久格式升至 v64，旧 reader gate 拒绝带新元数据的低版本数据。C ABI 和协议包结构未变。
+
+固定 MO parser/types 探针实际运行 8 组类型声明与 6 组时间戳输入，确认 FLOAT(24) 提升、仅 M 的 Scale=-1、微秒舍入和无效日期行为。最终 **12 项 Rust、4 项 Go**（2 项编码、2 项普通/预处理真实客户端）、build、库 Clippy、fmt、inventory 和 diff check 通过；inventory 为 399 个代码文件、92263 行，构建输入 408 份。开发中的编译错误、UPDATE 诊断回归和测试假设修正均保留在审计。
+
+`accepted_insert_with_function_file=true`、`selected_scope_accepted=true` 只接受这一份官方文件；`original_34_executed=1`、`original_34_newly_strict_complete=1`、`original_34_unexecuted=33`，`string_expansion_stage_accepted=false`。固定 MO 的 epoch 前 Decimal128 wrapping 未纳入，当前实现对 epoch 前小数文本返回 NULL；仅 M 的完整 wire、全部宽松日期和浮点转换也未宣称完成。`metadata_compared=true`、`full_wire_metadata_verified=false`。
+
+官方 case/result 未改；tester 的继承防空 patch 在基线与最终哈希一致，本轮未改 tester/比较器。未跑 make check、1009、历史长清单、全仓 Go race/vet 或 make experiments。无新增依赖、配置、部署或 ABI 变化；持久格式 v63→v64，未触碰现有 MO 容器或数据。
+
+[逐文件、源码实验与审计](mo-regression.md#2026-11-14-insert-函数与固定精度浮点)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（BASE64/SERIAL 与无别名单来源派生表，`46e2ad26…`）：在当前头先复现 `function/func_encode_decode.sql` **46/61/0/0**，实现后该原文件 **107/0/0/0**，新增严格完整 **1** 份，在原 34 外。与已通过的另一份 `func_decode_encode.sql` 不同。最终同一冻结二进制串行回放 **47** 份未改官方原文件，其中 **46** 份严格完整，旧 45 份在本候选直接重跑保持、不计新增；OCT **45/0/1/0** 仍含一条官方忽略、不算严格完整。原 34 在最终范围仍执行 **12** 份、新增 **0** 份，另 **22** 份未在最终范围执行；其余 **962** 份未在最终 47 范围执行，包含那 22 份，不相加。
 
 用户可见变化：TO_BASE64/FROM_BASE64 支持既有有界文本转换、NULL 与无效编码；TO_BASE64 也接受向量原始小端字节。保留固定 MO 的标准有 padding 编码、解码忽略 CR/LF、允许非零尾部未用位、无效编码返回 NULL，以及 FROM_BASE64 按原输入 DecodedLen 返回整个缓冲区（padding/换行可能留下尾 NUL）的行为。内核返回类型为 TEXT/BLOB，沿用现有网关映射，不改 wire。SERIAL 任一值 NULL 则返回 NULL，SERIAL_FULL 编码 NULL；来源整数宽度/符号、BOOL、FLOAT32/64、DECIMAL64/128、文本/二进制及 VECF32/64 按固定 MO 元组格式编码，输出 VARCHAR 并保留任意字节。MIN/MAX 复用既有字节比较。SERIAL_EXTRACT(data, index AS type) 用真实 AST 保存目标类型；NULL 传播、负/越界索引诊断、固定类型不匹配诊断，以及 Varlena 按目标字节解释均有验证。小端向量使用安全字节读取，不按声明维度补字节。

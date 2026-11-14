@@ -541,6 +541,17 @@ pub(crate) fn execute(
                 .max()
                 .unwrap_or(1)
                 .max(if schema.sequence.is_some() { 3 } else { 1 })
+                .max(
+                    if schema
+                        .fields
+                        .iter()
+                        .any(|field| field.float_display.is_some())
+                    {
+                        64
+                    } else {
+                        1
+                    },
+                )
                 .max(if schema.fields.iter().any(|f| !f.comment.is_empty()) {
                     62
                 } else {
@@ -745,6 +756,7 @@ pub(crate) fn execute(
                 _ => 1,
             }
             .max(if field.default.is_some() { 53 } else { 1 })
+            .max(if field.float_display.is_some() { 64 } else { 1 })
             .max(if field.comment.is_empty() { 1 } else { 62 })
             .max(if shifted_sequences { 59 } else { 1 });
             let affected_views = crate::views::altered_column_schemas(
@@ -1093,7 +1105,18 @@ pub(crate) fn execute(
                     _ => 1,
                 })
                 .max()
-                .unwrap_or(1);
+                .unwrap_or(1)
+                .max(
+                    if schema
+                        .fields
+                        .iter()
+                        .any(|field| field.float_display.is_some())
+                    {
+                        64
+                    } else {
+                        1
+                    },
+                );
             if temporal_version > 1 {
                 initialize_format(tx, FormatFeature::PersistedType)?;
                 if temporal_version >= 58 {

@@ -14,7 +14,7 @@ pub(crate) fn precision(value: Option<u64>) -> Result<usize> {
     Ok(value as usize)
 }
 
-fn parse(value: &str, scale: usize) -> Option<String> {
+pub(crate) fn parse(value: &str, scale: usize) -> Option<String> {
     let text = value.trim();
     if text.len() > 64 || !text.is_ascii() || scale > 6 {
         return None;

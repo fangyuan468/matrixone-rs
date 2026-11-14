@@ -1,5 +1,17 @@
 # ADR 0119：字符串扩展及共同表达式依赖
 
+## INSERT 函数与固定精度浮点（2026-11-14）
+
+用户可见变化：VALUES 中的常量表达式（非直接字面量）使用固定 MO 常量向量转换诊断，直接字面量、UPDATE 和 INSERT SELECT 路径分别保持既有语义。UNIX_TIMESTAMP 支持无参数、TIMESTAMP、文本和小数文本，复用 statement time、会话时区与微秒舍入；DATE_ADD/DATE_SUB 第二参数 NULL 保留官方语法诊断。FLOAT/DOUBLE(M,D) 支持声明、范围检查、固定 scale 舍入、SHOW/DESCRIBE、视图、ALTER、INSERT SELECT 与普通/预处理结果元数据。
+
+固定 MO `mysql_sql.y` 的 FLOAT/DOUBLE 规则、`eval_expr_util.go::checkOverFlow/floatNumToFixFloat/SetInsertValueString`、`func_cast.go::formatCastError`、UNIX_TIMESTAMP 重载及 timestamp 转换为依据。Rust 沿用 sqlparser AST 和既有表达式、转换、时区、视图及写事务 owner；仅 M/D 浮点声明在 CREATE/ALTER token 解析阶段使用临时 marker，随后恢复真实 AST，不进入持久 SQL。`Field.float_display` 持久化显示宽度/scale，格式版本升至 v64 并带 reader gate；网关在既有 length/scale 字段上设置 MySQL ColumnLength/Decimal，C ABI 与协议包结构不变。
+
+Confirmed（INSERT function 子块，`2da7f4d5…`）：旧二进制基线 **40/9/0/0**，最终同一冻结候选上未改 `dml/insert/insert_with_function.sql` **49/0/0/0**，严格完整新增 **1** 份、属于原 34；其余 33 份原目标及全部其他 1008 份未执行，未附带历史清单或跨候选累计。8 组固定 MO 类型声明和 6 组时间戳源码探针、12 项 Rust、4 项 Go（含普通/预处理真实客户端）、build、库 Clippy、fmt、inventory 和 diff check 通过；399 个代码文件、92263 行，408 份构建输入。编译所有权、UPDATE 诊断回归及 Go 驱动精度测试假设的发现与修正均留在审计。
+
+`accepted_insert_with_function_file=true`、`selected_scope_accepted=true` 仅指该文件，`string_expansion_stage_accepted=false`。固定 MO 探针显示 epoch 前 Decimal128 存在无符号 wrapping，当前实现对 epoch 前小数文本返回 NULL；此异常边界、仅 M 的完整 wire、所有宽松日期语法和全量浮点转换均未接受，`full_wire_metadata_verified=false`。官方 case/result 未改；继承 tester patch 在基线/最终保持一致。无新增依赖、配置、部署或 ABI 变化，持久格式 v63→v64，未触碰容器。
+
+[逐文件、实验与审计](../mo-regression.md#2026-11-14-insert-函数与固定精度浮点)。
+
 ## BASE64/SERIAL 与无别名单来源派生表（2026-11-14）
 
 用户可见变化：TO_BASE64/FROM_BASE64 支持既有有界文本转换、NULL 与无效编码；TO_BASE64 也接受向量原始小端字节。保留固定 MO 的标准有 padding 编码、解码忽略 CR/LF、允许非零尾部未用位、无效编码返回 NULL，以及 FROM_BASE64 按原输入 DecodedLen 返回整个缓冲区（padding/换行可能留下尾 NUL）的行为。内核返回类型为 TEXT/BLOB，沿用现有网关映射，不改 wire。SERIAL 任一值 NULL 则返回 NULL，SERIAL_FULL 编码 NULL；来源整数宽度/符号、BOOL、FLOAT32/64、DECIMAL64/128、文本/二进制及 VECF32/64 按固定 MO 元组格式编码，输出 VARCHAR 并保留任意字节。MIN/MAX 复用既有字节比较。SERIAL_EXTRACT(data, index AS type) 用真实 AST 保存目标类型；NULL 传播、负/越界索引诊断、固定类型不匹配诊断，以及 Varlena 按目标字节解释均有验证。小端向量使用安全字节读取，不按声明维度补字节。
