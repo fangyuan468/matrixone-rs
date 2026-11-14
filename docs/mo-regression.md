@@ -1,5 +1,26 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 FIND_IN_SET 原文件与命名单列主键
+
+Confirmed（FIND_IN_SET 原文件块，`af3e9590…`）：旧已交付二进制 `12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3` 的基线为 **29 成功/7 失败/0 官方忽略/0 异常**。两处 `PRIMARY KEY idx/idx1 (…)` 建表被拒绝，后续 INSERT、JOIN SELECT 和 DROP 共五处级联失败。最终实现只放开命名单列主键，并在同一冻结二进制 `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` 上完整回放未改原文件，达到零忽略严格完整。
+
+| 候选 | 二进制 SHA256 | 完整 | 忽略 | 失败 | 异常 | 未执行 | tester / 文件状态 |
+|---|---|---:|---:|---:|---:|---:|---|
+| 基线 | `12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3` | 29 | 0 | 7 | 0 | 0 | 1 / failed |
+| 最终 | `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` | 36 | 0 | 0 | 0 | 0 | 0 / passed |
+
+最终另无未报告、上游跳过、超时、结果解析诊断、文件级或全局基础设施错误。固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`。官方 case/result 联合摘要 `20d12ea2491fc72c32cce6dc4ae17dc545a96f5e3fa37d368599d2bade871afb`，独立 SHA256 分别为 `f43da3de49b7213ead0f9912fa09a077da8523862c26b29d96607a7bef00f9d2`、`8b8d3f43039170034fade9c80f6e9f8fd1edb7677d5c1f78c5be13d022119855`；tester diff `5fa21d78…`、classes/JAR `bbd7ae12…` 与基线一致。[基线](../compatibility/results/2026-11-14-find-in-set-baseline-regression-macos-arm64.json)、[最终回归](../compatibility/results/2026-11-14-find-in-set-final-regression-macos-arm64.json)及[机器审计](../compatibility/results/2026-11-14-find-in-set-final-audit-macos-arm64.json)分别留档。
+
+固定 MO `build_ddl.go` 的 `tree.PrimaryKeyIndex` 计划路径读取 `KeyParts` 绑定主键列，索引名称不改变本块所需的约束语义。sqlparser 0.53 将约束名和索引名分别放在 `name`、`index_name`；`schema` 改为结构化检查 `columns`、`index_type`、`index_options` 和 `characteristics`，不再用完整约束字符串匹配禁止名称。仅接受可选名称的单列表级主键，后续未知列、多主键、NULL 默认值冲突、TEXT/JSON 及支持类型检查继续由原 owner 执行；多列、显式索引类型、索引选项和约束 characteristics 继续返回不支持。
+
+FIND_IN_SET 求值保持既有逗号字节拆分、精确字节匹配、1 起始位置和未命中 0，未为本块重写函数。最终原文件同时覆盖标量、中文、NULL、极值、WHERE、INNER/LEFT JOIN、INSERT SELECT、DISTINCT、HAVING 和算术组合。新增 Rust 守护覆盖两种命名形式、重复键、官方 JOIN 组合，以及多列/索引类型/索引选项/characteristics 的拒绝。
+
+最终源码集中重跑 **9 项 Rust，0 失败、0 忽略**：`primary_key_update` 3 项、`string_search` 6 项。开发期同一命令也已通过，次数不相加。release build、严格库 Clippy、fmt、inventory 和 diff check 通过；inventory 为 **404 个代码文件、97682 物理行**。本块开发及最终的 Rust 测试、构建和静态检查命令均返回 0，基线 tester 的预期失败已单列；无中间候选官方结果计入最终验收。
+
+`accepted_find_in_set_file=true`、`selected_scope_accepted=true`、`strict_complete=true` 仅指这份未改官方原文件。该文件在原 34 外；`original_34_executed=0`、`original_34_newly_strict_complete=0`、`original_34_unexecuted=34`，其余 **1008** 份 case 未执行。`string_expansion_stage_accepted=false`，其他字符串失败未重跑、不提升；`metadata_compared=true`、`full_wire_metadata_verified=false`。
+
+未跑 make check、1009、历史长清单、已交付 ABS/TEXT/generate_series/LIMIT/INSERT 等子块、全仓 Go race/vet 或 make experiments。无新增依赖、配置、ABI、持久格式或部署变化，格式保持 v64；未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。统一事务和 Data Branch 继续仅是路线图/ADR 后续边界，本块没有相关实现。
+
 ## 2026-11-14 ABS 精确数值与共同依赖
 
 Confirmed（ABS 原文件 tester 块，`12ded7fd…`）：旧已交付二进制 `111d5f11…` 的基线为 **29 成功/11 失败/2 官方忽略/0 异常**。中间候选 `0a763ae8…` 完整执行后为 **38/2/2/0**，两处失败均只有官方 `[3,39,0]` 对实际 `[3,38,0]` 的 scale=0 DECIMAL precision 差异，值一致。修复网关后，最终同一冻结二进制 `12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3` 只回放未改 `function/func_math_abs.test`，结果 **40/0/2/0**，tester exit 0。

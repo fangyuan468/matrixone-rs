@@ -197,3 +197,55 @@ fn supported_primary_types_and_tenant_prefixes_keep_their_key_encoding() {
         );
     }
 }
+
+#[test]
+fn named_single_column_primary_keys_preserve_constraints_and_shape_checks() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t1(access_id INT NOT NULL DEFAULT 0,name VARCHAR(20),`rank` INT NOT NULL DEFAULT 0,PRIMARY KEY idx(access_id))",
+    );
+    sql(
+        &mut s,
+        "CREATE TABLE t2(faq_group_id INT NOT NULL DEFAULT 0,faq_id INT NOT NULL DEFAULT 0,access_id INT,PRIMARY KEY idx1(faq_id))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO t1 VALUES(1,'Everyone',2),(2,'Help',3),(3,'Technical Support',1),(4,'Chat User',4)",
+    );
+    sql(&mut s, "INSERT INTO t2 VALUES(261,265,1),(490,494,1)");
+    assert_eq!(
+        sql(&mut s,"SELECT t2.faq_id FROM t1 INNER JOIN t2 ON(t1.access_id=t2.access_id) LEFT JOIN t2 t ON(t.faq_group_id=t2.faq_group_id AND FIND_IN_SET(t.access_id,'1,4')<FIND_IN_SET(t2.access_id,'1,4')) WHERE t2.access_id IN(1,4) AND t.access_id IS NULL AND t2.faq_id IN(265)").rows,
+        vec![vec![Cell::Int(265)]]
+    );
+    for statement in [
+        "INSERT INTO t1 VALUES(1,'duplicate',0)",
+        "INSERT INTO t2 VALUES(261,265,4)",
+    ] {
+        assert_eq!(s.execute(statement, &[], false).unwrap_err().code, 1062);
+    }
+    sql(
+        &mut s,
+        "CREATE TABLE named_constraint(id INT,CONSTRAINT pk_constraint PRIMARY KEY pk_index(id))",
+    );
+    sql(&mut s, "INSERT INTO named_constraint VALUES(1)");
+    assert_eq!(
+        s.execute("INSERT INTO named_constraint VALUES(1)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    for statement in [
+        "CREATE TABLE bad_multi(a INT,b INT,PRIMARY KEY named(a,b))",
+        "CREATE TABLE bad_type(a INT,PRIMARY KEY named USING BTREE(a))",
+        "CREATE TABLE bad_options(a INT,PRIMARY KEY named(a) COMMENT 'x')",
+        "CREATE TABLE bad_characteristics(a INT,PRIMARY KEY named(a) DEFERRABLE)",
+    ] {
+        assert_eq!(
+            s.execute(statement, &[], false).unwrap_err().code,
+            1235,
+            "{statement}"
+        );
+    }
+}

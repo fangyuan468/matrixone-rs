@@ -1,0 +1,110 @@
+{
+  "date": "2026-11-14",
+  "scope": "function/func_string_findinset.test",
+  "base_commit": "1bfa4a615507c8f09089c5eca47770f38693f12a",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "final_binary_sha256": "af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e",
+  "native_archive_sha256": "b4413dc758f3ea031cb3a7555c71b1c42507e4387adf8f990a0e4a154d64914b",
+  "native_header_sha256": "d813a933be3f9a7915d7cfd94e01f33c3b5a195c8487524203a4ff4055a1b514",
+  "product_source_sha256": {
+    "crates/kernel/src/schema.rs": "2c04471d6521d45031eb888f608054f44b47fa95ddaa071b8c7c121be661d19e"
+  },
+  "test_source_sha256": {
+    "crates/kernel/tests/primary_key_update.rs": "ee7f37f3f0c21bf6e1179a692585c1c4514487891c22657d87a5c2a509180794",
+    "crates/kernel/tests/string_search.rs": "b92f6bf0c839db52b5005237b95ac39f7a5c80ac5e116f7e108c39e0944c16c3"
+  },
+  "official": {
+    "evidence": "2026-11-14-find-in-set-final-regression-macos-arm64.json",
+    "runner_label": "t71-find-in-set-final",
+    "status": "passed",
+    "tester_exit_code": 0,
+    "success": 36,
+    "ignored": 0,
+    "failed": 0,
+    "abnormal": 0,
+    "total": 36,
+    "unexecuted_files": 0,
+    "unreported_files": 0,
+    "upstream_skipped_files": 0,
+    "result_parser_diagnostics": 0,
+    "file_infrastructure_errors": 0,
+    "global_infrastructure_errors": 0,
+    "infrastructure_errors": 0,
+    "timed_out": false,
+    "case_result_sha256": "20d12ea2491fc72c32cce6dc4ae17dc545a96f5e3fa37d368599d2bade871afb",
+    "case_sha256": "f43da3de49b7213ead0f9912fa09a077da8523862c26b29d96607a7bef00f9d2",
+    "result_sha256": "8b8d3f43039170034fade9c80f6e9f8fd1edb7677d5c1f78c5be13d022119855",
+    "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+    "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+    "metadata_compared": true,
+    "official_case_result_unchanged_from_baseline": true
+  },
+  "baseline": {
+    "evidence": "2026-11-14-find-in-set-baseline-regression-macos-arm64.json",
+    "binary_sha256": "12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3",
+    "success": 29,
+    "ignored": 0,
+    "failed": 7,
+    "abnormal": 0,
+    "unexecuted_files": 0,
+    "unreported_files": 0,
+    "result_parser_diagnostics": 0,
+    "infrastructure_errors": 0,
+    "root_cause": "Two named single-column PRIMARY KEY table constraints rejected, followed by five INSERT/JOIN/DROP cascading failures"
+  },
+  "final_rust_guards": {
+    "command": "rtk proxy cargo test --locked -p mors-kernel --test primary_key_update --test string_search",
+    "exit_code": 0,
+    "passed": 9,
+    "failed": 0,
+    "ignored": 0,
+    "by_target": {
+      "primary_key_update": 3,
+      "string_search": 6
+    },
+    "development_run_also_passed": true,
+    "counts_not_added_across_runs": true
+  },
+  "static_checks": {
+    "kernel_lib_clippy_deny_warnings": "passed",
+    "cargo_fmt_check": "passed",
+    "make_build": "passed",
+    "make_inventory": "passed",
+    "git_diff_check": "passed",
+    "code_files": 404,
+    "physical_lines": 97682
+  },
+  "development_failures": [],
+  "acceptance": {
+    "accepted_find_in_set_file": true,
+    "selected_scope_accepted": true,
+    "strict_complete": true,
+    "passed_with_upstream_ignored": false,
+    "original_34_executed": 0,
+    "original_34_newly_strict_complete": 0,
+    "original_34_unexecuted": 34,
+    "other_case_files_unexecuted": 1008,
+    "string_expansion_stage_accepted": false,
+    "full_wire_metadata_verified": false,
+    "semantics": "One unchanged official file passed all 36 statements with zero ignored, failed, abnormal, unexecuted or unreported statements/files and no infrastructure errors; the file is outside the original 34"
+  },
+  "not_run": [
+    "make check",
+    "1009-file suite",
+    "historical long guard lists",
+    "delivered ABS, TEXT, generate_series, LIMIT/OFFSET, INSERT function and other SQL blocks",
+    "repository-wide Go race/vet",
+    "make experiments"
+  ],
+  "unchanged": [
+    "official case/result/resources",
+    "tester and result comparator",
+    "C ABI and wire packet structures",
+    "persistent format v64",
+    "transaction/storage architecture and ADR 0122 boundaries",
+    "existing MO containers and data",
+    "target directory was not cleaned"
+  ],
+  "new_dependencies": 0
+}

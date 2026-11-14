@@ -1,12 +1,6 @@
 use crate::types::*;
 use sqlparser::ast::*;
 use std::collections::HashSet;
-fn join<T: std::fmt::Display>(v: &[T]) -> String {
-    v.iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
 
 pub(crate) fn ident(name: &str) -> Result<String> {
     if name.is_empty()
@@ -335,12 +329,21 @@ pub(crate) fn schema(create: &CreateTable, validate_default_values: bool) -> Res
         fields.push(field);
     }
     for constraint in &create.constraints {
-        if let TableConstraint::PrimaryKey { columns, .. } = constraint {
+        if let TableConstraint::PrimaryKey {
+            columns,
+            index_type,
+            index_options,
+            characteristics,
+            ..
+        } = constraint
+        {
             if columns.len() != 1
-                || constraint.to_string() != format!("PRIMARY KEY ({})", join(columns))
+                || index_type.is_some()
+                || !index_options.is_empty()
+                || characteristics.is_some()
             {
                 return Err(Error::unsupported(
-                    "only an unnamed single-column primary key is implemented",
+                    "only a single-column primary key without index options is implemented",
                 ));
             }
             let index = fields

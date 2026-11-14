@@ -1,5 +1,15 @@
 # MO 替代能力矩阵
 
+Confirmed（FIND_IN_SET 原文件块，`af3e9590…`）：旧二进制 `12ded7fd…` 的未改 `function/func_string_findinset.test` 基线为 **29 成功/7 失败/0 官方忽略/0 异常**，两处命名主键建表拒绝引起五处后续级联。最终同一冻结二进制 `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` 完整回放该原文件，结果 **36 完整/0 忽略/0 失败/0 异常/0 未执行**，tester exit 0；未报告、上游跳过、解析诊断和基础设施错误均为 0。这是零忽略严格完整通过。该文件在原 34 外；原 34 本次执行 0 份，其余 1008 份未执行，不跨候选加总。
+
+用户可见变化：表级单列主键接受可选 `CONSTRAINT` 约束名及 `PRIMARY KEY idx (col)` 索引名，名称不改变既有主键列绑定、NULL/默认值、支持类型、唯一性和持久主键表示。多列主键、显式索引类型、索引选项和约束 characteristics 仍明确拒绝。FIND_IN_SET 的既有标量、中文、NULL、WHERE、INNER/LEFT JOIN、INSERT SELECT、DISTINCT、HAVING、预处理及算术路径无需改动，复用同一最终候选验收。
+
+最终 **9 项 Rust、0 失败、0 忽略**：`primary_key_update` 3 项、`string_search` 6 项；release build、严格库 Clippy、fmt、inventory 和 diff check 通过，inventory **404 个代码文件、97682 物理行**。官方 case/result 摘要为 `20d12ea2…`，独立 SHA256 分别为 `f43da3de…`、`8b8d3f43…`；tester diff/classes/JAR 哈希与基线一致，本轮未修改官方输入、tester 或比较器。
+
+`accepted_find_in_set_file=true`、`selected_scope_accepted=true`、`strict_complete=true` 仅指这一份原文件；`original_34_newly_strict_complete=0`、`string_expansion_stage_accepted=false`、`full_wire_metadata_verified=false`。未跑 make check、1009、历史长清单、其他已交付 SQL 子块或全仓 Go race/vet。无新增依赖、ABI、持久格式或部署变化，未清理 target，未触碰现有 MO 容器或数据。[基线](../compatibility/results/2026-11-14-find-in-set-baseline-regression-macos-arm64.json)；[最终回归](../compatibility/results/2026-11-14-find-in-set-final-regression-macos-arm64.json)；[逐文件与审计](mo-regression.md#2026-11-14-find_in_set-原文件与命名单列主键)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（ABS 原文件 tester 块，`12ded7fd…`）：旧二进制 `111d5f11…` 的未改 `function/func_math_abs.test` 基线为 **29 成功/11 失败/2 官方忽略/0 异常**；中间候选 `0a763ae8…` 为 **38/2/2/0**，两处只剩 scale=0 DECIMAL wire 精度。最终同一冻结二进制 `12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3` 完整回放该原文件，结果 **40 成功/0 失败/2 官方忽略/0 异常/0 未执行**，tester exit 0；未报告、解析诊断和基础设施错误均为 0。这是**含 2 条上游忽略的官方 tester 通过**，零忽略严格完整仍为 false。该文件在原 34 外；原 34 本次执行 0 份，其余 1008 份未执行，不跨候选加总。
 
 用户可见变化：ABS 支持精确小数字面量、超宽整数字面量和 DECIMAL 列/表达式，复用现有 BigDecimal、MIN/MAX 与受检整数写入；BOOL 入参按固定 MO 拒绝。直接比较等谓词投影暴露 BOOL，`<>` 标签使用 `!=`，持久视图旧 INT schema 保持。DISTINCT 在当前查询层展开 ORDER BY 别名后再检查投影成员。网关对所有 scale=0/非零 DECIMAL 按固定 MO 保留符号和小数点两个位置，超宽 ABS 的 precision 39 与 DECIMAL(10,0) 的 11 已覆盖普通/预处理客户端；JSON 既有 wire 宽度 33 保持不变。

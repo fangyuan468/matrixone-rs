@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — FIND_IN_SET 原文件与命名单列主键
+
+- Added/Fixed：表级单列主键接受可选 `CONSTRAINT` 约束名和主键索引名，复用既有主键列绑定、非空、类型及唯一性检查；继续拒绝多列主键、索引类型、索引选项和约束 characteristics。FIND_IN_SET 沿用既有逗号字节拆分及 1 起始位置语义，无新依赖、ABI 或持久格式变化。
+- Validation：旧二进制基线 29 成功/7 失败；同一最终 `af3e9590…` 上未改 `function/func_string_findinset.test` 为 **36 完整/0 忽略/0 失败/0 异常/0 未执行**，tester exit 0，未报告、解析诊断和基础设施错误均为 0。最终 9 项 Rust 守护通过，release build、严格库 Clippy、fmt、inventory、diff check 通过；inventory 为 404 个代码文件、97682 行。
+- Limitations：该文件在原 34 外，其余 1008 份未执行，字符串整块未验收；仅接受本块单列主键形状，未扩展复合主键或索引选项。未跑 make check、1009、历史通过清单或其他已交付 SQL 子块，不跨候选加总；未修改官方 case/result/tester，未触碰 MO 容器、数据或清理 target。[逐文件与审计](docs/mo-regression.md#2026-11-14-find_in_set-原文件与命名单列主键)。
+
 ### 2026-11-14 — ABS 精确数值与共同表达式依赖
 
 - Added/Fixed：ABS 支持精确 DECIMAL 字面量、超宽整数、DECIMAL 列/表达式及受检整数写入；BOOL 入参诊断、直接谓词 BOOL 元数据、`<>` 标签和 DISTINCT ORDER BY 别名展开对齐固定 MO。DECIMAL wire 统一保留符号和小数点位置，修复 scale=0 precision，并保持 JSON 既有 wire 宽度。

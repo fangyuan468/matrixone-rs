@@ -579,3 +579,13 @@ DISTINCT 的 ORDER BY 括号内别名按 [ADR 0104](0104-select-distinct.md) 在
 Confirmed（ABS 原文件 tester 块，`12ded7fd…`）：旧二进制基线 **29/11/2/0**，中间候选 **38/2/2/0** 的两处均为 scale=0 precision；最终同一冻结二进制 `12ded7fdacf107d399ba9d546cbef86fcf0426fd2db5a02fa327956b49a884a3` 上未改 `function/func_math_abs.test` 为 **40 成功/0 失败/2 官方忽略/0 异常/0 未执行**，tester exit 0，未报告、解析诊断和基础设施错误均为 0。两条忽略属于 `-- @bvt:issue#3265`，所以 `accepted_abs_file=true`、`selected_scope_tester_passed=true`，但 `selected_scope_accepted=false`、`strict_complete=false`。该文件在原 34 外，其余 1008 份未执行，字符串整块仍未验收。
 
 最终 38 项 Rust、5 项 Go 通过，build、严格库 Clippy、fmt、gofmt、inventory 和 diff check 通过；inventory 404 个代码文件、97627 行。早期默认栈 14-target 命令在既有 depth 21 用例栈溢出，HEAD 对照复现；最终 `string_functions` 以 8 MiB 栈完成 19 项，中止运行不计通过。首次启动 blocked 和中间失败证据保留。未跑 make check、1009、历史长清单或其他 SQL 子块；官方输入/tester/comparator、ABI、v64、现有容器与数据未变。[逐文件与机器审计](../mo-regression.md#2026-11-14-abs-精确数值与共同依赖)。
+
+## FIND_IN_SET 原文件与命名单列主键（2026-11-14）
+
+本块只处理 `function/func_string_findinset.test` 在已交付 ABS 二进制 `12ded7fd…` 上实际复现的两处命名单列主键拒绝及五处级联。固定 MO `build_ddl.go` 的 `tree.PrimaryKeyIndex` 计划路径从 `KeyParts` 绑定主键列；sqlparser 0.53 的表级 `PrimaryKey` 分别保存 `name`、`index_name`、`index_type`、`columns`、`index_options` 和 `characteristics`。原实现用完整约束字符串匹配，误把名称与未支持的索引形状混在一起。
+
+`schema` 现接受带可选约束名和索引名的单列表级主键，名称不新增持久字段，主键列定位、非空/默认值冲突、多主键、TEXT/JSON 和类型拒绝继续复用原路径。`columns.len()!=1`、显式 `index_type`、非空 `index_options` 或存在 `characteristics` 仍明确拒绝，没有放开复合主键、索引选项或通用约束。FIND_IN_SET 的既有逗号字节拆分、精确匹配、1 起始位置及 UINT64 结果不变；无新依赖、ABI、持久格式、统一事务或 Data Branch 实现。
+
+Confirmed：最终同一冻结二进制 `af3e95903bdcd839904cfae212010082ce11e789cd2f34b78db07e6ef8a7bb9e` 上，未改官方原文件 **36 完整/0 忽略/0 失败/0 异常/0 未执行**，tester exit 0，未报告、上游跳过、解析诊断和基础设施错误均为 0。最终 `primary_key_update` 3 项、`string_search` 6 项通过，覆盖两种命名形式、重复键、官方 JOIN 组合和不支持形状；build、严格库 Clippy、fmt、inventory 和 diff check 通过，inventory 404 个代码文件、97682 行。
+
+`accepted_find_in_set_file=true`、`selected_scope_accepted=true`、`strict_complete=true` 仅指这一份原文件。该文件在原 34 外，其余 1008 份未执行，字符串整块仍未验收。未跑 make check、1009、历史长清单或其他 SQL 子块；官方输入/tester/comparator、ABI、v64、现有容器与数据未变。[逐文件与机器审计](../mo-regression.md#2026-11-14-find_in_set-原文件与命名单列主键)。
