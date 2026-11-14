@@ -285,14 +285,13 @@ fn join_enforces_work_budget_even_when_no_pairs_match() {
         .collect::<Vec<_>>()
         .join(",");
     sql(&mut session, &format!("INSERT INTO t VALUES {values}"));
-    let error = session
-        .execute(
-            "SELECT COUNT(*) FROM t a JOIN t b ON a.id<>b.id",
-            &[],
-            false,
-        )
-        .unwrap_err();
-    assert_eq!(error.code, 1037);
+    for query in [
+        "SELECT COUNT(*) FROM t a JOIN t b ON a.id<>b.id",
+        "SELECT COUNT(*) FROM (SELECT REPEAT('x',30000) AS v FROM t LIMIT 20) a JOIN t b ON true",
+    ] {
+        let error = session.execute(query, &[], false).unwrap_err();
+        assert_eq!(error.code, 1037);
+    }
 }
 
 #[test]

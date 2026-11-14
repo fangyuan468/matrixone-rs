@@ -1,8 +1,7 @@
 //! Execute non-lateral derived sources in the caller's existing transaction view.
 use super::*;
-use crate::types::{Schema, bad};
+use crate::types::Schema;
 use sqlparser::ast::{Distinct, Query, SetExpr, SetOperator, SetQuantifier};
-use std::collections::HashSet;
 
 pub(super) fn select(
     session: &Session,
@@ -41,7 +40,7 @@ fn forward(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn execute(
+pub(super) fn execute(
     session: &Session,
     query: &Query,
     view: &View<'_>,
@@ -145,7 +144,7 @@ fn execute(
         if depth >= 8 {
             return Err(Error::resource("more than 8 nested derived tables"));
         }
-        let (_, mut schema) = execute(
+        let (_, schema) = execute(
             session,
             inner,
             view,
@@ -158,29 +157,7 @@ fn execute(
             None,
             depth + 1,
         )?;
-        let columns = alias.map_or(&[][..], |alias| alias.columns.as_slice());
-        if columns.len() > schema.fields.len() {
-            return Err(bad("too many derived column aliases"));
-        }
-        for (field, alias) in schema.fields.iter_mut().zip(columns) {
-            field.name = alias.name.value.clone();
-        }
-        let mut names = HashSet::new();
-        for field in &schema.fields {
-            if !names.insert(crate::schema::fold_name(&field.name)) {
-                return Err(Error::new(
-                    20301,
-                    "HY000",
-                    format!(
-                        "invalid input: ambiguous column reference '{}'",
-                        alias.map_or_else(
-                            || field.name.clone(),
-                            |alias| format!("{}.{}", alias.name.value, field.name)
-                        )
-                    ),
-                ));
-            }
-        }
+        let schema = crate::sql::aliased_schema(schema, alias)?;
         let bound = crate::relation_bind::query(query, false)?;
         if crate::aggregate::needed(&bound) {
             let (rewritten, output, plan) =
@@ -395,7 +372,9 @@ fn execute(
             )?;
         }
         for source in crate::sql::sources(query)? {
-            if crate::series::source(&source)?.is_some() {
+            if crate::series::source(&source)?.is_some()
+                || crate::sql::derived_source(&source)?.is_some()
+            {
                 continue;
             }
             let name =
@@ -417,8 +396,31 @@ fn execute(
                 )?;
             }
         }
+        let execute_derived = |inner: &Query, prepare: bool, depth: usize| {
+            execute(
+                session,
+                inner,
+                view,
+                EvalContext {
+                    exists_only: false,
+                    ..context
+                },
+                prepare,
+                charge_result,
+                None,
+                depth,
+            )
+        };
         return forward(
-            crate::join::select(query, view, context, &session.cancel, prepare)?,
+            crate::join::select(
+                query,
+                view,
+                context,
+                &session.cancel,
+                prepare,
+                depth,
+                Some(&execute_derived),
+            )?,
             sink,
         );
     }

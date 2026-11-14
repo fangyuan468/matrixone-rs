@@ -205,15 +205,35 @@ fn push(rows: &mut Vec<Row>, row: Row, bytes: &mut usize) -> Result<()> {
 }
 enum Input<'a> {
     Stored(String),
+    Derived(&'a Query),
     Generated(Option<crate::series::Plan>),
     Applied(crate::series::Source<'a>),
 }
 
-fn scan(view: &View<'_>, input: &Input<'_>, cancel: &AtomicBool) -> Result<Vec<Row>> {
+pub(crate) type DerivedExecutor<'a> = dyn Fn(&Query, bool, usize) -> Result<(Reply, Schema)> + 'a;
+
+fn scan(
+    view: &View<'_>,
+    input: &Input<'_>,
+    cancel: &AtomicBool,
+    depth: usize,
+    execute_derived: Option<&DerivedExecutor<'_>>,
+) -> Result<Vec<Row>> {
     let mut result = Vec::new();
     let mut bytes = 0;
     let rows = match input {
         Input::Stored(name) => view.rows(name, cancel, None)?,
+        Input::Derived(query) => execute_derived
+            .ok_or_else(|| bad("derived source execution is unavailable"))?(
+            query,
+            false,
+            depth + 1,
+        )?
+        .0
+        .rows
+        .into_iter()
+        .map(|row| (String::new(), row))
+        .collect(),
         Input::Generated(plan) => plan
             .as_ref()
             .expect("generated scan during preparation")
@@ -233,6 +253,8 @@ pub(crate) fn select(
     context: EvalContext<'_>,
     cancel: &AtomicBool,
     prepare: bool,
+    depth: usize,
+    execute_derived: Option<&DerivedExecutor<'_>>,
 ) -> Result<(Reply, Schema)> {
     let apply = crate::series::is_apply(query);
     let tables = crate::sql::sources(query)?;
@@ -295,6 +317,23 @@ pub(crate) fn select(
         } else if let Some(series) = crate::series::source(table)? {
             let (generated, source_schema) = series.plan(context, prepare)?;
             (series.alias, source_schema, Input::Generated(generated))
+        } else if let Some((inner, alias)) = crate::sql::derived_source(table)? {
+            if depth >= 8 {
+                return Err(Error::resource("more than 8 nested derived tables"));
+            }
+            let (_, source_schema) = execute_derived
+                .ok_or_else(|| bad("derived source preparation is unavailable"))?(
+                inner,
+                true,
+                depth + 1,
+            )?;
+            let source_schema = crate::sql::aliased_schema(source_schema, alias)?;
+            // An empty alias permits unqualified binding without exposing a synthetic qualifier.
+            (
+                alias.map_or_else(String::new, |alias| alias.name.value.clone()),
+                source_schema,
+                Input::Derived(inner),
+            )
         } else {
             let name = table_name(crate::sql::relation(table)?, context.database)?;
             let source_schema = view.schema(&name)?;
@@ -317,9 +356,10 @@ pub(crate) fn select(
                 .unwrap_or_else(|| object.0.last().unwrap().value.clone());
             (alias, source_schema, Input::Stored(name))
         };
-        if sources
-            .iter()
-            .any(|s: &Source| crate::schema::name_eq(&s.alias, &alias))
+        if !alias.is_empty()
+            && sources
+                .iter()
+                .any(|s: &Source| crate::schema::name_eq(&s.alias, &alias))
         {
             return Err(Error::new(
                 20301,
@@ -512,7 +552,7 @@ pub(crate) fn select(
     }
     let input = || -> Result<Vec<(String, Row)>> {
         if apply {
-            let left = scan(view, &inputs[0], cancel)?;
+            let left = scan(view, &inputs[0], cancel, depth, execute_derived)?;
             let Input::Applied(series) = &inputs[1] else {
                 unreachable!()
             };
@@ -543,12 +583,12 @@ pub(crate) fn select(
             }
             return Ok(output.into_iter().map(|row| (String::new(), row)).collect());
         }
-        let mut left = scan(view, &inputs[0], cancel)?;
+        let mut left = scan(view, &inputs[0], cancel, depth, execute_derived)?;
         let mut width = sources[0].fields.len();
         let mut pairs = 0usize;
         let mut pair_bytes = 0usize;
         for (index, step) in steps.iter().enumerate() {
-            let right = scan(view, &inputs[index + 1], cancel)?;
+            let right = scan(view, &inputs[index + 1], cancel, depth, execute_derived)?;
             let mut matched = vec![false; right.len()];
             let mut output = Vec::new();
             let mut bytes = 0;

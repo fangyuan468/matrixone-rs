@@ -93,11 +93,129 @@ fn derived_sources_preserve_binding_types_grouping_and_parameters() {
         "SELECT t.id FROM (SELECT id FROM t) x",
         "SELECT * FROM LATERAL (SELECT id FROM t) x",
         "CREATE VIEW v AS SELECT x.id FROM (SELECT id FROM t) x",
+        "CREATE VIEW vj AS SELECT x.id FROM (SELECT id FROM t) x JOIN t ON x.id=t.id",
         "SELECT * FROM (SELECT COUNT(*) FROM t GROUP BY ?) x",
     ] {
         assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
         assert!(session.execute(invalid, &[], true).is_err(), "{invalid}");
     }
+}
+
+#[test]
+fn derived_sources_join_through_the_same_binding_and_outer_row_states() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE l(id INT, a VARCHAR(10))",
+        "CREATE TABLE r(id INT, b VARCHAR(10))",
+        "INSERT INTO l VALUES(1,'a'),(1,'b'),(2,'c'),(NULL,'n')",
+        "INSERT INTO r VALUES(1,'x'),(3,'y'),(NULL,'z')",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT x.k,x.v,y.id FROM (SELECT id,a FROM l) x(k,v) JOIN (SELECT id FROM r) y ON x.k=y.id ORDER BY x.v"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Text("a".into()), Cell::Int(1)],
+            vec![Cell::Int(1), Cell::Text("b".into()), Cell::Int(1)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT x.id,r.id FROM (SELECT id FROM l WHERE id IS NOT NULL) x LEFT JOIN r ON x.id=r.id ORDER BY x.id,r.id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Null],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT l.id,x.id FROM l RIGHT JOIN (SELECT id FROM r WHERE id IS NOT NULL) x ON l.id=x.id ORDER BY x.id,l.id"
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Null, Cell::Int(3)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT x.id,y.id FROM (SELECT id FROM l WHERE id=2) x FULL JOIN (SELECT id FROM r WHERE id=3) y ON x.id=y.id"
+        )
+        .rows,
+        vec![vec![Cell::Int(2), Cell::Null], vec![Cell::Null, Cell::Int(3)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT x.id,y.id FROM (SELECT id FROM l WHERE id=2) x,(SELECT id FROM r WHERE id=3) y"
+        )
+        .rows,
+        vec![vec![Cell::Int(2), Cell::Int(3)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT * FROM (SELECT id FROM l WHERE id=2),(SELECT id FROM r WHERE id=3)"
+        )
+        .rows,
+        vec![vec![Cell::Int(2), Cell::Int(3)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT x.id,g.result FROM (SELECT id FROM l WHERE id=2) x JOIN generate_series(2,3) g ON x.id=g.result"
+        )
+        .rows,
+        vec![vec![Cell::Int(2), Cell::Int(2)]]
+    );
+    sql(&mut session, "CREATE TABLE dst(id INT)");
+    sql(
+        &mut session,
+        "INSERT INTO dst SELECT x.id FROM (SELECT id FROM l WHERE id=2) x JOIN (SELECT id FROM r WHERE id=3) y ON true",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT id FROM dst").rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    let prepared =
+        "SELECT x.id FROM (SELECT id FROM l WHERE id>?) x JOIN r ON x.id=r.id WHERE r.b=?";
+    assert_eq!(session.execute(prepared, &[], true).unwrap().parameters, 2);
+    assert_eq!(
+        session
+            .execute(prepared, &[Cell::Int(0), Cell::Text("x".into())], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]
+    );
+    for invalid in [
+        "SELECT id FROM (SELECT id FROM l) x JOIN (SELECT id FROM r) y ON x.id=y.id",
+        "SELECT * FROM (SELECT id,id FROM l) x JOIN r ON x.id=r.id",
+        "SELECT * FROM (SELECT id FROM l) x(a,b) JOIN r ON x.a=r.id",
+        "SELECT * FROM (SELECT id FROM l) JOIN r ON x.id=r.id",
+        "SELECT * FROM LATERAL (SELECT id FROM l) x JOIN r ON x.id=r.id",
+    ] {
+        assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
+        assert!(session.execute(invalid, &[], true).is_err(), "{invalid}");
+    }
+    let mut nested = "SELECT id FROM l".to_string();
+    for index in 0..8 {
+        nested = format!("SELECT id FROM ({nested}) d{index}");
+    }
+    let too_deep = format!("SELECT x.id FROM ({nested}) x JOIN (SELECT id FROM r) y ON x.id=y.id");
+    assert!(session.execute(&too_deep, &[], false).is_err());
+    assert!(session.execute(&too_deep, &[], true).is_err());
 }
 
 #[test]
@@ -171,26 +289,37 @@ fn derived_sources_reauthorize_and_read_the_same_transaction_snapshot() {
         .session_for_user(identity)
         .unwrap();
     let join = "SELECT * FROM (SELECT l.id FROM d.l l JOIN d.r r ON l.id=r.id) x";
-    for statement in [join, "SELECT * FROM (SELECT id FROM d.r) x LIMIT 0"] {
+    let derived_join =
+        "SELECT x.id FROM (SELECT id FROM d.l) x JOIN (SELECT id FROM d.r) y ON x.id=y.id";
+    for statement in [
+        join,
+        derived_join,
+        "SELECT * FROM (SELECT id FROM d.r) x LIMIT 0",
+    ] {
         assert!(user.execute(statement, &[], false).is_err(), "{statement}");
         assert!(user.execute(statement, &[], true).is_err(), "{statement}");
     }
     sql(&mut admin, "GRANT SELECT ON TABLE d.r TO reader");
     assert_eq!(user.execute(join, &[], true).unwrap().columns.len(), 1);
     assert_eq!(sql(&mut user, join).rows, vec![vec![Cell::Int(1)]]);
+    assert_eq!(sql(&mut user, derived_join).rows, vec![vec![Cell::Int(1)]]);
     sql(&mut admin, "REVOKE SELECT ON TABLE d.r FROM reader");
-    assert!(user.execute(join, &[], false).is_err());
-    assert!(user.execute(join, &[], true).is_err());
+    for statement in [join, derived_join] {
+        assert!(user.execute(statement, &[], false).is_err());
+        assert!(user.execute(statement, &[], true).is_err());
+    }
     sql(&mut admin, "GRANT SELECT ON VIEW d.v TO reader");
     assert_eq!(
         sql(&mut user, "SELECT * FROM (SELECT id FROM d.v) x").rows,
         vec![vec![Cell::Int(1)]]
     );
+    let view_join = "SELECT x.id FROM (SELECT id FROM d.v) x JOIN d.l ON x.id=d.l.id";
+    assert_eq!(sql(&mut user, view_join).rows, vec![vec![Cell::Int(1)]]);
     sql(&mut admin, "REVOKE SELECT ON VIEW d.v FROM reader");
-    assert!(
-        user.execute("SELECT * FROM (SELECT id FROM d.v) x", &[], false)
-            .is_err()
-    );
+    for statement in ["SELECT * FROM (SELECT id FROM d.v) x", view_join] {
+        assert!(user.execute(statement, &[], false).is_err());
+        assert!(user.execute(statement, &[], true).is_err());
+    }
     sql(&mut admin, "BEGIN");
     sql(&mut admin, "INSERT INTO d.r VALUES(2)");
     assert_eq!(
@@ -202,4 +331,12 @@ fn derived_sources_reauthorize_and_read_the_same_transaction_snapshot() {
         sql(&mut admin, "SELECT COUNT(*) FROM (SELECT id FROM d.r) x").rows,
         vec![vec![Cell::Int(1)]]
     );
+    sql(&mut admin, "BEGIN");
+    sql(&mut admin, "INSERT INTO d.r VALUES(1)");
+    assert_eq!(
+        sql(&mut admin, derived_join).rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(1)]]
+    );
+    sql(&mut admin, "ROLLBACK");
+    assert_eq!(sql(&mut admin, derived_join).rows, vec![vec![Cell::Int(1)]]);
 }

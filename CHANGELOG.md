@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-14 — 非 LATERAL 派生来源 JOIN 共同机制
+
+- Added：普通表与非 LATERAL 派生查询共用有界逗号、CROSS 及 ON 内外连接的来源绑定、准备和物化路径；各派生来源独立绑定输出 schema/列别名，合并可见来源后绑定 ON。无别名派生成员只参与非限定绑定和通配展开。复用同一事务 View、逐对象鉴权、取消及既有连接预算，通过执行回调保持内核模块无环；无新依赖、ABI 或持久格式变化。
+- Validation：同一最终 `adbc4015…` 串行回放五份未改官方原文件，合计 **429 条、355 成功、74 失败、0 忽略、0 异常**；仅 `join/rightjoin.sql` 以 **16/0/0/0/0** 严格完整通过，其余四份失败保留，未执行、未报告、解析诊断和基础设施错误均为 0。最终 24 项 Rust 守护通过，release build、严格库 Clippy、fmt、inventory、diff check 通过；inventory 为 405 个代码文件、98197 行。
+- Limitations：本块接受有界派生 JOIN 子范围，五文件合范围及完整 JOIN/派生表能力未验收。剩余失败涉及主键及级联、CTAS/EXPLAIN、USING/NATURAL、括号连接来源、mo_ctl、表达式和既有候选对预算；LATERAL、相关派生表、混用逗号与 JOIN、多来源持久视图仍拒绝。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，不推算修复收益或完成率。[逐文件与审计](docs/mo-regression.md#2026-11-14-非-lateral-派生来源-join-共同机制)。
+
 ### 2026-11-14 — UTF8MB4 声明与 charset errors 原文件
 
 - Added/Fixed：建表支持经白名单验证的 `CHARACTER SET utf8mb4` 与 `COLLATE utf8mb4_bin/utf8mb4_general_ci`，文本查询支持相同排序规则的 `COLLATE`；沿用既有 UTF-8 存储和字节比较。直接 SELECT 的缺表诊断对齐固定 MO，含新 `COLLATE` 的持久视图按旧读取器契约拒绝，列级字符集/排序规则声明及其他名称继续拒绝。

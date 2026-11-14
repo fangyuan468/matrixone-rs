@@ -594,7 +594,7 @@ impl Session {
                     )?;
                 }
                 let result = if apply {
-                    crate::join::select(&query, &view, context, &self.cancel, true)?;
+                    crate::join::select(&query, &view, context, &self.cancel, true, 0, None)?;
                     crate::query::explain_apply(&query, &self.database, prepare)
                 } else {
                     crate::query::explain_scalar(&query, &view, context, &self.cancel, prepare)
@@ -666,6 +666,9 @@ impl Session {
                         }
                         if crate::sql::is_multi(&query) {
                             for source in crate::sql::sources(&query)? {
+                                if crate::sql::derived_source(&source)?.is_some() {
+                                    continue;
+                                }
                                 let name = crate::schema::table_name(
                                     crate::sql::relation(&source)?,
                                     &self.database,
@@ -688,12 +691,30 @@ impl Session {
                                     )?;
                                 }
                             }
+                            let execute_derived =
+                                |inner: &sqlparser::ast::Query, prepare: bool, depth: usize| {
+                                    derived_query::execute(
+                                        self,
+                                        inner,
+                                        &view,
+                                        EvalContext {
+                                            exists_only: false,
+                                            ..context
+                                        },
+                                        prepare,
+                                        true,
+                                        None,
+                                        depth,
+                                    )
+                                };
                             return crate::join::select(
                                 &query,
                                 &view,
                                 context,
                                 &self.cancel,
                                 prepare,
+                                0,
+                                Some(&execute_derived),
                             )
                             .map(|(reply, _)| reply);
                         }

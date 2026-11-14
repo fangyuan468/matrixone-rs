@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（非 LATERAL 派生来源 JOIN 共同机制，`adbc4015…`）：普通表与非 LATERAL 派生查询已共用有界 JOIN/逗号来源绑定、准备和物化，保留独立派生 schema/列别名、合并后 ON 绑定、同事务 View、逐对象鉴权、取消和连接预算。无别名派生输入可参与非限定绑定和通配展开；实现通过回调注入保持内核模块无环。
+
+同一最终候选回放五份未改官方原文件，合计 **429 条、355 成功、74 失败、0 忽略、0 异常、0 未执行**。只有 `join/rightjoin.sql` 以 **16/0/0/0/0** 严格完整通过；from-subquery、join、leftjoin、fullouterjoin 分别为 **57/18**、**161/19**、**47/21**、**74/16** 成功/失败，五文件合范围未验收。24 项最小 Rust 守护及 build/Clippy/fmt/inventory/diff check 通过，inventory 为 405 个代码文件、98197 行。
+
+剩余失败已逐行分类为表达式、文本/复合主键及级联、CTAS/EXPLAIN、`mo_ctl`、GROUP_CONCAT 修饰、USING/NATURAL、括号 JOIN 来源和既有候选对预算，不据此推算修复收益。LATERAL/相关派生表、混用逗号与 JOIN、多来源持久视图、通用 spill 和完整 wire 仍未完成；事务隔离与锁、协议、DDL/索引和持久恢复等硬域继续按各自机制推进。未跑 make check、1009、历史长清单或其他已交付 SQL 子块，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐文件证据与审计](mo-regression.md#2026-11-14-非-lateral-派生来源-join-共同机制)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（TEXT 两文件块，`111d5f11…`）：未改 `dtype/text.test`、`dtype/text_1.sql` 在同一最终候选分别为 **103/0/0/0/0**、**268/0/0/0/0**（完整/忽略/失败/异常/未执行），原 34 新增严格完整 **2** 份。44 项 Rust 通过、1 个既有条件忽略，Go 7 项通过，build/Clippy/fmt/inventory/diff check 通过。
 
 本块接受 TEXT 宽度、直接字符串常量 VARCHAR/CHAR(0) 元数据、混合 `+/-/*`、直接数字写入、三参数切片类型、CHAR/VARCHAR 与 TIMESTAMP CAST、UPDATE LIMIT、首次出现组序、RIGHT JOIN 右侧主序及 TEXT UNION/UNION ALL。其他 UNION 类型提升、INSERT SELECT UNION、持久 UNION 视图和通用 UPDATE 排序仍未开放；单机 staged 写入、权限、事务视图与预算保持，ADR 0122 不变。

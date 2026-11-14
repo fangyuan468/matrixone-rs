@@ -8,7 +8,7 @@ use sqlparser::{
     parser::{Parser, ParserError},
     tokenizer::{Token, TokenWithSpan, Tokenizer, Whitespace, Word},
 };
-use std::ops::ControlFlow;
+use std::{collections::HashSet, ops::ControlFlow};
 
 // sqlparser 0.53 parses DIV with parse_expr().unwrap(), which both changes
 // associativity and can panic on malformed input. Preserve the MySQL dialect's
@@ -905,18 +905,83 @@ pub(crate) fn derived(query: &Query) -> Option<(&Query, Option<&TableAlias>)> {
     }
 }
 
+pub(crate) fn aliased_schema(mut schema: Schema, alias: Option<&TableAlias>) -> Result<Schema> {
+    let columns = alias.map_or(&[][..], |alias| alias.columns.as_slice());
+    if columns.len() > schema.fields.len() {
+        return Err(bad("too many derived column aliases"));
+    }
+    for (field, alias) in schema.fields.iter_mut().zip(columns) {
+        field.name = alias.name.value.clone();
+    }
+    let mut names = HashSet::new();
+    for field in &schema.fields {
+        if !names.insert(crate::schema::fold_name(&field.name)) {
+            return Err(Error::new(
+                20301,
+                "HY000",
+                format!(
+                    "invalid input: ambiguous column reference '{}'",
+                    alias.map_or_else(
+                        || field.name.clone(),
+                        |alias| format!("{}.{}", alias.name.value, field.name)
+                    )
+                ),
+            ));
+        }
+    }
+    Ok(schema)
+}
+
+pub(crate) fn derived_source(
+    table: &TableWithJoins,
+) -> Result<Option<(&Query, Option<&TableAlias>)>> {
+    match &table.relation {
+        TableFactor::Derived {
+            lateral: false,
+            subquery,
+            alias,
+        } if table.joins.is_empty() => {
+            if alias
+                .iter()
+                .flat_map(|alias| &alias.columns)
+                .any(|column| column.data_type.is_some())
+            {
+                return Err(Error::unsupported(
+                    "typed derived column aliases are not implemented",
+                ));
+            }
+            Ok(Some((subquery, alias.as_ref())))
+        }
+        TableFactor::Derived { .. } => Err(Error::unsupported(
+            "LATERAL derived tables are not implemented",
+        )),
+        _ => Ok(None),
+    }
+}
+
 fn one(factor: &TableFactor) -> Result<TableWithJoins> {
     let table = TableWithJoins {
         relation: factor.clone(),
         joins: vec![],
     };
-    if crate::series::source(&table)?.is_none() {
+    if crate::series::source(&table)?.is_none() && derived_source(&table)?.is_none() {
         relation(&table)?;
     }
     Ok(table)
 }
 
-pub(crate) fn validate_from(from: &[TableWithJoins]) -> Result<()> {
+fn validate_derived_source(table: &TableWithJoins, check_shape: bool) -> Result<()> {
+    if let Some((subquery, _)) = derived_source(table)? {
+        match classify(Statement::Query(Box::new(subquery.clone())), 0, check_shape)? {
+            Command::Select(_, _) => Ok(()),
+            _ => Err(Error::unsupported("derived query is not implemented")),
+        }
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_from(from: &[TableWithJoins], check_shape: bool) -> Result<()> {
     if from.len() > 1 && from.iter().any(|table| !table.joins.is_empty()) {
         return Err(Error::unsupported(
             "mixing comma sources and JOIN is not implemented",
@@ -924,10 +989,12 @@ pub(crate) fn validate_from(from: &[TableWithJoins]) -> Result<()> {
     }
     let mut count = 0;
     for table in from {
-        one(&table.relation)?;
+        let source = one(&table.relation)?;
+        validate_derived_source(&source, check_shape)?;
         count += 1;
         for join in &table.joins {
-            one(&join.relation)?;
+            let source = one(&join.relation)?;
+            validate_derived_source(&source, check_shape)?;
             count += 1;
             let cross_apply = from.len() == 1
                 && table.joins.len() == 1
@@ -2067,7 +2134,7 @@ fn classify(statement: Statement, count: usize, check_shape: bool) -> Result<Com
             let mut canonical = format!("SELECT {modifier}{}", join(&select.projection));
             if !select.from.is_empty() {
                 if is_multi(query) {
-                    validate_from(&select.from)?;
+                    validate_from(&select.from, check_shape)?;
                 } else if let TableFactor::Derived {
                     lateral,
                     subquery,

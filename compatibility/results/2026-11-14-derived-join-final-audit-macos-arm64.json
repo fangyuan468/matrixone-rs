@@ -1,0 +1,374 @@
+{
+  "date": "2026-11-14",
+  "scope": "non-LATERAL derived tables as bounded JOIN and comma sources",
+  "base_commit": "709037dedc5d304fd6f746c5b86df174f213b212",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "source_diff_sha256": "5e19d0d994e320db8f59213e24ccf11351e21493030a1dac8effd94a95c14e18",
+  "final_binary_sha256": "adbc4015ef58b7495726f65ea70764f3b123b1cee9ae5ec33a92885de25a28de",
+  "reference": {
+    "files": [
+      "/Users/fangyuan/code/matrixone/pkg/sql/plan/query_builder.go"
+    ],
+    "functions": [
+      "buildTable",
+      "addBinding",
+      "buildJoinTable"
+    ],
+    "adaptation": "Build each derived input schema and alias binding independently, merge the visible sources, then bind ON against the sources visible at that join step. The Rust implementation retains sqlparser 0.53, the existing transaction View, per-object authorization, cancellation and bounded nested-loop execution instead of importing the MO plan tree."
+  },
+  "implementation": {
+    "crates/kernel/src/sql.rs": "Recognize and recursively validate non-LATERAL derived sources; share output column-alias normalization and duplicate-name checks.",
+    "crates/kernel/src/join.rs": "Bind derived and stored inputs through the same Source/Binder/Input path; prepare and materialize derived inputs through an injected executor without an engine/join module cycle.",
+    "crates/kernel/src/engine.rs": "Authorize ordinary stored inputs and inject session-derived execution for top-level multi-source queries.",
+    "crates/kernel/src/engine/derived_query.rs": "Reuse the existing transaction view, recursive authorization, system-object visibility, prepare/execute split and result charging for derived JOIN members."
+  },
+  "product_source_sha256": {
+    "crates/kernel/src/engine.rs": "343031761775e1f7d4baa44892c9d274a500745dce0bf79759104006345c46c7",
+    "crates/kernel/src/engine/derived_query.rs": "be52969f801eb9754407dcaaaf9107ebc322aa5e19ea2eb1f524cd6e5ead2448",
+    "crates/kernel/src/join.rs": "00240b7d7f9169d904647394d05a1fe0e52533e3ac7b111514db70900f441327",
+    "crates/kernel/src/sql.rs": "4177cb657c24be8efa4e3273b6e194af062bfa62ef2000fc26429933d2cfc2b6"
+  },
+  "test_source_sha256": {
+    "crates/kernel/tests/derived_tables.rs": "605e94bc0ccbb2e175235dbef235518ed0757aaac6369c457a3a9fd2b59662f8",
+    "crates/kernel/tests/joins.rs": "86a8eb796bcb796062b411e8aa7d55ed6628942459f46c5cea9d6b6179af0f1d",
+    "crates/kernel/tests/string_codecs.rs": "60b9f55675c5cb0f344b223591c86bae7502106498f757f805130f3a0cec69e2"
+  },
+  "official": {
+    "metadata_compared": true,
+    "same_final_binary_for_every_file": true,
+    "serial_independent_engine_and_jvm_per_file": true,
+    "total": 429,
+    "success": 355,
+    "failed": 74,
+    "ignored": 0,
+    "abnormal": 0,
+    "unexecuted_files": 0,
+    "unreported_files": 0,
+    "upstream_skipped_files": 0,
+    "result_parser_diagnostics": 0,
+    "infrastructure_errors": 0,
+    "timed_out": false,
+    "files": [
+      {
+        "scope": "subquery/from-subquery.sql",
+        "evidence": "2026-11-14-derived-join-from-subquery-regression-macos-arm64.json",
+        "runner_label": "gg-derived-join-final-from-subquery-20261114",
+        "status": "failed",
+        "tester_exit_code": 1,
+        "total": 75,
+        "success": 57,
+        "failed": 18,
+        "ignored": 0,
+        "abnormal": 0,
+        "case_result_sha256": "08b76da02e33e997aedfe08451099b6d58bac4704916cdc0fe800b29d110b0a8",
+        "case_sha256": "63fe2037b2de1a7761ec3d206a41a16c9377a72952d9fd46afdc55179b64a92e",
+        "result_sha256": "674e19d111b5e89a8394bd61681c1614130b76ec6768eeb9f9326d5ed00fee8f"
+      },
+      {
+        "scope": "join/join.sql",
+        "evidence": "2026-11-14-derived-join-join-regression-macos-arm64.json",
+        "runner_label": "gg-derived-join-final-join-20261114",
+        "status": "failed",
+        "tester_exit_code": 1,
+        "total": 180,
+        "success": 161,
+        "failed": 19,
+        "ignored": 0,
+        "abnormal": 0,
+        "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+        "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+        "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1"
+      },
+      {
+        "scope": "join/leftjoin.sql",
+        "evidence": "2026-11-14-derived-join-leftjoin-regression-macos-arm64.json",
+        "runner_label": "gg-derived-join-final-leftjoin-20261114",
+        "status": "failed",
+        "tester_exit_code": 1,
+        "total": 68,
+        "success": 47,
+        "failed": 21,
+        "ignored": 0,
+        "abnormal": 0,
+        "case_result_sha256": "3242508992fb75fcb0ba23d5cfcc8f241bfa2af4a064dcfd53aee3a79ec35df4",
+        "case_sha256": "2a3a0d38ecb7f63f8e5dc2600ed3e6fb2a0d59f5c8ec011280108819b60dd698",
+        "result_sha256": "c885091844054a8ed077c7b7d4a551a20168b55d5edad115b37202349d8447bb"
+      },
+      {
+        "scope": "join/rightjoin.sql",
+        "evidence": "2026-11-14-derived-join-rightjoin-regression-macos-arm64.json",
+        "runner_label": "gg-derived-join-final-rightjoin-20261114",
+        "status": "passed",
+        "tester_exit_code": 0,
+        "total": 16,
+        "success": 16,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0,
+        "case_result_sha256": "4fe32d1b9831aa62470fc5290bfa2261ed04e3f03cfed64e525bcb86dfe1be5c",
+        "case_sha256": "4f251a248ac88eb39ef6fd62910c1fc5df1abfedab6b6c7cdf2d23c1924dc7cf",
+        "result_sha256": "87cf19102efefa9ce3e17eeb1dbef9b3563829491ef98edbdd90e7f7c0188659"
+      },
+      {
+        "scope": "join/fullouterjoin.sql",
+        "evidence": "2026-11-14-derived-join-fullouterjoin-regression-macos-arm64.json",
+        "runner_label": "gg-derived-join-final-fullouterjoin-20261114",
+        "status": "failed",
+        "tester_exit_code": 1,
+        "total": 90,
+        "success": 74,
+        "failed": 16,
+        "ignored": 0,
+        "abnormal": 0,
+        "case_result_sha256": "1965febf6a4c77bedd6741c428202050302e8fdb81769706f2cbe8e8e70520d1",
+        "case_sha256": "edc9ee6ef05aeaeaa9ca5a1173a5d831f8b0fb076ee20b0525923e76d512c2a8",
+        "result_sha256": "3da4576de8f6dd088fd4f2f5e031893f7672aaeb7df19ec424035cb599646a88"
+      }
+    ],
+    "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+    "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+    "tester_note": "The pinned tester retains its pre-existing RSMetaData.java patch. Its diff and classes/JAR hashes match the preceding delivered charset baseline; this block did not edit the tester or comparator."
+  },
+  "official_success_observations": [
+    {
+      "scope": "subquery/from-subquery.sql",
+      "case_lines": [104, 105],
+      "success_log_lines": [56, 57],
+      "semantics": "Aliased and unaliased derived tables both execute as comma sources; the unaliased inputs expose no synthetic qualifier."
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "case_lines": [130],
+      "success_log_lines": [43],
+      "semantics": "A DISTINCT derived table executes as the right input of a LEFT JOIN in a multi-join query."
+    },
+    {
+      "scope": "join/fullouterjoin.sql",
+      "case_lines": ["80-85"],
+      "success_log_lines": [26],
+      "semantics": "A derived query containing FULL JOIN executes beneath outer GROUP BY and ORDER BY."
+    }
+  ],
+  "remaining_failure_classification": [
+    {
+      "scope": "subquery/from-subquery.sql",
+      "categories": [
+        {
+          "category": "expression operator in derived aggregate queries",
+          "count": 2,
+          "rows": [53, 54]
+        },
+        {
+          "category": "VARCHAR primary keys and missing-table cascades",
+          "count": 16,
+          "direct_rows": [71, 72],
+          "cascaded_rows": [74, 75, 76, 77, 78, 79, 80, 81, 92, 93, 94, 95, 96, 100]
+        }
+      ]
+    },
+    {
+      "scope": "join/join.sql",
+      "categories": [
+        {
+          "category": "parenthesized JOIN source",
+          "count": 1,
+          "rows": [154]
+        },
+        {
+          "category": "mixed comma sources and JOIN",
+          "count": 1,
+          "rows": [169]
+        },
+        {
+          "category": "composite primary keys and missing-table cascades",
+          "count": 12,
+          "direct_rows": [174, 182],
+          "cascaded_rows": [176, 177, 178, 180, 184, 185, 186, 187, 188, 190]
+        },
+        {
+          "category": "missing mo_catalog.mo_indexes",
+          "count": 1,
+          "rows": [192]
+        },
+        {
+          "category": "CTAS with LIMIT and missing-table cascades",
+          "count": 4,
+          "direct_rows": [199],
+          "cascaded_rows": [200, 201, 203]
+        }
+      ]
+    },
+    {
+      "scope": "join/leftjoin.sql",
+      "categories": [
+        {
+          "category": "composite primary key and missing-table cascades",
+          "count": 4,
+          "direct_rows": [9],
+          "cascaded_rows": [13, 14, 15]
+        },
+        {
+          "category": "mo_ctl FLUSH",
+          "count": 3,
+          "rows": [17, 19, 21]
+        },
+        {
+          "category": "EXPLAIN for JOIN queries",
+          "count": 9,
+          "rows": [23, 25, 27, 29, 31, 33, 35, 37, 129]
+        },
+        {
+          "category": "GROUP_CONCAT ORDER BY and SEPARATOR modifiers",
+          "count": 1,
+          "rows": [103]
+        },
+        {
+          "category": "CTAS with ORDER BY/LIMIT and missing-table cascades",
+          "count": 4,
+          "direct_rows": [112],
+          "cascaded_rows": [113, 114, 116]
+        }
+      ]
+    },
+    {
+      "scope": "join/rightjoin.sql",
+      "categories": []
+    },
+    {
+      "scope": "join/fullouterjoin.sql",
+      "categories": [
+        {
+          "category": "existing 1000000 candidate-pair budget",
+          "count": 1,
+          "rows": [109]
+        },
+        {
+          "category": "JOIN USING",
+          "count": 7,
+          "rows": [155, 158, 162, 163, 166, 176, 180]
+        },
+        {
+          "category": "parenthesized JOIN sources",
+          "count": 5,
+          "rows": [171, 186, 191, 195, 211]
+        },
+        {
+          "category": "NATURAL JOIN",
+          "count": 3,
+          "rows": [231, 232, 233]
+        }
+      ]
+    }
+  ],
+  "classification_method": "Read every [ERROR] block in the five final error.txt logs and aggregate by the actual SQL row, error and causal fixture dependency. Categories are retained evidence, not projected repair counts; no failing statement was edited or reclassified as ignored.",
+  "final_rust_guards": {
+    "command": "rtk proxy cargo test -p mors-kernel --test derived_tables --test joins --test string_codecs --test generate_series",
+    "exit_code": 0,
+    "passed": 24,
+    "failed": 0,
+    "ignored": 0,
+    "by_target": {
+      "derived_tables": 4,
+      "generate_series": 6,
+      "joins": 6,
+      "string_codecs": 8
+    },
+    "coverage": "INNER/LEFT/RIGHT/FULL and comma derived inputs, column aliases and unaliased binding, mixed generate_series input, INSERT SELECT, two-parameter prepare/execute, invalid shapes and recursion depth, grants and revocation, views, tenant isolation, transaction read-own-writes and rollback, cancellation and intermediate-result budgets."
+  },
+  "static_checks": {
+    "cargo_check_kernel": "passed",
+    "kernel_lib_clippy_deny_warnings": "passed",
+    "cargo_fmt_check": "passed",
+    "make_build": "passed",
+    "make_inventory": "passed",
+    "git_diff_check": "passed",
+    "code_files": 405,
+    "physical_lines": 98197,
+    "module_cycles": "none after derived-executor callback inversion"
+  },
+  "development_failures": [
+    {
+      "stage": "initial compile",
+      "cause": "Statement::Query requires Box<Query> for recursive derived-shape validation.",
+      "resolution": "Box the cloned subquery; the final kernel check and Clippy pass."
+    },
+    {
+      "stage": "format check",
+      "cause": "The first cargo fmt --check reported formatting differences.",
+      "resolution": "Run cargo fmt --all; the final fmt check passes."
+    },
+    {
+      "stage": "binding design",
+      "cause": "The first implementation required a derived alias, while the unchanged official from-subquery case requires unaliased comma inputs to succeed.",
+      "resolution": "Use an optional alias and an empty qualifier for unaliased inputs; add execution and ambiguity guards."
+    },
+    {
+      "stage": "string_codecs guard",
+      "cause": "The revised test projected ambiguous unqualified n from two derived inputs; this was a test SQL error.",
+      "resolution": "Qualify the projected column as x.n and retain the separate ambiguity rejection guard."
+    },
+    {
+      "stage": "make inventory",
+      "cause": "Direct join -> engine derived execution introduced engine <-> join module cycles.",
+      "resolution": "Inject DerivedExecutor from the engine owner; join no longer imports engine or session and the final inventory passes."
+    },
+    {
+      "stage": "superseded guard candidate",
+      "cause": "An earlier four-target run belonged to sources before the module-cycle and derived-budget guard corrections.",
+      "resolution": "Stop treating that run as acceptance evidence and rerun all 24 guards on the final source manifest."
+    },
+    {
+      "stage": "strict Clippy",
+      "cause": "sql.rs used into_iter_on_ref for optional derived alias columns.",
+      "resolution": "Use iter(), rebuild the release binary and rerun every final guard and official file on the new source hash."
+    },
+    {
+      "stage": "first official-runner loop",
+      "cause": "zsh reserves the variable name status, so the loop exited before executing any case.",
+      "resolution": "Rename it to run_status and execute all five files; the failed setup attempt is not counted as an official result."
+    },
+    {
+      "stage": "inventory summary helper",
+      "cause": "The first auxiliary regular expression did not match the Markdown inventory rows and printed zero files and lines.",
+      "resolution": "Split the actual Markdown columns and confirm 405 files and 98197 physical lines; make inventory itself was unaffected."
+    },
+    {
+      "stage": "final audit cross-check",
+      "cause": "The first independent check assumed case_result_sha256 was the hash of raw case bytes followed by raw result bytes; the runner also hashes each relative artifact path and a NUL separator.",
+      "resolution": "Read scripts/mo_regression.py and use its exact path-plus-NUL-plus-bytes algorithm. The stored summaries and audit values were correct; the validation assumption was corrected."
+    }
+  ],
+  "acceptance": {
+    "derived_join_subscope_accepted": true,
+    "selected_official_files_accepted": false,
+    "accepted_rightjoin_file": true,
+    "rightjoin_strict_complete": true,
+    "from_subquery_file_accepted": false,
+    "join_file_accepted": false,
+    "leftjoin_file_accepted": false,
+    "fullouterjoin_file_accepted": false,
+    "full_join_support": false,
+    "full_derived_table_support": false,
+    "full_wire_metadata_verified": false,
+    "semantics": "The bounded derived-JOIN mechanism and its targeted guards are accepted. Of the five unchanged official files, only rightjoin.sql passes strictly and completely; the other four retain all reported failures. These selected-file counts are not a suite-wide completion estimate."
+  },
+  "not_run": [
+    "make check",
+    "1009-file suite",
+    "historical long guard lists",
+    "previously delivered SQL blocks outside the four minimal guard targets",
+    "repository-wide Go race/vet",
+    "make experiments"
+  ],
+  "unchanged": [
+    "official case/result/resources",
+    "tester source and result comparator apart from its pre-existing patch",
+    "C ABI and wire packet structures",
+    "persistent format v64",
+    "transaction/storage architecture and ADR 0122 boundaries",
+    "existing MO containers and data",
+    "target directory was not cleaned"
+  ],
+  "new_dependencies": 0
+}

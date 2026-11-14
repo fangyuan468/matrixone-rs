@@ -200,11 +200,13 @@ fn unaliased_single_derived_source_keeps_binding_and_prepare_guards() {
     );
     assert!(
         s.execute(
-            "SELECT n FROM (SELECT 1 AS n) x JOIN (SELECT 2 AS n) y ON x.n=y.n",
+            "SELECT x.n FROM (SELECT 1 AS n) x JOIN (SELECT 2 AS n) y ON x.n=y.n",
             &[],
             false
         )
-        .is_err()
+        .unwrap()
+        .rows
+        .is_empty()
     );
     let r = s
         .execute(

@@ -1,5 +1,42 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-14 非 LATERAL 派生来源 JOIN 共同机制
+
+Confirmed（有界派生 JOIN 子范围，`adbc4015…`）：本块按共同机制接入非 LATERAL 派生来源，没有按单文件首错增加特判。最终只在同一冻结二进制 `adbc4015ef58b7495726f65ea70764f3b123b1cee9ae5ec33a92885de25a28de` 上串行回放以下五份未改官方原文件；每份使用独立临时引擎/JVM，固定 MO `f964de9bf3494da9afed7e001f0b44ba23b6f8eb`、tester `309a0ca650e0c55e90292767fd61e4976818d66d`，`metadata_compared=true`。
+
+| 官方原文件 | 总数 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `subquery/from-subquery.sql` | 75 | 57 | 18 | 0 | 0 | 0 | 1 / failed |
+| `join/join.sql` | 180 | 161 | 19 | 0 | 0 | 0 | 1 / failed |
+| `join/leftjoin.sql` | 68 | 47 | 21 | 0 | 0 | 0 | 1 / failed |
+| `join/rightjoin.sql` | 16 | 16 | 0 | 0 | 0 | 0 | 0 / passed |
+| `join/fullouterjoin.sql` | 90 | 74 | 16 | 0 | 0 | 0 | 1 / failed |
+| 合计 | 429 | 355 | 74 | 0 | 0 | 0 | 仅 rightjoin 通过 |
+
+五份均无未报告、上游跳过、超时、结果解析诊断、文件级或全局基础设施错误。逐文件机器证据：[from-subquery](../compatibility/results/2026-11-14-derived-join-from-subquery-regression-macos-arm64.json)、[join](../compatibility/results/2026-11-14-derived-join-join-regression-macos-arm64.json)、[leftjoin](../compatibility/results/2026-11-14-derived-join-leftjoin-regression-macos-arm64.json)、[rightjoin](../compatibility/results/2026-11-14-derived-join-rightjoin-regression-macos-arm64.json)、[fullouterjoin](../compatibility/results/2026-11-14-derived-join-fullouterjoin-regression-macos-arm64.json)；[最终审计](../compatibility/results/2026-11-14-derived-join-final-audit-macos-arm64.json)记录全部输入、源码和二进制摘要、74 条失败行号及开发期修正。官方 case/result 未改，tester 保留既有 `RSMetaData.java` 补丁，其 diff 和 classes/JAR 哈希与上一交付基线一致。
+
+固定 MO `pkg/sql/plan/query_builder.go` 的 `buildTable`/`addBinding` 为派生输出建立独立绑定，`buildJoinTable` 分别构建左右来源并在合并后绑定 ON。Rust 侧复用 sqlparser 0.53：`sql.rs` 统一派生来源识别、递归形状校验和列别名 schema；`join.rs` 让存储表、派生查询和已有表函数共用 `Source/Binder/Input` 及内外连接状态；`engine/derived_query.rs` 继续拥有会话、递归、权限、事务 View 和结果计费。通过注入 `DerivedExecutor` 避免 `engine ↔ join` 模块环。无别名派生成员使用空限定名，只参与非限定绑定和通配展开，不暴露伪造名称。
+
+官方成功日志直接覆盖本机制：`from-subquery.sql` 第 104、105 行的有别名/无别名派生逗号连接均成功；`leftjoin.sql` 第 130 行的 DISTINCT 派生表作为 LEFT JOIN 右来源成功；`fullouterjoin.sql` 第 80–85 行含 FULL JOIN 的派生查询在外层 GROUP BY/ORDER BY 下成功。`join.sql` 与 `rightjoin.sql` 没有新增派生来源成功语句可作为同类证据，其其他语句结果仍按原文件保留。
+
+74 条失败已逐条读取 `error.txt` 并分类，未按首错继续扩块：
+
+| 文件 | 剩余失败分类（行号见最终审计） |
+|---|---|
+| from-subquery | 派生聚合查询表达式 2；VARCHAR 主键直接失败 2 及缺表级联 14 |
+| join | 括号 JOIN 来源 1、逗号与 JOIN 混用 1、复合主键直接失败 2 及级联 10、`mo_indexes` 1、CTAS LIMIT 直接失败 1 及级联 3 |
+| leftjoin | 复合主键直接失败 1 及级联 3、`mo_ctl FLUSH` 3、JOIN EXPLAIN 9、GROUP_CONCAT 修饰 1、CTAS ORDER/LIMIT 直接失败 1 及级联 3 |
+| rightjoin | 无 |
+| fullouterjoin | 既有一百万候选对预算 1、USING 7、括号 JOIN 来源 5、NATURAL 3 |
+
+最终同源集中重跑 **24 项 Rust，0 失败、0 忽略**：`derived_tables` 4、`generate_series` 6、`joins` 6、`string_codecs` 8。覆盖派生左右来源及列别名、INNER/LEFT/RIGHT/FULL、逗号和无别名来源、generate_series 混合、INSERT SELECT、双参数准备/执行、非法形状和深度；另覆盖派生及视图权限撤权、事务读己之写/回滚、取消与 JOIN 中间结果预算。release build、严格库 Clippy、fmt、inventory 和 diff check 通过；inventory 为 **405 个代码文件、98197 物理行**。
+
+开发期失败均留在审计：递归校验初版补上 `Box<Query>`；格式差异经 `cargo fmt --all` 修正；初版强制派生别名与官方无别名逗号 case 冲突，改为空 qualifier；`string_codecs` 的测试 SQL 误投影歧义列，改为限定 `x.n`；直接依赖造成的 `engine ↔ join` 环通过回调注入解除；旧候选结果不再计入验收。严格 Clippy 最后发现引用上的 `into_iter()`，改为 `iter()` 后重建并重新执行全部 24 项守护和五份官方文件。首次官方循环因 zsh 的 `status` 只读变量在 SQL 执行前退出，改名后完成全部回放。inventory 辅助汇总首次正则未匹配而输出 0，按实际 Markdown 列拆分后确认上述 405/98197；该辅助错误不影响 inventory 本身。
+
+`derived_join_subscope_accepted=true` 仅指上述有界机制及窄测；`selected_official_files_accepted=false`，只有 `accepted_rightjoin_file=true`、`rightjoin_strict_complete=true`。其余四份文件的全部失败保持，五文件数不用于推算全套完成率或后续修复收益。LATERAL/相关派生表、括号 JOIN 来源、USING/NATURAL、混用逗号与 JOIN、多来源持久视图、通用 EXPLAIN 和 spill 仍是缺口；`full_join_support=false`、`full_derived_table_support=false`、`full_wire_metadata_verified=false`。
+
+未跑 make check、1009、历史长清单、其他已交付 SQL 子块、全仓 Go race/vet 或 make experiments。无新增依赖、配置、ABI、wire 结构、持久格式或部署变化，格式保持 v64；未修改官方输入/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。统一事务、Data Branch 和分布式协议继续遵守 ADR 0122 后续边界，本块没有相关实现。
+
 ## 2026-11-14 UTF8MB4 声明与 charset errors 原文件
 
 Confirmed（UTF8MB4 声明与 charset errors 原文件，`3a63a2db…`）：当前 SPACE 已交付候选的未改 `charset_collation/charset_collation_errors.sql` 基线为 **31 成功/127 失败/0 官方忽略/0 异常**。失败主要集中在表级 `CHARACTER SET`/`COLLATE` 解析及后续缺表级联。中间候选完成官方回放后，补重新持久视图的 `COLLATE` 拒绝门闩；最终在同一冻结二进制 `3a63a2db7a71334a9cbad67b4e8789d7074fb96a5d39a5d0a90c389442c0e3c5` 上完整回放原文件，达到零忽略严格完整。
