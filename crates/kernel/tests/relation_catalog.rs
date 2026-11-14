@@ -353,12 +353,70 @@ fn mo_indexes_projects_existing_keys_in_the_same_transaction_and_tenant_scope() 
         .is_empty()
     );
 
-    for statement in [
-        "SELECT * FROM mo_catalog.mo_indexes",
-        "DELETE FROM mo_catalog.mo_indexes",
-    ] {
-        assert!(sys.execute(statement, &[], false).is_err(), "{statement}");
-    }
+    let wildcard = sql(
+        &mut sys,
+        "SELECT * FROM mo_catalog.mo_indexes WHERE name='PRIMARY' AND column_name='id'",
+    );
+    assert_eq!(
+        wildcard
+            .columns
+            .iter()
+            .map(|column| (column.name.as_str(), column.kind.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("id", "uint64"),
+            ("table_id", "uint64"),
+            ("database_id", "uint64"),
+            ("name", "varchar"),
+            ("type", "varchar"),
+            ("algo", "varchar"),
+            ("algo_table_type", "varchar"),
+            ("algo_params", "varchar"),
+            ("is_visible", "int8"),
+            ("hidden", "int8"),
+            ("comment", "varchar"),
+            ("column_name", "varchar"),
+            ("ordinal_position", "uint32"),
+            ("options", "text"),
+            ("index_table_name", "varchar"),
+        ]
+    );
+    assert_eq!(wildcard.rows.len(), 1);
+    let row = &wildcard.rows[0];
+    assert!(
+        row[..3]
+            .iter()
+            .all(|value| matches!(value, Cell::UInt(id) if *id > 100))
+    );
+    assert_eq!(
+        row[3..],
+        [
+            text("PRIMARY"),
+            text("PRIMARY"),
+            text(""),
+            text(""),
+            text(""),
+            Cell::Int(1),
+            Cell::Int(0),
+            text(""),
+            text("id"),
+            Cell::Int(1),
+            Cell::Null,
+            Cell::Null,
+        ]
+    );
+    assert!(
+        sql(
+            &mut tenant,
+            "SELECT * FROM mo_catalog.mo_indexes WHERE name='PRIMARY' AND column_name='id'"
+        )
+        .rows
+        .is_empty()
+    );
+    assert!(
+        sys.execute("DELETE FROM mo_catalog.mo_indexes", &[], false)
+            .is_err()
+    );
 }
 
 #[test]

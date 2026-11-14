@@ -190,7 +190,10 @@ where
         .transpose()?;
     let schema = name.as_ref().map(|name| view.schema(name)).transpose()?;
     if let Some(name) = &name
-        && view.virtual_system_table(name)?.is_some()
+        && matches!(
+            view.virtual_system_table(name)?,
+            Some(table) if table != crate::storage::SystemTable::Indexes
+        )
         && select.projection.iter().any(|item| {
             matches!(
                 item,

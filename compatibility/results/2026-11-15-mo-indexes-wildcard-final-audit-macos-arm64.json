@@ -1,0 +1,235 @@
+{
+  "date": "2026-11-15",
+  "scope": "完整mo_indexes系统表的15列通配投影",
+  "conclusion": "Confirmed（有界共同机制）：复用既有15列Schema、目录行、租户可见性和扫描预算，仅解除完整mo_indexes的通配完备性门禁。官方join第192行新增成功，剩余200/201逐字不变；其他部分系统表通配和目录写入继续拒绝。完整mo_catalog、整份JOIN、CTAS后续结果和wire未验收。",
+  "base_head": "a75338d57aaec781e028f6050dec96ff1dda161e",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "0496fcf57bb13e36790c567214cc988cf7ce3c276f53749540f788731100208b",
+  "binary_mtime": "2026-11-15 07:41:08 +0800",
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "无新增依赖、执行器、ABI、wire、spill、持久字段或格式版本；最大存储格式保持v66",
+  "mo_source_functions": {
+    "pkg/sql/compile/util.go::genInsertMOIndexesSql": "主键和二级索引使用同一15列目录布局。",
+    "pkg/sql/colexec/index_metadata.go": "定义15列名称、MO类型和索引分类。",
+    "pkg/sql/plan/build_ddl.go": "CTAS仅包装INSERT SELECT来源，不补充排序。",
+    "pkg/sql/compile/ddl.go::Scope.CreateTable": "执行CTAS follow-up INSERT SELECT。",
+    "pkg/sql/colexec/limit/limit.go::Call": "按上游batch截断并停止，具体无序行集来自物理扫描批次。"
+  },
+  "ctas_selection_analysis": "MO的无ORDER BY LIMIT不决定额外排序，具体行集依赖Go block/batch物理扫描布局；当前Rust行式redb扫描和staged write没有同构批次布局。本块未改变CTAS行序、tie语义或官方期望。",
+  "rust_adaptation": "query.rs::select_with_options仅对SystemTable::Indexes豁免通配完备性拒绝。storage.rs既有15列Schema、engine/relation_catalog.rs既有15列目录行、租户范围、持久ID、同事务View和扫描预算保持；其他虚拟系统表及物理表条件不变。",
+  "scope_boundaries": "接受mo_indexes单来源SELECT *及既有过滤/标量子查询路径的完整15列投影。完整mo_indexes所有元数据语义、其他系统表通配、完整mo_catalog、通用wire元数据不在本块。",
+  "accepted_semantics": {
+    "bounded_nested_join_probe_streaming_subscope_accepted": true,
+    "bounded_derived_join_probe_streaming_subscope_accepted": true,
+    "bounded_join_output_streaming_subscope_accepted": true,
+    "bounded_join_streaming_aggregation_subscope_accepted": true,
+    "bounded_join_top_n_streaming_subscope_accepted": true,
+    "join_limit_early_stop_subscope_accepted": true,
+    "nested_join_fully_streaming_accepted": false,
+    "join_streaming_spill_accepted": false,
+    "ctas_follow_on_join_accepted": false,
+    "division_remainder_integer_target_assignment_accepted": true,
+    "bounded_numeric_division_insert_assignment_subscope_accepted": true,
+    "bounded_ctas_query_clause_subscope_accepted": true,
+    "ctas_limit_offset_query_clause_accepted": true,
+    "ctas_schema_inference_subscope_accepted": true,
+    "ctas_direct_column_default_inheritance_subscope_accepted": true,
+    "any_some_quantified_comparison_accepted": true,
+    "bounded_any_some_scalar_quantified_comparison_accepted": true,
+    "where_aggregate_semantic_validation_accepted": true,
+    "having_group_column_semantics_subscope_accepted": true,
+    "quantified_in_left_operand_shape_accepted": true,
+    "in_epoch_temporal_numeric_comparison_accepted": true,
+    "nested_parenthesized_scalar_in_shape_accepted": true,
+    "nested_parenthesized_union_parser_accepted": false,
+    "real_double_alias_subscope_accepted": true,
+    "bounded_update_delete_in_subquery_subscope_accepted": true,
+    "bounded_union_branch_type_alignment_subscope_accepted": true,
+    "bounded_correlated_outer_reference_subscope_accepted": true,
+    "bounded_independent_row_valued_in_mark_hash_subscope_accepted": true,
+    "bounded_independent_single_column_in_mark_hash_subscope_accepted": true,
+    "join_official_file_strict_accepted": false,
+    "subquery_with_in_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_join_support": false,
+    "full_derived_table_support": false,
+    "full_subquery_support": false,
+    "full_wire_metadata_verified": false,
+    "mo_indexes_wildcard_projection_subscope_accepted": true,
+    "mo_indexes_complete_15_column_projection_accepted": true,
+    "full_mo_indexes_catalog_accepted": false,
+    "full_mo_catalog_support": false,
+    "system_table_wildcard_support": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "join/join.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 178,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-mo-indexes-wildcard-final-join-20261115",
+      "runner_console": "target/mo-regression/mo-indexes-wildcard-final-20261115-console/join.txt",
+      "runner_console_sha256": "940e5f55334eaef9046e6d677817b5d6686202d5e1801462d7e794a655318167",
+      "record": "compatibility/results/2026-11-15-mo-indexes-wildcard-join-final-regression-macos-arm64.json",
+      "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+      "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1",
+      "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "4f4161f4688afaf4325e38153f1f932681b7a521cb735c785ba27ae6a6704b7e",
+        "first-mismatches.json": "7138626edaa3c6203cbfd2e8943e1b7110cbd4099c8b8c9d1aa9ed6836b1d511",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "35607c2c4e4487fe7c8d158cacd6b2a1a68cffd01d0d138976225a9c72fca3eb",
+        "server.log": "9f263947e359c35a33d80f91250ec3bb66c79eda5c72b2fe83299ad7b4c7960e",
+        "success.txt": "3227048ec3bf7e97c4fbfe40f126d2dcdaf3293a3d7d7f11be98194cb4ea8296",
+        "summary.json": "3e5f983eace77d61800ce7880e82317deca2d2b161e9a62e9f064dff0a996d6a",
+        "tester.log": "223f5f21248491f5151d43410a312cfabe8c4782a3733b8488840fce32272116",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "line_comparison": {
+    "join/join.sql": {
+      "baseline_head": "a75338d57aaec781e028f6050dec96ff1dda161e",
+      "baseline_evidence": "target/mo-regression/gg-nested-join-stream-final-join-20261115",
+      "final_evidence": "target/mo-regression/gg-mo-indexes-wildcard-final-join-20261115",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 177,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 178,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "recovered_failure_rows": [
+        192
+      ],
+      "new_failure_rows": [],
+      "lost_successes": [],
+      "added_successes": [
+        "[cases/join/join.sql]:select * from mo_catalog.mo_indexes where name = 'idx1' and table_id = (select rel_id from mo_catalog.mo_tables where relname = 't1');"
+      ],
+      "remaining_failure_rows": [
+        200,
+        201
+      ],
+      "remaining_failures_byte_identical_to_baseline": true,
+      "remaining_failures": [
+        {
+          "file": "cases/join/join.sql",
+          "row": 200,
+          "sql": "select count(*) from x2 inner join x1 on x1.a = x2.a;",
+          "expected": "➤ count(*)[12,0,0]  𝄀\n100005",
+          "actual": "➤ count(*)[-5,64,0]  𝄀\n140003"
+        },
+        {
+          "file": "cases/join/join.sql",
+          "row": 201,
+          "sql": "select * from x2 inner join x1 on x1.a = x2.a order by x1.a limit 10;",
+          "expected": "➤ a[12,0,0]  ¦  b[12,0,0]  ¦  a[12,0,0]  ¦  b[12,0,0]  𝄀\n1  ¦  1  ¦  1  ¦  1  𝄀\n2  ¦  2  ¦  2  ¦  2  𝄀\n3  ¦  3  ¦  3  ¦  3  𝄀\n10  ¦  10  ¦  10  ¦  10  𝄀\n20  ¦  20  ¦  20  ¦  20  𝄀\n42  ¦  2  ¦  42  ¦  1  𝄀\n42  ¦  1  ¦  42  ¦  1  𝄀\n42  ¦  5  ¦  42  ¦  1  𝄀\n42  ¦  4  ¦  42  ¦  1  𝄀\n42  ¦  3  ¦  42  ¦  1",
+          "actual": "➤ a[4,32,0]  ¦  b[4,32,0]  ¦  a[4,32,0]  ¦  b[4,32,0]  𝄀\n1  ¦  1  ¦  1  ¦  1  𝄀\n2  ¦  2  ¦  2  ¦  2  𝄀\n3  ¦  3  ¦  3  ¦  3  𝄀\n42  ¦  1  ¦  42  ¦  1  𝄀\n42  ¦  1  ¦  42  ¦  2  𝄀\n42  ¦  1  ¦  42  ¦  3  𝄀\n42  ¦  1  ¦  42  ¦  4  𝄀\n42  ¦  1  ¦  42  ¦  5  𝄀\n42  ¦  1  ¦  42  ¦  6  𝄀\n42  ¦  1  ¦  42  ¦  7"
+        }
+      ],
+      "guard_rows": [
+        176,
+        177,
+        178,
+        187,
+        188,
+        199,
+        203
+      ],
+      "guard_sql": {
+        "176": "insert into t2 select result/100,result%100 from generate_series(1,10000,1) g;",
+        "177": "select t1.a,t1.b from t1 join t2 on t1.b=t2.a and t1.b=t2.b order by t1.a desc limit 4;",
+        "178": "select t2.a,t2.b from t2 join t1 on t2.a=t1.b and t2.b=t1.a order by t2.a desc limit 4;",
+        "187": "select * from t1 where t1.b in (select b from t2) order by t1.b desc limit 4;",
+        "188": "select * from t1 where t1.b not in (select b from t2) order by t1.b desc limit 4;",
+        "199": "create table x2 as select * from x1 limit 10;",
+        "203": "drop table x2;"
+      },
+      "guard_success_verified": true
+    }
+  },
+  "tests": [
+    {
+      "command": "cargo test -p mors-kernel --test relation_catalog --test joins --locked",
+      "targets": {
+        "joins": {
+          "passed": 11,
+          "failed": 0,
+          "ignored": 0
+        },
+        "relation_catalog": {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      "total_passed": 18,
+      "total_failed": 0,
+      "total_ignored": 0,
+      "console": "target/mo-regression/mo-indexes-wildcard-final-20261115-console/tests.txt",
+      "console_sha256": "df7315e8b48ed5f0bdf313e5d29f05251daf8fd211a9bdebdbae7f388f12d965"
+    },
+    {
+      "command": "cargo clippy -p mors-kernel --lib --test relation_catalog --test joins --locked -- -D warnings -A clippy::collapsible_if",
+      "passed": true,
+      "console": "target/mo-regression/mo-indexes-wildcard-final-20261115-console/clippy.txt",
+      "console_sha256": "d126b6ffd5eb0d7fcd7ef54cd67960311a92c2eaeeb12fee6e3bdea7d1a4f72f"
+    }
+  ],
+  "new_regression_fixture": {
+    "test": "mo_indexes_projects_existing_keys_in_the_same_transaction_and_tenant_scope",
+    "coverage": "SELECT *返回15列名称、顺序和结果类型；三个持久数字ID保持uint64，其余12行值逐列匹配；普通租户不可见系统租户索引。既有mo_tables通配拒绝、mo_indexes DELETE拒绝、事务和重开覆盖保持。"
+  },
+  "verification": {
+    "make_build": true,
+    "build_console": "target/mo-regression/mo-indexes-wildcard-final-20261115-console/build.txt",
+    "build_console_sha256": "6fa3d50789f907b1d78d1179c97fda98dcd1100d43e6a98d4d612360225c2197",
+    "cargo_fmt": true,
+    "make_inventory": true,
+    "inventory": {
+      "code_files": 408,
+      "physical_lines": 105094
+    },
+    "git_diff_check": true,
+    "make_check": false,
+    "suite_1009": false,
+    "subquery_with_in_rerun": false,
+    "rightjoin_fullouterjoin": false
+  },
+  "development_notes": "实现后relation_catalog七项窄测首轮通过；最终同一源码的relation_catalog与joins共18项及定向Clippy真实退出码为0。官方runner exit 1对应第200/201行既有真实失败，0超时、0异常、0未执行、0解析诊断、0基础设施错误。未修改官方case/result/resources/tester/comparator，未运行make check、1009、subquery、rightjoin/fullouterjoin或历史长清单，未清理target，未触碰现有MO容器或数据。"
+}

@@ -1,5 +1,30 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 mo_indexes 完整 15 列通配投影
+
+Confirmed（有界共同机制，`0496fcf5…`）：固定 MO `pkg/sql/compile/util.go::genInsertMOIndexesSql` 对主键和二级索引写入同一 15 列目录，`pkg/sql/colexec/index_metadata.go` 定义列名、MO 类型及 PRIMARY/UNIQUE/MULTIPLE 等分类。Rust 的 `storage.rs` 已按顺序声明这 15 列，`engine/relation_catalog.rs::index_rows` 已从同一事务 View 的 `Schema.primary/indexes` 生成完整行，并保留持久对象 ID、隐藏主键 alias、租户范围和扫描预算。
+
+实际共同缺口位于 `query.rs::select_with_options`：所有虚拟系统表通配统一返回 `complete system table columns are not implemented`。本块只对 `SystemTable::Indexes` 豁免该完备性门禁，普通物理表和其他虚拟系统表的条件保持。`mo_tables` 通配及 `mo_indexes` DELETE 继续拒绝，没有全局放开系统表，也没有新增单列外观、目录副本、依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+
+CTAS 候选未混入本块。固定 MO `build_ddl.go` 将来源包装成 INSERT SELECT，`compile/ddl.go` 执行该 SQL，`colexec/limit/limit.go::Call` 只截断上游 batch；无 ORDER BY 时的具体行集来自 Go block/batch 物理扫描布局。当前 Rust 使用行式 redb 扫描和 staged write，没有同构批次布局可搬移。本块未调整 CTAS 扫描/插入顺序、LIMIT tie 或官方期望。
+
+最终同一冻结二进制 `0496fcf57bb13e36790c567214cc988cf7ce3c276f53749540f788731100208b`（mtime `2026-11-15 07:41:08 +0800`）回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-mo-indexes-wildcard-join-final-regression-macos-arm64.json) | 178 | 2 | 0 | 0 | 0 | 1 / failed |
+
+执行无未报告、上游跳过、超时、结果解析诊断或基础设施错误；tester exit 1 对应两条真实剩余失败。相对 `a75338d…`，新增成功 **1**、丢失成功 **0**、新增失败 **0**。旧失败日志只移除第 **192** 行，成功日志只插入该条 `SELECT * FROM mo_catalog.mo_indexes ... table_id=(SELECT ...)`；第 **176–178、187–188、199、203** 行的原 SQL 均仍在成功日志。
+
+第 **200/201** 行的 SQL、expected、actual 与上一候选逐字一致，COUNT actual 仍为 **140003**，Top-N 仍返回既有物理行集；CTAS 后续结果不计成功。整份 join 仍未通过。逐行 SQL、期望值、实际值、守护行、输入及日志摘要见[机器审计](../compatibility/results/2026-11-15-mo-indexes-wildcard-final-audit-macos-arm64.json)。
+
+定向 Rust 共 **18 通过、0 失败、0 忽略**：`joins` 11/11、`relation_catalog` 7/7。扩展的目录测试验证 `SELECT *` 的 15 个列名、顺序、结果类型和逐列行值，前三个持久 ID 保持动态 `uint64`，普通租户看不到系统租户索引；既有事务、重启、部分系统表通配拒绝和目录写入拒绝保持。JOIN 守护覆盖刚交付的嵌套/派生 probe、最终聚合/Top-N/LIMIT、外连接、哈希、权限和预算。
+
+make build、fmt、inventory 和 diff check 通过；inventory 为 **408 个代码文件、105094 物理行**。lib+relation_catalog+joins 的定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets`。
+
+`mo_indexes_wildcard_projection_subscope_accepted=true`、`mo_indexes_complete_15_column_projection_accepted=true` 仅指上述 15 列通配子范围；`full_mo_indexes_catalog_accepted=false`、`full_mo_catalog_support=false`、`system_table_wildcard_support=false`、`join_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`ctas_follow_on_join_accepted=false`、`full_wire_metadata_verified=false`。既有 JOIN 流式、数值赋值、CTAS、SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围未改。完整目录元数据、CTAS 后续结果、subquery 原 8 条、spill、事务隔离与锁、协议和持久恢复保持缺口。subquery、rightjoin/fullouterjoin 未重跑，不与历史结果加总。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+
 ## 2026-11-15 子 JOIN 与派生表探测侧流式
 
 Confirmed（有界共同机制，`8541b50f…`）：固定 MO `pkg/sql/colexec/hashbuild/build.go::build` 循环消费构建侧批次，保存原始 batches 并生成 JoinMap；`hashjoin/join.go::Call` 在 Build 后按批拉取 probe 输入，经 SyncBitmap/Finalize 处理未匹配行；`loopjoin/join.go::Call` 同样按 Build→Probe→Finalize 暂停和恢复批次产出。

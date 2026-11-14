@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（mo_indexes 完整 15 列通配投影，`0496fcf5…`）：固定 MO 的 `genInsertMOIndexesSql` 与 `index_metadata.go` 使用同一 15 列索引目录布局。Rust 复用现有 Schema、目录行、持久 ID、租户可见性、事务 View 和扫描预算，`query.rs` 仅允许已完整的 `SystemTable::Indexes` 通过通配完备性检查；其他部分系统表通配及目录写入继续拒绝。无新依赖、执行器、wire、spill 或格式变化，最大格式 v66。
+
+同一最终候选回放未改 `join/join.sql`：**178 成功/2 失败/0 官方忽略**，0 异常、0 未执行。相对 `a75338d…`，第 192 行新增成功，丢失成功 0、新增失败 0；第 176–178、187–188、199、203 行保持成功，第 200/201 行逐字不变。定向 Rust **18 通过/0 失败/0 忽略**，make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、105094 行。
+
+本块接受 `mo_indexes_wildcard_projection_subscope_accepted=true` 和 `mo_indexes_complete_15_column_projection_accepted=true`，范围是单来源通配及既有过滤/标量子查询路径的 15 列投影。`full_mo_indexes_catalog_accepted=false`、`full_mo_catalog_support=false`、`system_table_wildcard_support=false`、`join_official_file_strict_accepted=false`、`ctas_follow_on_join_accepted=false`、`full_wire_metadata_verified=false`。固定 MO 的 CTAS LIMIT 只截断上游 batch，无序行集依赖 Go block/batch 物理布局；当前 Rust 行式 redb 路径没有同构布局，本块未改行序或 tie。完整目录元数据、CTAS 后续结果、subquery 原 8 条、spill、事务隔离与锁、协议和持久恢复仍是缺口，既有 JOIN/IN/CTAS 等子范围未改。subquery、rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-mo_indexes-完整-15-列通配投影)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（子 JOIN 与派生表探测侧流式，`8541b50f…`）：固定 MO 的 hashbuild 构建侧批次保存及 hashjoin/loopjoin Build→Probe→Finalize 已改编到现有 Rust 行式路径。`join.rs::execute_node` 每个节点仅物化有界 build 侧，probe 侧子 JOIN 逐行接入父哈希桶或嵌套循环；RIGHT 建左探右，FULL matched 补行、残差复验和父子共享候选预算保持。`scan_with` 去掉派生来源的 JOIN 第二次收集并传播停止，派生执行器自身结果预算及 APPLY 收集边界不变。无新执行器、依赖、wire、spill 或格式变化，最大格式 v66。
 
 同一最终候选回放两份未改官方原文件：`join/join.sql` **177 成功/3 失败/0 官方忽略**，`subquery/subquery-with-in.sql` **706/8/21**，均为 0 异常、0 未执行。相对 `dd72825…`，两份成功及失败日志逐字一致，新增成功 0、丢失成功 0、新增失败 0；join 第 176–178、187–188、199、203 行保持成功，第 192、200/201 行及 subquery 原 8 条逐字不变。定向 Rust **37 通过/0 失败/0 忽略**，make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、105033 行。

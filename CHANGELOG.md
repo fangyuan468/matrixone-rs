@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — mo_indexes 完整 15 列通配投影
+
+- Added/Changed：对照固定 MO `compile/util.go::genInsertMOIndexesSql` 与 `colexec/index_metadata.go` 的 15 列目录布局，`query.rs::select_with_options` 仅对已具备完整 Schema 和目录行的 `SystemTable::Indexes` 解除通配完备性门禁。复用既有持久关系 ID、索引组成列、租户可见性、同事务 View 和扫描预算；其他部分系统表通配及目录写入继续拒绝。无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一最终 `0496fcf5…` 回放未改 `join/join.sql` **178 成功/2 失败/0 官方忽略**，相对 `a75338d…` 新增成功 1、丢失成功 0、新增失败 0；第 192 行进入成功日志，第 176–178、187–188、199、203 行保持成功，第 200/201 行的 SQL、expected、actual 逐字不变。0 异常、0 未执行、0 解析诊断、0 基础设施错误。定向 Rust **18 通过/0 失败/0 忽略**，make build、fmt、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、105094 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-mo_indexes-完整-15-列通配投影)。
+- Limitations：`mo_indexes_wildcard_projection_subscope_accepted=true`、`mo_indexes_complete_15_column_projection_accepted=true` 仅接受单来源通配及既有过滤/标量子查询路径的 15 列投影；`full_mo_indexes_catalog_accepted=false`、`full_mo_catalog_support=false`、`system_table_wildcard_support=false`、`join_official_file_strict_accepted=false`、`ctas_follow_on_join_accepted=false`、`full_wire_metadata_verified=false`。固定 MO 的 CTAS LIMIT 只截断上游 batch，具体无序行集依赖 Go block/batch 物理扫描布局；当前 Rust 行式 redb 路径没有同构布局，本块未改行序或 tie 语义。subquery、rightjoin/fullouterjoin 未重跑；既有 JOIN 流式、数值赋值、CTAS、SOME/ANY、WHERE/HAVING、IN/UNION/REAL 子范围未改。未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — 子 JOIN 与派生表探测侧流式
 
 - Added/Changed：对照固定 MO `hashbuild/build.go::build`、`hashjoin/join.go::Call` 和 `loopjoin/join.go::Call`，`join.rs::execute_node` 改为每个节点仅物化有界 build 侧，probe 侧子 JOIN 通过 `RowVisitor` 逐行接入父哈希桶或嵌套循环，保留 RIGHT 建左探右、FULL matched 补行、残差复验和父子共享候选预算。`scan_with` 直接转发叶来源并传播停止，派生执行器自身有界结果不变，但去掉 JOIN 的第二次 4 MiB 收集；APPLY 保留原收集包装。无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
