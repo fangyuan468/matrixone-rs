@@ -1334,8 +1334,7 @@ pub(crate) fn select(
                 let label = match expr {
                     Expr::Identifier(id) => id.value.clone(),
                     Expr::CompoundIdentifier(parts) => parts.last().unwrap().value.clone(),
-                    _ => crate::string_functions::label(heading)
-                        .unwrap_or_else(|| heading.to_string()),
+                    _ => crate::labels::expression(heading),
                 };
                 let mut expr = expr.clone();
                 binder.bind(&mut expr)?;

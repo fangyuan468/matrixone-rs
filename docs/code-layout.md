@@ -71,7 +71,8 @@ crates/kernel/src/
   temporal_extract.rs           EXTRACT 分来源类型绑定与时间/时长格式
   temporal_conversion.rs        有界日期转换、解析及 DATE_FORMAT 日历/时钟 token
   string_cast.rs                文本/字节类型声明、显式 CAST 与赋值边界
-  string_functions.rs           字符串函数绑定、类型化求值、字节/码点操作及结果标签
+  string_functions.rs           字符串函数绑定、类型化求值及字节/码点操作
+  labels.rs                     MO 未别名 SELECT 表达式的统一递归标题格式
   aes_functions.rs              AES ECB/CBC 字节求值、padding、密钥折叠及取消/结果预算
   decimal.rs                    精确 DECIMAL CAST/赋值、比较及有界加减乘
   comment_storage_tests.rs      列注释目录、最低读取格式的故障注入和强杀恢复
@@ -90,6 +91,7 @@ crates/kernel/src/
   bin/*_lab.rs                  可选存储、向量和账号启动实验
 crates/kernel/tests/local_sql.rs Rust SQL/事务/向量/边界验收
 crates/kernel/tests/predicate_subqueries.rs 独立谓词/标量子查询的作用域、NULL、基数、权限、事务及预算
+crates/kernel/tests/expression_labels.rs 普通、聚合、派生、JOIN 与 PREPARE 的 MO 自动列名
 crates/kernel/tests/string_search.rs 字符串搜索、替换、切分、计数转换及 ISNULL 边界
 crates/kernel/tests/string_assignments.rs 类型化文本赋值、直接字面量错误、列数、参数与默认值恢复
 crates/kernel/tests/string_composition.rs 精确中间计算、ANY_VALUE、分组及 UTC 语句时间共同依赖

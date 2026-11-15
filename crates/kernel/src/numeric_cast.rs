@@ -1,6 +1,6 @@
 //! Explicit numeric casts. Column assignment has different conversion rules.
 use crate::types::*;
-use sqlparser::ast::{CastKind, DataType, Expr, Query, UnaryOperator, Value, Visit, Visitor};
+use sqlparser::ast::{CastKind, DataType, Expr, Query, Visit, Visitor};
 use std::{num::IntErrorKind, ops::ControlFlow};
 
 pub(crate) fn target(data_type: &DataType) -> Option<Kind> {
@@ -230,44 +230,4 @@ pub(crate) fn in_query(query: &Query) -> bool {
         }
     }
     query.visit(&mut Find).is_break()
-}
-
-pub(crate) fn label(expr: &Expr) -> Option<String> {
-    fn argument(expr: &Expr) -> String {
-        match expr {
-            Expr::Value(Value::Null) => "null".into(),
-            Expr::Value(Value::SingleQuotedString(v) | Value::DoubleQuotedString(v)) => v.clone(),
-            Expr::UnaryOp {
-                op: UnaryOperator::Minus,
-                expr,
-            } => format!("-{}", argument(expr)),
-            Expr::UnaryOp {
-                op: UnaryOperator::Plus,
-                expr,
-            } => format!("+{}", argument(expr)),
-            Expr::BinaryOp { left, op, right } => {
-                format!("{} {op} {}", argument(left), argument(right))
-            }
-            _ => label(expr).unwrap_or_else(|| expr.to_string()),
-        }
-    }
-    let Expr::Cast {
-        kind: CastKind::Cast,
-        expr,
-        data_type,
-        format: None,
-    } = expr
-    else {
-        return None;
-    };
-    target(data_type)?;
-    let target_name = data_type.to_string().to_ascii_lowercase();
-    let target_name = match target_name.as_str() {
-        "signed integer" => "integer",
-        "signed int" => "int",
-        "unsigned integer" => "integer unsigned",
-        "unsigned int" => "int unsigned",
-        _ => &target_name,
-    };
-    Some(format!("cast({} as {})", argument(expr), target_name))
 }

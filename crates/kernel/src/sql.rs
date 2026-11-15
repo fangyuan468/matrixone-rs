@@ -1918,6 +1918,9 @@ fn compile_with_legacy_strings(
     if !legacy {
         normalize_dual(&mut statement)?;
     }
+    if prepare {
+        crate::labels::preserve_parameter_headings(&mut statement);
+    }
     let mut bind = Bind {
         params,
         count: 0,

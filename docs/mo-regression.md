@@ -1,5 +1,31 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 MO 未别名 SELECT 表达式自动列名共同格式化
+
+Confirmed（有界共同机制，`4f02b735…`）：固定 MO `pkg/sql/plan/query_builder.go::appendSelectList` 对显式别名使用 `Origin()`、直接列使用 `ColNameOrigin()`，其他未别名表达式剥离最外层 `ParenExpr` 后以 `tree.String(expr, dialect.MYSQL)` 生成 heading；`pkg/sql/parsers/tree/format.go`、`expr.go` 和 `constant.go` 定义递归括号、操作符、函数名原始大小写、连续一元分隔、`ParamExpr=?` 及字符串转义。
+
+Rust 新增 `labels.rs` 统一格式化锁定的 sqlparser 0.53 AST，普通投影、聚合重写、派生关系绑定和 JOIN 非直接列投影共用入口。标识符不加引号，字符串去 SQL 引号并保留 MO 反斜杠/控制字符表示，NULL/操作符/类型关键字小写，函数名保持输入大小写；覆盖 IN/BETWEEN/LIKE/IS、量化比较、CASE/CAST、函数参数及 DISTINCT、EXTRACT、COLLATE、CEIL/FLOOR、TRIM/SUBSTRING、十六进制/位字面量和既有子查询格式。最外层括号剥离，内部括号和连续一元操作符分隔保持。PREPARE 在 `?` 被替换为 NULL 做类型推断前，仅为含参数的未别名投影保存原始 heading；普通执行不经过此步骤，实际参数绑定和行求值不变。conditional、numeric_cast、string_functions 和 query 的旧分散标签实现删除，显式别名、直接列、变量标签、结果类型、权限和持久 SQL 保持原 owner。无新增依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v67。
+
+最终同一 SHA256 `4f02b7352b3f643cb82d2ef79e54e9544d58da3be0f250b13993aa76232cd373`（mtime `2026-11-15 14:29:57 +0800`）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`zz_accesscontrol/inner_object.sql`](../compatibility/results/2026-11-15-expression-headings-inner-object-regression-macos-arm64.json) | 131 | 33 | 16 | 0 | 0 | 1 / failed |
+| [`expression/case_when.sql`](../compatibility/results/2026-11-15-expression-headings-case-when-regression-macos-arm64.json) | 80 | 40 | 0 | 0 | 0 | 1 / failed |
+| [`operator/is_operator.sql`](../compatibility/results/2026-11-15-expression-headings-is-operator-regression-macos-arm64.json) | 183 | 0 | 1 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`function/func_math_abs.test`](../compatibility/results/2026-11-15-expression-headings-math-abs-regression-macos-arm64.json) | 40 | 0 | 2 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`function/func_math_round.test`](../compatibility/results/2026-11-15-expression-headings-math-round-regression-macos-arm64.json) | 61 | 40 | 64 | 0 | 0 | 1 / failed |
+
+五份结果分别记录，不加总；均无未报告、上游跳过、超时、异常、未执行、结果解析诊断或基础设施诊断。inner_object 相对第 42 块最终候选仅第 **319、340** 行转为成功：两条 `is_nullable = 'YES'` 的标题由带引号形式对齐为官方 `is_nullable = YES`，完整数据行原已一致。新增成功 **2**、丢失成功 **0**、新增失败 **0**，其余 **33** 个共有失败块逐字不变，旧成功日志为最终日志的子序列。case_when、is_operator、func_math_abs 和 func_math_round 的 success/error 日志均与各自 v67 基线逐字一致；case_when 与 round 的剩余失败仍是表达式求值、参数个数和类型转换，不能计为标题收益。完整输入、产物摘要和逐语句比较见[机器审计](../compatibility/results/2026-11-15-expression-headings-final-audit-macos-arm64.json)。
+
+最终库及共享目标为 **133 通过/0 失败/1 个既有条件忽略**：lib 100/1（含连续一元 AST 测试）、expression_labels 2、aggregate 10、conditional 4、joins 11、numeric_cast 2、sql_prepare 4。另以 `RUST_MIN_STACK=8388608` 完成 expression_labels、string_functions、vector_unary、vector_ops、vector_metrics、vector_slice 六目标 **31 通过/0 失败/0 忽略**；expression_labels 是同代码重跑，两组不加总。默认测试线程栈在 string_functions 的 20 层 LENGTH 校验处 SIGABRT，临时绕过直接标签 formatter 后仍复现；[第 14 块既有记录](#2026-11-14-abs-精确数值与共同依赖)的 HEAD 对照同样溢出，因此未将其归为标签回归，也未删除或放宽测试，最终按既有 8 MiB 方式完成。开发期 predicate_subqueries 为 21 通过及 3 个既有失败，最终候选未重跑，不计入本块通过。
+
+make build、定向 Clippy、fmt check、make inventory 和 diff check 通过，回放后二进制 SHA256 不变；inventory 为 **410 个代码文件、107964 物理行**，内核模块无环。定向 Clippy 使用 `-D warnings` 并允许既有 `collapsible_if`、`unnecessary_map_or`，未运行 `--all-targets`。官方 case/resources 未改，官方源码仅有既有未跟踪 `.worktrees/`；tester 仅保留既有 `RSMetaData.java` 补丁。
+
+`mo_unaliased_expression_heading_common_format_subscope_accepted=true`、`aggregate_derived_join_heading_owner_subscope_accepted=true`、`prepare_parameter_heading_preservation_subscope_accepted=true` 仅接受上述当前可执行 AST 子范围；`selected_official_files_accepted=false`、三份失败文件的严格验收均为 false，is_operator/func_math_abs 仅含官方忽略通过，`full_expression_evaluation_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。完整表达式求值、完整子查询、执行期预处理元数据、协议和持久恢复保持缺口。
+
+未跑 make check、1009、历史长清单、JOIN/IN/rightjoin/fullouterjoin 官方原文件或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 information_schema 三张关系目录完整投影
 
 Confirmed（有界共同机制，`2310f4d3…`）：固定 MO `pkg/util/sysview/predefined.go:240-247,281-305,366-376` 分别定义 `SCHEMATA` 6 列、`TABLES` 21 列和 `VIEWS` 10 列，以 `current_account_id()` 限定调用方；TABLES 按 `relkind` 投影关系类型、固定存储属性、下一自增值和创建时间，VIEWS 按 creator 用户 ID LEFT JOIN `mo_user` 得到 definer。

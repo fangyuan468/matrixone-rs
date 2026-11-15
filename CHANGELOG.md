@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — MO 未别名 SELECT 表达式自动列名共同格式化
+
+- Added/Changed：对照固定 MO `query_builder.go::appendSelectList`、`tree.String`、`ParamExpr/UnaryExpr/FuncExpr.Format` 和 `FormatString`，新增 `labels.rs` 统一递归生成未别名表达式标题；普通投影、聚合、派生关系与 JOIN 共用入口，显式别名、直接列及变量标签保持原规则。覆盖字符串转义、操作符、谓词、CASE/CAST、函数大小写、DISTINCT、COLLATE、CEIL/FLOOR、十六进制/位字面量和子查询；最外层括号剥离，连续一元操作符保留分隔空格。PREPARE 在参数绑定为 NULL 做类型推断前保留原始 `?` 标题，实际参数值与求值不变。删除 conditional/numeric_cast/string_functions/query 中的分散标签实现，无新增依赖、ABI、wire、spill 或格式变化，最大格式保持 v67。
+- Validation：同一 SHA256 `4f02b735…` 串行回放未改官方原文件，`zz_accesscontrol/inner_object.sql` **131 成功/33 失败/16 官方忽略/0 异常/0 未执行**，仅第 319、340 行新增成功，丢失旧成功 0、新增失败 0，其余失败逐字不变；`expression/case_when.sql` **80/40/0/0/0**，`operator/is_operator.sql` **183/0/1/0/0**，`function/func_math_abs.test` **40/0/2/0/0**，`function/func_math_round.test` **61/40/64/0/0**，四份成功及失败日志均与基线逐字一致。is_operator 和 func_math_abs 为 tester exit 0 的含官方忽略通过，其余三份 exit 1；结果不加总。七个库/共享目标 133 通过、1 个既有条件忽略；另以既有 8 MiB 测试栈完成六个字符串/向量/标签目标 31 通过，两组不相加。make build、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 410 个代码文件、107964 行。[逐文件结果与审计](docs/mo-regression.md#2026-11-15-mo-未别名-select-表达式自动列名共同格式化)。
+- Limitations：仅接受当前可执行 AST 的自动标题共同格式化及准备参数标题子范围；`selected_official_files_accepted=false`、`full_expression_evaluation_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。case_when 和 round 的剩余失败主要是求值/类型缺口。默认测试线程栈在既有 20 层 LENGTH 校验处中止，绕过标签后仍复现，且历史 HEAD 对照已有相同记录；未扩做绑定栈重构。定向 Clippy 允许既有 `collapsible_if`、`unnecessary_map_or`，未跑 --all-targets、make check、1009、JOIN/IN 官方原文件或历史长清单；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — information_schema SCHEMATA/TABLES/VIEWS 完整列投影
 
 - Added/Changed：对照固定 MO `pkg/util/sysview/predefined.go`，在现有系统表分派和事务目录扫描中增加 SCHEMATA 6 列、TABLES 21 列、VIEWS 10 列只读投影，覆盖当前租户隔离、关系类型、固定存储属性、原始视图文本和 creator→definer。新建表/CTAS/视图持久 `created_time`，新视图持久原始 DDL、creator、definer，格式升至 v67；旧字段缺省投影 NULL，打开时校验创建时间，真实 v66 reader 拒绝新格式。`AUTO_INCREMENT` 只读 sequences 下一值，不推进计数。三张视图开放公开 SELECT 和完整通配，SHOW TABLES 仅列出已实现目录。无新增依赖、ABI、wire 或 spill。

@@ -1,5 +1,29 @@
 # MO 替代能力矩阵
 
+Confirmed（MO 未别名 SELECT 表达式自动列名共同格式化，`4f02b735…`）：固定 MO `pkg/sql/plan/query_builder.go::appendSelectList` 在未别名投影上剥离最外层括号并调用 `tree.String`；`pkg/sql/parsers/tree/{format,expr,constant}.go` 定义递归格式、函数名原始大小写、连续一元分隔、参数 `?` 和字符串转义。
+
+Rust 以 `labels.rs` 统一普通投影、聚合、派生关系及 JOIN 的自动标题，覆盖字面量、操作符、谓词、CASE/CAST、函数、COLLATE、CEIL/FLOOR 和子查询等当前可执行 AST。PREPARE 在参数绑定为 NULL 做类型推断前保存原始 `?` 标题；显式别名、直接列、变量标签、表达式求值、结果类型和持久 SQL 保持原规则。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67。
+
+最终同一 SHA256 `4f02b7352b3f643cb82d2ef79e54e9544d58da3be0f250b13993aa76232cd373`（mtime `2026-11-15 14:29:57 +0800`）串行回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`zz_accesscontrol/inner_object.sql`](../compatibility/results/2026-11-15-expression-headings-inner-object-regression-macos-arm64.json) | 131 | 33 | 16 | 0 | 0 | 1 / failed |
+| [`expression/case_when.sql`](../compatibility/results/2026-11-15-expression-headings-case-when-regression-macos-arm64.json) | 80 | 40 | 0 | 0 | 0 | 1 / failed |
+| [`operator/is_operator.sql`](../compatibility/results/2026-11-15-expression-headings-is-operator-regression-macos-arm64.json) | 183 | 0 | 1 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`function/func_math_abs.test`](../compatibility/results/2026-11-15-expression-headings-math-abs-regression-macos-arm64.json) | 40 | 0 | 2 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`function/func_math_round.test`](../compatibility/results/2026-11-15-expression-headings-math-round-regression-macos-arm64.json) | 61 | 40 | 64 | 0 | 0 | 1 / failed |
+
+五份结果不加总，均无异常、未执行、解析或基础设施诊断。inner_object 仅第 **319、340** 行新增成功，丢失旧成功 **0**、新增失败 **0**，其余 33 个失败块逐字不变；另外四份的 success/error 日志均与 v67 基线逐字一致。case_when 和 round 的剩余失败属于求值及类型能力，不计为标题收益。完整证据见[回归记录](mo-regression.md#2026-11-15-mo-未别名-select-表达式自动列名共同格式化)和[机器审计](../compatibility/results/2026-11-15-expression-headings-final-audit-macos-arm64.json)。
+
+七个库/共享目标 **133 通过、1 个既有条件忽略**；另以既有 8 MiB 测试栈完成六个字符串/向量/标签目标 **31 通过**，两组不相加。默认测试线程栈在既有 20 层 LENGTH 校验处中止，绕过标签后仍复现，历史 HEAD 对照已有相同记录；未删除或放宽测试。make build、定向 Clippy、fmt check、inventory 和 diff check 通过；inventory 为 **410 个代码文件、107964 物理行**。定向 Clippy 允许既有 `collapsible_if`、`unnecessary_map_or`，未运行 `--all-targets`。
+
+`mo_unaliased_expression_heading_common_format_subscope_accepted=true`、`aggregate_derived_join_heading_owner_subscope_accepted=true`、`prepare_parameter_heading_preservation_subscope_accepted=true` 仅接受上述子范围；`selected_official_files_accepted=false`、`full_expression_evaluation_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。完整表达式求值、执行期预处理元数据、子查询、协议和持久恢复保持缺口。
+
+未跑 make check、1009、历史长清单、JOIN/IN/rightjoin/fullouterjoin 官方原文件或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（`information_schema.SCHEMATA/TABLES/VIEWS` 完整列投影，`2310f4d3…`）：固定 MO `pkg/util/sysview/predefined.go` 定义三张视图的 6/21/10 列、当前账号过滤、关系类型、下一自增值、创建时间及 creator→definer 语义。
 
 Rust 在 `storage.rs` 注册完整系统视图，在 `engine/relation_catalog.rs` 从同一事务 View 的真实数据库、`Schema`、视图定义和用户目录生成行，复用公开 SELECT、统一预算和取消。新关系持久 `created_time`，新视图持久原始 DDL、creator 和 definer；旧对象缺省字段投影 NULL，新元数据使用 v67 reader gate 和 fail-closed 校验。`AUTO_INCREMENT` 只读 sequences 的下一可分配值。SHOW TABLES 只列出已实现的系统关系。无新增依赖、ABI、wire 或 spill。

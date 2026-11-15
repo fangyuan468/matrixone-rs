@@ -152,39 +152,6 @@ fn null_literal(expr: &Expr) -> bool {
     }
 }
 
-fn aggregate_label(expr: &Expr) -> Option<String> {
-    if !aggregate(expr) {
-        return None;
-    }
-    let Expr::Function(function) = expr else {
-        unreachable!()
-    };
-    let FunctionArguments::List(args) = &function.args else {
-        return None;
-    };
-    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))] = args.args.as_slice() else {
-        return None;
-    };
-    if args.duplicate_treatment == Some(DuplicateTreatment::All) {
-        return None;
-    }
-    let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
-    if !distinct && !null_literal(argument) {
-        return None;
-    }
-    let argument = if null_literal(argument) {
-        "null".into()
-    } else {
-        argument.to_string()
-    };
-    Some(format!(
-        "{}({}{})",
-        function.name,
-        if distinct { "distinct " } else { "" },
-        argument
-    ))
-}
-
 // The current scalar binder represents these boolean expressions as integers.
 fn boolean_expression(expr: &Expr) -> bool {
     match expr {
@@ -634,12 +601,7 @@ pub(crate) fn plan(
         let (expr, alias) = match projection {
             SelectItem::UnnamedExpr(expr) => {
                 let heading = crate::bind::unparenthesized(expr);
-                let label = match heading {
-                    Expr::Identifier(name) => name.value.clone(),
-                    _ => crate::string_functions::label(heading)
-                        .or_else(|| aggregate_label(heading))
-                        .unwrap_or_else(|| heading.to_string()),
-                };
+                let label = crate::labels::expression(heading);
                 (expr.clone(), Ident::with_quote('`', label))
             }
             SelectItem::ExprWithAlias { expr, alias } => (expr.clone(), alias.clone()),

@@ -18,6 +18,7 @@ mod expr;
 mod indexes;
 mod join;
 mod json;
+mod labels;
 mod like;
 mod number_format;
 mod numeric_cast;

@@ -1,9 +1,6 @@
 //! Binding and result coercion for the supported conditional expressions.
 use crate::types::*;
-use sqlparser::ast::{
-    BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Query, UnaryOperator,
-    Value, Visit, Visitor,
-};
+use sqlparser::ast::{BinaryOperator, Expr, Query, UnaryOperator, Value, Visit, Visitor};
 use std::ops::ControlFlow;
 
 pub(crate) fn null_literal(expr: &Expr) -> bool {
@@ -308,73 +305,6 @@ pub(crate) fn if_truth(value: Cell) -> Result<bool> {
             Cell::Int(value) => Ok(value != 0),
             _ => Err(Error::unsupported("IF condition type is not implemented")),
         },
-    }
-}
-
-pub(crate) fn label(expr: &Expr) -> Option<String> {
-    fn argument(expr: &Expr) -> String {
-        use sqlparser::ast::Value;
-        match expr {
-            Expr::Value(Value::Null) => "null".into(),
-            Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
-                value.clone()
-            }
-            Expr::BinaryOp { left, op, right } => {
-                format!(
-                    "{} {} {}",
-                    argument(left),
-                    op.to_string().to_ascii_lowercase(),
-                    argument(right)
-                )
-            }
-            _ => label(expr).unwrap_or_else(|| expr.to_string()),
-        }
-    }
-    match expr {
-        Expr::Case {
-            operand,
-            conditions,
-            results,
-            else_result,
-        } => {
-            let mut result = "case".to_string();
-            if let Some(operand) = operand {
-                result.push(' ');
-                result.push_str(&argument(operand));
-            }
-            for (condition, value) in conditions.iter().zip(results) {
-                result.push_str(&format!(
-                    " when {} then {}",
-                    argument(condition),
-                    argument(value)
-                ));
-            }
-            if let Some(value) = else_result {
-                result.push_str(&format!(" else {}", argument(value)));
-            }
-            result.push_str(" end");
-            Some(result)
-        }
-        Expr::Function(function)
-            if matches!(
-                function.name.to_string().to_ascii_lowercase().as_str(),
-                "if" | "ifnull" | "nullif" | "coalesce"
-            ) =>
-        {
-            let FunctionArguments::List(list) = &function.args else {
-                return None;
-            };
-            let args = list
-                .args
-                .iter()
-                .map(|arg| match arg {
-                    FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) => Some(argument(expr)),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some(format!("{}({})", function.name, args.join(", ")))
-        }
-        _ => None,
     }
 }
 

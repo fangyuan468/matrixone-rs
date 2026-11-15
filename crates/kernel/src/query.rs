@@ -1,10 +1,10 @@
 use crate::bind::validate_expr_in;
 use crate::context::EvalContext;
 use crate::expr::{compare, eval, truth};
+use crate::labels;
 use crate::schema::table_name;
 use crate::sql::relation;
 use crate::storage::View;
-use crate::string_functions::label as string_function_label;
 use crate::types::*;
 use sqlparser::ast::*;
 use std::{
@@ -472,25 +472,7 @@ where
                     _ => variable
                         .clone()
                         .or_else(|| policy_variable.clone())
-                        .or_else(|| match heading {
-                            Expr::Identifier(name) => Some(name.value.clone()),
-                            _ => None,
-                        })
-                        .or_else(|| between_label(heading))
-                        .or_else(|| like_label(heading))
-                        .or_else(|| not_equal_label(heading))
-                        .or_else(|| crate::numeric_cast::label(heading))
-                        .or_else(|| crate::conditional::label(heading))
-                        .or_else(|| string_function_label(heading))
-                        .or_else(|| metric_label(heading))
-                        .or_else(|| unary_vector_label(heading))
-                        .or_else(|| slice_label(heading))
-                        .or_else(|| {
-                            (crate::vector_ops::is_vector(&kind) || vector_predicate)
-                                .then(|| vector_label(heading))
-                                .flatten()
-                        })
-                        .unwrap_or_else(|| heading.to_string()),
+                        .unwrap_or_else(|| labels::expression(heading)),
                 };
                 let source_field = match heading {
                     Expr::Identifier(name) => schema.as_ref().and_then(|schema| {
@@ -548,7 +530,7 @@ where
                         Kind::Vector(dimension) | Kind::Vector64(dimension) => Some(dimension),
                         _ => unreachable!(),
                     };
-                } else if metric_label(e).is_some() {
+                } else if vector_metric(e) {
                     column.kind = "vector_metric".into();
                 } else if matches!(e, Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("database"))
                 {
@@ -1118,105 +1100,6 @@ fn expand_order_aliases(mut expr: Expr, projection: &[SelectItem]) -> Expr {
     expr
 }
 
-fn between_label(expr: &Expr) -> Option<String> {
-    let Expr::Between {
-        expr,
-        low,
-        high,
-        negated,
-    } = expr
-    else {
-        return None;
-    };
-    let operand = |value: &Expr| match value {
-        Expr::Value(Value::SingleQuotedString(v) | Value::DoubleQuotedString(v)) => Some(v.clone()),
-        Expr::Value(Value::Number(v, _)) => Some(v.clone()),
-        Expr::Value(Value::Boolean(v)) => Some(v.to_string()),
-        Expr::Value(Value::Null) => Some("null".into()),
-        Expr::Identifier(v) => Some(v.value.clone()),
-        _ => None,
-    };
-    Some(format!(
-        "{} {}between {} and {}",
-        operand(expr)?,
-        if *negated { "not " } else { "" },
-        operand(low)?,
-        operand(high)?
-    ))
-}
-
-fn not_equal_label(expr: &Expr) -> Option<String> {
-    let Expr::BinaryOp {
-        left,
-        op: BinaryOperator::NotEq,
-        right,
-    } = expr
-    else {
-        return None;
-    };
-    let operand = |expr: &Expr| match expr {
-        Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
-            value.clone()
-        }
-        Expr::Value(Value::Null) => "null".into(),
-        _ => unary_vector_label(expr).unwrap_or_else(|| expr.to_string()),
-    };
-    Some(format!("{} != {}", operand(left), operand(right)))
-}
-
-fn like_label(expr: &Expr) -> Option<String> {
-    let (value, pattern, negated, operator) = match expr {
-        Expr::Like {
-            expr,
-            pattern,
-            negated,
-            ..
-        } => (expr, pattern, negated, "like"),
-        Expr::ILike {
-            expr,
-            pattern,
-            negated,
-            ..
-        } => (expr, pattern, negated, "ilike"),
-        _ => return None,
-    };
-    let operand = |value: &Expr| match value {
-        Expr::Value(Value::SingleQuotedString(v) | Value::DoubleQuotedString(v)) => {
-            // MO formats backslashes in string expressions for column labels,
-            // but preserves the escapes that are significant to LIKE.
-            if !v.contains('\\') {
-                return Some(v.clone());
-            }
-            let mut result = String::new();
-            let mut chars = v.chars().peekable();
-            while let Some(ch) = chars.next() {
-                match ch {
-                    '\\' if matches!(chars.peek(), Some('_' | '%')) => result.push('\\'),
-                    '\\' => result.push_str(r"\\"),
-                    '\n' => result.push_str(r"\n"),
-                    '\0' => result.push_str(r"\0"),
-                    '\r' => result.push_str(r"\r"),
-                    '\u{8}' => result.push_str(r"\b"),
-                    '\u{1a}' => result.push_str(r"\Z"),
-                    '\t' => result.push_str(r"\t"),
-                    _ => result.push(ch),
-                }
-            }
-            Some(result)
-        }
-        Expr::Value(Value::Null) => Some("null".into()),
-        Expr::Identifier(v) => Some(v.value.clone()),
-        _ => None,
-    };
-    Some(format!(
-        "{} {}{} {}",
-        operand(value)?,
-        if *negated { "not " } else { "" },
-        operator,
-        operand(pattern)?
-    ))
-}
-
 fn vector_predicate(
     expr: &Expr,
     schema: Option<&Schema>,
@@ -1242,94 +1125,10 @@ fn vector_predicate(
     )
 }
 
-fn vector_label(expr: &Expr) -> Option<String> {
-    let Expr::BinaryOp { left, op, right } = expr else {
-        return None;
-    };
-    let operand = |expr: &Expr| match expr {
-        Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
-            value.clone()
-        }
-        Expr::Value(Value::Null) => "null".into(),
-        _ => expr.to_string(),
-    };
-    Some(format!("{} {op} {}", operand(left), operand(right)))
-}
-
-fn unary_vector_label(expr: &Expr) -> Option<String> {
-    let Expr::Function(function) = expr else {
-        return None;
-    };
-    let name = function.name.to_string().to_ascii_lowercase();
-    if !matches!(name.as_str(), "abs" | "sqrt") {
-        return None;
-    }
-    let args = crate::bind::args(function).ok()?;
-    let [arg] = args.as_slice() else {
-        return None;
-    };
-    Some(format!("{name}({})", unary_vector_argument(arg)))
-}
-
-fn unary_vector_argument(expr: &Expr) -> String {
-    match expr {
-        Expr::Cast {
-            kind: CastKind::Cast,
-            expr,
-            data_type,
-            format: None,
-        } => format!(
-            "cast({} as {})",
-            unary_vector_argument(expr),
-            data_type.to_string().to_ascii_lowercase()
-        ),
-        Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
-            value.clone()
-        }
-        Expr::Value(Value::Null) => "null".into(),
-        _ => unary_vector_label(expr)
-            .or_else(|| slice_label(expr))
-            .unwrap_or_else(|| expr.to_string()),
-    }
-}
-
-fn slice_label(expr: &Expr) -> Option<String> {
-    let Expr::Function(function) = expr else {
-        return None;
-    };
-    let name = function.name.to_string();
-    if !name.eq_ignore_ascii_case("subvector") {
-        return None;
-    }
-    let args = crate::bind::args(function).ok()?;
-    let args = args
-        .iter()
-        .map(|arg| unary_vector_argument(arg))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(format!("{name}({args})"))
-}
-
-// MO prints string and NULL arguments without SQL quotes in these direct projections.
-fn metric_label(expr: &Expr) -> Option<String> {
-    let Expr::Function(function) = expr else {
-        return None;
-    };
-    let name = function.name.to_string().to_ascii_lowercase();
-    if !crate::vector_metrics::is_metric(&name) {
-        return None;
-    }
-    let arguments = crate::bind::args(function).ok()?;
-    let arguments = arguments
-        .iter()
-        .map(|expr| match expr {
-            Expr::Value(Value::SingleQuotedString(value) | Value::DoubleQuotedString(value)) => {
-                value.clone()
-            }
-            Expr::Value(Value::Null) => "null".into(),
-            _ => expr.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(format!("{name}({arguments})"))
+fn vector_metric(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Function(function)
+            if crate::vector_metrics::is_metric(&function.name.to_string().to_ascii_lowercase())
+    )
 }
