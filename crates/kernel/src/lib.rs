@@ -42,6 +42,7 @@ mod table_privileges;
 mod temporal_components;
 mod temporal_conversion;
 mod temporal_extract;
+mod temporal_interval;
 mod time;
 mod time_zone;
 mod timestamp;

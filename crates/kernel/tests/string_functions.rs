@@ -557,6 +557,167 @@ fn date_format_week_modes_and_from_unixtime_format_share_mo_rules() {
 }
 
 #[test]
+fn temporal_interval_functions_share_units_normalization_and_differences() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let reply = sql(
+        &mut session,
+        "SELECT TIMESTAMPADD(MICROSECOND,1,'2024-12-20 10:30:45'), TIMESTAMPADD(SECOND,1,'2024-12-20'), DATE_ADD('1997-12-31 23:59:59',INTERVAL '1:1' MINUTE_SECOND), DATE_SUB('1998-01-01 00:00:00.000001',INTERVAL '1.000002' SECOND_MICROSECOND), ADDDATE(TIME'00:00:00',INTERVAL 1 HOUR)",
+    );
+    assert_eq!(
+        reply.rows,
+        vec![vec![
+            Cell::Text("2024-12-20 10:30:45.000001".into()),
+            Cell::Text("2024-12-20 00:00:01".into()),
+            Cell::Text("1998-01-01 00:01:00".into()),
+            Cell::Text("1997-12-31 23:59:58.999999".into()),
+            Cell::Time(3_600_000_000),
+        ]]
+    );
+    assert_eq!(reply.columns[4].scale, Some(0));
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT DATE_ADD('1997-12-31 23:59:59',INTERVAL '1:1' HOUR_MINUTE), DATE_SUB('1998-01-01 00:00:00',INTERVAL '1 1:1' DAY_MINUTE), DATE_ADD('1997-12-31 23:59:59',INTERVAL '-1:1' HOUR_MINUTE), DATE_SUB('1998-01-01 00:00:00',INTERVAL '-1 1:1' DAY_MINUTE)",
+        )
+        .rows,
+        vec![vec![
+            Cell::Text("1998-01-01 01:00:59".into()),
+            Cell::Text("1997-12-30 22:59:00".into()),
+            Cell::Text("1997-12-31 22:58:59".into()),
+            Cell::Text("1998-01-02 01:01:00".into()),
+        ]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT DATE_ADD(DATE'2024-01-31',INTERVAL 1 MONTH), DATE_ADD(DATE'2024-01-31',INTERVAL 1 HOUR), DATE'2024-01-01'+INTERVAL 1 DAY, DATE_SUB(CAST('1000-01-01 01:00:00.000000' AS DATETIME(6)),INTERVAL 1.000009 SECOND)",
+        )
+        .rows,
+        vec![vec![
+            Cell::Date("2024-02-29".into()),
+            Cell::DateTime("2024-01-31 01:00:00.000000".into()),
+            Cell::Date("2024-01-02".into()),
+            Cell::DateTime("1000-01-01 00:59:58.999991".into()),
+        ]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT TIMESTAMPDIFF(DAY,'2024-01-31 23:59:59','2024-02-01 00:00:00'), TIMESTAMPDIFF(MONTH,'2024-01-31','2024-02-01'), TIMESTAMPDIFF(MICROSECOND,'2024-12-20 10:30:45.654321','2024-12-20 10:30:45.123456'), DATEDIFF('2024-02-01','2024-01-31'), TIMEDIFF('2024-01-01 00:00:00','2023-12-31 23:59:59.999999'), TIMEDIFF('01:00:00','00:59:59.999999')",
+        )
+        .rows,
+        vec![vec![
+            Cell::Int(0),
+            Cell::Int(0),
+            Cell::Int(-530_865),
+            Cell::Int(1),
+            Cell::Time(1),
+            Cell::Time(1),
+        ]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT DATE_ADD('1970-01-01',INTERVAL 1000000000000 DAY), DATE_ADD('00:00:00',INTERVAL 1 HOUR), DATE_ADD('2024-01-01',INTERVAL NULL SECOND)",
+        )
+        .rows,
+        vec![vec![Cell::Null, Cell::Null, Cell::Null]]
+    );
+}
+
+#[test]
+fn temporal_interval_typed_values_preserve_zone_scale_and_statement_clock() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "SET time_zone='+08:00'");
+    sql(
+        &mut session,
+        "CREATE TABLE temporal_interval_values(d DATE, dt DATETIME(6), ts TIMESTAMP(6))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO temporal_interval_values VALUES('2024-01-31','2024-02-29 23:59:59.999999','2024-02-29 23:59:59.999999')",
+    );
+    let reply = sql(
+        &mut session,
+        "SELECT DATE_ADD(d,INTERVAL 1 DAY)-d, DATE_ADD(dt,INTERVAL 1 DAY)-DATE_ADD(dt,INTERVAL 1 HOUR), DATE_ADD(ts,INTERVAL 1 DAY), CAST(ts AS DATETIME(0)), DATE_ADD(CAST(dt AS DATETIME(0)),INTERVAL '0.000001' SECOND_MICROSECOND) FROM temporal_interval_values",
+    );
+    assert_eq!(
+        reply.rows,
+        vec![vec![
+            Cell::Int(1),
+            Cell::Int(82_800),
+            Cell::Timestamp("2024-03-01 23:59:59.999999".into()),
+            Cell::DateTime("2024-03-01 00:00:00.000000".into()),
+            Cell::DateTime("2024-03-01 00:00:00.000001".into()),
+        ]]
+    );
+    assert_eq!(reply.columns[2].scale, Some(6));
+    assert_eq!(reply.columns[3].scale, Some(0));
+    assert_eq!(reply.columns[4].scale, Some(6));
+    let reply = sql(
+        &mut session,
+        "SELECT NOW(),NOW(),NOW(0),CURRENT_TIMESTAMP(3)",
+    );
+    assert_eq!(reply.rows[0][0], reply.rows[0][1]);
+    assert_eq!(
+        reply
+            .columns
+            .iter()
+            .map(|column| column.scale)
+            .collect::<Vec<_>>(),
+        vec![Some(6), Some(6), Some(0), Some(3)]
+    );
+    sql(
+        &mut session,
+        "CREATE TABLE temporal_interval_clock(ts0 TIMESTAMP(0),ts3 TIMESTAMP(3))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO temporal_interval_clock VALUES(CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM temporal_interval_clock").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE temporal_interval_groups(category VARCHAR(1),d DATE)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO temporal_interval_groups VALUES('A','2024-01-30'),('A','2024-01-31')",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT category,TIMESTAMPADD(MONTH,1,MIN(d)),TIMESTAMPDIFF(DAY,MIN(TIMESTAMPADD(DAY,1,d)),MAX(TIMESTAMPADD(DAY,2,d))) FROM temporal_interval_groups GROUP BY category",
+        )
+        .rows,
+        vec![vec![
+            Cell::Text("A".into()),
+            Cell::Date("2024-02-29".into()),
+            Cell::Int(2),
+        ]]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE temporal_interval_ddl(`DATE_ADD(a, INTERVAL 1 SECOND)` DATETIME(6) DEFAULT NULL,`DATE_SUB(a, INTERVAL 1 SECOND)` DATETIME(6) DEFAULT NULL,`DATE_ADD(CAST(a AS DATETIME), INTERVAL 1 SECOND)` DATETIME DEFAULT NULL,`DATE_SUB(CAST(a AS DATETIME), INTERVAL 1 SECOND)` DATETIME DEFAULT NULL,`DATE_ADD(CAST(a AS DATETIME), INTERVAL 1 MICROSECOND)` DATETIME(6) DEFAULT NULL,`DATE_SUB(CAST(a AS DATETIME), INTERVAL 1 MICROSECOND)` DATETIME(6) DEFAULT NULL)",
+    );
+    sql(
+        &mut session,
+        "ALTER TABLE temporal_interval_ddl RENAME COLUMN `DATE_ADD(a, INTERVAL 1 SECOND)` TO `renamed expression, (x)`",
+    );
+    sql(
+        &mut session,
+        "ALTER TABLE temporal_interval_ddl DROP COLUMN `renamed expression, (x)`",
+    );
+}
+
+#[test]
 fn expansion_dependencies_use_text_aliases_and_nested_scalar_operations() {
     let fixture = Fixture::new();
     let mut session = fixture.session();

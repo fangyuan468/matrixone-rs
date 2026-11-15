@@ -1,0 +1,787 @@
+{
+  "date": "2026-11-15",
+  "scope": "TIMESTAMPADD / DATE_ADD / DATE_SUB / TIMESTAMPDIFF common units, microsecond intervals and dependent temporal conversions",
+  "base_head": "707cfa926126c0cc22bcb40b62fc78648efd625f",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "886a8e5cd3461b80108ccb58b66c28204ac095a0e8efaa09cd4e702cb6f529b0",
+  "binary_size": 27539970,
+  "binary_mtime": "2026-11-15 23:48:55 +0800",
+  "maximum_storage_format": "v67",
+  "abi_major": 14,
+  "feature_bits": 31,
+  "metadata_compared": true,
+  "fixed_mo_references": [
+    "pkg/container/types/interval.go::typeMaxLength/parseInts/NormalizeInterval/conv",
+    "pkg/container/types/datetime.go::AddInterval/DatetimeMinusWithSecond/ConvertToMonth/TimestampDiff",
+    "pkg/container/types/time.go::TimeDiff",
+    "pkg/sql/plan/function/func_binary.go::TimestampAdd/TimestampDiff/DateAdd/DateSub/TimeDiff",
+    "pkg/sql/plan/function/list_builtIn.go::CURRENT_TIMESTAMP/NOW/LOCALTIME overloads",
+    "pkg/sql/plan/base_binder.go::bindFuncExprAndConstFold/interval rewriting",
+    "pkg/sql/parsers/dialect/mysql/mysql_sql.y::ident/QUOTE_ID/column_def/time_unit",
+    "pkg/sql/plan/rule/constant_fold.go"
+  ],
+  "implementation_difference": "Rust uses the locked sqlparser 0.53 AST with a prefix adapter for MO compound INTERVAL units, row Cell/Kind values, chrono and bounded i128 arithmetic. It keeps one temporal interval owner for normalization, calendar arithmetic, functions and implicit interval operators, and does not port MO plan trees, vector batches or fixed-width temporal storage.",
+  "official_files": [
+    {
+      "scope": "function/func_datetime_date_add.test",
+      "status": "passed",
+      "strict_complete_passed": false,
+      "with_upstream_ignored_passed": true,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 182,
+        "success": 179,
+        "failed": 0,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_datetime_date_add.test",
+        "total": 182,
+        "success": 179,
+        "failed": 0,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-interval-final-date-add",
+      "record": "compatibility/results/2026-11-15-temporal-interval-date-add-regression-macos-arm64.json",
+      "case_sha256": "fd2956142c0facf5d83aa4033485360f0389567bb19667af42048cd0219fa4c0",
+      "result_sha256": "021d1f2ef7136186c16d5a70e17d0d409e5f46072da38a9d87563da867d961e0",
+      "case_result_sha256": "5bbd87f9b51efcbfeb4b322e4886aea0b7d8d9b4272f175898d0ba4b44019970",
+      "artifact_sha256": {
+        "success.txt": "c7f96e6149bc43bd301c6f1c9efefd6aee559c2b2946e8d7bdff4dc1d0f6f77b",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "90eb9903659f3b3d85d193d8f07c3e934ad20a3ed980168fc18f95ed866ecb68",
+        "report.txt": "04dc930c7faa38f90acdd2cfc637305b4c442a93636bdbfc87a591912cc2ec03",
+        "tester.log": "4c398bde775bac6c07ecad126f57acc2f18676dade5f6e119a3cb4389d94e1db",
+        "server.log": "e8c4f39ed8a0374bffa166ab9d0c3286ff5aed7fd80b522079ef2bd2fa924562",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_datetime_timestampadd.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 56,
+        "success": 56,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_datetime_timestampadd.test",
+        "total": 56,
+        "success": 56,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-interval-final-timestampadd",
+      "record": "compatibility/results/2026-11-15-temporal-interval-timestampadd-regression-macos-arm64.json",
+      "case_sha256": "000613838472d7be5213014d0f257e124e5afcc6b3905795865cf567df768246",
+      "result_sha256": "ed1c002e0f0309ec8fc6f6cb2a4a6b9f931fc01738ee14e8f9ec56a994d970b0",
+      "case_result_sha256": "802a2ed4c5252008e39549c8dc426b4a3374a483d30163adb450ffef3596ff11",
+      "artifact_sha256": {
+        "success.txt": "78b7ccd654c3c81c29fb2df5dabc78472bb13ede6eec5dbc812175405069c958",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "44833bd30c978b69c4f6e53a343ad638d04090ad387639452e2d679da29862d9",
+        "report.txt": "16c77155217ade97f128aed81e6d1e65ca61f9242331b80a5d85a39194cf7aae",
+        "tester.log": "2b053310bdbfe8d47d4011d5a2c7579e7879d385e58d84391019dfc462b54f37",
+        "server.log": "ec1ee4a3fde9295ecbc8e3f0eed1640f9441a09c4da4d0198cf081e50779266a",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_datetime_timestampadd_comprehensive.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 40,
+        "success": 40,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_datetime_timestampadd_comprehensive.test",
+        "total": 40,
+        "success": 40,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-interval-final-timestampadd-comprehensive",
+      "record": "compatibility/results/2026-11-15-temporal-interval-timestampadd-comprehensive-regression-macos-arm64.json",
+      "case_sha256": "63461e2c21dd7c89ce8dfe1f0d3a6972293c356213685b4e1fb6a452b55a4b17",
+      "result_sha256": "f37a203f8582752e73e4e3ff0998eeed0fe9fa9f36ea1ecd4cf5e543d87ea34d",
+      "case_result_sha256": "2fe10e617bc7b482369f788b97cdd6f91d8969891f370dbb7660b6afc3303ccc",
+      "artifact_sha256": {
+        "success.txt": "dfeb6a16226b74648d8c8eae9e7c95bcb84a2c8d2cdd6892bc59eb5ef12749ab",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "c82134558070f089f6a043cc513ad992b1ae65e3fae70ab22ac006669915cc8f",
+        "report.txt": "57e630daf650d23c41872f0837b121f8674cad54c2b06bf531c945e64f0b322e",
+        "tester.log": "b0727bf61a4b12df341ed594b0de2e4deadb5e74db6124575d557afab58b0681",
+        "server.log": "06aa09897dff9c08f2f3c287c654f16605d49f16b0c81fe1afdcf2186b057485",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_datetime_timestampadd_edge_cases.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 177,
+        "success": 177,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_datetime_timestampadd_edge_cases.test",
+        "total": 177,
+        "success": 177,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-interval-final-timestampadd-edge",
+      "record": "compatibility/results/2026-11-15-temporal-interval-timestampadd-edge-regression-macos-arm64.json",
+      "case_sha256": "bf82e7e2f6c7d5cf1c9507cd78029454fe8a41b16205cedca39234404dc6da34",
+      "result_sha256": "608b92ada687afa09c8a0acede9875b188e31a214d38a9cb515eef6dd699aa99",
+      "case_result_sha256": "bacba61b7c736f94c93f856c26e48fa59dcd153e1f9d83bb459402404bba1968",
+      "artifact_sha256": {
+        "success.txt": "8c116d84d29159ab0871e6789b553a934be7449a246c08049b6de055c1140f8f",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "1bd22e83c3600e74972e20b1201ecd89ed4ea4b02fd555c065b5fa010f7f383d",
+        "report.txt": "1c6776b07969cde52aa9f2461396ce3dc665eb36f0fb8cde38c3e3fbd3ea6821",
+        "tester.log": "7e2037f4ae9586f6010a7685c6ad8a7a345fda1a386a8af78ce923205d317ee2",
+        "server.log": "8f94f101b05cd331f754bd95821ae5f3ad552a66f25e567eb6f2914b41b0b380",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_datetime_timestampdiff.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 194,
+        "success": 194,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_datetime_timestampdiff.test",
+        "total": 194,
+        "success": 194,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-interval-final-timestampdiff",
+      "record": "compatibility/results/2026-11-15-temporal-interval-timestampdiff-regression-macos-arm64.json",
+      "case_sha256": "848582390f81f153ad184e9fdcb23238a43fc8b96489dc43429c9b10228df17f",
+      "result_sha256": "f441d39578a03a07271a31f6873e255c38eb1bfdaac56eac6957419eb0083db0",
+      "case_result_sha256": "e06e17b46888c1b2dceccf407d1defff7d716483c83221a2c71a98dee271e576",
+      "artifact_sha256": {
+        "success.txt": "3184b02c52895dd31d823d804cfaff216e539acc4f8d4889a0a9cfde3817b0bb",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "76483163c34c24d952b3bedddaf8e3b7fad12161681b1b877884dd045e71d225",
+        "report.txt": "e0d87a661d62a55f4ade7a9ae324b7453d3df962cad06ddda03462242468bb27",
+        "tester.log": "38326e88608419b8e61322e4c0c5e336f64463f03a63f998e0513ca63682ada7",
+        "server.log": "9658db7ab36cf6cfdf5465d57ed71f826de91dd6768c208318563da25f541c12",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_datetime_timestampdiff_comprehensive.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 24,
+        "success": 24,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_datetime_timestampdiff_comprehensive.test",
+        "total": 24,
+        "success": 24,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-interval-final-timestampdiff-comprehensive",
+      "record": "compatibility/results/2026-11-15-temporal-interval-timestampdiff-comprehensive-regression-macos-arm64.json",
+      "case_sha256": "4dbeacb932494263390b90e4a3cf9cb7d9421328f8da71719cca869adb39fb98",
+      "result_sha256": "7251c8ce59f8ed95cb68519d4b8583149f1ae7947df930dfb0ed4ef80ba9c1cd",
+      "case_result_sha256": "e5e251082ca1705a16aee6a13fc6934533bf6a5b365d076afd9e237e18787c1d",
+      "artifact_sha256": {
+        "success.txt": "79b89a879fb8e6947b9476a781143cb3f9becc637b8d5c5d38ab500f95857fb7",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "b6cfd158e6d07c65cc8602cade690864cf92f72daf86956a19afe361a36f9e8f",
+        "report.txt": "5f8b1874366c1948a1344bb56db5e90b144e7fa6885f2299c8730f9c5bcd7aeb",
+        "tester.log": "3e8308eed973bd94a52a7ceffa7c8bd7bb0e49837527b82ca43f1e0a9b4ffe17",
+        "server.log": "0ec036d7391ab8ecbc505c0d0fc354dbc9afc23e07dc8c4dd662cf855a4473aa",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_datetime_timestampdiff_edge_cases.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 117,
+        "success": 117,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_datetime_timestampdiff_edge_cases.test",
+        "total": 117,
+        "success": 117,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-interval-final-timestampdiff-edge",
+      "record": "compatibility/results/2026-11-15-temporal-interval-timestampdiff-edge-regression-macos-arm64.json",
+      "case_sha256": "ea238fdff3c81401fb089ef891c15cfadde652728f6055b301af3cc6170b4780",
+      "result_sha256": "d9f573f7408401ef7648bbf6814ce1e16d60e965dbb2e8fc6b1a1b281f5d6f56",
+      "case_result_sha256": "b742b75c2a0177b6177f58f59a16a9334213aa03afd2b971bd92f7107e79a3c3",
+      "artifact_sha256": {
+        "success.txt": "e3269ad524a9d71b3083ea29c58b66320602bfc7a3eef9c8f8390cffc8d518e5",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "62bb2f9a8a0f853c0279dce060cba348c4e796b30a626af8514777012a892213",
+        "report.txt": "31a686e61bf689e2f04502645e5e8b4b93c60e77de9816534822d5b65305211f",
+        "tester.log": "854278d51fb5d6c91749bf3a8ef6b88a493364cf9a8eb84c8b231bd42d76e25b",
+        "server.log": "0d6f3afbe6fff89cb0c5c9fdc26f4007a39c6ffaebfad9137b1c8304cea0ddaf",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_datetime_timestampadd_timestampdiff_integration.test",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 66,
+        "success": 66,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_datetime_timestampadd_timestampdiff_integration.test",
+        "total": 66,
+        "success": 66,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-interval-final-integration",
+      "record": "compatibility/results/2026-11-15-temporal-interval-integration-regression-macos-arm64.json",
+      "case_sha256": "c7dc1b619854b5dcf53432b6efe0082a0ac499e3ec9d0827a158c4be16718114",
+      "result_sha256": "2bf5cb92f7c635b3a5aa27e3461a773dbcc9cc120b9dccbd093401428183effc",
+      "case_result_sha256": "da70f5534d4c4e999fa6d1e68424eed064a3e15417f67787834529375cfd386a",
+      "artifact_sha256": {
+        "success.txt": "d022a81083c9cade45c54ce1074199051d96f4525121d73a728305f867df2d86",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "8eeaf78d939ae47bf9e68da7211707e089ca723161ee0ecbd9327b7799b4f55d",
+        "report.txt": "ee5bfc58a0ed992a1cb58b384365aca2234db355a8c77d4c2f5390b57da7ca6c",
+        "tester.log": "4918289974423c72ef27cfb6196fe5b2fb9bb3d1905bb0027867857baa6826c4",
+        "server.log": "48fbd7a2140edbdb6a94006c840acd8655b759c5aab799e1293c0a9cdc97320a",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "dtype/timestamp_precision_comprehensive.sql",
+      "status": "passed",
+      "strict_complete_passed": true,
+      "with_upstream_ignored_passed": false,
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 61,
+        "success": 61,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dtype/timestamp_precision_comprehensive.sql",
+        "total": 61,
+        "success": 61,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-interval-final-timestamp-precision",
+      "record": "compatibility/results/2026-11-15-temporal-interval-timestamp-precision-regression-macos-arm64.json",
+      "case_sha256": "87b8ca3f940b4ebef58f56ef1ad0b27d9e54596213289d1d6141b4d4f0a5859e",
+      "result_sha256": "4cdc80f72b4463378b5ba24d673c021d13ad27974dc6a7993dc84897e6d9e845",
+      "case_result_sha256": "1ee8177c50874758df7da151ee8c9fcfaa3170611e5ee0559a8859df33d39d3b",
+      "artifact_sha256": {
+        "success.txt": "ba73957da6ef747ba339ff7b1f347c602d99170e24c2517aed7d8a4ea2af6d3d",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "b1fd23b2877fd4f1af6a844101241a8822f5dd52686608c82eeccd5f1c264aed",
+        "report.txt": "58d301b3490c6c42b5c6e0081456bc1d255fc46921c9c8a73f337a84df4b4d30",
+        "tester.log": "86521575420c1f3d388e9f6edb8afa8116f46b52bb67b9bdb83311e3ead80076",
+        "server.log": "6976fd6bac49f7e13a1dbc6a66b67310a8cf05a99371010b363ed97f67803921",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "development_candidate_comparison": [
+    {
+      "scope": "function/func_datetime_date_add.test",
+      "development_candidate": "target/mo-regression/gg-temporal-interval-c1-date-add",
+      "development_candidate_binary_sha256": "b67bc9a29c5dbb3f45fe558f20bb60c4de298a55abca6cc7d9ecd53cb5f8d08f",
+      "old_counts": {
+        "file": "SUMMARY",
+        "total": 182,
+        "success": 169,
+        "failed": 10,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "final_counts": {
+        "file": "SUMMARY",
+        "total": 182,
+        "success": 179,
+        "failed": 0,
+        "ignored": 3,
+        "abnormal": 0
+      },
+      "old_success_statements_preserved_in_order": true,
+      "added_success_statements": 10,
+      "added_success_sql": [
+        "[cases/function/func_datetime_date_add.test]:select date_add(\"1997-12-31 23:59:59\",INTERVAL \"1:1\" HOUR_MINUTE);",
+        "[cases/function/func_datetime_date_add.test]:select date_add(\"1997-12-31 23:59:59\",INTERVAL \"1 1:1\" DAY_MINUTE);",
+        "[cases/function/func_datetime_date_add.test]:select date_add(\"1997-12-31 23:59:59\",INTERVAL \"-10000:1\" HOUR_MINUTE);",
+        "[cases/function/func_datetime_date_add.test]:select date_add(\"1997-12-31 23:59:59\",INTERVAL \" -10000 99:99\" DAY_MINUTE);",
+        "[cases/function/func_datetime_date_add.test]:select date_add(date,INTERVAL \"1:1\" HOUR_MINUTE) from t1;",
+        "[cases/function/func_datetime_date_add.test]:select date_add(date,INTERVAL \"1 1:1\" DAY_MINUTE) from t1;",
+        "[cases/function/func_datetime_date_add.test]:select date_sub(\"1998-01-01 00:00:00\",INTERVAL \"1:1\" HOUR_MINUTE);",
+        "[cases/function/func_datetime_date_add.test]:select date_sub(\"1998-01-01 00:00:00\",INTERVAL \"1 1:1\" DAY_MINUTE);",
+        "[cases/function/func_datetime_date_add.test]:CREATE TABLE `t2` ( `DATE_ADD(a, INTERVAL 1 SECOND)` datetime(6) DEFAULT NULL, `DATE_SUB(a, INTERVAL 1 SECOND)` datetime(6) DEFAULT NULL, `DATE_ADD(CAST(a AS DATETIME), INTERVAL 1 SECOND)` datetime DEFAULT NULL, `DATE_SUB(CAST(a AS DATETIME), INTERVAL 1 SECOND)` datetime DEFAULT NULL, `DATE_ADD(CAST(a AS DATETIME), INTERVAL 1 MICROSECOND)` datetime(6) DEFAULT NULL, `DATE_SUB(CAST(a AS DATETIME), INTERVAL 1 MICROSECOND)` datetime(6) DEFAULT NULL );",
+        "[cases/function/func_datetime_date_add.test]:DROP TABLE t2;"
+      ],
+      "old_success_log_identical": false,
+      "case_result_sha256_unchanged": true
+    },
+    {
+      "scope": "function/func_datetime_timestampadd.test",
+      "development_candidate": "target/mo-regression/gg-temporal-interval-c1-timestampadd",
+      "development_candidate_binary_sha256": "b67bc9a29c5dbb3f45fe558f20bb60c4de298a55abca6cc7d9ecd53cb5f8d08f",
+      "old_counts": {
+        "file": "SUMMARY",
+        "total": 56,
+        "success": 56,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_counts": {
+        "file": "SUMMARY",
+        "total": 56,
+        "success": 56,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "old_success_statements_preserved_in_order": true,
+      "added_success_statements": 0,
+      "added_success_sql": [],
+      "old_success_log_identical": true,
+      "case_result_sha256_unchanged": true
+    },
+    {
+      "scope": "function/func_datetime_timestampadd_comprehensive.test",
+      "development_candidate": "target/mo-regression/gg-temporal-interval-c1-timestampadd-comprehensive",
+      "development_candidate_binary_sha256": "b67bc9a29c5dbb3f45fe558f20bb60c4de298a55abca6cc7d9ecd53cb5f8d08f",
+      "old_counts": {
+        "file": "SUMMARY",
+        "total": 40,
+        "success": 40,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_counts": {
+        "file": "SUMMARY",
+        "total": 40,
+        "success": 40,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "old_success_statements_preserved_in_order": true,
+      "added_success_statements": 0,
+      "added_success_sql": [],
+      "old_success_log_identical": true,
+      "case_result_sha256_unchanged": true
+    },
+    {
+      "scope": "function/func_datetime_timestampadd_edge_cases.test",
+      "development_candidate": "target/mo-regression/gg-temporal-interval-c1-timestampadd-edge",
+      "development_candidate_binary_sha256": "b67bc9a29c5dbb3f45fe558f20bb60c4de298a55abca6cc7d9ecd53cb5f8d08f",
+      "old_counts": {
+        "file": "SUMMARY",
+        "total": 177,
+        "success": 176,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_counts": {
+        "file": "SUMMARY",
+        "total": 177,
+        "success": 177,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "old_success_statements_preserved_in_order": true,
+      "added_success_statements": 1,
+      "added_success_sql": [
+        "[cases/function/func_datetime_timestampadd_edge_cases.test]:SELECT category, TIMESTAMPADD(MONTH, 1, MIN(d)) AS min_next_month FROM t1 GROUP BY category;"
+      ],
+      "old_success_log_identical": false,
+      "case_result_sha256_unchanged": true
+    },
+    {
+      "scope": "function/func_datetime_timestampdiff.test",
+      "development_candidate": "target/mo-regression/gg-temporal-interval-c1-timestampdiff",
+      "development_candidate_binary_sha256": "b67bc9a29c5dbb3f45fe558f20bb60c4de298a55abca6cc7d9ecd53cb5f8d08f",
+      "old_counts": {
+        "file": "SUMMARY",
+        "total": 194,
+        "success": 194,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_counts": {
+        "file": "SUMMARY",
+        "total": 194,
+        "success": 194,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "old_success_statements_preserved_in_order": true,
+      "added_success_statements": 0,
+      "added_success_sql": [],
+      "old_success_log_identical": true,
+      "case_result_sha256_unchanged": true
+    },
+    {
+      "scope": "function/func_datetime_timestampdiff_comprehensive.test",
+      "development_candidate": "target/mo-regression/gg-temporal-interval-c1-timestampdiff-comprehensive",
+      "development_candidate_binary_sha256": "b67bc9a29c5dbb3f45fe558f20bb60c4de298a55abca6cc7d9ecd53cb5f8d08f",
+      "old_counts": {
+        "file": "SUMMARY",
+        "total": 24,
+        "success": 24,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_counts": {
+        "file": "SUMMARY",
+        "total": 24,
+        "success": 24,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "old_success_statements_preserved_in_order": true,
+      "added_success_statements": 0,
+      "added_success_sql": [],
+      "old_success_log_identical": true,
+      "case_result_sha256_unchanged": true
+    },
+    {
+      "scope": "function/func_datetime_timestampdiff_edge_cases.test",
+      "development_candidate": "target/mo-regression/gg-temporal-interval-c1-timestampdiff-edge",
+      "development_candidate_binary_sha256": "b67bc9a29c5dbb3f45fe558f20bb60c4de298a55abca6cc7d9ecd53cb5f8d08f",
+      "old_counts": {
+        "file": "SUMMARY",
+        "total": 117,
+        "success": 117,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_counts": {
+        "file": "SUMMARY",
+        "total": 117,
+        "success": 117,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "old_success_statements_preserved_in_order": true,
+      "added_success_statements": 0,
+      "added_success_sql": [],
+      "old_success_log_identical": true,
+      "case_result_sha256_unchanged": true
+    },
+    {
+      "scope": "function/func_datetime_timestampadd_timestampdiff_integration.test",
+      "development_candidate": "target/mo-regression/gg-temporal-interval-c1-integration",
+      "development_candidate_binary_sha256": "b67bc9a29c5dbb3f45fe558f20bb60c4de298a55abca6cc7d9ecd53cb5f8d08f",
+      "old_counts": {
+        "file": "SUMMARY",
+        "total": 66,
+        "success": 65,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_counts": {
+        "file": "SUMMARY",
+        "total": 66,
+        "success": 66,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "old_success_statements_preserved_in_order": true,
+      "added_success_statements": 1,
+      "added_success_sql": [
+        "[cases/function/func_datetime_timestampadd_timestampdiff_integration.test]:SELECT category, MAX(TIMESTAMPADD(DAY, interval_val, start_date)) AS max_end_date, MIN(TIMESTAMPADD(DAY, interval_val, start_date)) AS min_end_date, TIMESTAMPDIFF(DAY, MIN(TIMESTAMPADD(DAY, interval_val, start_date)), MAX(TIMESTAMPADD(DAY, interval_val, start_date)) ) AS range_diff FROM t1 GROUP BY category;"
+      ],
+      "old_success_log_identical": false,
+      "case_result_sha256_unchanged": true
+    },
+    {
+      "scope": "dtype/timestamp_precision_comprehensive.sql",
+      "development_candidate": "target/mo-regression/gg-temporal-interval-c1-timestamp-precision",
+      "development_candidate_binary_sha256": "b67bc9a29c5dbb3f45fe558f20bb60c4de298a55abca6cc7d9ecd53cb5f8d08f",
+      "old_counts": {
+        "file": "SUMMARY",
+        "total": 61,
+        "success": 59,
+        "failed": 2,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_counts": {
+        "file": "SUMMARY",
+        "total": 61,
+        "success": 61,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "old_success_statements_preserved_in_order": true,
+      "added_success_statements": 2,
+      "added_success_sql": [
+        "[cases/dtype/timestamp_precision_comprehensive.sql]:INSERT INTO t_current_ts VALUES (1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);",
+        "[cases/dtype/timestamp_precision_comprehensive.sql]:SELECT id, EXTRACT(MICROSECOND FROM ts0) AS ts0_micro, EXTRACT(MICROSECOND FROM ts3) % 1000 AS ts3_sub_milli FROM t_current_ts;"
+      ],
+      "old_success_log_identical": false,
+      "case_result_sha256_unchanged": true
+    }
+  ],
+  "acceptance": {
+    "temporal_interval_common_unit_normalization_subscope_accepted": true,
+    "timestampadd_date_add_date_sub_common_interval_subscope_accepted": true,
+    "timestampdiff_calendar_microsecond_difference_subscope_accepted": true,
+    "datediff_timediff_integration_subscope_accepted": true,
+    "current_timestamp_statement_clock_subscope_accepted": true,
+    "timestamp_to_datetime_session_zone_cast_subscope_accepted": true,
+    "aggregate_temporal_unit_binding_subscope_accepted": true,
+    "quoted_expression_column_ddl_dependency_accepted": true,
+    "selected_official_files_accepted": true,
+    "func_datetime_date_add_official_file_strict_accepted": false,
+    "func_datetime_date_add_official_file_with_upstream_ignored_accepted": true,
+    "full_temporal_interval_support": false,
+    "full_now_and_implicit_temporal_conversion_support": false,
+    "full_expression_evaluation_support": false,
+    "full_subquery_support": false,
+    "full_prepared_execute_wire_metadata_verified": false,
+    "full_wire_metadata_verified": false,
+    "full_persistent_recovery_verified": false,
+    "func_datetime_timestampadd_test_official_file_strict_accepted": true,
+    "func_datetime_timestampadd_comprehensive_test_official_file_strict_accepted": true,
+    "func_datetime_timestampadd_edge_cases_test_official_file_strict_accepted": true,
+    "func_datetime_timestampdiff_test_official_file_strict_accepted": true,
+    "func_datetime_timestampdiff_comprehensive_test_official_file_strict_accepted": true,
+    "func_datetime_timestampdiff_edge_cases_test_official_file_strict_accepted": true,
+    "func_datetime_timestampadd_timestampdiff_integration_test_official_file_strict_accepted": true,
+    "timestamp_precision_comprehensive_sql_official_file_strict_accepted": true
+  },
+  "rust_guards": [
+    {
+      "command": "cargo test -p mors-kernel --lib temporal_interval -- --test-threads=1",
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 102
+    },
+    {
+      "command": "cargo test -p mors-kernel --test string_functions temporal_interval -- --test-threads=1",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 20
+    },
+    {
+      "command": "cargo test -p mors-kernel --test string_functions date_ -- --test-threads=1",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 20
+    },
+    {
+      "command": "cargo test -p mors-kernel --test hyphen_identifiers --test unicode_identifiers --test aggregate --test temporal_components --test datetime_columns --test timestamp_columns --test sql_prepare -- --test-threads=1",
+      "suites": 7,
+      "passed": 32,
+      "failed": 0,
+      "ignored": 4
+    }
+  ],
+  "rust_test_stack": "RUST_MIN_STACK=8388608; the default-thread stack issue remains outside this stage",
+  "lint": "Targeted Clippy passed with -D warnings and the two pre-existing allowances collapsible_if and unnecessary_map_or. The initial strict run stopped only at unchanged sql.rs:1033 collapsible_if.",
+  "inventory": {
+    "code_files": 411,
+    "physical_lines": 112264,
+    "kernel_module_cycles": 0
+  },
+  "official_source_status": [
+    "?? .worktrees/"
+  ],
+  "tester_status": [
+    " M src/main/java/io/mo/result/RSMetaData.java (pre-existing pinned harness patch)"
+  ],
+  "known_limits": [
+    "The DATE_ADD file contains three upstream ignored statements and is not a strict complete pass.",
+    "The complete string_functions suite and the known REPEAT assertion were not rerun as final guards.",
+    "Full temporal implicit conversion, expression evaluation, wire metadata and persistent recovery remain unverified.",
+    "No 1009 suite, historical full-case list, MO container replacement or deployment was run."
+  ],
+  "make_check": {
+    "status": "failed",
+    "exit_code": 2,
+    "command": "RUST_MIN_STACK=8388608 make check",
+    "passed_steps": [
+      "python3 scripts/code_inventory.py > /dev/null",
+      "python3 -m unittest discover -s scripts -p 'test_*.py'",
+      "cargo fmt --all -- --check"
+    ],
+    "failed_step": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "pre_existing_errors": [
+      "crates/kernel/src/engine/relation_catalog.rs:867 unnecessary_map_or",
+      "crates/kernel/src/sql.rs:1033 collapsible_if (the same statement was at line 984 in base HEAD)",
+      "crates/kernel/src/string_functions.rs:113 items_after_test_module"
+    ],
+    "steps_not_executed_after_clippy_failure": [
+      "cargo test --workspace --locked",
+      "make build",
+      "go test -race -count=1 ./cmd/... ./internal/...",
+      "go vet ./cmd/... ./internal/...",
+      "./bin/mors version"
+    ],
+    "note": "All three diagnostics are in unchanged code. The final candidate was not modified after the official replay; the earlier release build and version check remain the candidate build evidence."
+  }
+}

@@ -43,6 +43,49 @@ impl Visitor for ExpressionDepth {
     }
 }
 
+// sqlparser 0.53 gates INTERVAL qualifiers on its built-in keyword list, so
+// MO's compound units never reach DateTimeField::Custom. Keep the parser's AST
+// and precision handling while admitting those unquoted identifiers here.
+fn parse_mo_interval(parser: &mut Parser) -> std::result::Result<Expr, ParserError> {
+    parser.next_token();
+    let value = parser.parse_expr()?;
+    let leading_field = if parser.next_token_is_temporal_unit() {
+        Some(parser.parse_date_time_field()?)
+    } else if matches!(
+        parser.peek_token().token,
+        Token::Word(ref word) if word.quote_style.is_none()
+    ) {
+        Some(DateTimeField::Custom(parser.parse_identifier(false)?))
+    } else {
+        return Err(ParserError::ParserError(
+            "INTERVAL requires a unit after the literal value".into(),
+        ));
+    };
+    let (leading_precision, last_field, fractional_seconds_precision) =
+        if leading_field == Some(DateTimeField::Second) {
+            let (leading_precision, fractional_seconds_precision) =
+                parser.parse_optional_precision_scale()?;
+            (leading_precision, None, fractional_seconds_precision)
+        } else {
+            let leading_precision = parser.parse_optional_precision()?;
+            let last_field = if parser.parse_keyword(Keyword::TO) {
+                let field = parser.parse_date_time_field()?;
+                parser.parse_optional_precision()?;
+                Some(field)
+            } else {
+                None
+            };
+            (leading_precision, last_field, None)
+        };
+    Ok(Expr::Interval(Interval {
+        value: Box::new(value),
+        leading_field,
+        leading_precision,
+        last_field,
+        fractional_seconds_precision,
+    }))
+}
+
 impl Dialect for MoDialect {
     fn dialect(&self) -> std::any::TypeId {
         std::any::TypeId::of::<MySqlDialect>()
@@ -71,6 +114,12 @@ impl Dialect for MoDialect {
         true
     }
     fn parse_prefix(&self, parser: &mut Parser) -> Option<std::result::Result<Expr, ParserError>> {
+        if matches!(
+            parser.peek_token().token,
+            Token::Word(ref word) if word.keyword == Keyword::INTERVAL && word.quote_style.is_none()
+        ) {
+            return Some(parse_mo_interval(parser));
+        }
         if matches!(
             parser.peek_token().token,
             Token::Word(ref word)
@@ -2632,7 +2681,7 @@ fn classify_with_index_options(
                 } => {
                     return Ok(Command::AlterDropColumn(
                         name.clone(),
-                        ident(&column_name.value)?,
+                        crate::schema::column_ident(column_name)?,
                     ));
                 }
                 AlterTableOperation::RenameColumn {
@@ -2641,8 +2690,8 @@ fn classify_with_index_options(
                 } => {
                     return Ok(Command::AlterRenameColumn(
                         name.clone(),
-                        ident(&old_column_name.value)?,
-                        ident(&new_column_name.value)?,
+                        crate::schema::column_ident(old_column_name)?,
+                        crate::schema::column_ident(new_column_name)?,
                     ));
                 }
                 AlterTableOperation::AddColumn {

@@ -32,6 +32,18 @@ pub(crate) fn ident(name: &str) -> Result<String> {
     Ok(fold_name(name))
 }
 
+pub(crate) fn column_ident(name: &Ident) -> Result<String> {
+    if name.quote_style.is_none() {
+        return ident(&name.value);
+    }
+    if name.value.is_empty() || name.value.chars().count() > 64 || name.value.contains('\0') {
+        return Err(Error::unsupported(
+            "quoted column identifiers must contain 1..64 characters",
+        ));
+    }
+    Ok(fold_name(&name.value))
+}
+
 // Go strings.ToLower uses simple, context-free mappings. Keep directory keys
 // stable with the same pinned Unicode 15 data already used for user names.
 fn lower_name_char(c: char) -> char {
@@ -248,7 +260,7 @@ pub(crate) fn schema(
     let mut index_specs = Vec::new();
     let mut extracted_index = 0;
     for (index, column) in create.columns.iter().enumerate() {
-        let name = ident(&column.name.value)?;
+        let name = column_ident(&column.name)?;
         if !names.insert(name.clone()) {
             return Err(Error::new(1060, "42S21", "duplicate column"));
         }

@@ -291,6 +291,9 @@ impl VisitorMut for Binder<'_, '_> {
             *expr = Expr::Identifier(Ident::new(&self.fields[index].name));
             return ControlFlow::Continue(());
         }
+        if let Expr::Function(function) = expr {
+            crate::temporal_interval::normalize_unit_argument(function);
+        }
         if !aggregate(expr) {
             if matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
                 let label = if let Expr::Identifier(name) = expr {

@@ -34,6 +34,10 @@ fn persistent_names_upgrade_and_reopen() {
             "SELECT `i-d` FROM t",
         ),
         (
+            vec!["CREATE TABLE t(`i/x` INT)", "INSERT INTO t VALUES(1)"],
+            "SELECT `i/x` FROM t",
+        ),
+        (
             vec![
                 "CREATE TABLE t(id INT)",
                 "INSERT INTO t VALUES(1)",
@@ -89,7 +93,6 @@ fn rejected_and_noop_ddl_does_not_upgrade() {
         "CREATE DATABASE `d/x`",
         "CREATE DATABASE `@d`",
         "CREATE TABLE `t.x`(id INT)",
-        "CREATE TABLE t(`i/x` INT)",
         "CREATE TABLE invalid(`i-d` INT PRIMARY KEY, j INT PRIMARY KEY)",
     ] {
         assert!(

@@ -236,8 +236,17 @@ pub(crate) fn scalar_in_column_count() -> Error {
 }
 
 pub(crate) fn args(function: &Function) -> Result<Vec<&Expr>> {
-    let FunctionArguments::List(list) = &function.args else {
-        return Err(Error::unsupported("function arguments are not implemented"));
+    let list = match &function.args {
+        FunctionArguments::List(list) => list,
+        FunctionArguments::None
+            if matches!(
+                function.name.to_string().to_ascii_lowercase().as_str(),
+                "now" | "current_timestamp" | "localtime" | "localtimestamp"
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
+        _ => return Err(Error::unsupported("function arguments are not implemented")),
     };
     let values = list
         .args
@@ -1150,8 +1159,20 @@ fn validate_expr_with(
             Ok(Kind::Int)
         }
         Expr::BinaryOp { left, op, right } => {
+            if let Some(kind) =
+                crate::temporal_interval::validate_interval_binary(left, op, right, |value| {
+                    validate_expr_with(value, schema, validation)
+                })?
+            {
+                return Ok(kind);
+            }
             let l = validate_expr(left, schema)?;
             let r = validate_expr(right, schema)?;
+            if *op == BinaryOperator::Minus
+                && crate::temporal_interval::temporal_subtraction(&l, &r)
+            {
+                return Ok(Kind::Int);
+            }
             if matches!(op, BinaryOperator::Arrow | BinaryOperator::LongArrow) {
                 if l != Kind::Json || !r.is_text() {
                     return Err(Error::unsupported(
@@ -1369,6 +1390,13 @@ fn validate_expr_with(
                 validate_expr(values[0], schema)?;
                 return Ok(Kind::Bool);
             }
+            if crate::temporal_interval::supports(&function_name) {
+                return crate::temporal_interval::validate_function(
+                    &function_name,
+                    &values,
+                    |value| validate_expr_with(value, schema, validation),
+                );
+            }
             let conditional_json = matches!(
                 function_name.as_str(),
                 "if" | "iff" | "ifnull" | "nullif" | "coalesce"
@@ -1384,14 +1412,6 @@ fn validate_expr_with(
                 })
                 .collect::<Result<Vec<_>>>()?;
             match f.name.to_string().to_ascii_lowercase().as_str() {
-                "date_add" | "date_sub"
-                    if values.len() == 2
-                        && matches!(unparenthesized(values[1]), Expr::Value(Value::Null)) =>
-                {
-                    Err(bad(
-                        "SQL syntax error: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'null)' at line 1",
-                    ))
-                }
                 name if crate::scalar_math::supports(name) => {
                     crate::scalar_math::validate(name, &values, &kinds)
                 }

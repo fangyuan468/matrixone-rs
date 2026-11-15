@@ -1,5 +1,43 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 TIMESTAMPADD / DATE_ADD / DATE_SUB / TIMESTAMPDIFF 共同时间间隔
+
+Confirmed（有界共同机制，`886a8e5c…`）：固定 MO `pkg/container/types/interval.go::typeMaxLength/parseInts/NormalizeInterval/conv` 定义 9 种简单单位、10 种复合单位、文本数字段提取、前导负号、字段宽度及右侧微秒缩放；`types/datetime.go::AddInterval/ConvertToMonth/TimestampDiff/DatetimeMinusWithSecond` 定义日历加减、月末 clamp、差值方向及同类型时间减法，`types/time.go::TimeDiff` 定义 TIME 差值。`pkg/sql/plan/function/func_binary.go` 与 `list_builtIn.go` 给出 TIMESTAMPADD/TIMESTAMPDIFF、DATE_ADD/DATE_SUB、DATEDIFF/TIMEDIFF、NOW/CURRENT_TIMESTAMP 的参数与重载；`base_binder.go` 和 `arithmetic.go` 给出 INTERVAL 改写及 `DATE-DATE` 天数、`DATETIME-DATETIME` 向零截断秒数。
+
+Rust 新建 `temporal_interval.rs` 作为共同 owner。单位解析覆盖 MICROSECOND 至 YEAR 及 YEAR_MONTH 至 SECOND_MICROSECOND；复合文本按最右字段起归一，宽度分别为 YEAR_MONTH/HOUR_MINUTE/DAY_HOUR/MINUTE_SECOND/SECOND_MICROSECOND 2，MINUTE_MICROSECOND/HOUR_SECOND/DAY_MINUTE 3，HOUR_MICROSECOND/DAY_SECOND 4，DAY_MICROSECOND 5。未加引号的 SECOND/MINUTE/HOUR/DAY 小数或浮点字面量按 `float64 * factor` 后 round 到微秒，其他数值转整数；ADDDATE/SUBDATE 无 INTERVAL 时默认 DAY。月/年使用有界 i128 计算目标年月并把日 clamp 到月末，支持 0001–9999。
+
+TIMESTAMPDIFF 统一计算 `second-first`：微秒、秒、分、时、天、周向零截断；月差比较年月和日，日差为负时减一，季度和年再整除。DATE_ADD/DATE_SUB 与 TIMESTAMPADD 共用日历或微秒加减，TIMESTAMPDIFF、DATEDIFF、TIMEDIFF 及普通时间减法复用相同时间值转换。DATE 输入使用日历单位返回 DATE，时间单位返回 DATETIME；DATETIME/TIMESTAMP 保留源 scale，归一化为 MICROSECOND 的文本复合单位强制 scale 6。TIMESTAMP 内部仍为 UTC canonical 六位微秒文本，运算前转 session 本地时间，结果再转 UTC；TIMESTAMP→DATETIME CAST 先转本地再由现有 `datetime::cast` 按目标 scale 舍入。NOW/CURRENT_TIMESTAMP/LOCALTIME/LOCALTIMESTAMP 复用每语句 `statement_time`，默认 scale 6，可带 0–6 scale，并支持无括号形式。
+
+`bind.rs` 与 `expr.rs` 让函数、隐式 INTERVAL、普通时间减法、PREPARE、聚合和写入共用上述 owner；`aggregate.rs` 仅把 TIMESTAMPADD/TIMESTAMPDIFF 的有效裸简单单位转为单位实参，没有放宽普通未分组列。锁定 sqlparser 0.53 只识别内建 qualifier，因此 `sql.rs::parse_mo_interval` 在 `MoDialect::parse_prefix` 将 MO 复合单位适配为 `DateTimeField::Custom`，简单单位仍走原 parser。固定 MO `mysql_sql.y::ident/QUOTE_ID/column_def` 允许表达式形反引号列名，`schema.rs::column_ident` 因此将引用列名的 1–64 字符/NUL 校验与数据库、表目录名白名单解耦，CREATE 和 ALTER DROP/RENAME 共用。Rust 使用行式 Cell/Kind、chrono 与有界 i128，未移植 MO 计划树、向量批次或固定位域时间存储。无新增依赖、ABI、wire、spill 或格式变化，最大格式保持 v67。
+
+最终同一 SHA256 `886a8e5cd3461b80108ccb58b66c28204ac095a0e8efaa09cd4e702cb6f529b0`（mtime `2026-11-15 23:48:55 +0800`，size 27539970）串行回放九份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`function/func_datetime_date_add.test`](../compatibility/results/2026-11-15-temporal-interval-date-add-regression-macos-arm64.json) | 179 | 0 | 3 | 0 | 0 | 0 / passed（含官方忽略通过） |
+| [`function/func_datetime_timestampadd.test`](../compatibility/results/2026-11-15-temporal-interval-timestampadd-regression-macos-arm64.json) | 56 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_datetime_timestampadd_comprehensive.test`](../compatibility/results/2026-11-15-temporal-interval-timestampadd-comprehensive-regression-macos-arm64.json) | 40 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_datetime_timestampadd_edge_cases.test`](../compatibility/results/2026-11-15-temporal-interval-timestampadd-edge-regression-macos-arm64.json) | 177 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_datetime_timestampdiff.test`](../compatibility/results/2026-11-15-temporal-interval-timestampdiff-regression-macos-arm64.json) | 194 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_datetime_timestampdiff_comprehensive.test`](../compatibility/results/2026-11-15-temporal-interval-timestampdiff-comprehensive-regression-macos-arm64.json) | 24 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_datetime_timestampdiff_edge_cases.test`](../compatibility/results/2026-11-15-temporal-interval-timestampdiff-edge-regression-macos-arm64.json) | 117 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_datetime_timestampadd_timestampdiff_integration.test`](../compatibility/results/2026-11-15-temporal-interval-integration-regression-macos-arm64.json) | 66 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`dtype/timestamp_precision_comprehensive.sql`](../compatibility/results/2026-11-15-temporal-interval-timestamp-precision-regression-macos-arm64.json) | 61 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+
+九份结果分别记录，不加总；tester exit 均为 0，均无未报告、上游跳过、超时、异常、未执行、结果解析诊断或基础设施诊断。八份无官方忽略文件严格完整通过，DATE_ADD 含 3 条官方忽略通过。timestamp precision 在第 48 块最终候选为 **50 成功/11 失败/0 官方忽略**，本块最终为 **61/0/0**，覆盖原 TIMESTAMPDIFF 单位绑定、TIMESTAMP→DATETIME CAST、CURRENT_TIMESTAMP 写入及 DATE_ADD/DATE_SUB 间隔表达式类别。
+
+逐语句审计比较本块 c1 开发候选与最终候选：DATE_ADD 从 169/10/3 到 179/0/3，TIMESTAMPADD edge 从 176/1/0 到 177/0/0，integration 从 65/1/0 到 66/0/0，timestamp precision 从 59/2/0 到 61/0/0；其余五份成功日志逐字一致。九份所有 c1 旧成功均为最终成功日志的有序子序列，新增成功数与 c1 失败数一致，case/result 哈希不变。该差分用于验证 HOUR_MINUTE/DAY_MINUTE 宽度、聚合单位、无括号时钟和表达式形列名修正，不冒充第 48 块同 HEAD 差分或跨候选加总。
+
+最终 Rust 守护分组记录、不相加：`--lib temporal_interval` **3 通过、0 失败、102 项过滤**；`--test string_functions temporal_interval` **2 通过、0 失败、20 项过滤**；`--test string_functions date_` **2 通过、0 失败、20 项过滤**；`hyphen_identifiers`、`unicode_identifiers`、`aggregate`、`temporal_components`、`datetime_columns`、`timestamp_columns`、`sql_prepare` 七目标 **32 通过、0 失败、4 个既有条件忽略**。覆盖 19 种单位、复合文本、浮点微秒、月末和上下界、动态字符串、session zone、scale、语句时钟、普通时间减法、聚合单位、无括号时钟、PREPARE 及表达式形 DDL 持久重开。统一使用既有 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。最终完整 `string_functions` 与既有 REPEAT 断言未复跑，不计为通过守护。
+
+候选 make build、`./bin/mors version`、定向 Clippy、fmt、make inventory 和 diff check 通过；版本为 ABI 14、feature bits 31，inventory 为 **411 个代码文件、112264 物理行**，内核模块无环。定向 Clippy 使用 `-D warnings` 并允许既有 `collapsible_if`、`unnecessary_map_or`，未运行 `--all-targets`。回放及 inventory 后二进制 SHA256 不变。官方 case/result/resources 未改，官方源码仅有既有未跟踪 `.worktrees/`；tester 仅保留既有 `RSMetaData.java` 补丁，本块未修改 tester 或 comparator。九份记录及最终审计绑定全部 case/result 和 **81** 个产物 SHA256，复制记录与 runner summary 逐字一致。
+
+最终另行运行 `RUST_MIN_STACK=8388608 make check`，脚本 inventory、Python 单测及 fmt 通过，随后 `cargo clippy --workspace --all-targets --locked -- -D warnings` 以 exit 2 停止。诊断为 `engine/relation_catalog.rs:867 unnecessary_map_or`、`sql.rs:1033 collapsible_if`、`string_functions.rs:113 items_after_test_module`；relation_catalog 与 string_functions 文件本块未改，SQL 的同一语句在 base HEAD 第 984 行已存在。为保持已验收最终候选，未在官方回放后做无关 lint 修改。其后的 `cargo test --workspace`、make build、Go race/vet 和版本步骤未执行，最终审计明确记录 `make_check.status=failed`。
+
+`temporal_interval_common_unit_normalization_subscope_accepted=true`、`timestampadd_date_add_date_sub_common_interval_subscope_accepted=true`、`timestampdiff_calendar_microsecond_difference_subscope_accepted=true`、`datediff_timediff_integration_subscope_accepted=true`、`current_timestamp_statement_clock_subscope_accepted=true`、`timestamp_to_datetime_session_zone_cast_subscope_accepted=true`、`aggregate_temporal_unit_binding_subscope_accepted=true`、`quoted_expression_column_ddl_dependency_accepted=true` 仅接受上述子范围；八份无忽略文件严格验收为 true，`func_datetime_date_add_official_file_strict_accepted=false` 且仅含官方忽略通过，`selected_official_files_accepted=true`。`full_temporal_interval_support=false`、`full_now_and_implicit_temporal_conversion_support=false`、`full_expression_evaluation_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。
+
+未跑 1009、历史长清单或其他未列官方 SQL 子块；完整时间隐式转换、表达式、子查询、协议与持久恢复保持缺口。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。完整输入、逐语句序列差分、日志及产物哈希见[机器审计](../compatibility/results/2026-11-15-temporal-interval-final-audit-macos-arm64.json)。
+
 ## 2026-11-15 DATE_FORMAT / FROM_UNIXTIME 共同格式化与 epoch 精确转换
 
 Confirmed（有界共同机制，`4a4e292c…`）：固定 MO `pkg/sql/plan/function/func_binary.go::datetimeFormat/makeDateFormat` 定义日期时间 token 与未知字符处理，`FromUnixTime*Format` 复用相同格式器；`pkg/container/types/date.go::weekMode/calcWeek/calcDaynr/calcDaysInYear` 定义 week mode 0–3、周年和 year 0 边界；`pkg/container/types/datetime.go::DatetimeFromUnixWithNsec` 定义 epoch 秒、纳秒和微秒舍入。`base_binder.go::bindFuncExprAndConstFold` 与 `rule/constant_fold.go` 对非 volatile、无列表达式做常量折叠。

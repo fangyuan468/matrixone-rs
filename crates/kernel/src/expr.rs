@@ -251,7 +251,7 @@ pub(crate) fn eval(
     ) {
         return value;
     }
-    let recurse = |e| eval(e, schema, row, context);
+    let recurse = |e: &Expr| eval(e, schema, row, context);
     match expr {
         Expr::Identifier(name) => {
             if let Some(index) = schema.and_then(|schema| field_index(schema, &name.value).ok()) {
@@ -454,7 +454,14 @@ pub(crate) fn eval(
                     context.time_zone,
                 )
             } else if let DataType::Datetime(scale) = data_type {
-                crate::datetime::cast(recurse(expr)?, crate::datetime::precision(*scale)?)
+                let scale = crate::datetime::precision(*scale)?;
+                match recurse(expr)? {
+                    Cell::Timestamp(value) => crate::datetime::cast(
+                        Cell::Text(crate::timestamp::display(&value, context.time_zone)?),
+                        scale,
+                    ),
+                    value => crate::datetime::cast(value, scale),
+                }
             } else if let DataType::Time(scale, TimezoneInfo::None) = data_type {
                 let value = match crate::decimal::literal(expr) {
                     Some(literal) => Cell::Decimal(literal),
@@ -678,6 +685,32 @@ pub(crate) fn eval(
             .map(|v| Cell::Int(i64::from(!v)))
             .unwrap_or(Cell::Null)),
         Expr::BinaryOp { left, op, right } => {
+            if crate::temporal_interval::validate_interval_binary(left, op, right, |value| {
+                crate::bind::validate_expr_in(value, schema, context)
+            })?
+            .is_some()
+            {
+                return crate::temporal_interval::evaluate_interval_binary(
+                    left,
+                    op,
+                    right,
+                    context,
+                    recurse,
+                    |value| crate::bind::validate_expr_in(value, schema, context),
+                );
+            }
+            if *op == BinaryOperator::Minus {
+                let left_kind = crate::bind::validate_expr_in(left, schema, context)?;
+                let right_kind = crate::bind::validate_expr_in(right, schema, context)?;
+                if crate::temporal_interval::temporal_subtraction(&left_kind, &right_kind) {
+                    return crate::temporal_interval::subtract_temporal(
+                        recurse(left)?,
+                        recurse(right)?,
+                        &left_kind,
+                        context.time_zone,
+                    );
+                }
+            }
             if matches!(op, BinaryOperator::Arrow | BinaryOperator::LongArrow) {
                 return crate::json::extract(
                     recurse(left)?,
@@ -1052,7 +1085,18 @@ pub(crate) fn eval(
         }
         Expr::Function(f) => {
             let values = args(f)?;
-            match f.name.to_string().to_ascii_lowercase().as_str() {
+            let function_name = f.name.to_string().to_ascii_lowercase();
+            if crate::temporal_interval::supports(&function_name) {
+                crate::bind::validate_expr_in(expr, schema, context)?;
+                return crate::temporal_interval::evaluate_function(
+                    &function_name,
+                    &values,
+                    context,
+                    recurse,
+                    |value| crate::bind::validate_expr_in(value, schema, context),
+                );
+            }
+            match function_name.as_str() {
                 "json_extract" => {
                     crate::json::extract(recurse(values[0])?, recurse(values[1])?, false)
                 }
