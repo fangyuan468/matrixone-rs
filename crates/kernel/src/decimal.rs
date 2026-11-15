@@ -72,20 +72,33 @@ pub(crate) fn unix_time_parts(value: &str) -> Result<Option<(i64, u32)>> {
     let Some(number) = parse(value)? else {
         return Ok(None);
     };
-    if number < 0 || number > 32_536_771_199i64 {
+    if number < 0 {
         return Ok(None);
     }
-    let whole = number.with_scale(0);
-    let seconds = whole
-        .to_string()
-        .parse()
-        .map_err(|_| bad("invalid UNIX seconds"))?;
-    let micros = ((number - whole) * BigDecimal::from(1_000_000))
-        .with_scale(0)
-        .to_string()
-        .parse()
-        .map_err(|_| bad("invalid UNIX microseconds"))?;
-    Ok(Some((seconds, micros)))
+    // MO truncates the integer and fractional paths independently, retains
+    // nanoseconds, then rounds to microseconds in DatetimeFromUnixWithNsec.
+    let whole = number.with_scale_round(0, bigdecimal::RoundingMode::Down);
+    let Ok(seconds) = whole.to_string().parse::<i64>() else {
+        return Ok(None);
+    };
+    if !(0..=32_536_771_199).contains(&seconds) {
+        return Ok(None);
+    }
+    let nanos = ((number - whole).with_scale_round(9, bigdecimal::RoundingMode::Down)
+        * BigDecimal::from(1_000_000_000u64))
+    .with_scale(0)
+    .to_string()
+    .parse::<u32>()
+    .map_err(|_| bad("invalid UNIX nanoseconds"))?;
+    if seconds == 32_536_771_199 && nanos > 0 {
+        return Ok(None);
+    }
+    let micros = (nanos + 500) / 1000;
+    Ok(Some(if micros == 1_000_000 {
+        (seconds + 1, 0)
+    } else {
+        (seconds, micros)
+    }))
 }
 
 // Only a literal and its unary signs are intercepted; other expressions keep

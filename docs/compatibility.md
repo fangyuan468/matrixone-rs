@@ -1,5 +1,29 @@
 # MO 替代能力矩阵
 
+Confirmed（DATE_FORMAT / FROM_UNIXTIME 共同格式化与 epoch 精确转换，`4a4e292c…`）：固定 MO `func_binary.go::datetimeFormat/makeDateFormat/FromUnixTime*Format`、`types/date.go::weekMode/calcWeek` 与 `types/datetime.go::DatetimeFromUnixWithNsec` 的格式 token、week mode 0–3、周年及纳秒到微秒规则已改编到现有 Rust 时间求值 owner。
+
+`temporal_conversion.rs` 以同一 `format_datetime` 支持 DATE_FORMAT 和双参数 FROM_UNIXTIME，覆盖 `%U/%u/%V/%v/%X/%x` 的 year 0 与跨年边界。格式参数接受字面量、PREPARE 参数及当前 volatile denylist 下无列的确定性常量表达式，列格式报 20203；常量表达式继续由现有求值器执行。`decimal.rs` 将 epoch 整数和小数独立向零截断，小数保留至纳秒后舍入微秒，`.9999995` 可进位到下一秒；最大秒带正小数、负值、超范围和超大 DECIMAL 返回 NULL。DATETIME 输入的 UNIX_TIMESTAMP 复用 session zone 完成反向 epoch 转换。Rust 使用锁定 sqlparser 0.53 AST、行式 Cell/Kind、chrono 与 BigDecimal，未移植 MO 计划树、向量包装或独立常量折叠计划。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67。
+
+最终同一 SHA256 `4a4e292cdd2fcca6f64e50e8291bab35cb975c0eb55e1ec1e4ac3a6c6ab086dd`（mtime `2026-11-15 22:19:18 +0800`，size 27487026）串行回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`function/func_date_format.test`](../compatibility/results/2026-11-15-temporal-format-date-format-regression-macos-arm64.json) | 26 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_date_format_1.sql`](../compatibility/results/2026-11-15-temporal-format-date-format-1-regression-macos-arm64.json) | 76 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_datetime_unixtime.test`](../compatibility/results/2026-11-15-temporal-format-unixtime-regression-macos-arm64.json) | 57 | 1 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_if.test`](../compatibility/results/2026-11-15-temporal-format-if-regression-macos-arm64.json) | 88 | 11 | 10 | 0 | 0 | 1 / failed |
+| [`dtype/timestamp_precision_comprehensive.sql`](../compatibility/results/2026-11-15-temporal-format-timestamp-precision-regression-macos-arm64.json) | 50 | 11 | 0 | 0 | 0 | 1 / failed |
+
+五份分别记录，不加总，均无异常、未执行、解析或基础设施诊断。IF 相对第 46 块新增成功 **2**、丢失成功 **0**、新增失败 **0**，解除第 **118、119** 行 FROM_UNIXTIME 格式化，共有失败块逐字不变。其他四份没有同 HEAD 基线，只报告最终计数。UNIXTIME 第 **67** 行仍有旧元数据差；其中 `2147483648.1234567` 的官方 result 为 `.123456`，固定 MO 探针与 Rust 均为 `.123457`，相邻 `1447430881.1234567` 官方也为 `.123457`，因此保留源码算法并记录差异，不按行或值特判。完整证据见[回归记录](mo-regression.md#2026-11-15-date_format--from_unixtime-共同格式化与-epoch-精确转换)和[机器审计](../compatibility/results/2026-11-15-temporal-format-final-audit-macos-arm64.json)。
+
+两项日期窄测 **2 通过、0 失败、18 项过滤**；另五个相关目标 **17 通过、0 失败、2 个既有条件忽略**，两组不相加，使用既有 8 MiB 测试栈。make build、版本检查、定向 Clippy、fmt、inventory 和 diff check 通过；inventory 为 **410 个代码文件、110851 物理行**，内核模块无环。回放后二进制哈希不变，45 个证据产物哈希全部复核一致。
+
+`date_format_from_unixtime_common_formatting_subscope_accepted=true`、`mo_week_mode_0_to_3_subscope_accepted=true`、`from_unixtime_epoch_decimal_nanosecond_subscope_accepted=true`、`constant_format_expression_subscope_accepted=true` 仅接受上述子范围；两份 DATE_FORMAT 文件严格验收为 true，其余三份为 false，`selected_official_files_accepted=false`、`full_date_format_support=false`、`full_from_unixtime_support=false`、`full_expression_evaluation_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。
+
+timestamp precision 仍有 TIMESTAMPDIFF、TIMESTAMP→DATETIME CAST、CURRENT_TIMESTAMP 写入与 DATE_ADD/SUB 等缺口。最终完整 `string_functions` 未重跑；最终代码单独复跑 `expansion_converts_decimal_literals_and_typed_counts_without_float_loss` 仍有 1 条 REPEAT 断言失败，HEAD 测试源码含相同断言但未运行 HEAD 基线，未计为通过守护。未跑 make check、1009、历史长清单或其他未列官方 SQL 子块；定向 Clippy 仅允许既有 `collapsible_if`、`unnecessary_map_or`，未跑 `--all-targets`。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（HAVING / ORDER BY 的 SELECT alias 共同绑定与序号解析，`59cb9c01…`）：固定 MO `bind_context.go::qualifyColumnNames`、`having_binder.go` 和 `order_binder.go::BindExpr` 的名称优先级、当前作用域展开、重复名称诊断和投影序号规则已改编到现有 Rust 绑定 owner。
 
 `bind.rs` 以同一 Visitor 实现 HAVING 源列优先与 ORDER BY alias 优先，嵌套查询不展开外层 alias，替换 AST 内部不二次展开。直接 ORDER BY 名称处理重复 alias 及直接投影冲突；有效整数序号在执行前映射投影，0、负数、越界和非整数保持 1149 诊断。普通、DISTINCT、聚合、JOIN 和 PREPARE 共用入口，继续绑定现有投影或源表达式，不增加 MO `projectTag` 式隐藏执行列。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67。

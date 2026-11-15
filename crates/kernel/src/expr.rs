@@ -1080,6 +1080,7 @@ pub(crate) fn eval(
                     } else if name == "from_unixtime" {
                         crate::temporal_conversion::from_unix(
                             crate::string_functions::expansion_value(values[0], &recurse)?,
+                            values.get(1).map(|value| recurse(value)).transpose()?,
                             context.time_zone,
                         )
                     } else if name == "unix_timestamp" {

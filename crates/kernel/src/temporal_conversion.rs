@@ -1,7 +1,9 @@
 //! MO date parsing tokens with chrono calendar validation and existing session zones.
 use crate::types::*;
 use chrono::{Datelike, NaiveDate, NaiveTime};
-use sqlparser::ast::{DataType, Expr, TimezoneInfo, Value};
+use sqlparser::ast::{
+    DataType, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, TimezoneInfo, Value,
+};
 
 pub(crate) fn supports(name: &str) -> bool {
     matches!(
@@ -85,6 +87,68 @@ fn string_kind(kind: &Kind) -> bool {
     matches!(kind, Kind::Text | Kind::Char(_) | Kind::Varchar(_))
 }
 
+fn constant_format(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(_) => true,
+        Expr::Nested(inner)
+        | Expr::UnaryOp { expr: inner, .. }
+        | Expr::Cast { expr: inner, .. } => constant_format(inner),
+        Expr::BinaryOp { left, right, .. } => constant_format(left) && constant_format(right),
+        Expr::Function(function) => {
+            let name = function.name.to_string().to_ascii_lowercase();
+            if function.over.is_some()
+                || matches!(
+                    name.as_str(),
+                    "now"
+                        | "current_date"
+                        | "current_time"
+                        | "current_timestamp"
+                        | "localtime"
+                        | "localtimestamp"
+                        | "curdate"
+                        | "curtime"
+                        | "sysdate"
+                        | "unix_timestamp"
+                        | "utc_timestamp"
+                        | "current_role"
+                        | "current_role_name"
+                        | "rand"
+                        | "random"
+                        | "uuid"
+                        | "last_insert_id"
+                        | "found_rows"
+                        | "row_count"
+                )
+            {
+                return false;
+            }
+            let FunctionArguments::List(list) = &function.args else {
+                return false;
+            };
+            list.args.iter().all(|arg| match arg {
+                FunctionArg::Named { arg, .. } | FunctionArg::Unnamed(arg) => match arg {
+                    FunctionArgExpr::Expr(expr) => constant_format(expr),
+                    _ => false,
+                },
+                _ => false,
+            })
+        }
+        _ => false,
+    }
+}
+
+fn validate_constant_format(format: &Expr, name: &str) -> Result<()> {
+    if constant_format(format) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            20203,
+            "HY000",
+            format!("invalid argument {name}, bad value not constant"),
+        ))
+    }
+}
+
 pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<Kind> {
     if name == "unix_timestamp" {
         return match values {
@@ -95,7 +159,7 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
                     literal = inner;
                 }
                 match (&kinds[0], literal) {
-                    (Kind::Timestamp(_), _) => Ok(Kind::Int),
+                    (Kind::Timestamp(_) | Kind::DateTime(_), _) => Ok(Kind::Int),
                     (kind, Expr::Value(Value::Null)) if kind.is_text() => Ok(Kind::Decimal(38, 6)),
                     (
                         kind,
@@ -114,7 +178,7 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
                     }
                     (kind, _) if kind.is_text() => Ok(Kind::Decimal(38, 6)),
                     _ => Err(Error::unsupported(
-                        "UNIX_TIMESTAMP requires no argument, TIMESTAMP or a string",
+                        "UNIX_TIMESTAMP requires no argument, DATETIME, TIMESTAMP or a string",
                     )),
                 }
             }
@@ -164,19 +228,19 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
             && !matches!(input, Kind::Date | Kind::DateTime(_) | Kind::Timestamp(_)))
             || !kinds[1].is_text()
         {
-            return Err(Error::unsupported(
-                "DATE_FORMAT input conversion is not implemented",
+            let labels = values
+                .iter()
+                .zip(kinds)
+                .map(|(expr, kind)| crate::vector_ops::type_name(kind, expr))
+                .collect::<Vec<_>>()
+                .join(" ");
+            return Err(Error::new(
+                20203,
+                "HY000",
+                format!("invalid argument function date_format, bad value [{labels}]"),
             ));
         }
-        let mut format = values[1];
-        while let Expr::Nested(inner) = format {
-            format = inner;
-        }
-        if !matches!(format, Expr::Value(_)) {
-            return Err(Error::unsupported(
-                "DATE_FORMAT requires a literal or parameter format",
-            ));
-        }
+        validate_constant_format(values[1], "date format format")?;
         return Ok(Kind::Varchar(65535));
     }
     if matches!(name, "date" | "time" | "timestamp") {
@@ -188,12 +252,21 @@ pub(crate) fn validate(name: &str, values: &[&Expr], kinds: &[Kind]) -> Result<K
         return validate_unary(name, &kinds[0]);
     }
     if name == "from_unixtime" {
-        if values.len() != 1
+        if !(1..=2).contains(&values.len())
             || (!kinds[0].is_number() && !matches!(values[0], Expr::Value(Value::Null)))
         {
             return Err(Error::unsupported(
-                "FROM_UNIXTIME requires one numeric argument; formatting is not implemented",
+                "FROM_UNIXTIME requires one numeric argument and an optional format",
             ));
+        }
+        if values.len() == 2 {
+            if !kinds[1].is_text() && !matches!(values[1], Expr::Value(Value::Null)) {
+                return Err(Error::unsupported(
+                    "FROM_UNIXTIME format conversion is not implemented",
+                ));
+            }
+            validate_constant_format(values[1], "from_unixtime format")?;
+            return Ok(Kind::Varchar(65535));
         }
         return Ok(Kind::DateTime(if kinds[0].is_integer() { 0 } else { 6 }));
     }
@@ -248,25 +321,28 @@ pub(crate) fn unix_timestamp(
     if value == Cell::Null {
         return Ok(Cell::Null);
     }
-    let utc = if let Cell::Timestamp(value) = value {
-        let seconds = crate::timestamp::primary(&value)?.div_euclid(1_000_000);
-        return if seconds < 0 {
-            Ok(Cell::Null)
-        } else {
-            Ok(Cell::Int(seconds))
-        };
-    } else {
-        let Cell::Text(value) = value else {
+    let utc = match value {
+        Cell::Timestamp(value) => {
+            let seconds = crate::timestamp::primary(&value)?.div_euclid(1_000_000);
+            return if seconds < 0 {
+                Ok(Cell::Null)
+            } else {
+                Ok(Cell::Int(seconds))
+            };
+        }
+        Cell::DateTime(value) | Cell::Text(value) => {
+            let Some(local) = crate::datetime::parse(&value, 6) else {
+                return Ok(Cell::Null);
+            };
+            let local = chrono::NaiveDateTime::parse_from_str(&local, "%Y-%m-%d %H:%M:%S%.6f")
+                .map_err(|_| bad("invalid UNIX_TIMESTAMP datetime"))?;
+            zone.to_utc(local)?.and_utc()
+        }
+        _ => {
             return Err(Error::unsupported(
                 "UNIX_TIMESTAMP input type is not implemented",
             ));
-        };
-        let Some(local) = crate::datetime::parse(&value, 6) else {
-            return Ok(Cell::Null);
-        };
-        let local = chrono::NaiveDateTime::parse_from_str(&local, "%Y-%m-%d %H:%M:%S%.6f")
-            .map_err(|_| bad("invalid UNIX_TIMESTAMP datetime"))?;
-        zone.to_utc(local)?.and_utc()
+        }
     };
     let seconds = utc.timestamp();
     if seconds < 0 {
@@ -296,8 +372,12 @@ pub(crate) fn date_format(
     let (Cell::DateTime(value), Cell::Text(format)) = (value, format) else {
         return Ok(Cell::Null);
     };
-    let date = chrono::NaiveDateTime::parse_from_str(&value, "%Y-%m-%d %H:%M:%S%.6f")
-        .map_err(|_| bad("invalid DATE_FORMAT datetime"))?;
+    Ok(Cell::Text(format_datetime(&value, &format, "DATE_FORMAT")?))
+}
+
+fn format_datetime(value: &str, format: &str, name: &str) -> Result<String> {
+    let date = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.6f")
+        .map_err(|_| bad(format!("invalid {name} datetime")))?;
     let mut result = String::new();
     // Keep formatting below the string expression/label owner in the DAG.
     let mut append = |part: &str| -> Result<()> {
@@ -306,7 +386,7 @@ pub(crate) fn date_format(
             .checked_add(part.len())
             .is_none_or(|n| n > MAX_RESULT)
         {
-            return Err(Error::resource("DATE_FORMAT result exceeds 4 MiB"));
+            return Err(Error::resource(&format!("{name} result exceeds 4 MiB")));
         }
         result.push_str(part);
         Ok(())
@@ -341,10 +421,23 @@ pub(crate) fn date_format(
             'w' => "%w",
             'Y' => "%Y",
             'y' => "%y",
-            'U' | 'u' | 'V' | 'v' | 'X' | 'x' => {
-                return Err(Error::unsupported(
-                    "DATE_FORMAT week formats are not implemented",
-                ));
+            'U' | 'u' | 'V' => {
+                let mode = match ch {
+                    'U' => 0,
+                    'u' => 1,
+                    _ => 2,
+                };
+                append(&format!("{:02}", calc_week(date.date(), mode, false).1))?;
+                continue;
+            }
+            'v' => {
+                append(&format!("{:02}", calc_week(date.date(), 3, true).1))?;
+                continue;
+            }
+            'X' | 'x' => {
+                let mode = if ch == 'X' { 2 } else { 3 };
+                append(&format!("{:04}", calc_week(date.date(), mode, true).0))?;
+                continue;
             }
             'D' => {
                 let day = date.day();
@@ -366,7 +459,74 @@ pub(crate) fn date_format(
         };
         append(&date.format(pattern).to_string())?;
     }
-    Ok(Cell::Text(result))
+    Ok(result)
+}
+
+// MySQL week modes 0-3, including MO's year-zero boundary behavior.
+fn calc_week(date: NaiveDate, mode: i32, force_year: bool) -> (i32, i32) {
+    let mut behavior = mode & 7;
+    if behavior & 1 == 0 {
+        behavior ^= 4;
+    }
+    if force_year {
+        behavior |= 2;
+    }
+    let monday_first = behavior & 1 != 0;
+    let mut week_year = behavior & 2 != 0;
+    let first_weekday = behavior & 4 != 0;
+    let (mut year, month, day) = (date.year(), date.month() as i32, date.day() as i32);
+    let daynr = calc_daynr(year, month, day);
+    let mut first_daynr = calc_daynr(year, 1, 1);
+    let mut weekday = calc_weekday(first_daynr, !monday_first);
+    let mut days;
+
+    if month == 1 && day <= 7 - weekday {
+        if !week_year && ((first_weekday && weekday != 0) || (!first_weekday && weekday >= 4)) {
+            return (year, 0);
+        }
+        week_year = true;
+        year -= 1;
+        days = calc_days_in_year(year);
+        first_daynr -= days;
+        weekday = (weekday + 53 * 7 - days) % 7;
+    }
+
+    if (first_weekday && weekday != 0) || (!first_weekday && weekday >= 4) {
+        days = daynr - (first_daynr + 7 - weekday);
+    } else {
+        days = daynr - (first_daynr - weekday);
+    }
+
+    if week_year && days >= 52 * 7 {
+        weekday = (weekday + calc_days_in_year(year)) % 7;
+        if (!first_weekday && weekday < 4) || (first_weekday && weekday == 0) {
+            return (year + 1, 1);
+        }
+    }
+    (year, days / 7 + 1)
+}
+
+fn calc_weekday(daynr: i32, sunday_first: bool) -> i32 {
+    (daynr + 5 + i32::from(sunday_first)) % 7
+}
+
+fn calc_daynr(mut year: i32, month: i32, day: i32) -> i32 {
+    let mut delsum = 365 * year + 31 * (month - 1) + day;
+    if month <= 2 {
+        year -= 1;
+    } else {
+        delsum -= (month * 4 + 23) / 10;
+    }
+    let temp = ((year / 100 + 1) * 3) / 4;
+    delsum + year / 4 - temp
+}
+
+fn calc_days_in_year(year: i32) -> i32 {
+    if year & 3 == 0 && (year % 100 != 0 || (year % 400 == 0 && year != 0)) {
+        366
+    } else {
+        365
+    }
 }
 
 fn format_kind(format: &str) -> Kind {
@@ -392,7 +552,11 @@ fn format_kind(format: &str) -> Kind {
     }
 }
 
-pub(crate) fn from_unix(value: Cell, zone: &crate::time_zone::TimeZone) -> Result<Cell> {
+pub(crate) fn from_unix(
+    value: Cell,
+    format: Option<Cell>,
+    zone: &crate::time_zone::TimeZone,
+) -> Result<Cell> {
     let parts = match value {
         Cell::Null => return Ok(Cell::Null),
         Cell::Int(value) if (0..=32_536_771_199).contains(&value) => Some((value, 0)),
@@ -400,7 +564,18 @@ pub(crate) fn from_unix(value: Cell, zone: &crate::time_zone::TimeZone) -> Resul
         Cell::Int(_) | Cell::UInt(_) => None,
         Cell::Decimal(value) => crate::decimal::unix_time_parts(&value)?,
         Cell::Float(value) if value.is_finite() && (0.0..=32_536_771_199.0).contains(&value) => {
-            Some((value as i64, ((value.fract() * 1e9) as u32) / 1000))
+            let seconds = value as i64;
+            let nanos = (value.fract() * 1e9) as u32;
+            if seconds == 32_536_771_199 && nanos > 0 {
+                None
+            } else {
+                let micros = (nanos + 500) / 1000;
+                Some(if micros == 1_000_000 {
+                    (seconds + 1, 0)
+                } else {
+                    (seconds, micros)
+                })
+            }
         }
         Cell::Float(_) => None,
         _ => {
@@ -418,9 +593,19 @@ pub(crate) fn from_unix(value: Cell, zone: &crate::time_zone::TimeZone) -> Resul
     if !(1..=9999).contains(&local.year()) {
         return Ok(Cell::Null);
     }
-    Ok(Cell::DateTime(
-        local.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
-    ))
+    let value = local.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    match format {
+        None => Ok(Cell::DateTime(value)),
+        Some(Cell::Null) => Ok(Cell::Null),
+        Some(Cell::Text(format)) => Ok(Cell::Text(format_datetime(
+            &value,
+            &format,
+            "FROM_UNIXTIME",
+        )?)),
+        Some(_) => Err(Error::unsupported(
+            "FROM_UNIXTIME format conversion is not implemented",
+        )),
+    }
 }
 
 #[derive(Default)]

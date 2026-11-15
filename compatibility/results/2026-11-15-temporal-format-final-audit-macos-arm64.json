@@ -1,0 +1,527 @@
+{
+  "date": "2026-11-15",
+  "scope": "DATE_FORMAT 与 FROM_UNIXTIME 共同格式化、MO 周序号/周年算法及 epoch DECIMAL 精确转换",
+  "base_head": "5480a5ea75819df169f331243115aa94e09e2004",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "4a4e292cdd2fcca6f64e50e8291bab35cb975c0eb55e1ec1e4ac3a6c6ab086dd",
+  "binary_size": 27487026,
+  "binary_mtime": "2026-11-15 22:19:18 +0800",
+  "maximum_storage_format": "v67",
+  "abi_major": 14,
+  "feature_bits": 31,
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "fixed_mo_references": [
+    "pkg/sql/plan/function/func_binary.go::datetimeFormat/makeDateFormat/FromUnixTime*Format",
+    "pkg/container/types/date.go::weekMode/calcWeek/calcDaynr/calcDaysInYear",
+    "pkg/container/types/datetime.go::DatetimeFromUnixWithNsec",
+    "pkg/sql/plan/base_binder.go::bindFuncExprAndConstFold",
+    "pkg/sql/plan/rule/constant_fold.go"
+  ],
+  "implementation_difference": "Rust uses the locked sqlparser 0.53 AST, row Cell/Kind values and chrono/BigDecimal. It shares format_datetime between DATE_FORMAT and two-argument FROM_UNIXTIME, evaluates constant expressions through the existing expression evaluator, and does not port MO plan trees, vector batches or a separate constant-fold plan.",
+  "official_files": [
+    {
+      "scope": "function/func_date_format.test",
+      "status": "passed",
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 26,
+        "success": 26,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_date_format.test",
+        "total": 26,
+        "success": 26,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-format-final2-date-format-20261115",
+      "record": "compatibility/results/2026-11-15-temporal-format-date-format-regression-macos-arm64.json",
+      "case_sha256": "2cbbdc7b47c6fb62915072f3dcd48eb6bc34daa6f815e156515fce4b35375314",
+      "result_sha256": "e1b2a8a261ff8d69c4489c2437c44c9e6a4e9285353f51c0a17691929cb3b86a",
+      "case_result_sha256": "362704222052ef3d506ef5f92de3d1b5ca92a13061eabc5d6894fa73bdf81ee7",
+      "artifact_sha256": {
+        "success.txt": "ce3c04029b02b8dbbeb37e66c371ee08d9d2a0f9312b1947a00b0e79f05bebfc",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "d3eb199e8c2a56d1ab605601695e642bebec2bc7bfa6e2da13803cf7971cd0f2",
+        "report.txt": "78ae1d88ffc8d48d7de4f761b3aafd0d720d97f682116acfb810745bd04fb5e2",
+        "tester.log": "b20b858f4a0de3f719f4510dd8d07c139b31813ec79c34f7a69440f4aefb650a",
+        "server.log": "6a9e0435cfe928861c3785f5dcfd72644113fb1dcb30b11dc1dbd4c899b5df99",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_date_format_1.sql",
+      "status": "passed",
+      "runner_exit": 0,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 76,
+        "success": 76,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_date_format_1.sql",
+        "total": 76,
+        "success": 76,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-format-final2-date-format-1-20261115",
+      "record": "compatibility/results/2026-11-15-temporal-format-date-format-1-regression-macos-arm64.json",
+      "case_sha256": "a1b9e97675041af4a88acf9b2b6ca136b36c3d30b86b4591b1575d1a3b347ccc",
+      "result_sha256": "60d8eecc61b2a47ed2f01d9a4e8c42150037c65180c603298ad7bd03add35a97",
+      "case_result_sha256": "fba128d6a75a6f5964fc120d58921653f7d9bef503285ec0fa5785104a4e4ee9",
+      "artifact_sha256": {
+        "success.txt": "74b5024289a2d324d0e80ccf9f0eec67d2a80b2dec2d76603895a275191336af",
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "summary.json": "0c5dbd133ca7b3ccc2a8b86f33d69e15614e7a5747a0cc3b99795baeafffe2ba",
+        "report.txt": "918b2c6d456347b708fa3d7ccb3245c32aea9d50385ddb8592d779d0f25b3432",
+        "tester.log": "0c41c138d17c9e2ff4aa7ee55ef11257e54b7738d40c8c56c56b0f699bdf27ac",
+        "server.log": "8ed17fba04740e94801a77b31723b1fb46fcd68240f5f62f9d298c48b0cce73a",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_datetime_unixtime.test",
+      "status": "failed",
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 58,
+        "success": 57,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_datetime_unixtime.test",
+        "total": 58,
+        "success": 57,
+        "failed": 1,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-format-final2-unixtime-20261115",
+      "record": "compatibility/results/2026-11-15-temporal-format-unixtime-regression-macos-arm64.json",
+      "case_sha256": "6640a675dd0bb3ac45314b0b14329075311f12a3385730c228c95ed172f2e211",
+      "result_sha256": "23838ab96d8204a3e80707ab95533bbf8efd5aef3e9d014637dd822b4dabc11f",
+      "case_result_sha256": "b6fa51f31b67b5b699badbf1625c0dd18fdbe94192c69148ccb8c8d2d8a4bbe2",
+      "artifact_sha256": {
+        "success.txt": "b71e0303b6596f3775d48ee105efe0567467a1b78ef177f5f50b14c28cde5a3b",
+        "error.txt": "23fa7b01e57c0cf4b229bcf1d1d61f6494629611a9ced581919c5a1ad8827bd3",
+        "first-mismatches.json": "d71f4da750218ae1d1276d49cc47c5abbfafa27fa73e9a8c0b80210aeead145b",
+        "summary.json": "ce6f8e12c30c0da5718bf21db9370aff939b3e8dc584138055fb3ef71812ef61",
+        "report.txt": "a67c89bb3f3c499b4572d47fa250d916e36834c2e585db291f9335aa1384105b",
+        "tester.log": "c8d6a21c1341d728f1f2d9e95096dd3a89d56a797f44a8b68afca1ad4a7e1440",
+        "server.log": "ce35d3e6119ef1534829f7afaf8ea8e84d35fa4c1eed4d9dfd5c127fc9ed38e3",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_if.test",
+      "status": "failed",
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 109,
+        "success": 88,
+        "failed": 11,
+        "ignored": 10,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_if.test",
+        "total": 109,
+        "success": 88,
+        "failed": 11,
+        "ignored": 10,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-format-final2-if-20261115",
+      "record": "compatibility/results/2026-11-15-temporal-format-if-regression-macos-arm64.json",
+      "case_sha256": "c8edfae8235d9dc6abee20f18928bdb2c091568f1c3fc6b65635bf392e8923fb",
+      "result_sha256": "2a55e4477aa7b2676cb8333fd4d48b8bc8aa93b094b5e553c0f505ce76e7409a",
+      "case_result_sha256": "c5715dbc14219f650a2096824e3a949154d5417486cdf18a4255f9a8778f5715",
+      "artifact_sha256": {
+        "success.txt": "505ed7f5a9f4073a06b85433d9085918937ea390c937d385be62bfdfe0233028",
+        "error.txt": "6c86c5b0f5215d0f5a66b2e4481b29becbdf251493a267cb9480dbcde6cd6fa9",
+        "first-mismatches.json": "37b5f967a1c4d10caf1cd23bfe21123ab464d8485d2cc441fde1c8bec4fe0d08",
+        "summary.json": "bc61f722ba54724a199bfeb6c406fdf7d1a3251f129f126de45510e3774ed2b0",
+        "report.txt": "2f54b38b522ef6fcea1889118e01e4b0e410ea4b9bf62fc307959b74f9ce19ec",
+        "tester.log": "3c88b0bcb7d80cb34d1e92b967aea1a2aa771f930736431c74c9d9a73fc33543",
+        "server.log": "7a7361def3e4fddfb921d8cb5dc63d7de5440e4529fe0a02a20d278effb98bbb",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "dtype/timestamp_precision_comprehensive.sql",
+      "status": "failed",
+      "runner_exit": 1,
+      "summary": {
+        "file": "SUMMARY",
+        "total": 61,
+        "success": 50,
+        "failed": 11,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/dtype/timestamp_precision_comprehensive.sql",
+        "total": 61,
+        "success": 50,
+        "failed": 11,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-temporal-format-final2-timestamp-precision-20261115",
+      "record": "compatibility/results/2026-11-15-temporal-format-timestamp-precision-regression-macos-arm64.json",
+      "case_sha256": "87b8ca3f940b4ebef58f56ef1ad0b27d9e54596213289d1d6141b4d4f0a5859e",
+      "result_sha256": "4cdc80f72b4463378b5ba24d673c021d13ad27974dc6a7993dc84897e6d9e845",
+      "case_result_sha256": "1ee8177c50874758df7da151ee8c9fcfaa3170611e5ee0559a8859df33d39d3b",
+      "artifact_sha256": {
+        "success.txt": "8cf90577d111b7ae4be6f9ce1e6276787775549c7e696344470c3f29eadee7a6",
+        "error.txt": "5afd8ac01aa3aefe47eff4a99192795061cc0a22efd747ed7989fea8c5b93107",
+        "first-mismatches.json": "dff42507a836c80fa60be6c6d778a8f951d7461b62164c53f4702be8f79f2551",
+        "summary.json": "b3e73141570e5bd850c865d892652adacaf3760a6ec54ae7b71604b908ea7143",
+        "report.txt": "e0a684cd00f227e10431e3857754760815bf2e1383394c3cc15d710b3e018cfb",
+        "tester.log": "57275acaba48ca913936546df77a3a2badb3747d1fc2f502a60269a09c4a3f91",
+        "server.log": "c73ab5566ce865fcea530d33409bb1cdb71f37f3409a97506dae930a59e6fedf",
+        "java-version.txt": "33cdd72ce0b95331f6159398682c29f0936d085f8f3bd5ba96702092a825a572",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "official_comparisons": {
+    "function/func_if.test": {
+      "baseline_evidence": "target/mo-regression/gg-decimal-arithmetic-final3-if-20261115",
+      "final_evidence": "target/mo-regression/gg-temporal-format-final2-if-20261115",
+      "success_log_identical": false,
+      "error_log_identical": false,
+      "baseline_success_subsequence": true,
+      "success_sequence_only_insertions": true,
+      "success_sequence_range_convention": "zero-based half-open success.txt line indexes; one statement per line in these logs",
+      "success_sequence_diff": [
+        {
+          "tag": "equal",
+          "baseline_range": [
+            0,
+            55
+          ],
+          "final_range": [
+            0,
+            55
+          ]
+        },
+        {
+          "tag": "insert",
+          "baseline_range": [
+            55,
+            55
+          ],
+          "final_range": [
+            55,
+            57
+          ]
+        },
+        {
+          "tag": "equal",
+          "baseline_range": [
+            55,
+            86
+          ],
+          "final_range": [
+            57,
+            88
+          ]
+        }
+      ],
+      "lost_success_statements": 0,
+      "added_success_statements": 2,
+      "baseline_failure_rows": [
+        20,
+        54,
+        70,
+        71,
+        81,
+        118,
+        119,
+        125,
+        152,
+        153,
+        154,
+        155,
+        204
+      ],
+      "resolved_failure_rows": [
+        118,
+        119
+      ],
+      "new_failure_rows": [],
+      "changed_remaining_failure_rows": [],
+      "common_failure_blocks_byte_identical": true,
+      "remaining_failure_rows": [
+        20,
+        54,
+        70,
+        71,
+        81,
+        125,
+        152,
+        153,
+        154,
+        155,
+        204
+      ],
+      "inserted_success_statements": [
+        {
+          "source_row": 118,
+          "sql": "SELECT id, IF(date IS NULL, '-', FROM_UNIXTIME(date, '%d-%m-%Y')) AS date_ord, text FROM t1 ORDER BY date_ord ASC;"
+        },
+        {
+          "source_row": 119,
+          "sql": "SELECT id, IF(date IS NULL, '-', FROM_UNIXTIME(date, '%d-%m-%Y')) AS date_ord, text FROM t1 ORDER BY date_ord DESC;"
+        }
+      ]
+    }
+  },
+  "additional_failure_classification": {
+    "function/func_date_format.test": {
+      "same_head_baseline_available": false,
+      "remaining_failure_rows": []
+    },
+    "function/func_date_format_1.sql": {
+      "same_head_baseline_available": false,
+      "remaining_failure_rows": []
+    },
+    "function/func_datetime_unixtime.test": {
+      "same_head_baseline_available": false,
+      "remaining_failure_rows": [
+        67
+      ],
+      "row_67": {
+        "sql": "SELECT a, FROM_UNIXTIME(a) FROM t1;",
+        "official_fraction_for_2147483648_1234567": "2038-01-19 03:14:08.123456000",
+        "actual_and_fixed_mo_probe_fraction": "2038-01-19 03:14:08.123457000",
+        "adjacent_official_1447430881_1234567": "2015-11-13 16:08:01.123457000",
+        "fixed_mo_probe": [
+          "decimal=2147483648.1234567 sec=2147483648 nsec=123456700 datetime=2038-01-19 03:14:08.123457",
+          "decimal=1447430881.1234567 sec=1447430881 nsec=123456700 datetime=2015-11-13 16:08:01.123457"
+        ],
+        "official_column_metadata": "a[12,0,0], FROM_UNIXTIME(a)[12,0,0]",
+        "actual_column_metadata": "a[3,20,7], FROM_UNIXTIME(a)[93,64,0]",
+        "handling": "Retain the source algorithm and report the mismatch; no value- or row-specific branch and no official input/result change."
+      }
+    },
+    "function/func_if.test": {
+      "same_head_baseline_available": true,
+      "remaining_failure_rows": [
+        20,
+        54,
+        70,
+        71,
+        81,
+        125,
+        152,
+        153,
+        154,
+        155,
+        204
+      ],
+      "categories": {
+        "result_metadata_precision": [
+          20,
+          54
+        ],
+        "expression_shaped_identifier_ddl_and_cascade": [
+          70,
+          71
+        ],
+        "official_expected_error_but_current_success": [
+          81
+        ],
+        "fixed_mo_source_vs_official_metadata": [
+          125,
+          204
+        ],
+        "scalar_subquery_varchar_width_metadata": [
+          152,
+          153,
+          154,
+          155
+        ]
+      }
+    },
+    "dtype/timestamp_precision_comprehensive.sql": {
+      "same_head_baseline_available": false,
+      "remaining_failure_rows": [
+        49,
+        54,
+        59,
+        89,
+        92,
+        112,
+        119,
+        235,
+        245,
+        255,
+        264
+      ],
+      "categories": {
+        "timestampdiff_unit_binding": [
+          49,
+          54,
+          59
+        ],
+        "timestamp_to_datetime_cast": [
+          89,
+          92
+        ],
+        "current_timestamp_insert_and_cascade_metadata": [
+          112,
+          119
+        ],
+        "date_add_date_sub_interval_expression": [
+          235,
+          245,
+          255,
+          264
+        ]
+      }
+    }
+  },
+  "artifact_verification": {
+    "official_file_count": 5,
+    "artifacts_per_file": 9,
+    "expected_artifact_count": 45,
+    "verified_artifact_count": 45,
+    "all_case_result_hashes_recomputed": true,
+    "all_artifact_hashes_recomputed": true,
+    "records_match_runner_summaries": true,
+    "binary_hash_unchanged_after_replays": true
+  },
+  "rust_verification": {
+    "rust_min_stack": 8388608,
+    "default_test_thread_stack_issue_closed": false,
+    "narrow_temporal_tests": {
+      "command": "RUST_MIN_STACK=8388608 rtk cargo test -p mors-kernel --test string_functions date_",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "filtered_out": 18
+    },
+    "related_targets": {
+      "command": "RUST_MIN_STACK=8388608 rtk cargo test -p mors-kernel --test temporal_components --test datetime_columns --test timestamp_columns --test conditional --test sql_prepare",
+      "targets": [
+        "temporal_components",
+        "datetime_columns",
+        "timestamp_columns",
+        "conditional",
+        "sql_prepare"
+      ],
+      "passed": 17,
+      "failed": 0,
+      "conditionally_ignored": 2
+    },
+    "isolated_unrelated_string_function_failure": {
+      "test": "expansion_converts_decimal_literals_and_typed_counts_without_float_loss",
+      "command": "RUST_MIN_STACK=8388608 rtk cargo test -p mors-kernel --test string_functions expansion_converts_decimal_literals_and_typed_counts_without_float_loss -- --exact",
+      "passed": 0,
+      "failed": 1,
+      "filtered_out": 19,
+      "failure": "REPEAT assertion expected code 1235; actual rows were [[\"\"], [NULL], [\"\"]]",
+      "head_test_source_contains_same_assertion": true,
+      "head_runtime_baseline_rerun": false,
+      "full_final_suite_run": false,
+      "counted_as_passed_guard": false
+    }
+  },
+  "build_verification": {
+    "make_build": "passed",
+    "mors_version": "passed",
+    "cargo_fmt_check": "passed",
+    "git_diff_check": "passed",
+    "make_inventory": "passed",
+    "code_files": 410,
+    "code_physical_lines": 110851,
+    "targeted_clippy": "passed",
+    "clippy_existing_lints_allowed": [
+      "collapsible_if",
+      "unnecessary_map_or"
+    ],
+    "clippy_all_targets_run": false,
+    "make_check_run": false,
+    "suite_1009_run": false
+  },
+  "official_source_status": "?? .worktrees/",
+  "official_case_resource_status": "",
+  "official_cases_and_resources_unmodified": true,
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "accepted_semantics": {
+    "date_format_from_unixtime_common_formatting_subscope_accepted": true,
+    "mo_week_mode_0_to_3_subscope_accepted": true,
+    "from_unixtime_epoch_decimal_nanosecond_subscope_accepted": true,
+    "constant_format_expression_subscope_accepted": true,
+    "func_date_format_official_file_strict_accepted": true,
+    "func_date_format_1_official_file_strict_accepted": true,
+    "func_datetime_unixtime_official_file_strict_accepted": false,
+    "func_if_official_file_strict_accepted": false,
+    "timestamp_precision_comprehensive_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_date_format_support": false,
+    "full_from_unixtime_support": false,
+    "full_expression_evaluation_support": false,
+    "full_subquery_support": false,
+    "full_prepared_execute_wire_metadata_verified": false,
+    "full_wire_metadata_verified": false,
+    "full_persistent_recovery_verified": false
+  }
+}

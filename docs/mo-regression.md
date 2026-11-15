@@ -1,5 +1,37 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 DATE_FORMAT / FROM_UNIXTIME 共同格式化与 epoch 精确转换
+
+Confirmed（有界共同机制，`4a4e292c…`）：固定 MO `pkg/sql/plan/function/func_binary.go::datetimeFormat/makeDateFormat` 定义日期时间 token 与未知字符处理，`FromUnixTime*Format` 复用相同格式器；`pkg/container/types/date.go::weekMode/calcWeek/calcDaynr/calcDaysInYear` 定义 week mode 0–3、周年和 year 0 边界；`pkg/container/types/datetime.go::DatetimeFromUnixWithNsec` 定义 epoch 秒、纳秒和微秒舍入。`base_binder.go::bindFuncExprAndConstFold` 与 `rule/constant_fold.go` 对非 volatile、无列表达式做常量折叠。
+
+Rust 在 `temporal_conversion.rs` 以同一 `format_datetime` 支持 DATE_FORMAT 与双参数 FROM_UNIXTIME，改编 `%U/%u/%V/%v/%X/%x` 的 mode 0–3 和跨年算法，保留 4 MiB 输出预算。DATE_FORMAT 参数组合沿用 MO 20203 诊断并复用现有类型名；双参数 FROM_UNIXTIME 返回 `VARCHAR(65535)`。格式参数覆盖字面量、PREPARE 参数及当前 volatile denylist 下无列、非 volatile 的常量表达式，非常量列格式报 20203/`HY000` 的 `bad value not constant`。常量表达式不另建折叠计划，仍经现有表达式求值器执行。
+
+`decimal.rs::unix_time_parts` 将整数与小数独立向零截断，小数保留至纳秒，再按 MO `math.Round(nsec/1000)` 舍入微秒；`.9999995` 可进位到下一秒。最大秒 `32536771199` 带任意正小数返回 NULL，负值、越界及超出 `i64` 解析范围的整数同样返回 NULL。`UNIX_TIMESTAMP(FROM_UNIXTIME(...))` 增加 DATETIME 输入并复用 session zone 做反向 epoch 转换。Rust 使用锁定 sqlparser 0.53 AST、行式 Cell/Kind、chrono 和 BigDecimal，未移植 MO 计划树、向量包装或固定位域内部表示。无新增依赖、执行器、ABI、wire、spill 或存储格式变化，最大格式保持 v67。
+
+最终同一 SHA256 `4a4e292cdd2fcca6f64e50e8291bab35cb975c0eb55e1ec1e4ac3a6c6ab086dd`（mtime `2026-11-15 22:19:18 +0800`，size 27487026）串行回放五份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`function/func_date_format.test`](../compatibility/results/2026-11-15-temporal-format-date-format-regression-macos-arm64.json) | 26 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_date_format_1.sql`](../compatibility/results/2026-11-15-temporal-format-date-format-1-regression-macos-arm64.json) | 76 | 0 | 0 | 0 | 0 | 0 / passed（严格完整通过） |
+| [`function/func_datetime_unixtime.test`](../compatibility/results/2026-11-15-temporal-format-unixtime-regression-macos-arm64.json) | 57 | 1 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_if.test`](../compatibility/results/2026-11-15-temporal-format-if-regression-macos-arm64.json) | 88 | 11 | 10 | 0 | 0 | 1 / failed |
+| [`dtype/timestamp_precision_comprehensive.sql`](../compatibility/results/2026-11-15-temporal-format-timestamp-precision-regression-macos-arm64.json) | 50 | 11 | 0 | 0 | 0 | 1 / failed |
+
+五份结果分别记录，不加总；均无未报告、上游跳过、超时、异常、未执行、结果解析诊断或基础设施诊断。两份 DATE_FORMAT 文件严格完整通过。IF 相对第 46 块最终候选新增成功 **2**、丢失成功 **0**、新增失败 **0**：成功日志仅插入第 **118、119** 行两条 FROM_UNIXTIME 格式化查询，共有失败块逐字不变，最终剩余第 **20、54、70、71、81、125、152–155、204** 行。其他四份没有同 HEAD 基线，只报告最终计数，不以开发候选差分冒充交付收益。
+
+UNIXTIME 唯一剩余失败是第 **67** 行 `SELECT a, FROM_UNIXTIME(a) FROM t1;`，同时含旧式结果元数据差和一处小数预期差。官方 result 对 `2147483648.1234567` 期待 `.123456`，固定 MO Go 探针对整数秒与 `123456700` 纳秒给出 `.123457`，Rust 与之一致；相邻 `1447430881.1234567` 官方也期待 `.123457`。本块保留固定源码算法并记录差异，不按值或行号特判，不修改官方 result。timestamp precision 的 11 条剩余失败为第 **49、54、59** 行 TIMESTAMPDIFF 单位绑定，第 **89、92** 行 TIMESTAMP→DATETIME CAST，第 **112、119** 行 CURRENT_TIMESTAMP 写入及后续元数据，第 **235、245、255、264** 行 DATE_ADD/DATE_SUB INTERVAL 表达式。
+
+最终两项日期窄测 **2 通过、0 失败、0 忽略、18 项过滤**，覆盖完整格式 token、year 0/1999/2000/1970 周边界、常量 CONCAT、IF、ORDER BY、PREPARE、非常量格式诊断、纳秒舍入及 epoch 极值。另 `temporal_components`、`datetime_columns`、`timestamp_columns`、`conditional`、`sql_prepare` 五目标为 **17 通过、0 失败、2 个既有条件忽略**，两组不相加。统一使用既有 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+最终完整 `string_functions` 未重跑。最终代码单独运行 `expansion_converts_decimal_literals_and_typed_counts_without_float_loss` 为 **0 通过、1 失败、19 项过滤**：REPEAT 断言期待 1235，实际返回 `[[""], [NULL], [""]]`。该语句不属于本块 FROM_UNIXTIME/epoch 路径，HEAD 测试源码含相同断言；未运行 HEAD 基线，因此不声称已实证 HEAD 运行失败，也不把该测试计入通过守护或在本块扩围修改。
+
+make build、`./bin/mors version`、定向 Clippy、fmt、make inventory 和 diff check 通过，回放后二进制 SHA256 不变；版本为 ABI 14、feature bits 31，inventory 为 **410 个代码文件、110851 物理行**，内核模块无环。定向 Clippy 使用 `-D warnings` 并仅允许既有 `collapsible_if`、`unnecessary_map_or`，未运行 `--all-targets`。官方 case/result/resources 未改，官方源码仅有既有未跟踪 `.worktrees/`；tester 仅保留既有 `RSMetaData.java` 补丁，本块未修改 tester 或 comparator。5 份记录及最终审计绑定全部 case/result 和 **45** 个产物 SHA256，复制记录与 runner summary 逐字一致。
+
+`date_format_from_unixtime_common_formatting_subscope_accepted=true`、`mo_week_mode_0_to_3_subscope_accepted=true`、`from_unixtime_epoch_decimal_nanosecond_subscope_accepted=true`、`constant_format_expression_subscope_accepted=true` 仅接受上述子范围；`func_date_format_official_file_strict_accepted=true`、`func_date_format_1_official_file_strict_accepted=true`，其余三份严格验收均为 false，`selected_official_files_accepted=false`。`full_date_format_support=false`、`full_from_unixtime_support=false`、`full_expression_evaluation_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。
+
+未跑 make check、1009、历史长清单或其他未列官方 SQL 子块；完整时间表达式、完整子查询、协议与持久恢复保持缺口。未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。完整输入、IF 逐语句序列差分、固定 MO 探针结论、剩余失败分类、日志及产物哈希见[机器审计](../compatibility/results/2026-11-15-temporal-format-final-audit-macos-arm64.json)。
+
 ## 2026-11-15 HAVING / ORDER BY 的 SELECT alias 共同绑定与序号解析
 
 Confirmed（有界共同机制，`59cb9c01…`）：固定 MO `pkg/sql/plan/bind_context.go:463-628` 的 `qualifyColumnNames` 定义当前查询作用域的 alias 展开及替换后不递归展开；`having_binder.go::BindExpr` 以 `AliasAfterColumn` 让源列优先，`order_binder.go:31-129` 以 `AliasBeforeColumn` 让显式 SELECT alias 优先，并处理重复 alias、alias 与未别名直接投影的冲突、未别名直接列投影及 ORDER BY 整数位置。固定 MO 用 `projectTag` 引用已有投影列；Rust 继续绑定到现有投影表达式或源表达式，不增加隐藏执行列。

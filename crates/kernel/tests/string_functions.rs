@@ -414,7 +414,24 @@ fn date_conversion_dependencies_validate_calendar_and_preserve_unix_precision_an
         vec![vec![Cell::Null,Cell::Time(45_296_000_000),Cell::Time(2_040_000_000)]]
     );
     assert_eq!(sql(&mut session,"SELECT FROM_UNIXTIME(-1), FROM_UNIXTIME(32536771200), FROM_UNIXTIME(0), FROM_UNIXTIME(1.123456789), YEAR(FROM_UNIXTIME(0)), STR_TO_DATE('10 PM','%H %p')").rows,
-        vec![vec![Cell::Null,Cell::Null,Cell::DateTime("1970-01-01 00:00:00.000000".into()),Cell::DateTime("1970-01-01 00:00:01.123456".into()),Cell::Int(1970),Cell::Null]]);
+        vec![vec![Cell::Null,Cell::Null,Cell::DateTime("1970-01-01 00:00:00.000000".into()),Cell::DateTime("1970-01-01 00:00:01.123457".into()),Cell::Int(1970),Cell::Null]]);
+    let reply = sql(
+        &mut session,
+        "SELECT FROM_UNIXTIME(0,'%Y-%m-%d %H:%i:%s.%f'), FROM_UNIXTIME(1.9999995,'%Y-%m-%d %H:%i:%s.%f'), FROM_UNIXTIME(0,NULL), FROM_UNIXTIME(2147483647.9999999), FROM_UNIXTIME(32536771199.9999999), UNIX_TIMESTAMP(FROM_UNIXTIME(2147483647)), FROM_UNIXTIME(99999999999999999999999999999999999999999999999999999999999999999)",
+    );
+    assert_eq!(reply.columns[0].kind, "varchar");
+    assert_eq!(
+        reply.rows,
+        vec![vec![
+            Cell::Text("1970-01-01 00:00:00.000000".into()),
+            Cell::Text("1970-01-01 00:00:02.000000".into()),
+            Cell::Null,
+            Cell::DateTime("2038-01-19 03:14:08.000000".into()),
+            Cell::Null,
+            Cell::Int(2147483647),
+            Cell::Null,
+        ]]
+    );
     sql(&mut session, "SET time_zone='+08:00'");
     assert_eq!(
         sql(
@@ -424,18 +441,117 @@ fn date_conversion_dependencies_validate_calendar_and_preserve_unix_precision_an
         .rows,
         vec![vec![
             Cell::Text("1970-01-01 08:00:00".into()),
-            Cell::DateTime("3001-01-19 07:59:58.999999".into())
+            Cell::DateTime("3001-01-19 07:59:59.000000".into())
         ]]
     );
     for text in [
         "SELECT FROM_UNIXTIME('1')",
-        "SELECT FROM_UNIXTIME(0,'%Y')",
         "CREATE VIEW dv AS SELECT FROM_UNIXTIME(0) AS d",
         "SET @v=FROM_UNIXTIME('1')",
     ] {
         assert!(
             session.execute(text, &[], false).is_err(),
             "accepted {text}"
+        );
+    }
+}
+
+#[test]
+fn date_format_week_modes_and_from_unixtime_format_share_mo_rules() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT DATE_FORMAT('2012-12-21 23:12:34.123456', '%b %M %m %c %D %d %e %j %k %h %i %p %r %T %s %f %U %u %V %v %a %W %w %X %x %Y %y %%')",
+        )
+        .rows,
+        vec![vec![Cell::Text(
+            "Dec December 12 12 21st 21 21 356 23 11 12 PM 11:12:34 PM 23:12:34 34 123456 51 51 51 51 Fri Friday 5 2012 2012 2012 12 %"
+                .into(),
+        )]],
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT DATE_FORMAT('0001-01-01 00:00:00.123456','%U %u %V %v %X %x'), DATE_FORMAT('1999-01-01','%U %u %V %v %X %x'), DATE_FORMAT('2000-01-01','%U %u %V %v %X %x')",
+        )
+        .rows,
+        vec![vec![
+            Cell::Text("00 01 53 01 0000 0001".into()),
+            Cell::Text("00 00 52 53 1998 1998".into()),
+            Cell::Text("00 00 52 52 1999 1999".into()),
+        ]],
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT DATE_FORMAT(FROM_UNIXTIME(0),'%U %u %V %v %X %x'), FROM_UNIXTIME(0,'%U %u %V %v %X %x')",
+        )
+        .rows,
+        vec![vec![
+            Cell::Text("00 01 52 01 1969 1970".into()),
+            Cell::Text("00 01 52 01 1969 1970".into()),
+        ]],
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT DATE_FORMAT('1997-01-02',CONCAT('%M %W %D','%Y %y %m %d %h %i %s %w')), FROM_UNIXTIME(0,CONCAT('%Y','-%m'))",
+        )
+        .rows,
+        vec![vec![
+            Cell::Text("January Thursday 2nd1997 97 01 02 12 00 00 4".into()),
+            Cell::Text("1970-01".into()),
+        ]],
+    );
+    let error = session
+        .execute("SELECT DATE_FORMAT(19980021000000,'%Y')", &[], false)
+        .unwrap_err();
+    assert_eq!(error.code, 20203);
+    assert_eq!(
+        error.message,
+        "invalid argument function date_format, bad value [BIGINT VARCHAR]"
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE temporal_formats(epoch INT, fmt VARCHAR(32))",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO temporal_formats VALUES (0,'%Y'),(1,'%d-%m-%Y'),(-1,'%Y')",
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT epoch, IF(epoch<0,'-',FROM_UNIXTIME(epoch,'%d-%m-%Y')) FROM temporal_formats ORDER BY epoch",
+        )
+        .rows,
+        vec![
+            vec![Cell::Int(-1), Cell::Text("-".into())],
+            vec![Cell::Int(0), Cell::Text("01-01-1970".into())],
+            vec![Cell::Int(1), Cell::Text("01-01-1970".into())],
+        ],
+    );
+    sql(&mut session, "SET @epoch=1, @format='%Y-%m-%d'");
+    sql(
+        &mut session,
+        "PREPARE formatted_epoch FROM 'SELECT FROM_UNIXTIME(?,?)'",
+    );
+    assert_eq!(
+        sql(&mut session, "EXECUTE formatted_epoch USING @epoch,@format").rows,
+        vec![vec![Cell::Text("1970-01-01".into())]],
+    );
+    for statement in [
+        "SELECT FROM_UNIXTIME(epoch,fmt) FROM temporal_formats",
+        "SELECT DATE_FORMAT(FROM_UNIXTIME(epoch),fmt) FROM temporal_formats",
+    ] {
+        let error = session.execute(statement, &[], false).unwrap_err();
+        assert_eq!(error.code, 20203, "{statement}: {error:?}");
+        assert!(
+            error.message.ends_with("bad value not constant"),
+            "{error:?}"
         );
     }
 }
