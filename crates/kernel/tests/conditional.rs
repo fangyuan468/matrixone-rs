@@ -66,8 +66,6 @@ fn conditionals_select_a_branch_and_convert_its_value() {
     for query in [
         "SELECT CASE WHEN 1.5 THEN 1 ELSE 2 END",
         "SELECT CASE WHEN '1' THEN 1 ELSE 2 END",
-        "SELECT IF(1,1,2.5)",
-        "SELECT NULLIF('11',11)",
         "SELECT COALESCE()",
         "SELECT IFNULL(1)",
     ] {
@@ -106,7 +104,15 @@ fn conditional_result_types_are_bound_before_rows_are_read() {
         "SELECT IF(1,i,u) FROM types",
         "SELECT CASE WHEN 1 THEN i ELSE u END FROM types",
         "SELECT COALESCE(u,0) FROM types",
-        "SELECT IF(1,TRUE,'a')",
+    ] {
+        let result = sql(&mut session, query);
+        assert_eq!(result.columns[0].kind, "int", "{query}");
+        assert!(result.rows.is_empty(), "{query}");
+    }
+    let result = sql(&mut session, "SELECT IF(1,TRUE,'a')");
+    assert_eq!(result.columns[0].kind, "boolean");
+    assert_eq!(result.rows, vec![vec![Cell::Int(1)]]);
+    for query in [
         "SELECT CASE TRUE WHEN 2 THEN 1 ELSE 0 END",
         "SELECT CASE 2 WHEN TRUE THEN 1 ELSE 0 END",
         "SELECT NULLIF(2,TRUE)",
@@ -132,12 +138,11 @@ fn table_conditions_work_in_projection_filter_join_write_and_prepared() {
         &mut session,
         "CREATE TABLE t(id INT PRIMARY KEY,i INT,s VARCHAR(10))",
     );
-    // The binder must reject unsupported branches before reading the empty table.
-    assert!(
-        session
-            .execute("SELECT IF(id=1,i,2.5) FROM t", &[], false)
-            .is_err()
-    );
+    let empty = sql(&mut session, "SELECT IF(id=1,i,2.5) FROM t");
+    assert_eq!(empty.columns[0].kind, "decimal");
+    assert_eq!(empty.columns[0].length, Some(18));
+    assert_eq!(empty.columns[0].scale, Some(1));
+    assert!(empty.rows.is_empty());
     sql(
         &mut session,
         "INSERT INTO t VALUES(1,1,NULL),(2,2,'two'),(3,NULL,'three')",
@@ -160,6 +165,14 @@ fn table_conditions_work_in_projection_filter_join_write_and_prepared() {
         sql(
             &mut session,
             "SELECT a.id FROM t a JOIN t b ON a.id=b.id WHERE IFNULL(b.i,0)=0"
+        )
+        .rows,
+        vec![vec![Cell::Int(3)]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT a.id FROM t a JOIN t b ON a.id=b.id AND IFF(b.i IS NULL,1,0)=1"
         )
         .rows,
         vec![vec![Cell::Int(3)]]
@@ -189,6 +202,268 @@ fn table_conditions_work_in_projection_filter_join_write_and_prepared() {
     assert_eq!(
         sql(&mut session, "SELECT id FROM t ORDER BY id").rows,
         vec![vec![Cell::Int(1)], vec![Cell::Int(3)]]
+    );
+}
+
+#[test]
+fn conditional_numeric_types_and_decimal_scales_match_mo() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let result = sql(&mut session, "SELECT CASE WHEN 1 THEN 1.00 ELSE 2.0 END");
+    assert_eq!(result.columns[0].kind, "decimal");
+    assert_eq!(result.columns[0].length, Some(19));
+    assert_eq!(result.columns[0].scale, Some(2));
+    assert_eq!(result.rows, vec![vec![Cell::Decimal("1.00".into())]]);
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT (CASE \"two\" WHEN \"one\" THEN 1.00 WHEN \"two\" THEN 2.00 END)+0.0"
+        )
+        .rows,
+        vec![vec![Cell::Decimal("2.00".into())]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT CASE 1.0000000000000001 WHEN 1 THEN 'bad' ELSE 'good' END"
+        )
+        .rows,
+        vec![vec![Cell::Text("good".into())]]
+    );
+    for (query, expected) in [
+        ("SELECT IF(1,1,2.5)", Cell::Decimal("1.0".into())),
+        ("SELECT IFF(0,9223372036854775807+1,7)", Cell::Int(7)),
+        ("SELECT IFF(1,7,9223372036854775807+1)", Cell::Int(7)),
+        ("SELECT NULLIF('11',11)", Cell::Null),
+        (
+            "SELECT CASE 2.0 WHEN 1 THEN 'one' WHEN 2.0 THEN 'two' ELSE 'more' END",
+            Cell::Text("two".into()),
+        ),
+        (
+            "SELECT CASE 1/0 WHEN 'a' THEN 'true' ELSE 'false' END",
+            Cell::Text("false".into()),
+        ),
+        (
+            "SELECT IF(1,CAST(1111111111111111111 AS UNSIGNED),1)",
+            Cell::Int(1111111111111111111),
+        ),
+    ] {
+        assert_eq!(
+            sql(&mut session, query).rows,
+            vec![vec![expected]],
+            "{query}"
+        );
+    }
+    let result = sql(&mut session, "SELECT IF(1,1,2.5)");
+    assert_eq!(result.columns[0].kind, "decimal");
+    assert_eq!(result.columns[0].length, Some(20));
+    assert_eq!(result.columns[0].scale, Some(1));
+    assert_eq!(result.rows, vec![vec![Cell::Decimal("1.0".into())]]);
+    for (query, expected, precision, scale) in [
+        (
+            "SELECT CASE WHEN 'USD'='RMB' THEN CAST(-58140.00 AS DECIMAL(23,2)) ELSE 7.01970*CAST(-58140.00 AS DECIMAL(23,2)) END",
+            "-408125.3580000",
+            38,
+            7,
+        ),
+        (
+            "SELECT IFF(1,CAST(-58140.00 AS DECIMAL(23,2)),7.01970*CAST(-58140.00 AS DECIMAL(23,2)))",
+            "-58140.0000000",
+            38,
+            7,
+        ),
+        (
+            "SELECT CASE WHEN 1=1 THEN CAST(1 AS DECIMAL(38,0)) ELSE CAST(0 AS DECIMAL(38,20)) END",
+            "1.00000000000000000000",
+            58,
+            20,
+        ),
+        (
+            "SELECT COALESCE(CAST(1 AS DECIMAL(38,0)),CAST(0.5 AS DECIMAL(30,30)))",
+            "1.000000000000000000000000000000",
+            68,
+            30,
+        ),
+        (
+            "SELECT COALESCE(CAST(12345678901234567890123456789012345678 AS DECIMAL(38,0)),CAST(0.5 AS DECIMAL(30,30)))",
+            "12345678901234567890123456789012345678.000000000000000000000000000000",
+            68,
+            30,
+        ),
+        (
+            "SELECT COALESCE(NULL,1,CAST(0.5 AS DECIMAL(10,5)))",
+            "1.00000",
+            24,
+            5,
+        ),
+        (
+            "SELECT COALESCE(NULL,CAST(1.23 AS DECIMAL(23,2)),CAST(4.56780 AS DECIMAL(38,7)))",
+            "1.2300000",
+            38,
+            7,
+        ),
+    ] {
+        let result = sql(&mut session, query);
+        assert_eq!(result.columns[0].kind, "decimal", "{query}");
+        assert_eq!(result.columns[0].length, Some(precision), "{query}");
+        assert_eq!(result.columns[0].scale, Some(scale), "{query}");
+        assert_eq!(
+            result.rows,
+            vec![vec![Cell::Decimal(expected.into())]],
+            "{query}"
+        );
+    }
+    for query in [
+        "SELECT IF(1,9223372036854775808,1)",
+        "SELECT CASE WHEN 1 THEN 9223372036854775808 ELSE 1 END",
+        "SELECT COALESCE(9223372036854775808,1)",
+    ] {
+        let error = session.execute(query, &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1690, "22001"), "{query}");
+        assert!(error.message.contains("9223372036854775808"), "{query}");
+    }
+    sql(
+        &mut session,
+        "CREATE TABLE source(bt INTEGER,i8u BIGINT UNSIGNED,i8s BIGINT)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO source VALUES(1,0,-9223372036854775808),(1,18446744073709551615,9223372036854775807)",
+    );
+    let error = session
+        .execute("SELECT IF(bt,i8u,i8s) FROM source", &[], false)
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (1690, "22001"));
+    assert!(error.message.contains("18446744073709551615"));
+
+    sql(&mut session, "CREATE TABLE agg(v DOUBLE)");
+    sql(&mut session, "INSERT INTO agg VALUES(2.0)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT MIN(CASE WHEN 1=1 THEN v ELSE NULL END) FROM agg"
+        )
+        .rows,
+        vec![vec![Cell::Float(2.0)]]
+    );
+    sql(&mut session, "CREATE TABLE flags(id INT,b BOOL)");
+    sql(
+        &mut session,
+        "INSERT INTO flags VALUES(1,NULL),(2,TRUE),(3,FALSE)",
+    );
+    let result = sql(
+        &mut session,
+        "SELECT COALESCE(b,200) FROM flags ORDER BY id",
+    );
+    assert_eq!(result.columns[0].kind, "boolean");
+    assert_eq!(
+        result.rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(1)], vec![Cell::Int(0)]]
+    );
+}
+
+#[test]
+fn conditional_temporal_text_and_json_results_use_mo_candidate_order() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE temporal(id INT,d DATE,dt DATETIME(2),ts TIMESTAMP(6),s VARCHAR(20),j JSON)",
+    );
+    sql(
+        &mut session,
+        "INSERT INTO temporal VALUES(1,'2020-01-02','2020-01-02 03:04:05.12','2020-01-02 03:04:05.123456','text','{\"a\":1}'),(2,NULL,NULL,'2021-02-03 04:05:06.654321',NULL,NULL)",
+    );
+    let result = sql(
+        &mut session,
+        "SELECT COALESCE(d,dt) FROM temporal ORDER BY id",
+    );
+    assert_eq!(result.columns[0].kind, "datetime");
+    assert_eq!(result.columns[0].scale, Some(2));
+    assert_eq!(
+        result.rows,
+        vec![
+            vec![Cell::DateTime("2020-01-02 00:00:00.000000".into())],
+            vec![Cell::Null],
+        ]
+    );
+    let result = sql(
+        &mut session,
+        "SELECT COALESCE(dt,ts) FROM temporal ORDER BY id",
+    );
+    assert_eq!(result.columns[0].kind, "datetime");
+    assert_eq!(result.columns[0].scale, Some(6));
+    assert_eq!(
+        result.rows,
+        vec![
+            vec![Cell::DateTime("2020-01-02 03:04:05.120000".into())],
+            vec![Cell::DateTime("2021-02-03 04:05:06.654321".into())],
+        ]
+    );
+    let result = sql(
+        &mut session,
+        "SELECT COALESCE(CAST('2020-01-02 03:04:05.12' AS DATETIME(2)),CAST('2021-02-03 04:05:06.123456' AS DATETIME(6)))",
+    );
+    assert_eq!(result.columns[0].kind, "datetime");
+    assert_eq!(result.columns[0].scale, Some(2));
+    let result = sql(
+        &mut session,
+        "SELECT COALESCE(CAST('2020-01-02 03:04:05.12' AS TIMESTAMP(2)),CAST('2021-02-03 04:05:06.123456' AS TIMESTAMP(6)))",
+    );
+    assert_eq!(result.columns[0].kind, "timestamp");
+    assert_eq!(result.columns[0].scale, Some(6));
+    let result = sql(
+        &mut session,
+        "SELECT CASE WHEN 1 THEN CAST('2020-01-02 03:04:05.12' AS DATETIME(2)) ELSE CAST('2021-02-03 04:05:06.123456' AS DATETIME(6)) END",
+    );
+    assert_eq!(result.columns[0].kind, "datetime");
+    assert_eq!(result.columns[0].scale, Some(2));
+    let result = sql(
+        &mut session,
+        "SELECT IFF(1,CAST('2020-01-02 03:04:05.12' AS TIMESTAMP(2)),CAST('2021-02-03 04:05:06.123456' AS TIMESTAMP(6)))",
+    );
+    assert_eq!(result.columns[0].kind, "timestamp");
+    assert_eq!(result.columns[0].scale, Some(2));
+    let result = sql(
+        &mut session,
+        "SELECT CASE WHEN 1 THEN DATE'2020-01-02' ELSE CAST('2021-02-03 04:05:06.123456' AS DATETIME(6)) END",
+    );
+    assert_eq!(result.columns[0].kind, "datetime");
+    assert_eq!(result.columns[0].scale, Some(0));
+    let result = sql(
+        &mut session,
+        "SELECT COALESCE(CAST('01:02:03.12' AS TIME(2)),CAST('04:05:06.123456' AS TIME(6)))",
+    );
+    assert_eq!(result.columns[0].kind, "time");
+    assert_eq!(result.columns[0].scale, Some(0));
+    let result = sql(
+        &mut session,
+        "SELECT COALESCE(dt,'2022-10-01 10:10:10.999999') FROM temporal ORDER BY id",
+    );
+    assert_eq!(result.columns[0].kind, "varchar");
+    assert_eq!(
+        result.rows,
+        vec![
+            vec![Cell::Text("2020-01-02 03:04:05.12".into())],
+            vec![Cell::Text("2022-10-01 10:10:10.999999".into())],
+        ]
+    );
+    let result = sql(
+        &mut session,
+        "SELECT COALESCE(d,s) FROM temporal ORDER BY id",
+    );
+    assert_eq!(result.columns[0].kind, "varchar");
+    assert_eq!(
+        result.rows,
+        vec![vec![Cell::Text("2020-01-02".into())], vec![Cell::Null]]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT COALESCE(j,j) FROM temporal ORDER BY id"
+        )
+        .rows,
+        vec![vec![Cell::Json("{\"a\": 1}".into())], vec![Cell::Null]]
     );
 }
 

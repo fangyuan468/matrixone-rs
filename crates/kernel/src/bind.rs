@@ -181,7 +181,7 @@ fn comparable(left: &Kind, right: &Kind) -> bool {
         || (matches!(right, Kind::Time(_)) && (text(left) || left.is_number()))
 }
 
-fn comparison_operand(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()> {
+pub(crate) fn comparison_operand(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()> {
     if column.is_integer()
         && let Some(value) = crate::string_functions::binary_number(peer)
     {
@@ -220,6 +220,27 @@ fn comparison_operand(column: &Kind, peer: &Expr, peer_kind: &Kind) -> Result<()
     Err(Error::unsupported(
         "mixed DECIMAL comparison is not implemented",
     ))
+}
+
+// Simple CASE and NULLIF are rewritten to equality by MO. Keep their operand
+// validation on the same path as ordinary comparison operators.
+pub(crate) fn validate_comparison_operands(
+    left: &Expr,
+    left_kind: &Kind,
+    right: &Expr,
+    right_kind: &Kind,
+) -> Result<()> {
+    if (matches!(left_kind, Kind::Bool) || matches!(right_kind, Kind::Bool))
+        && !null_literal(left)
+        && !null_literal(right)
+        && !comparable(left_kind, right_kind)
+    {
+        return Err(Error::unsupported(
+            "BOOL comparison type is not implemented",
+        ));
+    }
+    comparison_operand(left_kind, right, right_kind)?;
+    comparison_operand(right_kind, left, left_kind)
 }
 
 pub(crate) fn validate_expr(expr: &Expr, schema: Option<&Schema>) -> Result<Kind> {
@@ -453,6 +474,7 @@ fn validate_expr_with(
             results,
             else_result.as_deref(),
             |child| validate_expr(child, schema),
+            validate_comparison_operands,
         ),
         Expr::Cast {
             kind: CastKind::Cast,
@@ -1017,17 +1039,7 @@ fn validate_expr_with(
                 | BinaryOperator::Lt
                 | BinaryOperator::GtEq
                 | BinaryOperator::LtEq => {
-                    if (matches!(l, Kind::Bool) || matches!(r, Kind::Bool))
-                        && !null_literal(left)
-                        && !null_literal(right)
-                        && !comparable(&l, &r)
-                    {
-                        return Err(Error::unsupported(
-                            "BOOL comparison type is not implemented",
-                        ));
-                    }
-                    comparison_operand(&l, right, &r)?;
-                    comparison_operand(&r, left, &l)?;
+                    validate_comparison_operands(left, &l, right, &r)?;
                     Ok(Kind::Int)
                 }
                 BinaryOperator::And | BinaryOperator::Or => Ok(Kind::Int),
@@ -1120,11 +1132,15 @@ fn validate_expr_with(
                 validate_expr(values[0], schema)?;
                 return Ok(Kind::Bool);
             }
+            let conditional_json = matches!(
+                function_name.as_str(),
+                "if" | "iff" | "ifnull" | "nullif" | "coalesce"
+            );
             let kinds = values
                 .iter()
                 .map(|value| {
                     let kind = validate_expr(value, schema)?;
-                    if !f.name.to_string().eq_ignore_ascii_case("crc32") {
+                    if function_name != "crc32" && !conditional_json {
                         reject_json(&kind)?;
                     }
                     Ok(kind)
@@ -1162,8 +1178,13 @@ fn validate_expr_with(
                     values[1],
                     &kinds[1],
                 ),
-                name @ ("if" | "ifnull" | "nullif" | "coalesce") => {
-                    crate::conditional::validate_function(name, &values, &kinds)
+                name @ ("if" | "iff" | "ifnull" | "nullif" | "coalesce") => {
+                    crate::conditional::validate_function(
+                        name,
+                        &values,
+                        &kinds,
+                        validate_comparison_operands,
+                    )
                 }
                 name if crate::string_codecs::supports(name) => {
                     if !crate::string_codecs::is_serial(name) {

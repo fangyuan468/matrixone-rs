@@ -1,5 +1,38 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 CASE/IF/IFF/IFNULL/NULLIF/COALESCE 比较绑定与共同结果类型
+
+Confirmed（有界共同机制，`d4ac2d31…`）：固定 MO `pkg/sql/plan/function/operatorSet.go:41-57,91-210,390-462` 定义字符串/数值混合、CASE 与 IFF 候选检查；`func_binary.go:895-1000` 定义 COALESCE 及共同 DECIMAL 提升；`type_check.go:227-250,401-513` 定义 `tryToMatch` 成本、整数位宽、最大 scale/整数位和字符串宽度。`list_operator.go:2380-2668` 与 `list_builtIn.go:11784-11803` 保留 CASE/IFF 返回首结果参数及 COALESCE 重载顺序，其中 DATETIME 直接匹配保留首参刻度、TIME 返回 scale 0、TIMESTAMP 取最大 scale。`base_binder.go:2317-2340` 和 `make.go:540-555` 分别提供精确数值字面量与字符串 rune 宽度基准；`pkg/container/types/types.go:635-638` 定义 DECIMAL256 宽度 76。
+
+Rust 在 `conditional.rs` 复刻候选成本：同 OID 为 0、preferred cast 为 1、其他转换为 `preferLevel * inputCount`，相同成本保留先出现候选。混合 Int64/Uint64 选择 Int64，执行期超界 Uint64 映射既有 1690；共同 DECIMAL 取最大 scale 与最大整数位，按 18/38/76 提升并检查溢出。普通标量路径仍将含小数点或指数的数字归为 DOUBLE，条件表达式局部通过 `value_kind` 恢复精确 DECIMAL、BOOL、非空 VARCHAR(rune 数)及空 CHAR(0)，不全局改变既有数字 owner。TIME 与 calendar 的当前日期相关转换继续显式拒绝。
+
+`bind.rs` 让普通比较、简单 CASE 与 NULLIF 共用 `validate_comparison_operands`，并接入 IFF 和条件 JSON 参数。`expr.rs` 对 CASE/IF/IFF/IFNULL/COALESCE 只求值实际选中分支，简单 CASE/NULLIF 复用精确比较值，再以选中表达式来源 Kind 做共同转换。`derived_query.rs` 的 UNION 共同类型复用 COALESCE 入口。比较校验与字符串转换通过函数指针复用 `bind.rs` / `string_cast.rs`，避免 `bind ↔ conditional` 及 `conditional → string_cast → string_functions → conditional` 模块环。Go `result.go` 接受最大 76 位 DECIMAL 元数据，文本和二进制行仍传精确十进制字符串。Rust 使用 sqlparser 0.53 AST、Cell/Kind 和 BigDecimal，未移植 MO 计划树、向量包装或固定宽度 Decimal 内部表示。无新增依赖、执行器、ABI、spill 或存储格式变化，最大格式 v67，持久 CASE/COALESCE/IFF 视图及旧 reader gate 保持拒绝。
+
+最终同一 SHA256 `d4ac2d313d4640239fd2f1a2c8a10efd4f1caf791ef773ccd8909a80525b2965`（mtime `2026-11-15 17:38:02 +0800`，size 27467090）串行回放六份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`expression/case_when.sql`](../compatibility/results/2026-11-15-conditional-common-case-when-regression-macos-arm64.json) | 116 | 4 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_if.test`](../compatibility/results/2026-11-15-conditional-common-if-regression-macos-arm64.json) | 84 | 15 | 10 | 0 | 0 | 1 / failed |
+| [`function/func_coalesce.test`](../compatibility/results/2026-11-15-conditional-common-coalesce-regression-macos-arm64.json) | 131 | 12 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_coalesce_1.sql`](../compatibility/results/2026-11-15-conditional-common-coalesce-1-regression-macos-arm64.json) | 54 | 16 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_math_abs.test`](../compatibility/results/2026-11-15-conditional-common-math-abs-regression-macos-arm64.json) | 40 | 0 | 2 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`function/func_math_round.test`](../compatibility/results/2026-11-15-conditional-common-math-round-regression-macos-arm64.json) | 98 | 3 | 64 | 0 | 0 | 1 / failed |
+
+六份结果分别记录，不加总；均无未报告、上游跳过、超时、异常、未执行、结果解析诊断或基础设施诊断。CASE WHEN 相对第 44 块最终候选新增成功 **36**、丢失成功 **0**、新增失败 **0**，解除第 **11、15、16、17、19、25–30、43、69、89、91、180、189、197、206、211、219、223、232、236、243、246、249、252、255、260、261、269、278、280、285、286** 行。剩余第 **21** 行已推进到外层字符串/DECIMAL 算术，第 **292** 行是既有持久 numeric CAST 视图 gate，第 **293、294** 行是缺表级联。ABS 与 ROUND 的 success/error 日志和第 44 块逐字一致；ROUND 仍只有第 **115、124、130** 行 HAVING SELECT alias 缺口。
+
+IF 和两份 COALESCE 没有第 44 块同 HEAD 基线，不声称新增成功或零回退。IF 剩余第 **19、20、51、54、70、71、81、118、119、125、152–155、204** 行，分别为 DECIMAL 除法及写入级联、表达式形状标识符 DDL 及级联、官方期望错误而当前成功、FROM_UNIXTIME 格式化和元数据差。COALESCE 剩余第 **49、51、126、128、133、137、139、144、177、181–183** 行，分别为 ORDER BY SELECT alias、时间到数值 CAST/ROUND、JSON CAST/列/UNION 边界。COALESCE_1 剩余第 **86–88、91–93、97–99、102–104、107–109、119** 行，前十五项为持久条件视图拒绝及缺表级联，最后为 `now()` 缺口。完整 SQL、actual、日志及产物哈希见[机器审计](../compatibility/results/2026-11-15-conditional-common-final-audit-macos-arm64.json)。
+
+两处元数据差按固定 MO 源码保留：`func_if.test:125` 的 `IF(f1,40.0,5.00)` 经 `setSafeDecimalWidthAndScaleFromSource` 推导 **19,2**，官方期望 **18,2**；`func_if.test:204` 经 `mixedStringNumericToVarchar` 应使用 `MaxVarBinaryLen`，官方期望宽度 **6**。本块不按行号修改算法或官方案例。
+
+最终 16 个 Rust 目标为 **170 通过/0 失败/8 个既有条件忽略**，覆盖 lib、conditional、format_math、decimal/numeric cast、aggregate、joins、prepare、日期时间、布尔、字符、二进制及 JSON。另 `time_columns_keys_comparisons_and_rollback` **1/1**；Go `TestConditional...` 文本与 prepared 测试通过，验证 DECIMAL(68,30) 和 DECIMAL(76,38) 元数据及精确值。统一使用既有 `RUST_MIN_STACK=8388608`，未删除或放宽测试，默认测试线程栈问题未关闭。早期完整 `time_columns` 为 **1 通过/2 失败/1 忽略**，两个失败均是既有格式预期 1/60 与当前 v67 的差异；本块未改测试，最终只重跑 TIME 行为，不将完整套件记为通过。
+
+make build、定向 Clippy、fmt/gofmt、make inventory 和 diff check 通过，回放后二进制 SHA256 不变；inventory 为 **410 个代码文件、109300 物理行**，内核模块无环。定向 Clippy 使用 `-D warnings` 并允许既有 `collapsible_if`、`unnecessary_map_or`，未运行 `--all-targets`。官方 case/result/resources 未改，官方源码仅有既有未跟踪 `.worktrees/`；tester 仅保留既有 `RSMetaData.java` 补丁。
+
+`conditional_comparison_binding_subscope_accepted=true`、`conditional_common_result_type_subscope_accepted=true`、`conditional_exact_decimal256_result_subscope_accepted=true`、`conditional_lazy_branch_common_coercion_subscope_accepted=true`、`iff_alias_subscope_accepted=true`、`conditional_json_branch_subscope_accepted=true`、`native_decimal256_text_and_prepared_wire_subscope_accepted=true` 仅接受上述子范围；五份失败文件的严格验收均为 false，ABS 仅含官方忽略通过，`selected_official_files_accepted=false`。`full_expression_evaluation_support=false`、`full_conditional_view_support=false`、`generic_json_cast_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。
+
+未跑 make check、1009、历史长清单、完整 time_columns/真实旧 reader 矩阵、JOIN/IN/rightjoin/fullouterjoin、information_schema/system_table 或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 ROUND 数值重载与精确刻度共同求值
 
 Confirmed（有界共同机制，`0e6deeb5…`）：固定 MO `pkg/sql/plan/function/list_builtIn.go:7641-7769` 注册 UINT64、INT64、FLOAT64、DECIMAL64/128/256 的一参数及 INT64 刻度两参数 ROUND 重载；`func_binary.go::generalMathMulti` 拒绝常量 NULL 和非常量第二参数。`roundUint64/roundInt64/roundFloat64` 定义整数负刻度、checked 溢出、浮点 ties-to-even 及 ±308 边界，`roundDecimal64/128/256` 定义固定宽度精确刻度；`base_binder.go:2105-2124` 区分直接 INT64 字面量刻度与其他常量表达式的结果 scale。

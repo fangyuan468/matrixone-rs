@@ -1,0 +1,883 @@
+{
+  "date": "2026-11-15",
+  "scope": "CASE/IF/IFF/IFNULL/NULLIF/COALESCE的比较绑定、共同结果类型、懒分支转换及DECIMAL256原生wire结果",
+  "conclusion": "Confirmed（有界共同机制）：固定MO候选成本、简单CASE/NULLIF比较、共同DECIMAL与时间/字符串结果规则已改编到现有Rust绑定和标量执行owner。CASE WHEN相对第44块新增成功36、丢失成功0、新增失败0，最终116/4；ABS与ROUND日志逐字不变。IF及两份COALESCE没有同HEAD基线，只报告各自最终计数。六份结果均0异常、0未执行、0解析及基础设施诊断；仅ABS含官方忽略通过，其余文件未整份通过。",
+  "base_head": "db4769a10f0c8feb9fdf15f76449184b9ed7e787",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "d4ac2d313d4640239fd2f1a2c8a10efd4f1caf791ef773ccd8909a80525b2965",
+  "binary_mtime_at_official_run": "2026-11-15 17:38:02 +0800",
+  "binary_size": 27467090,
+  "binary_sha256_after_official_run_identical": true,
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "无存储格式变化，最大格式保持v67；持久CASE/COALESCE/IFF视图及旧reader gate继续拒绝。无新增依赖、执行器、ABI或spill。Go结果层将DECIMAL精度接收入口扩至76，文本和二进制行仍传输精确十进制字符串。",
+  "mo_source_functions": {
+    "pkg/sql/plan/function/operatorSet.go:41-57": "mixedStringNumericToVarchar检测字符串与数值混合并选择MaxVarBinaryLen VARCHAR。",
+    "pkg/sql/plan/function/operatorSet.go:91-210": "caseCheck保留CASE候选顺序、tryToMatch成本、共同DECIMAL/字符串元数据和直接返回parameters[1]的规则。",
+    "pkg/sql/plan/function/operatorSet.go:390-462": "retOperatorIffSupports与iffCheck定义IFF候选顺序、条件类型和共同结果转换。",
+    "pkg/sql/plan/function/func_binary.go:895-1000": "coalesceDecimalResult/coalesceCheck处理COALESCE候选、固定宽度DECIMAL提升及直接匹配。",
+    "pkg/sql/plan/function/type_check.go:227-250": "tryToMatch同OID成本0、preferred cast成本1、其他转换按preferLevel乘参数数。",
+    "pkg/sql/plan/function/type_check.go:401-513": "共同DECIMAL取最大整数位和scale，按18/38/76容量提升；整数位宽和字符串最大宽度规则。",
+    "pkg/sql/plan/function/list_operator.go:2380-2395,2400-2668": "CASE返回parameters[1]；COALESCE重载顺序及DATETIME/TIMESTAMP/TIME结果刻度。",
+    "pkg/sql/plan/function/list_builtIn.go:11784-11803": "IF/IFF共同iffCheck并返回parameters[1]。",
+    "pkg/sql/plan/base_binder.go:2317-2340": "bindNumVal提供精确DECIMAL字面量类型基准。",
+    "pkg/sql/plan/make.go:540-555": "非空字符串字面量为VARCHAR且宽度为Unicode rune数，空字符串为CHAR(0)。",
+    "pkg/container/types/types.go:635-638": "DECIMAL256宽度为76。"
+  },
+  "rust_adaptation": {
+    "crates/kernel/src/conditional.rs": "统一CASE/IFF/COALESCE候选成本、混合整数、精确DECIMAL、时间/字符串/JSON结果及来源类型转换；以比较和字符串转换回调保持模块DAG。",
+    "crates/kernel/src/bind.rs": "普通比较、简单CASE和NULLIF共享比较校验；接入IFF及条件JSON参数。",
+    "crates/kernel/src/expr.rs": "CASE/IF/IFF/IFNULL/COALESCE保持懒分支，NULLIF复用精确比较；记录实际选中表达式并以来源Kind转换。",
+    "crates/kernel/src/engine/derived_query.rs": "UNION共同类型复用条件COALESCE入口及同一比较校验。",
+    "crates/kernel/tests/conditional.rs": "六项集成测试覆盖重载、共同类型、1690、空关系、JOIN、DML、PREPARE、JSON、时间及持久视图拒绝。",
+    "internal/gateway/result.go": "允许MO DECIMAL256的76位精度元数据，行值继续使用精确字符串。",
+    "internal/gateway/conditional_test.go": "文本和prepared原生路径验证DECIMAL(68,30)与DECIMAL(76,38)的元数据和值。"
+  },
+  "implementation_differences": [
+    "Rust使用锁定的sqlparser 0.53 AST、Cell/Kind与BigDecimal，未移植MO计划树、向量函数包装或固定宽度Decimal内部表示；共同DECIMAL仍按18/38/76容量限制。",
+    "普通标量路径的既有数字推断保持；仅在条件表达式局部恢复精确DECIMAL、BOOL及字符串字面量类型。",
+    "混合Int64/Uint64按固定MO选择Int64，执行时超界Uint64映射为既有1690；CASE/IF/IFF/COALESCE只求值选中分支。",
+    "TIME与calendar共同转换涉及当前UTC日期，本块继续显式拒绝，未引入时间相关隐式行为。"
+  ],
+  "accepted_semantics": {
+    "conditional_comparison_binding_subscope_accepted": true,
+    "conditional_common_result_type_subscope_accepted": true,
+    "conditional_exact_decimal256_result_subscope_accepted": true,
+    "conditional_lazy_branch_common_coercion_subscope_accepted": true,
+    "iff_alias_subscope_accepted": true,
+    "conditional_json_branch_subscope_accepted": true,
+    "native_decimal256_text_and_prepared_wire_subscope_accepted": true,
+    "case_when_official_file_strict_accepted": false,
+    "func_if_official_file_strict_accepted": false,
+    "func_coalesce_official_file_strict_accepted": false,
+    "func_coalesce_1_official_file_strict_accepted": false,
+    "func_math_abs_official_file_strict_accepted": false,
+    "func_math_abs_official_file_with_upstream_ignored_accepted": true,
+    "func_math_round_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_expression_evaluation_support": false,
+    "full_conditional_view_support": false,
+    "generic_json_cast_support": false,
+    "full_subquery_support": false,
+    "full_prepared_execute_wire_metadata_verified": false,
+    "full_wire_metadata_verified": false,
+    "full_persistent_recovery_verified": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "expression/case_when.sql",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope expression/case_when.sql --fixture-user dump --label gg-conditional-common-final2-case-when-20261115",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 120,
+        "success": 116,
+        "failed": 4,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/expression/case_when.sql",
+        "total": 120,
+        "success": 116,
+        "failed": 4,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-conditional-common-final2-case-when-20261115",
+      "record": "compatibility/results/2026-11-15-conditional-common-case-when-regression-macos-arm64.json",
+      "case_sha256": "5ccbf6f2ea06e850e5261fb1095502da29d30d4acb342a2afe08dafb582b0e58",
+      "result_sha256": "d74a4143eaa08bb7a8b6b65dfacb001286649d767a4cffbec44550948c934642",
+      "case_result_sha256": "562ac9e88d84b36fe945d8233a8096fbd08d88877f68702ec08271f05c454f85",
+      "artifact_sha256": {
+        "error.txt": "5f0785b21d7928d1eae4a876edda381b93805d845398b7fee0e0ed9195e7d81c",
+        "first-mismatches.json": "3f4e4c7b4dcb9eefe746aefa63b71602e5e3ec76353f95ed4d2daaa538d95353",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "bc2da4d6dc88ab8521f892639f1a3d2d00ee195abe9a9063359402db8bac6e46",
+        "server.log": "a0998c3711c273acee92b775e31bdd0f8bba826b1309537bcbbde2c8fac0f6c2",
+        "success.txt": "51078e758ad8c5258591bde03c63e2d64637ddcc63cb0a35b0aa94aa88691792",
+        "summary.json": "80a7ca32ec30d1e6750e09777435113364689d0df2e320d21f6f10224b79d7fe",
+        "tester.log": "b2efad8f93909cd5aa64e13174f9544ccec8712fc11ed087714b9a0d87aee329",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_if.test",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope function/func_if.test --fixture-user dump --label gg-conditional-common-final2-if-20261115",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 109,
+        "success": 84,
+        "failed": 15,
+        "ignored": 10,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_if.test",
+        "total": 109,
+        "success": 84,
+        "failed": 15,
+        "ignored": 10,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-conditional-common-final2-if-20261115",
+      "record": "compatibility/results/2026-11-15-conditional-common-if-regression-macos-arm64.json",
+      "case_sha256": "c8edfae8235d9dc6abee20f18928bdb2c091568f1c3fc6b65635bf392e8923fb",
+      "result_sha256": "2a55e4477aa7b2676cb8333fd4d48b8bc8aa93b094b5e553c0f505ce76e7409a",
+      "case_result_sha256": "c5715dbc14219f650a2096824e3a949154d5417486cdf18a4255f9a8778f5715",
+      "artifact_sha256": {
+        "error.txt": "1979e9eb87082ce02eef1cafc956a7557e20654d432daa9ce62c31602e4ee5d4",
+        "first-mismatches.json": "90495c7e061c0980cc8e176d45860ed76b96579db336d9f322dc4a24473b0f10",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "efd22b7273cdaed987a529aaf8e7a1c4fd23d96703d82229b745f1635d2e22ac",
+        "server.log": "4e6ce627cffa8bd022d7b09af75cbf4af4720997fe5b23d90c441a5f100ca39c",
+        "success.txt": "9224174427153e6bcef00858dcbbe5978b9ad28f91e3e2a73cdf1caa0da9ef54",
+        "summary.json": "195d1e1157d2393cade2c9ec86da3bcdc643223b2c069ed584021f28815fa34a",
+        "tester.log": "c373491ca1279968451b1e7f791b51c77e606487cd1449bb17a89a8349f9b718",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_coalesce.test",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope function/func_coalesce.test --fixture-user dump --label gg-conditional-common-final2-coalesce-20261115",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 143,
+        "success": 131,
+        "failed": 12,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_coalesce.test",
+        "total": 143,
+        "success": 131,
+        "failed": 12,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-conditional-common-final2-coalesce-20261115",
+      "record": "compatibility/results/2026-11-15-conditional-common-coalesce-regression-macos-arm64.json",
+      "case_sha256": "402e186be5c656ab259e8e1b1a178f185bc867019eba84f035409e86f9bc6fd6",
+      "result_sha256": "02a66c7afe894d0a0ea4ad08723ed50d56fa9f797eb565d5fd9db6a82d3793ea",
+      "case_result_sha256": "699f8aac0e075b9f85e788e3f63176c440dca424c5174be367aaacf21d70e795",
+      "artifact_sha256": {
+        "error.txt": "b1c2e7bba190fb84330a8508d3a73dd1d2f2e9f361c20bc0451a3bc274a312c1",
+        "first-mismatches.json": "2d2dbd5d198829d3ac7ce52b10de8c0f3c9042a003969646b4e5f55832b99758",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "9e5479800261bfdf1ddc28422eceeed78e631dd66c5f3d40f2ca86dae43ad4ae",
+        "server.log": "c34346c408c8f2ed82fbb622ac2c5d0b6e168d9de1bedc69a31a2c9e0837a994",
+        "success.txt": "93e156888af81769d2d62191d7ed18697de2ce6bef2f9c85c018df31c1653be3",
+        "summary.json": "249859767d6818c6b9f1fb6bcbc230a2039e70547adb13a67f9f490daa6ad148",
+        "tester.log": "abb3ac6b0d778207729f26287bce9ea4508061b6be60abb4ec763eb7abe11e2f",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_coalesce_1.sql",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope function/func_coalesce_1.sql --fixture-user dump --label gg-conditional-common-final2-coalesce-1-20261115",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 70,
+        "success": 54,
+        "failed": 16,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_coalesce_1.sql",
+        "total": 70,
+        "success": 54,
+        "failed": 16,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-conditional-common-final2-coalesce-1-20261115",
+      "record": "compatibility/results/2026-11-15-conditional-common-coalesce-1-regression-macos-arm64.json",
+      "case_sha256": "a73f16251b77de241ec8d8f1e59111ce6b04711bb3adaf997398c4b077318d7f",
+      "result_sha256": "c2cefa51808dbb2e401fe7e78a45f10953668ec4e8db2b7aa265f0bf1d487c50",
+      "case_result_sha256": "4f9f5ed2c46afdd2408d8e962fcbe643f39b9fc3fbe92b7da36de9440747fe34",
+      "artifact_sha256": {
+        "error.txt": "7489800461b153c717a64a547a5b13b13d0c71c7b714490501ef81a4664775b3",
+        "first-mismatches.json": "947b1a0f615f1d2fed1e5ada0f62c1fcdf2ab8a9759cf9accc7e36e404e08e96",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "b80216915c74f3921341e78c1cae238b3eb23ebe243c436cd9c1067d18b5998a",
+        "server.log": "41d363873e665b1283946977d5b72bdca271e1b09339655184c87ac9a105f633",
+        "success.txt": "2efd217c2dea917d840b90bf00b4fe335805cafb9f976ca78a98c0dee55d6217",
+        "summary.json": "ce62e37aeb82370d6875306a94a918c35ffe2ebbbfe09af52385958ef5905364",
+        "tester.log": "29a9eec0f2defae63e38b60af834886a2089446225973ef3651920476487ca3f",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_abs.test",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope function/func_math_abs.test --fixture-user dump --label gg-conditional-common-final2-abs-20261115",
+      "runner_exit": 0,
+      "status": "passed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 42,
+        "success": 40,
+        "failed": 0,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_abs.test",
+        "total": 42,
+        "success": 40,
+        "failed": 0,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-conditional-common-final2-abs-20261115",
+      "record": "compatibility/results/2026-11-15-conditional-common-math-abs-regression-macos-arm64.json",
+      "case_sha256": "be5dbaa6702de5f050922475a8111c291d02dbe7d55afd5ce74d4fbe866db741",
+      "result_sha256": "5f89ff64568844967272d73aa18f97d4fe67de22842e8c55cde7c250ae9d4b69",
+      "case_result_sha256": "a7125e976516d47345c4cc3eadbfc3d5f165ca94fd512f6f3ec2411e6b7d86c7",
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "324cc6b6577406b943c40a2408dee8597bd61d28081672e0860571f53e8b446f",
+        "server.log": "bc2674aaf25bec7097b51d22d4a89d064134816c0567649d4d7aa28927402897",
+        "success.txt": "d4e16de97eceebd40340809c0778f2fd226d6822f1444bf36093c355373b3f62",
+        "summary.json": "606d2c5486422201e283ea88a56718ed253775adda16c314abbb1f8005024ed9",
+        "tester.log": "e9aad47738c8036796381e4bedf162c95ddc443ebc1e566c1c1bfbaaf5769d4d",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_round.test",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope function/func_math_round.test --fixture-user dump --label gg-conditional-common-final2-round-20261115",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 165,
+        "success": 98,
+        "failed": 3,
+        "ignored": 64,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_round.test",
+        "total": 165,
+        "success": 98,
+        "failed": 3,
+        "ignored": 64,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-conditional-common-final2-round-20261115",
+      "record": "compatibility/results/2026-11-15-conditional-common-math-round-regression-macos-arm64.json",
+      "case_sha256": "0d26d5977def14c032788cf49887a15900d1d5c83c7a8d9e70e515930df48bc2",
+      "result_sha256": "723307035be71952a2246023917f8b2e2c46deef62f309df152acae510690eb1",
+      "case_result_sha256": "51bc1e6880ba85c6afbea3b954f6b95eda0764d807cc1b5a7ae266fe609370f3",
+      "artifact_sha256": {
+        "error.txt": "78c9040c93370f27958f487dceb49c1db4a945ef94c992d5fc89a38c47f3cb39",
+        "first-mismatches.json": "51b05cc863ad9206f6c07752e4763fb3bbb49a7434a490bd4d131bbd0f69a0bc",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "018fa60c99b332c2cd8a256b9c2f692042d38db91d498b2a364c0b1718238f93",
+        "server.log": "f6fc9a3c10e31b67d3004759ef7a439fa2137610c1616557506c0b9aab55963d",
+        "success.txt": "e5d8510f55d895f08fd5f927e4162a1803fe4e35b3caf8d2351efcf960a97540",
+        "summary.json": "8762c30c6d77b73e3e3967292c9495f8def4c4fce025e1fabbe01ac4a321c769",
+        "tester.log": "d002294634a07aa91a0293db2b919165c4463b74f9d9c0499340677db6b3e547",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "official_comparisons": {
+    "expression/case_when.sql": {
+      "baseline_kind": "previous_delivered_head_candidate",
+      "same_head_baseline_available": true,
+      "baseline_evidence": "target/mo-regression/gg-round-overloads-final3-case-when-20261115",
+      "final_evidence": "target/mo-regression/gg-conditional-common-final2-case-when-20261115",
+      "success_log_identical": false,
+      "error_log_identical": false,
+      "baseline_success_subsequence": true,
+      "added_success_statements": 36,
+      "lost_success_statements": 0,
+      "new_failure_rows": [],
+      "resolved_failure_rows": [
+        11,
+        15,
+        16,
+        17,
+        19,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        43,
+        69,
+        89,
+        91,
+        180,
+        189,
+        197,
+        206,
+        211,
+        219,
+        223,
+        232,
+        236,
+        243,
+        246,
+        249,
+        252,
+        255,
+        260,
+        261,
+        269,
+        278,
+        280,
+        285,
+        286
+      ],
+      "changed_remaining_failure_rows": [
+        21
+      ],
+      "remaining_failure_rows": [
+        21,
+        292,
+        293,
+        294
+      ],
+      "remaining_failure_details": [
+        {
+          "row": 21,
+          "actual": "DECIMAL arithmetic conversion or width is not implemented"
+        },
+        {
+          "row": 292,
+          "actual": "stored views using numeric CAST are not implemented"
+        },
+        {
+          "row": 293,
+          "actual": "no such table case_when.v_coalesce_meta"
+        },
+        {
+          "row": 294,
+          "actual": "no such table case_when.v_coalesce_meta"
+        }
+      ]
+    },
+    "function/func_if.test": {
+      "baseline_kind": "intermediate_development_candidate_not_head_baseline",
+      "same_head_baseline_available": false,
+      "baseline_evidence": "target/mo-regression/gg-conditional-common-final-if-20261115",
+      "final_evidence": "target/mo-regression/gg-conditional-common-final2-if-20261115",
+      "success_log_identical": true,
+      "error_log_identical": false,
+      "baseline_success_subsequence": true,
+      "added_success_statements": 0,
+      "lost_success_statements": 0,
+      "new_failure_rows": [],
+      "resolved_failure_rows": [],
+      "changed_remaining_failure_rows": [
+        81
+      ],
+      "remaining_failure_rows": [
+        19,
+        20,
+        51,
+        54,
+        70,
+        71,
+        81,
+        118,
+        119,
+        125,
+        152,
+        153,
+        154,
+        155,
+        204
+      ],
+      "remaining_failure_details": [
+        {
+          "row": 19,
+          "actual": "DECIMAL division and remainder are not implemented"
+        },
+        {
+          "row": 20,
+          "actual": "➤ nullif_c[3,12,2]  ¦  if_c[3,12,2]  ¦  SUM(d1)[8,54,0]"
+        },
+        {
+          "row": 51,
+          "actual": "DECIMAL division and remainder are not implemented"
+        },
+        {
+          "row": 54,
+          "actual": "➤ if_c[3,12,2]  ¦  SUM(d1)[8,54,0]"
+        },
+        {
+          "row": 70,
+          "actual": "identifiers must contain 1..64 Unicode letters, numbers, marks, underscores or hyphens"
+        },
+        {
+          "row": 71,
+          "actual": "no such table func_if.t2"
+        },
+        {
+          "row": 81,
+          "actual": "➤ IF(0, ERROR, this)[12,-1,0]  ¦  IF(1, is, ERROR)[12,-1,0]  ¦  IF(null, ERROR, a)[12,-1,0]  ¦  IF(1, 2, 3) | 0[-5,64,0]  ¦  IF(1, 2.0, 3.0) + 0[3,38,1]  𝄀\nthis  ¦  is  ¦  a  ¦  2  ¦  2.0"
+        },
+        {
+          "row": 118,
+          "actual": "FROM_UNIXTIME requires one numeric argument; formatting is not implemented"
+        },
+        {
+          "row": 119,
+          "actual": "FROM_UNIXTIME requires one numeric argument; formatting is not implemented"
+        },
+        {
+          "row": 125,
+          "actual": "➤ f1[4,32,0]  ¦  any_value(f2)[4,32,0]  ¦  if(f1, 40.0, 5.00)[3,19,2]  𝄀\n1  ¦  1  ¦  40.00  𝄀\n0  ¦  0  ¦  5.00"
+        },
+        {
+          "row": 152,
+          "actual": "➤ if(0, (select min(hello)), null)[12,0,0]  𝄀\nnull"
+        },
+        {
+          "row": 153,
+          "actual": "➤ if(1, (select min(hello)), null)[12,0,0]  𝄀\nhello"
+        },
+        {
+          "row": 154,
+          "actual": "➤ if(0, null, (select min(hello)))[12,0,0]  𝄀\nhello"
+        },
+        {
+          "row": 155,
+          "actual": "➤ if(1, null, (select min(hello)))[12,0,0]  𝄀\nnull"
+        },
+        {
+          "row": 204,
+          "actual": "➤ mixed_case[12,-1,0]  𝄀\nstring  𝄀\n123  𝄀\nmixed"
+        }
+      ],
+      "comparison_use": "开发修正证据；不得解释为相对第44块的新增成功或回归差分。"
+    },
+    "function/func_coalesce.test": {
+      "baseline_kind": "intermediate_development_candidate_not_head_baseline",
+      "same_head_baseline_available": false,
+      "baseline_evidence": "target/mo-regression/gg-conditional-common-final-coalesce-20261115",
+      "final_evidence": "target/mo-regression/gg-conditional-common-final2-coalesce-20261115",
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "baseline_success_subsequence": true,
+      "added_success_statements": 0,
+      "lost_success_statements": 0,
+      "new_failure_rows": [],
+      "resolved_failure_rows": [],
+      "changed_remaining_failure_rows": [],
+      "remaining_failure_rows": [
+        49,
+        51,
+        126,
+        128,
+        133,
+        137,
+        139,
+        144,
+        177,
+        181,
+        182,
+        183
+      ],
+      "remaining_failure_details": [
+        {
+          "row": 49,
+          "actual": "SQL syntax error: column \"min_b\" must appear in the GROUP BY clause or be used in an aggregate function"
+        },
+        {
+          "row": 51,
+          "actual": "SQL syntax error: column \"min_b\" must appear in the GROUP BY clause or be used in an aggregate function"
+        },
+        {
+          "row": 126,
+          "actual": "numeric CAST from this type is not implemented"
+        },
+        {
+          "row": 128,
+          "actual": "DECIMAL CAST from this type is not implemented"
+        },
+        {
+          "row": 133,
+          "actual": "scalar math input type is not implemented"
+        },
+        {
+          "row": 137,
+          "actual": "numeric CAST from this type is not implemented"
+        },
+        {
+          "row": 139,
+          "actual": "DECIMAL CAST from this type is not implemented"
+        },
+        {
+          "row": 144,
+          "actual": "scalar math input type is not implemented"
+        },
+        {
+          "row": 177,
+          "actual": "type JSON is not implemented"
+        },
+        {
+          "row": 181,
+          "actual": "type JSON is not implemented"
+        },
+        {
+          "row": 182,
+          "actual": "type JSON is not implemented"
+        },
+        {
+          "row": 183,
+          "actual": "➤ a[4,32,0]  ¦  b[-1,2147483647,0]"
+        }
+      ],
+      "comparison_use": "开发修正证据；不得解释为相对第44块的新增成功或回归差分。"
+    },
+    "function/func_coalesce_1.sql": {
+      "baseline_kind": "intermediate_development_candidate_not_head_baseline",
+      "same_head_baseline_available": false,
+      "baseline_evidence": "target/mo-regression/gg-conditional-common-final-coalesce-1-20261115",
+      "final_evidence": "target/mo-regression/gg-conditional-common-final2-coalesce-1-20261115",
+      "success_log_identical": false,
+      "error_log_identical": false,
+      "baseline_success_subsequence": true,
+      "added_success_statements": 4,
+      "lost_success_statements": 0,
+      "new_failure_rows": [],
+      "resolved_failure_rows": [
+        45,
+        46,
+        49,
+        52
+      ],
+      "changed_remaining_failure_rows": [],
+      "remaining_failure_rows": [
+        86,
+        87,
+        88,
+        91,
+        92,
+        93,
+        97,
+        98,
+        99,
+        102,
+        103,
+        104,
+        107,
+        108,
+        109,
+        119
+      ],
+      "remaining_failure_details": [
+        {
+          "row": 86,
+          "actual": "stored views using conditional expressions are not implemented"
+        },
+        {
+          "row": 87,
+          "actual": "no such table func_coalesce_1.view_t1"
+        },
+        {
+          "row": 88,
+          "actual": "no such table func_coalesce_1.view_t1"
+        },
+        {
+          "row": 91,
+          "actual": "stored views using conditional expressions are not implemented"
+        },
+        {
+          "row": 92,
+          "actual": "no such table func_coalesce_1.view_t2"
+        },
+        {
+          "row": 93,
+          "actual": "no such table func_coalesce_1.view_t2"
+        },
+        {
+          "row": 97,
+          "actual": "stored views using conditional expressions are not implemented"
+        },
+        {
+          "row": 98,
+          "actual": "no such table func_coalesce_1.view_t3"
+        },
+        {
+          "row": 99,
+          "actual": "no such table func_coalesce_1.view_t3"
+        },
+        {
+          "row": 102,
+          "actual": "stored views using conditional expressions are not implemented"
+        },
+        {
+          "row": 103,
+          "actual": "no such table func_coalesce_1.view_t4"
+        },
+        {
+          "row": 104,
+          "actual": "no such table func_coalesce_1.view_t4"
+        },
+        {
+          "row": 107,
+          "actual": "stored views using conditional expressions are not implemented"
+        },
+        {
+          "row": 108,
+          "actual": "no such table func_coalesce_1.view_t5"
+        },
+        {
+          "row": 109,
+          "actual": "no such table func_coalesce_1.view_t5"
+        },
+        {
+          "row": 119,
+          "actual": "function is not implemented"
+        }
+      ],
+      "comparison_use": "开发修正证据；不得解释为相对第44块的新增成功或回归差分。"
+    },
+    "function/func_math_abs.test": {
+      "baseline_kind": "previous_delivered_head_candidate",
+      "same_head_baseline_available": true,
+      "baseline_evidence": "target/mo-regression/gg-round-overloads-final3-abs-20261115",
+      "final_evidence": "target/mo-regression/gg-conditional-common-final2-abs-20261115",
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "baseline_success_subsequence": true,
+      "added_success_statements": 0,
+      "lost_success_statements": 0,
+      "new_failure_rows": [],
+      "resolved_failure_rows": [],
+      "changed_remaining_failure_rows": [],
+      "remaining_failure_rows": [],
+      "remaining_failure_details": []
+    },
+    "function/func_math_round.test": {
+      "baseline_kind": "previous_delivered_head_candidate",
+      "same_head_baseline_available": true,
+      "baseline_evidence": "target/mo-regression/gg-round-overloads-final3-round-20261115",
+      "final_evidence": "target/mo-regression/gg-conditional-common-final2-round-20261115",
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "baseline_success_subsequence": true,
+      "added_success_statements": 0,
+      "lost_success_statements": 0,
+      "new_failure_rows": [],
+      "resolved_failure_rows": [],
+      "changed_remaining_failure_rows": [],
+      "remaining_failure_rows": [
+        115,
+        124,
+        130
+      ],
+      "remaining_failure_details": [
+        {
+          "row": 115,
+          "actual": "SQL syntax error: column \"r1\" must appear in the GROUP BY clause or be used in an aggregate function"
+        },
+        {
+          "row": 124,
+          "actual": "SQL syntax error: column \"r2\" must appear in the GROUP BY clause or be used in an aggregate function"
+        },
+        {
+          "row": 130,
+          "actual": "SQL syntax error: column \"d\" must appear in the GROUP BY clause or be used in an aggregate function"
+        }
+      ]
+    }
+  },
+  "remaining_failure_classification": {
+    "expression/case_when.sql": "21为外层字符串/DECIMAL算术；292为既有持久numeric CAST视图gate，293/294为缺表级联。",
+    "function/func_if.test": "19/51为DECIMAL除法，20/54为写入失败级联，70/71为表达式形状标识符DDL及级联，81为官方期望错误而当前成功及元数据差，118/119为FROM_UNIXTIME格式化，125/152-155/204为结果元数据。",
+    "function/func_coalesce.test": "49/51为ORDER BY SELECT alias，126/128/133/137/139/144为时间数值CAST/ROUND，177/181/182/183为JSON CAST/列/UNION边界。",
+    "function/func_coalesce_1.sql": "86-109为持久条件视图拒绝及缺表级联，119为now()缺口。",
+    "function/func_math_round.test": "115/124/130保持HAVING SELECT alias绑定缺口。"
+  },
+  "fixed_mo_vs_official_expectation_differences": [
+    "func_if.test:125：固定MO setSafeDecimalWidthAndScaleFromSource对IF(f1,40.0,5.00)推导19,2，官方期望18,2；当前按固定MO算法保留该元数据差。",
+    "func_if.test:204：固定MO mixedStringNumericToVarchar选择MaxVarBinaryLen，官方期望宽度6；当前不按行号特判。"
+  ],
+  "rust_validation": {
+    "library_and_shared_suites": {
+      "passed": 170,
+      "failed": 0,
+      "ignored": 8,
+      "command": "RUST_MIN_STACK=8388608 rtk proxy cargo test -p mors-kernel --lib --test conditional --test format_math --test decimal_columns --test numeric_cast --test aggregate --test joins --test sql_prepare --test date_columns --test datetime_columns --test timestamp_columns --test boolean_columns --test char_columns --test varchar --test binary_columns --test json_arrow --locked",
+      "suites": {
+        "lib": {
+          "passed": 101,
+          "failed": 0,
+          "ignored": 1
+        },
+        "aggregate": {
+          "passed": 10,
+          "failed": 0,
+          "ignored": 0
+        },
+        "binary_columns": {
+          "passed": 11,
+          "failed": 0,
+          "ignored": 1
+        },
+        "boolean_columns": {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 1
+        },
+        "char_columns": {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 1
+        },
+        "conditional": {
+          "passed": 6,
+          "failed": 0,
+          "ignored": 0
+        },
+        "date_columns": {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 1
+        },
+        "datetime_columns": {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 1
+        },
+        "decimal_columns": {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 1
+        },
+        "format_math": {
+          "passed": 9,
+          "failed": 0,
+          "ignored": 0
+        },
+        "joins": {
+          "passed": 11,
+          "failed": 0,
+          "ignored": 0
+        },
+        "json_arrow": {
+          "passed": 3,
+          "failed": 0,
+          "ignored": 0
+        },
+        "numeric_cast": {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 0
+        },
+        "sql_prepare": {
+          "passed": 4,
+          "failed": 0,
+          "ignored": 0
+        },
+        "timestamp_columns": {
+          "passed": 3,
+          "failed": 0,
+          "ignored": 1
+        },
+        "varchar": {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      "note": "16个目标合计170通过、0失败、8个既有条件忽略；不与其他单目标重跑加总。"
+    },
+    "time_behavior": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "command": "RUST_MIN_STACK=8388608 rtk proxy cargo test -p mors-kernel --test time_columns time_columns_keys_comparisons_and_rollback --locked"
+    },
+    "go_conditional_wire": {
+      "status": "passed",
+      "command": "CGO_ENABLED=1 rtk proxy go test ./internal/gateway -run ^TestConditional -count=1"
+    },
+    "default_test_thread_stack": "最终Rust守护使用既有RUST_MIN_STACK=8388608；未删除或放宽测试，未宣称默认测试线程栈问题已修复。",
+    "make_build": "passed",
+    "clippy": "cargo clippy -p mors-kernel --lib --test conditional --test format_math --test joins --locked -- -D warnings -A clippy::collapsible_if -A clippy::unnecessary_map_or：passed",
+    "fmt_check": "cargo fmt --all -- --check及两个改动Go文件gofmt diff为空：passed",
+    "inventory": "410个代码文件，109300物理行；cgo/C ABI边界及Rust模块无环检查通过",
+    "diff_check": "passed"
+  },
+  "development_corrections": [
+    "首候选CASE的字符串元数据和COALESCE_1的DATETIME/文本共同类型差，经恢复MO字符串字面量rune宽度及空串CHAR(0)修正；COALESCE_1开发候选新增成功45/46/49/52，最终不回填为同HEAD基线收益。",
+    "首候选Go wire拒绝DECIMAL(68,30)，按固定MO DECIMAL256宽度76放宽结果层，并新增文本/prepared共同测试。",
+    "开发中inventory检出比较与字符串转换依赖环，最终以函数指针复用bind及string_cast，保持模块DAG。",
+    "一次DATETIME文本测试误期待.scale 2值补齐六位，实际固定MO来源刻度保留两位；仅修正测试预期为.12，产品行为未改。",
+    "早期完整time_columns为1通过、2失败、1忽略，两个失败均为既有格式预期1/60与当前v67的差异；未改测试，最终只重跑TIME行为窄测，不计入16目标总数。",
+    "所有旧候选结果均不并入最终六份计数。"
+  ],
+  "not_run": [
+    "make check",
+    "1009",
+    "--all-targets严格Clippy",
+    "完整time_columns及真实旧reader矩阵",
+    "JOIN/IN/rightjoin/fullouterjoin及information_schema/system_table官方原文件",
+    "全量历史回放、完整表达式/子查询/通用JSON CAST/持久条件视图验收",
+    "真实断电/满盘及跨格式迁移回退"
+  ]
+}

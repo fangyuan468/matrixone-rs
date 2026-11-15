@@ -177,6 +177,7 @@ fn union_kind(
             right_expr.unwrap_or(&fallback),
         ],
         &[left.clone(), right.clone()],
+        crate::bind::validate_comparison_operands,
     )
 }
 

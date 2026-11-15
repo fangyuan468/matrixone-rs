@@ -1,5 +1,30 @@
 # MO 替代能力矩阵
 
+Confirmed（CASE/IF/IFF/IFNULL/NULLIF/COALESCE 比较绑定与共同结果类型，`d4ac2d31…`）：固定 MO `caseCheck/iffCheck/coalesceCheck`、`tryToMatch`、共同 DECIMAL 与字符串/时间元数据规则已改编到现有 Rust 绑定和标量执行 owner。
+
+`conditional.rs` 按三者各自候选顺序计算隐式转换成本；同 OID 成本为 0，preferred cast 为 1，其他转换为 `preferLevel * inputCount`，严格低成本获胜。混合 Int64/Uint64 选择 Int64，执行时超界值保持 1690。DECIMAL 取最大 scale 与整数位并按 18/38/76 容量提升；普通标量数字推断不变，条件表达式局部恢复精确 DECIMAL、BOOL 和字符串字面量类型。简单 CASE/NULLIF 与普通比较共享校验，CASE/IF/IFF/IFNULL/COALESCE 仅求值选中分支，再按来源 Kind 转换。UNION 复用 COALESCE 共同类型。Go 结果层接受 76 位 DECIMAL256 元数据，文本和二进制行仍使用精确字符串。无新增依赖、ABI、spill 或格式变化，最大格式 v67，持久条件视图及旧 reader gate 保持拒绝。
+
+最终同一 SHA256 `d4ac2d313d4640239fd2f1a2c8a10efd4f1caf791ef773ccd8909a80525b2965`（mtime `2026-11-15 17:38:02 +0800`，size 27467090）串行回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`expression/case_when.sql`](../compatibility/results/2026-11-15-conditional-common-case-when-regression-macos-arm64.json) | 116 | 4 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_if.test`](../compatibility/results/2026-11-15-conditional-common-if-regression-macos-arm64.json) | 84 | 15 | 10 | 0 | 0 | 1 / failed |
+| [`function/func_coalesce.test`](../compatibility/results/2026-11-15-conditional-common-coalesce-regression-macos-arm64.json) | 131 | 12 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_coalesce_1.sql`](../compatibility/results/2026-11-15-conditional-common-coalesce-1-regression-macos-arm64.json) | 54 | 16 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_math_abs.test`](../compatibility/results/2026-11-15-conditional-common-math-abs-regression-macos-arm64.json) | 40 | 0 | 2 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`function/func_math_round.test`](../compatibility/results/2026-11-15-conditional-common-math-round-regression-macos-arm64.json) | 98 | 3 | 64 | 0 | 0 | 1 / failed |
+
+六份结果分别记录，不加总，均无异常、未执行、解析或基础设施诊断。CASE WHEN 相对第 44 块新增成功 **36**、丢失成功 **0**、新增失败 **0**，解除 36 行失败，仅剩第 **21、292、293、294** 行。ABS 与 ROUND 的 success/error 日志均与第 44 块逐字一致。IF 和两份 COALESCE 没有第 44 块同 HEAD 基线，仅报告最终计数及剩余分类，不将开发候选差分冒充交付收益。完整证据见[回归记录](mo-regression.md#2026-11-15-caseififfifnullnullifcoalesce-比较绑定与共同结果类型)和[机器审计](../compatibility/results/2026-11-15-conditional-common-final-audit-macos-arm64.json)。
+
+16 个 Rust 守护目标 **170 通过、0 失败、8 个既有条件忽略**，另 TIME 行为 **1/1**；Go 文本/prepared 条件 wire 测试覆盖 DECIMAL(68,30) 和 DECIMAL(76,38) 的元数据及精确值。make build、定向 Clippy、fmt/gofmt、inventory 和 diff check 通过；inventory 为 **410 个代码文件、109300 物理行**，内核模块无环。Rust 使用既有 8 MiB 测试栈，默认测试线程栈问题未关闭。
+
+`conditional_comparison_binding_subscope_accepted=true`、`conditional_common_result_type_subscope_accepted=true`、`conditional_exact_decimal256_result_subscope_accepted=true`、`conditional_lazy_branch_common_coercion_subscope_accepted=true`、`iff_alias_subscope_accepted=true`、`conditional_json_branch_subscope_accepted=true`、`native_decimal256_text_and_prepared_wire_subscope_accepted=true` 仅接受上述子范围；`selected_official_files_accepted=false`、`full_expression_evaluation_support=false`、`full_conditional_view_support=false`、`generic_json_cast_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。只有 ABS 含官方忽略通过，其余五份未整份通过。固定 MO 与 `func_if.test:125/204` 的官方元数据期望差异、持久视图、通用 JSON CAST 和其他剩余失败仍属于本块未解决范围。
+
+未跑 make check、1009、历史长清单、JOIN/IN/rightjoin/fullouterjoin 官方原文件或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（ROUND 数值重载与精确刻度共同求值，`0e6deeb5…`）：固定 MO `list_builtIn.go` 的 ROUND 重载、`func_binary.go::generalMathMulti` 常量刻度检查、整数/浮点/DECIMAL 算法及 `base_binder.go` 的结果 scale 规则已改编到现有 Rust 标量求值 owner。
 
 Rust 在 `scalar_math.rs`、`decimal.rs` 统一有符号/无符号整数、ties-to-even 浮点及 BigDecimal half-up 精确求值，普通 SELECT、DML、JOIN 共用 `expr.rs` 入口。动态第二参数按固定 MO 在绑定阶段拒绝，空关系同样生效；NULL/CAST(NULL) 及实际 NULL 参数在执行前拒绝，PREPARE 的 NULL 推断保持。直接 INT64 字面量刻度与其他常量表达式的 DECIMAL 输出 scale 分别处理。`schema.rs::coerce` 复用现有 numeric CAST 补齐 DECIMAL→FLOAT/FLOAT32 目标列赋值。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67。

@@ -92,7 +92,8 @@ func result(reply kernel.Reply, binaryRows bool) (*mysql.Result, error) {
 				return nil, err
 			}
 		case "decimal":
-			if col.Length == nil || col.Scale == nil || *col.Length < 1 || *col.Length > 65 || *col.Scale > *col.Length {
+			// MO DECIMAL256 has 76 digits; text and binary rows carry the exact string.
+			if col.Length == nil || col.Scale == nil || *col.Length < 1 || *col.Length > 76 || *col.Scale > *col.Length {
 				return nil, fmt.Errorf("invalid native DECIMAL precision or scale")
 			}
 			field.Type = mysql.MYSQL_TYPE_DECIMAL

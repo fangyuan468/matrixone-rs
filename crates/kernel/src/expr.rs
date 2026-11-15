@@ -352,6 +352,24 @@ pub(crate) fn eval(
                         &mut cached,
                     )?;
                     let right = comparison_value(condition, operand, schema, row, context)?;
+                    let operand_bound = crate::bind::validate_expr_in(operand, schema, context)?;
+                    let condition_bound =
+                        crate::bind::validate_expr_in(condition, schema, context)?;
+                    let operand_kind = crate::conditional::value_kind(operand, &operand_bound)?;
+                    let condition_kind =
+                        crate::conditional::value_kind(condition, &condition_bound)?;
+                    let left = crate::conditional::comparison_value(
+                        operand,
+                        &operand_kind,
+                        &condition_kind,
+                        left,
+                    )?;
+                    let right = crate::conditional::comparison_value(
+                        condition,
+                        &condition_kind,
+                        &operand_kind,
+                        right,
+                    )?;
                     left != Cell::Null
                         && right != Cell::Null
                         && compare_expr(operand, condition, left, right, schema, context)?.is_eq()
@@ -359,15 +377,39 @@ pub(crate) fn eval(
                     truth(recurse(condition)?)? == Some(true)
                 };
                 if matches {
-                    return crate::conditional::coerce(recurse(result)?, &kind);
+                    let bound = crate::bind::validate_expr_in(result, schema, context)?;
+                    let input = crate::conditional::value_kind(result, &bound)?;
+                    return crate::conditional::coerce(
+                        result,
+                        recurse(result)?,
+                        &input,
+                        &kind,
+                        context.time_zone,
+                        crate::string_cast::convert,
+                    );
                 }
             }
+            let input = else_result
+                .as_deref()
+                .map(|result| {
+                    let bound = crate::bind::validate_expr_in(result, schema, context)?;
+                    crate::conditional::value_kind(result, &bound)
+                })
+                .transpose()?
+                .unwrap_or(Kind::Text);
             let result = else_result
                 .as_deref()
                 .map(recurse)
                 .transpose()?
                 .unwrap_or(Cell::Null);
-            crate::conditional::coerce(result, &kind)
+            crate::conditional::coerce(
+                else_result.as_deref().unwrap_or(expr),
+                result,
+                &input,
+                &kind,
+                context.time_zone,
+                crate::string_cast::convert,
+            )
         }
         Expr::Cast {
             kind: CastKind::Cast,
@@ -1073,26 +1115,28 @@ pub(crate) fn eval(
                         context.division_by_zero_is_error,
                     )
                 }
-                name @ ("if" | "ifnull" | "nullif" | "coalesce") => {
+                name @ ("if" | "iff" | "ifnull" | "nullif" | "coalesce") => {
                     let kind = crate::bind::validate_expr_in(expr, schema, context)?;
-                    let value = match name {
-                        "if" => {
+                    let (value, selected) = match name {
+                        "if" | "iff" => {
                             let index = if crate::conditional::if_truth(recurse(values[0])?)? {
                                 1
                             } else {
                                 2
                             };
-                            recurse(values[index])?
+                            (recurse(values[index])?, values[index])
                         }
                         "ifnull" | "coalesce" => {
                             let mut found = Cell::Null;
+                            let mut selected = values[0];
                             for value in &values {
+                                selected = value;
                                 found = recurse(value)?;
                                 if found != Cell::Null {
                                     break;
                                 }
                             }
-                            found
+                            (found, selected)
                         }
                         "nullif" => {
                             let mut cached = None;
@@ -1106,19 +1150,55 @@ pub(crate) fn eval(
                             )?;
                             let right =
                                 comparison_value(values[1], values[0], schema, row, context)?;
-                            if left != Cell::Null
+                            let left_bound =
+                                crate::bind::validate_expr_in(values[0], schema, context)?;
+                            let right_bound =
+                                crate::bind::validate_expr_in(values[1], schema, context)?;
+                            let left_kind = crate::conditional::value_kind(values[0], &left_bound)?;
+                            let right_kind =
+                                crate::conditional::value_kind(values[1], &right_bound)?;
+                            let left_comparison = crate::conditional::comparison_value(
+                                values[0],
+                                &left_kind,
+                                &right_kind,
+                                left.clone(),
+                            )?;
+                            let right = crate::conditional::comparison_value(
+                                values[1],
+                                &right_kind,
+                                &left_kind,
+                                right,
+                            )?;
+                            let value = if left != Cell::Null
                                 && right != Cell::Null
-                                && compare_expr(values[0], values[1], left, right, schema, context)?
-                                    .is_eq()
+                                && compare_expr(
+                                    values[0],
+                                    values[1],
+                                    left_comparison,
+                                    right,
+                                    schema,
+                                    context,
+                                )?
+                                .is_eq()
                             {
                                 Cell::Null
                             } else {
                                 cached.unwrap_or(Cell::Null)
-                            }
+                            };
+                            (value, values[0])
                         }
                         _ => unreachable!(),
                     };
-                    crate::conditional::coerce(value, &kind)
+                    let bound = crate::bind::validate_expr_in(selected, schema, context)?;
+                    let input = crate::conditional::value_kind(selected, &bound)?;
+                    crate::conditional::coerce(
+                        selected,
+                        value,
+                        &input,
+                        &kind,
+                        context.time_zone,
+                        crate::string_cast::convert,
+                    )
                 }
                 name if crate::string_functions::is_string_function(name) => {
                     if crate::string_codecs::supports(name) {
