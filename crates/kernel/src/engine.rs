@@ -318,6 +318,9 @@ pub(crate) fn virtual_system_rows(
         crate::storage::SystemTable::Indexes => {
             relation_catalog::rows(view, relation_catalog::Relation::Indexes, cancel)?
         }
+        crate::storage::SystemTable::InformationColumns => {
+            relation_catalog::rows(view, relation_catalog::Relation::InformationColumns, cancel)?
+        }
         crate::storage::SystemTable::Statistics => {
             relation_catalog::rows(view, relation_catalog::Relation::Statistics, cancel)?
         }

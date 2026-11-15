@@ -1,6 +1,6 @@
 //! Read-only MO database and relation projections from the current redb snapshot.
 use super::*;
-use crate::types::{MAX_SCAN, Row, Schema};
+use crate::types::{Field, Kind, MAX_SCAN, Row, Schema};
 use std::collections::BTreeSet;
 
 struct Budget {
@@ -461,6 +461,218 @@ fn column_rows(
     Ok(rows)
 }
 
+fn information_data_type(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Bool => "BOOL",
+        Kind::Int => "BIGINT",
+        Kind::Uint64 => "BIGINT UNSIGNED",
+        Kind::Int32 | Kind::Int24 => "INT",
+        Kind::Uint32 | Kind::Uint24 => "INT UNSIGNED",
+        Kind::Int8 => "TINYINT",
+        Kind::Uint8 => "TINYINT UNSIGNED",
+        Kind::Int16 => "SMALLINT",
+        Kind::Uint16 => "SMALLINT UNSIGNED",
+        Kind::Float => "DOUBLE",
+        Kind::Float32 => "FLOAT",
+        Kind::Decimal(..) => "DECIMAL",
+        Kind::Date => "DATE",
+        Kind::DateTime(_) => "DATETIME",
+        Kind::Timestamp(_) => "TIMESTAMP",
+        Kind::Time(_) => "TIME",
+        Kind::Json => "JSON",
+        Kind::Text => "TEXT",
+        Kind::Binary | Kind::FixedBinary(_) => "BINARY",
+        Kind::Varbinary(_) => "VARBINARY",
+        Kind::Blob => "BLOB",
+        Kind::Char(_) => "CHAR",
+        Kind::Varchar(_) => "VARCHAR",
+        Kind::Vector(_) => "VECF32",
+        Kind::Vector64(_) => "VECF64",
+    }
+}
+
+fn information_character_width(field: &Field) -> Option<i64> {
+    match field.kind {
+        Kind::Char(width)
+        | Kind::Varchar(width)
+        | Kind::FixedBinary(width)
+        | Kind::Varbinary(width) => Some(width as i64),
+        Kind::Binary => Some(1),
+        Kind::Text | Kind::Blob => Some(0),
+        _ => None,
+    }
+}
+
+fn information_column_type(field: &Field) -> String {
+    if let Some(display) = field.float_display {
+        let name = if field.kind == Kind::Float32 {
+            "FLOAT"
+        } else {
+            "DOUBLE"
+        };
+        return format!("{name}({})", display.precision);
+    }
+    crate::catalog_query::type_name(field, false)
+}
+
+fn hidden_primary_field(schema: &Schema) -> Option<Field> {
+    if schema.view || schema.primary.len() == 1 {
+        return None;
+    }
+    Some(Field {
+        name: if schema.primary.is_empty() {
+            "__mo_fake_pk_col"
+        } else {
+            "__mo_cpkey_col"
+        }
+        .into(),
+        kind: if schema.primary.is_empty() {
+            Kind::Uint64
+        } else {
+            Kind::Varchar(65535)
+        },
+        nullable: false,
+        auto_increment: schema.primary.is_empty(),
+        sequence_slot: None,
+        default: None,
+        float_display: None,
+        comment: String::new(),
+    })
+}
+
+fn information_column_rows(
+    catalog: &impl ReadableTable<&'static str, &'static [u8]>,
+    tenants: &BTreeSet<u64>,
+    requested: u64,
+    budget: &mut Budget,
+    cancel: &AtomicBool,
+) -> Result<Vec<(String, Row)>> {
+    let mut rows = Vec::new();
+    let start = tenant_key(requested, "");
+    let end = format!("\x01{requested:016x}0");
+    let range = if requested == 0 {
+        catalog.range::<&str>(..).map_err(storage)?
+    } else {
+        catalog
+            .range(start.as_str()..end.as_str())
+            .map_err(storage)?
+    };
+    for entry in range {
+        check_cancel(cancel)?;
+        let (key, value) = entry.map_err(storage)?;
+        budget.charge(key.value().len().saturating_add(value.value().len()))?;
+        let (tenant, name) = identity(key.value())?;
+        // This is a tenant view even for sys, unlike the privileged mo_catalog
+        // projection which can inspect every namespace.
+        if !tenants.contains(&tenant) || tenant != requested {
+            continue;
+        }
+        let (database, table) = name
+            .split_once('.')
+            .ok_or_else(|| storage("invalid relation catalog entry"))?;
+        if database.is_empty() || table.is_empty() {
+            return Err(storage("invalid relation catalog entry"));
+        }
+        let schema: Schema = serde_json::from_slice(value.value()).map_err(storage)?;
+        let hidden = hidden_primary_field(&schema);
+        let column_count = schema.fields.len() + usize::from(hidden.is_some());
+        for position in 0..column_count {
+            check_cancel(cancel)?;
+            let user_column = (position < schema.fields.len()).then_some(position);
+            let field = match user_column {
+                Some(position) => &schema.fields[position],
+                None => hidden.as_ref().expect("hidden column count"),
+            };
+            let default = field.default.as_ref().map(|default| default.sql.clone());
+            let data_type = information_data_type(&field.kind);
+            let column_type = information_column_type(field);
+            let character_width = information_character_width(field);
+            let character_set = matches!(
+                field.kind,
+                Kind::Text | Kind::Blob | Kind::Char(_) | Kind::Varchar(_)
+            );
+            let primary = user_column.map_or(true, |position| schema.primary.contains(&position));
+            let unique = user_column.is_some_and(|position| {
+                schema
+                    .indexes
+                    .iter()
+                    .any(|index| index.unique && index.columns.contains(&position))
+            });
+            budget.charge(
+                database.len()
+                    + table.len()
+                    + field.name.len()
+                    + default.as_ref().map_or(0, String::len)
+                    + data_type.len()
+                    + column_type.len()
+                    + field.comment.len()
+                    + 256,
+            )?;
+            budget.push(
+                &mut rows,
+                vec![
+                    Cell::Text("def".into()),
+                    Cell::Text(database.into()),
+                    Cell::Text(table.into()),
+                    Cell::Text(field.name.clone()),
+                    Cell::Int((position + 1) as i64),
+                    default.map_or(Cell::Null, Cell::Text),
+                    Cell::Text(if field.nullable { "YES" } else { "NO" }.into()),
+                    Cell::Text(data_type.into()),
+                    character_width.map_or(Cell::Null, Cell::Int),
+                    character_width.map_or(Cell::Null, |width| Cell::Int(width * 24)),
+                    match field.kind {
+                        Kind::Decimal(precision, _) => Cell::Int(precision as i64),
+                        _ => Cell::Null,
+                    },
+                    match field.kind {
+                        Kind::Decimal(_, scale) => Cell::Int(scale as i64),
+                        _ => Cell::Null,
+                    },
+                    match field.kind {
+                        Kind::DateTime(scale) => Cell::Int(scale as i64),
+                        _ => Cell::Null,
+                    },
+                    if character_set {
+                        Cell::Text("utf8".into())
+                    } else {
+                        Cell::Null
+                    },
+                    if character_set {
+                        Cell::Text("utf8_bin".into())
+                    } else {
+                        Cell::Null
+                    },
+                    Cell::Text(column_type),
+                    Cell::Text(
+                        if primary {
+                            "PRI"
+                        } else if unique {
+                            "UNI"
+                        } else {
+                            ""
+                        }
+                        .into(),
+                    ),
+                    Cell::Text(
+                        if field.auto_increment {
+                            "auto_increment"
+                        } else {
+                            ""
+                        }
+                        .into(),
+                    ),
+                    Cell::Text("select,insert,update,references".into()),
+                    Cell::Text(field.comment.clone()),
+                    Cell::Text(String::new()),
+                    Cell::Null,
+                ],
+            )?;
+        }
+    }
+    Ok(rows)
+}
+
 fn statistics_rows(
     catalog: &impl ReadableTable<&'static str, &'static [u8]>,
     tenants: &BTreeSet<u64>,
@@ -546,6 +758,7 @@ pub(super) enum Relation {
     Tables,
     Columns,
     Indexes,
+    InformationColumns,
     Statistics,
 }
 
@@ -565,7 +778,10 @@ macro_rules! collect {
         let mut budget = Budget { bytes: 0, rows: 0 };
         let mut tenants =
             active_tenants(version, namespaces.as_ref(), *$tenant, &mut budget, $cancel)?;
-        if $relation == Relation::Statistics {
+        if matches!(
+            $relation,
+            Relation::InformationColumns | Relation::Statistics
+        ) {
             tenants.retain(|tenant| *tenant == *$tenant);
         }
         let databases = $tx.open_table(DATABASES).map_err(storage)?;
@@ -597,6 +813,9 @@ macro_rules! collect {
                     column_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel)
                 }
                 Relation::Indexes => index_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel),
+                Relation::InformationColumns => {
+                    information_column_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel)
+                }
                 Relation::Statistics => {
                     statistics_rows(&catalog, &tenants, *$tenant, &mut budget, $cancel)
                 }

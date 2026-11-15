@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — information_schema.columns 用户关系完整 22 列目录投影
+
+- Added：对照固定 MO `InformationSchemaColumnsDDL`、`func_builtin.go` 类型/宽度函数及隐藏主键定义，在现有系统表分派与事务目录扫描中增加 `information_schema.columns` 完整 22 列只读投影。覆盖默认值原始 SQL、空性、基础及带宽度类型、字符长度与 `VarlenaSize=24` 八位长度、DECIMAL 精度、DATETIME scale、字符集、PRI/UNI、自增、注释、生成表达式和 SRS 字段；包含 MO 逻辑 `__mo_fake_pk_col` / `__mo_cpkey_col`，视图不伪造主键。复用当前租户过滤、事务 View、预算、取消和公开目录 SELECT，无第二份目录、依赖、ABI、wire 或格式变化，最大格式 v66。
+- Validation：同一 SHA256 `fb204e89…` 串行回放未改 `ddl/alter_table_add_drop_primary_key.sql` **208 成功/57 失败/0 官方忽略/0 异常/0 未执行**，缺表目录错误消失，剩余两个目录断言由独立 DROP PRIMARY 缺口级联；`ddl/index_metadata.sql` **86/3/0/0/0**，成功与失败日志和上一交付逐字一致，仍为 FULLTEXT 及级联；`zz_accesscontrol/inner_object.sql` **93/71/16/0/0**，第 319、340 行全部数据行与官方一致，仅剩表达式自动列名引号差。三份 tester exit 1，均未整份通过且结果不加总。`relation_catalog` 8/8、make build、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、106572 行。[逐文件结果与审计](docs/mo-regression.md#2026-11-15-information_schemacolumns-用户关系完整-22-列目录投影)。
+- Limitations：仅接受当前租户用户关系的 22 列投影、逻辑隐藏主键及公开可见性子范围；`information_schema_columns_full_support=false`、`information_schema_system_relation_projection_accepted=false`、`full_mo_catalog_support=false`、`system_table_wildcard_support=false`、`full_wire_metadata_verified=false`。系统关系自身目录、其他信息模式视图、表达式标签、FULLTEXT、独立 DROP PRIMARY、多操作 ALTER、事务隔离与锁、协议和持久恢复未验收。首次严格 Clippy 仅命中未改 `sql.rs:983 collapsible_if`，随后单独允许该项通过；未跑 make check、1009、历史长清单或其他官方 SQL 子块，未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — IN 子查询括号集合形状与共同绑定诊断
 
 - Added/Changed：对照固定 MO `mysql_sql.y::select_with_parens/simple_select`、`base_binder.go` 的标量 IN 列数检查及 `query_builder.go::buildSelect/appendSelectList`，在现有 `sql.rs` 为 IN 中括号 UNION 左操作数接入 `MoDialect::parse_query`，并把既有多层括号 IN 归一前移到解析出口，使实际绑定与 sanitized-shape 回读共享 AST。`bind.rs` 统一标量 IN 多列结果的 `20301/HY000 invalid input: subquery returns more than 1 column` 和无表通配的 `1064/HY000 SQL parser error: No tables used`，`query.rs`、`views.rs` 及防御性执行分支复用；行值 IN 的 1241、UNION 类型对齐、MARK/NULL、OuterScope、预算和执行器不变。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v66。

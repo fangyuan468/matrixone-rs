@@ -420,6 +420,205 @@ fn mo_indexes_projects_existing_keys_in_the_same_transaction_and_tenant_scope() 
 }
 
 #[test]
+fn information_columns_projects_mo_metadata_in_the_current_account() {
+    let mut fixture = Fixture::new();
+    let engine = fixture.engine.as_ref().unwrap();
+    engine.create_tenant_namespace(1).unwrap();
+    let mut sys = engine.session();
+    let mut tenant = engine.session_for_tenant(1).unwrap();
+    for session in [&mut sys, &mut tenant] {
+        sql(session, "CREATE DATABASE d");
+    }
+    sql(
+        &mut sys,
+        "CREATE TABLE d.t(id VARCHAR(20) PRIMARY KEY COMMENT 'identifier', u INT UNIQUE, amount DECIMAL(10,2) DEFAULT 1.25, created DATETIME(3), note VARCHAR(8) DEFAULT 'x')",
+    );
+    sql(&mut sys, "CREATE TABLE d.hidden(v INT)");
+    sql(
+        &mut sys,
+        "CREATE TABLE d.composite(a INT, b INT, PRIMARY KEY(a,b))",
+    );
+    sql(&mut sys, "CREATE VIEW d.v AS SELECT id FROM d.t");
+    sql(&mut tenant, "CREATE TABLE d.t(tenant_id BIGINT)");
+
+    let text = |value: &str| Cell::Text(value.into());
+    let reply = sql(
+        &mut sys,
+        "SELECT * FROM information_schema.columns WHERE table_schema='d' AND table_name='t' ORDER BY ordinal_position",
+    );
+    assert_eq!(
+        reply
+            .columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "TABLE_CATALOG",
+            "TABLE_SCHEMA",
+            "TABLE_NAME",
+            "COLUMN_NAME",
+            "ORDINAL_POSITION",
+            "COLUMN_DEFAULT",
+            "IS_NULLABLE",
+            "DATA_TYPE",
+            "CHARACTER_MAXIMUM_LENGTH",
+            "CHARACTER_OCTET_LENGTH",
+            "NUMERIC_PRECISION",
+            "NUMERIC_SCALE",
+            "DATETIME_PRECISION",
+            "CHARACTER_SET_NAME",
+            "COLLATION_NAME",
+            "COLUMN_TYPE",
+            "COLUMN_KEY",
+            "EXTRA",
+            "PRIVILEGES",
+            "COLUMN_COMMENT",
+            "GENERATION_EXPRESSION",
+            "SRS_ID",
+        ]
+    );
+    assert_eq!(reply.rows.len(), 5);
+    let persisted_id_row = vec![
+        text("def"),
+        text("d"),
+        text("t"),
+        text("id"),
+        Cell::Int(1),
+        Cell::Null,
+        text("NO"),
+        text("VARCHAR"),
+        Cell::Int(20),
+        Cell::Int(480),
+        Cell::Null,
+        Cell::Null,
+        Cell::Null,
+        text("utf8"),
+        text("utf8_bin"),
+        text("VARCHAR(20)"),
+        text("PRI"),
+        text(""),
+        text("select,insert,update,references"),
+        text("identifier"),
+        text(""),
+        Cell::Null,
+    ];
+    assert_eq!(reply.rows[0], persisted_id_row);
+    assert_eq!(reply.rows[1][7], text("INT"));
+    assert_eq!(reply.rows[1][15], text("INT(32)"));
+    assert_eq!(reply.rows[1][16], text("UNI"));
+    assert_eq!(reply.rows[2][5], text("1.25"));
+    assert_eq!(reply.rows[2][10], Cell::Int(10));
+    assert_eq!(reply.rows[2][11], Cell::Int(2));
+    assert_eq!(reply.rows[2][15], text("DECIMAL(10,2)"));
+    assert_eq!(reply.rows[3][12], Cell::Int(3));
+    assert_eq!(reply.rows[3][15], text("DATETIME(3)"));
+    assert_eq!(reply.rows[4][5], text("'x'"));
+    assert_eq!(reply.rows[4][8], Cell::Int(8));
+    assert_eq!(reply.rows[4][9], Cell::Int(192));
+
+    let hidden = sql(
+        &mut sys,
+        "SELECT column_name,ordinal_position,data_type,column_type,column_key,extra,is_nullable FROM information_schema.columns WHERE table_schema='d' AND table_name='hidden' ORDER BY ordinal_position",
+    );
+    assert_eq!(
+        hidden.rows,
+        vec![
+            vec![
+                text("v"),
+                Cell::Int(1),
+                text("INT"),
+                text("INT(32)"),
+                text(""),
+                text(""),
+                text("YES"),
+            ],
+            vec![
+                text("__mo_fake_pk_col"),
+                Cell::Int(2),
+                text("BIGINT UNSIGNED"),
+                text("BIGINT UNSIGNED(64)"),
+                text("PRI"),
+                text("auto_increment"),
+                text("NO"),
+            ],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT column_name,ordinal_position,data_type,column_type,column_key,extra,is_nullable FROM information_schema.columns WHERE table_schema='d' AND table_name='composite' AND column_name='__mo_cpkey_col'",
+        )
+        .rows,
+        vec![vec![
+            text("__mo_cpkey_col"),
+            Cell::Int(3),
+            text("VARCHAR"),
+            text("VARCHAR(65535)"),
+            text("PRI"),
+            text(""),
+            text("NO"),
+        ]]
+    );
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT column_name FROM information_schema.columns WHERE table_schema='d' AND table_name='v'",
+        )
+        .rows,
+        vec![vec![text("id")]]
+    );
+    assert_eq!(
+        sql(
+            &mut tenant,
+            "SELECT column_name FROM information_schema.columns WHERE table_schema='d' AND table_name='t' ORDER BY ordinal_position",
+        )
+        .rows,
+        vec![vec![text("tenant_id")], vec![text("__mo_fake_pk_col")]]
+    );
+    assert!(
+        sql(
+            &mut tenant,
+            "SELECT column_name FROM information_schema.columns WHERE table_schema='d' AND table_name='hidden'",
+        )
+        .rows
+        .is_empty()
+    );
+
+    sql(&mut tenant, "BEGIN");
+    sql(&mut tenant, "CREATE TABLE d.tx(id INT)");
+    assert_eq!(
+        sql(
+            &mut tenant,
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema='d' AND table_name='tx'",
+        )
+        .rows,
+        vec![vec![Cell::Int(2)]]
+    );
+    sql(&mut tenant, "ROLLBACK");
+    assert_eq!(
+        sql(
+            &mut tenant,
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema='d' AND table_name='tx'",
+        )
+        .rows,
+        vec![vec![Cell::Int(0)]]
+    );
+
+    drop((sys, tenant));
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut sys = fixture.session();
+    assert_eq!(
+        sql(
+            &mut sys,
+            "SELECT * FROM information_schema.columns WHERE table_schema='d' AND table_name='t' AND column_name='id'",
+        )
+        .rows,
+        vec![persisted_id_row]
+    );
+}
+
+#[test]
 fn persistent_ids_join_catalogs_and_filter_statistics_by_account() {
     let mut fixture = Fixture::new();
     let engine = fixture.engine.as_ref().unwrap();
@@ -563,6 +762,10 @@ fn statistics_is_public_but_catalog_joins_keep_source_grants() {
     let mut user = engine.session_for_user(identity).unwrap();
     assert_eq!(
         sql(&mut user, "SELECT column_name FROM information_schema.statistics WHERE table_schema='d' AND table_name='t'").rows,
+        vec![vec![Cell::Text("id".into())]]
+    );
+    assert_eq!(
+        sql(&mut user, "SELECT column_name FROM information_schema.columns WHERE table_schema='d' AND table_name='t'").rows,
         vec![vec![Cell::Text("id".into())]]
     );
     let join = "SELECT idx.column_name FROM mo_catalog.mo_indexes idx JOIN mo_catalog.mo_tables tbl ON idx.table_id=tbl.rel_id WHERE tbl.reldatabase='d' AND tbl.relname='t'";

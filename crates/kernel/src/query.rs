@@ -192,7 +192,11 @@ where
     if let Some(name) = &name
         && matches!(
             view.virtual_system_table(name)?,
-            Some(table) if table != crate::storage::SystemTable::Indexes
+            Some(table) if !matches!(
+                table,
+                crate::storage::SystemTable::Indexes
+                    | crate::storage::SystemTable::InformationColumns
+            )
         )
         && select.projection.iter().any(|item| {
             matches!(

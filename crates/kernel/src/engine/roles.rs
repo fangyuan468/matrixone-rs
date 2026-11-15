@@ -2732,10 +2732,18 @@ pub(super) fn authorize(
         // still checks the real principal/tenant and every durable source.
         return Ok(());
     }
-    if target.as_deref() == Some(crate::storage::SYSTEM_STATISTICS_TABLE)
+    let public_information_table = match target.as_deref() {
+        Some(crate::storage::SYSTEM_INFORMATION_COLUMNS_TABLE) => {
+            Some(crate::storage::SystemTable::InformationColumns)
+        }
+        Some(crate::storage::SYSTEM_STATISTICS_TABLE) => {
+            Some(crate::storage::SystemTable::Statistics)
+        }
+        _ => None,
+    };
+    if let (Some(name), Some(table)) = (target.as_deref(), public_information_table)
         && matches!(command, crate::sql::Command::Select(..))
-        && view.virtual_system_table(crate::storage::SYSTEM_STATISTICS_TABLE)?
-            == Some(crate::storage::SystemTable::Statistics)
+        && view.virtual_system_table(name)? == Some(table)
     {
         return Ok(());
     }

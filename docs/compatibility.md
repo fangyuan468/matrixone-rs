@@ -1,5 +1,27 @@
 # MO 替代能力矩阵
 
+Confirmed（`information_schema.columns` 用户关系完整 22 列目录投影，`fb204e89…`）：固定 MO `pkg/util/sysview/predefined.go::InformationSchemaColumnsDDL` 从 `mo_columns/mo_tables` 投影 22 列并按 `current_account_id()` 过滤；`pkg/sql/plan/function/func_builtin.go` 分别实现默认值、基础类型、带宽度类型、字符宽度、DECIMAL 精度、DATETIME scale 和字符集。`build_ddl.go` / `make.go` 还定义无主键及复合主键表的逻辑隐藏列。
+
+Rust 在现有 `storage.rs` 注册系统视图及完整 Schema，在 `engine/relation_catalog.rs` 复用同一事务 `View`、目录扫描、预算和取消，实时投影 `Schema.fields/indexes`，不增加第二份持久目录。投影包含 `__mo_fake_pk_col` / `__mo_cpkey_col`，视图不伪造主键，临时表不进入持久目录。`COLUMN_DEFAULT` 使用原始 SQL，`DATA_TYPE` 使用基础类型名，`COLUMN_TYPE` 复用 SHOW 的带宽度形式，VARCHAR 八位长度遵循 MO `VarlenaSize=24` 算法。普通用户公开 SELECT 与 statistics 共用入口；其他不完整系统表通配拒绝保持不变。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终同一 SHA256 `fb204e894c172752ff854aeff6c059965365d97d2fd480e197486708b5f55d05`（mtime `2026-11-15 11:23:28 +0800`）串行回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`ddl/alter_table_add_drop_primary_key.sql`](../compatibility/results/2026-11-15-information-columns-alter-primary-regression-macos-arm64.json) | 208 | 57 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-15-information-columns-index-metadata-regression-macos-arm64.json) | 86 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`zz_accesscontrol/inner_object.sql`](../compatibility/results/2026-11-15-information-columns-inner-object-regression-macos-arm64.json) | 93 | 71 | 16 | 0 | 0 | 1 / failed |
+
+三份结果分别记录，不加总，均未整份通过。ALTER PRIMARY 中 `table "columns" does not exist` 已消失；第 **203、217** 行仍因上游独立 DROP PRIMARY 未实现而显示当前主键状态，其余失败属于 BINARY、临时/外部表、权限、多操作 ALTER 和大语句。index_metadata 的成功及失败日志与上一交付候选逐字一致，第 **594、601、602** 行仍为 FULLTEXT 及级联。inner_object 第 **319、340** 行的全部数据行逐行等于官方结果，剩余差异仅为表达式自动列名的引号；第 **171** 行是 PARTITION BY 建表失败后的空目录级联。三份均无未报告、超时、解析诊断或基础设施错误。完整证据见[回归记录](mo-regression.md#2026-11-15-information_schemacolumns-用户关系完整-22-列目录投影)和[机器审计](../compatibility/results/2026-11-15-information-columns-final-audit-macos-arm64.json)。
+
+`relation_catalog` **8/8** 通过，覆盖完整 22 列、隐藏主键、默认值、类型宽度、当前租户、事务回滚、重启和公开读。make build、定向 Clippy、fmt check、inventory 和 diff check 通过；inventory 为 **408 个代码文件、106572 物理行**。首次严格 Clippy 仅命中未改的 `sql.rs:983 collapsible_if`，随后仅单独允许该 lint 后通过，未运行 `--all-targets`。
+
+`information_schema_columns_user_relation_22_field_subscope_accepted=true`、`information_schema_columns_current_account_visibility_accepted=true`、`information_schema_columns_logical_hidden_primary_projection_accepted=true` 仅接受上述用户关系子范围；`information_schema_columns_full_support=false`、`information_schema_system_relation_projection_accepted=false`、`selected_official_files_accepted=false`、`full_mo_catalog_support=false`、`system_table_wildcard_support=false`、`full_wire_metadata_verified=false`。系统关系自身目录、schemata/tables/views、完整表达式标签、FULLTEXT、独立 DROP PRIMARY、多操作 ALTER、事务隔离与锁、协议和持久恢复保持缺口。
+
+未跑 make check、1009、历史长清单或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（IN 子查询括号集合形状与共同绑定诊断，`31d40397…`）：固定 MO `mysql_sql.y::select_with_parens/simple_select` 允许括号 SELECT 作为 UNION 操作数，`base_binder.go` 对标量 IN 的多列子查询返回 `invalid input: subquery returns more than 1 column`，`query_builder.go::buildSelect/appendSelectList` 对无表通配展开后的空投影返回 `SQL parser error: No tables used`。
 
 Rust 复用 `sqlparser 0.53` 和既有 UNION 执行器，在 `sql.rs` 仅标记 IN 内的括号 SELECT/UNION 形状并由 `MoDialect` 调回 `parse_query`。既有多层括号 IN 归一前移到解析出口，实际绑定和 sanitized-shape 回读不再产生 `InSubquery`/`InList` 时机差。`bind.rs` 统一两类诊断，`query.rs`、`views.rs` 和防御性执行分支复用；行值 IN 的 1241、UNION 类型对齐、MARK/NULL、OuterScope 与预算不变。无新增依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

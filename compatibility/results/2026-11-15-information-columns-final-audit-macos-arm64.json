@@ -1,0 +1,256 @@
+{
+  "date": "2026-11-15",
+  "scope": "information_schema.columns 用户关系完整 22 列目录投影",
+  "conclusion": "Confirmed（有界共同机制）：按固定MO InformationSchemaColumnsDDL实现当前租户用户关系的22列投影，含MO逻辑隐藏主键、默认值、类型宽度、键属性、注释、事务快照和公开读。ALTER PRIMARY为208/57/0/0/0，index_metadata为86/3/0/0/0且日志与上一交付一致，inner_object为93/71/16/0/0；三份均未整份通过，完整information_schema/mo_catalog和wire未验收。",
+  "base_head": "849c7dc9df4d85512d521b86048ded54ec41568e",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "fb204e894c172752ff854aeff6c059965365d97d2fd480e197486708b5f55d05",
+  "binary_mtime_at_official_run": "2026-11-15 11:23:28 +0800",
+  "binary_sha256_after_official_run_identical": true,
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "无新增依赖、执行器、ABI、wire、spill、持久字段或格式变化；目录从既有Schema实时投影，最大格式v66，故障夹具v58，本块未改存储路径。",
+  "root_cause": {
+    "missing_information_columns": "Confirmed：旧实现仅注册information_schema.statistics，information_schema.columns在schema解析阶段直接报告table \"columns\" does not exist；ALTER PRIMARY旧失败分类中一批直接目录查询及其后续状态断言因此失败。",
+    "bounded_mo_columns": "Confirmed：旧mo_columns只投影8个字段，query.rs对除mo_indexes外的虚拟系统表通配统一拒绝；本块新增独立信息模式视图，不改变mo_columns既有8列子范围。"
+  },
+  "mo_source_functions": {
+    "pkg/util/sysview/predefined.go:173-203": "InformationSchemaColumnsDDL从mo_columns/mo_tables投影22列，使用att_default原始SQL、attnotnull、类型函数、主键/唯一键、auto_increment、comment、generated及SRS元数据，并以current_account_id限定租户。",
+    "pkg/sql/plan/function/func_builtin.go:233-383": "mo_show_visible_bin分别实现原始default、基础DATA_TYPE和带宽度COLUMN_TYPE；DECIMAL基础名为DECIMAL，浮点COLUMN_TYPE使用宽度。",
+    "pkg/sql/plan/function/func_builtin.go:519-660": "internal_char_length/size、numeric precision/scale、datetime scale及character set算法；MySQL字符串八位长度使用Type.Size*Width，VarlenaSize=24。",
+    "pkg/sql/plan/build_ddl.go:1500-1548": "复合主键追加__mo_cpkey_col，无主键表追加BIGINT UNSIGNED AUTO_INCREMENT的__mo_fake_pk_col；pkg/sql/plan/make.go:788-804定义复合隐藏列VARCHAR(65535)。",
+    "pkg/catalog/tuplesGen.go:114-175": "目录序号按属性顺序从1开始，Default.NullAbility生成attnotnull，跳过物理__mo_rowid。"
+  },
+  "rust_adaptation": {
+    "crates/kernel/src/storage.rs": "注册information_schema.columns及完整22列Schema，SHOW TABLES列出columns/statistics；保持物理同名数据库优先的既有升级规则。",
+    "crates/kernel/src/engine/relation_catalog.rs": "复用同一事务View的catalog扫描、预算和取消；只保留当前tenant，投影用户字段及MO逻辑隐藏主键，视图不增加隐藏主键；无第二份持久目录。",
+    "crates/kernel/src/catalog_query.rs": "现有SHOW COLUMN_TYPE显示函数提升为crate内复用，浮点目录特判保持MO typWithLen语义。",
+    "crates/kernel/src/engine/roles.rs": "information_schema.columns与statistics使用相同公开SELECT入口，物理覆盖对象仍走原鉴权。",
+    "crates/kernel/src/query.rs": "只允许新增信息模式视图使用既有通配展开；其他不完整系统表通配拒绝保持不变。"
+  },
+  "accepted_semantics": {
+    "information_schema_columns_user_relation_22_field_subscope_accepted": true,
+    "information_schema_columns_current_account_visibility_accepted": true,
+    "information_schema_columns_logical_hidden_primary_projection_accepted": true,
+    "information_schema_columns_full_support": false,
+    "information_schema_system_relation_projection_accepted": false,
+    "alter_primary_official_file_strict_accepted": false,
+    "inner_object_official_file_strict_accepted": false,
+    "index_metadata_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_mo_catalog_support": false,
+    "system_table_wildcard_support": false,
+    "full_wire_metadata_verified": false,
+    "full_alter_support": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "ddl/alter_table_add_drop_primary_key.sql",
+      "command": "/opt/homebrew/bin/python3.12 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope ddl/alter_table_add_drop_primary_key.sql --label gg-information-columns-alter-primary-20261115",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 265,
+        "success": 208,
+        "failed": 57,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/ddl/alter_table_add_drop_primary_key.sql",
+        "total": 265,
+        "success": 208,
+        "failed": 57,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-information-columns-alter-primary-20261115",
+      "record": "compatibility/results/2026-11-15-information-columns-alter-primary-regression-macos-arm64.json",
+      "case_sha256": "55b9f430bab4bb60e2f0609a8f890ac692d831d8ac41a0abdfc8d3fb50fcdcef",
+      "result_sha256": "19e5db5c0274051b91aa3132d90d81fde1ca15eaa0d4f4b19ab0c7bada8cc5ce",
+      "case_result_sha256": "0d947b41bdb72fb52982b455a28b8689d24d50ef4b4846bf429db0407dfb6de7",
+      "artifact_sha256": {
+        "error.txt": "aa755b0a99ecede7cd512822105b6625679dd3ac121eab551edc2cf0191f9277",
+        "first-mismatches.json": "23a59e1ecf3e2a087431be274473df12b24238348c1cbb449a263944f365019d",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "2f10fda4ebae9c53c53356f36611c9286d83042a35f3064ba766148a9d65a2af",
+        "server.log": "1cc55e04940f612bcfed5857d16d4bb194e51aaa089ce14d380a6cf54fd61720",
+        "success.txt": "142e92889e32a691c1a66f6bb2fa064daf2211da28079a9f54e6fe45860e1441",
+        "summary.json": "4b532acc6678965ca5e0303c695494edb97a47180730ce6268130c06611c0477",
+        "tester.log": "b080358bbd1d465bd4597273288006a5a344bfdf6a38d52bc1926fab437c111d",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "ddl/index_metadata.sql",
+      "command": "/opt/homebrew/bin/python3.12 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope ddl/index_metadata.sql --label gg-information-columns-index-metadata-20261115",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 89,
+        "success": 86,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/ddl/index_metadata.sql",
+        "total": 89,
+        "success": 86,
+        "failed": 3,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-information-columns-index-metadata-20261115",
+      "record": "compatibility/results/2026-11-15-information-columns-index-metadata-regression-macos-arm64.json",
+      "case_sha256": "c29dc221ef3e4290287ebd25410e6186f4b480d8ca1d2bd1e96de32d765cfbc6",
+      "result_sha256": "297a97935fe521b9ecdbdc99e4945a85d310777e4597114ef8f05aaaf28d3626",
+      "case_result_sha256": "2b958e89566677ca24e9a17c0974afaa4439f06a3c307bbc84fc625e34ed3688",
+      "artifact_sha256": {
+        "error.txt": "d596ba5a1f6c70ea1579e839d33b1043e5fce6247793d7ff1282dddaed22b17c",
+        "first-mismatches.json": "b692fd3c934eca285d4373c2d1f5ffa4b6accfdb3b5e115a2c1f840cf832cbb4",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "6db0767d990de30842585fa4144eeb76e8c8cfe46f44e5f87e7a97bc4d8212ec",
+        "server.log": "d64f96d288b60c2ff90be62b51c3d7fe0333870c0df3e451a05eb77227e12a39",
+        "success.txt": "fba452fd91642ad2048cfb05f4ade5b86cecee8ff434401825f899b47190f338",
+        "summary.json": "eb52415e8776f787857ac063d05287ec82fc29bb88295885095b65f02c860d07",
+        "tester.log": "40eddb4bc6e5d0ffdc6c623313c59de1fd9ff3ebc4e5d947e271e33ac1c310c6",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "zz_accesscontrol/inner_object.sql",
+      "command": "/opt/homebrew/bin/python3.12 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope zz_accesscontrol/inner_object.sql --label gg-information-columns-inner-object-20261115",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 93,
+        "failed": 71,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/zz_accesscontrol/inner_object.sql",
+        "total": 180,
+        "success": 93,
+        "failed": 71,
+        "ignored": 16,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-information-columns-inner-object-20261115",
+      "record": "compatibility/results/2026-11-15-information-columns-inner-object-regression-macos-arm64.json",
+      "case_sha256": "9b4f6b3e557b4f3c754fb467a62b829b8ac2065a3f14660c03a2a2ff4e96760f",
+      "result_sha256": "a917ba41b6982fced815165cba1923dc858543ab57cfeef776af67d75c38d5a0",
+      "case_result_sha256": "fd7b44db08871bfe990ef4b294eaf57e3f2cce285593f26b1387ef4cfe16732f",
+      "artifact_sha256": {
+        "error.txt": "2a428533a1f411e8b82454f13fb966607fdcc55deee656034aaad779d94f55ee",
+        "first-mismatches.json": "7a696be16c2f778dd50f33e8d8d2bc6c31e295fe74b819153d4efba9aa201f52",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "020cbade6869682405eb1d68ab45b88cd46bcf95db10a2858bb7bd302e0b8435",
+        "server.log": "fabbdbf53b2bee1ca5d4fa33f78c45fce0ffa6937211db82cbaf3dd85377c5d5",
+        "success.txt": "e35d2a416ef7928eb19b9d4686dbc4b0e3ea67ae7cbff0867bc81234cedbb7a2",
+        "summary.json": "1e64a0fa144b9c26cf40c5f9ce57d08c7e1d30f016e795c0759e2989f8b632e0",
+        "tester.log": "754a93b9c76f5471941e7f82f507e48cc167a70613ce764b4b412a098897fef2",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "alter_primary_column_audit": {
+    "missing_information_columns_errors_remaining": 0,
+    "remaining_information_columns_failure_rows": [
+      203,
+      217
+    ],
+    "remaining_rows_cause": "第192/199/212行DROP PRIMARY KEY仍未实现，导致第203/217行目录查询正确反映当前主键状态但与官方期望的删除后状态不同；本块未把这些级联行计为目录算法失败。",
+    "other_remaining_domains": [
+      "BINARY赋值与后续行结果",
+      "临时表DDL与SHOW",
+      "外部表及级联",
+      "独立DROP PRIMARY KEY及后续状态",
+      "权限",
+      "多操作ALTER及后续列名状态",
+      "20000000行generate_series预算/中断"
+    ]
+  },
+  "index_guard_comparison": {
+    "baseline_head": "96ed07b1（短SHA，上一DROP/ADD PRIMARY交付候选）",
+    "baseline_evidence": "target/mo-regression/primary-replacement-index-metadata-final2-20261114",
+    "final_evidence": "target/mo-regression/gg-information-columns-index-metadata-20261115",
+    "success_log_identical": true,
+    "error_log_identical": true,
+    "remaining_failure_rows": [
+      594,
+      601,
+      602
+    ],
+    "remaining_cause": "FULLTEXT建表未实现及后续查询/DROP级联。"
+  },
+  "inner_object_column_audit": {
+    "information_columns_failure_rows": [
+      171,
+      319,
+      340
+    ],
+    "rows_319_340_data_lines_equal_official": true,
+    "rows_319_340_remaining_difference": "仅表达式自动列名：actual为is_nullable = 'YES'，官方为is_nullable = YES；完整wire/通用表达式标签机制未在本块扩展。",
+    "row_171_cause": "第167行PARTITION BY RANGE COLUMNS建表未实现，目录空结果是上游缺表的级联。",
+    "other_remaining_domains": [
+      "schemata/tables/views等独立信息模式视图",
+      "账户和角色权限",
+      "分区表",
+      "其他mo_catalog表及完整通配"
+    ]
+  },
+  "rust_validation": {
+    "command": "cargo test -p mors-kernel --test relation_catalog --locked",
+    "passed": 8,
+    "failed": 0,
+    "ignored": 0,
+    "coverage": "完整22列通配、默认值、VARCHAR宽度及24倍八位长度、DECIMAL精度/scale、DATETIME scale、PRI/UNI、comment、两类隐藏主键、视图无隐藏主键、当前租户、事务回滚、重启和普通用户公开SELECT。",
+    "cargo_check_tests": "passed",
+    "clippy": "cargo clippy -p mors-kernel --lib --test relation_catalog --locked -- -D warnings -A clippy::collapsible_if：passed；首次-D warnings仅命中未改sql.rs:983既有lint。",
+    "fmt_check": "passed",
+    "make_build": "passed",
+    "diff_check": "passed",
+    "inventory": "408个代码文件，106572物理行，边界检查通过"
+  },
+  "not_run": [
+    "make check",
+    "1009",
+    "历史长清单",
+    "--all-targets严格Clippy",
+    "完整wire元数据验收",
+    "其他官方SQL子块"
+  ]
+}

@@ -1,5 +1,29 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 information_schema.columns 用户关系完整 22 列目录投影
+
+Confirmed（有界共同机制，`fb204e89…`）：固定 MO `pkg/util/sysview/predefined.go::InformationSchemaColumnsDDL` 从 `mo_columns/mo_tables` 投影完整 **22 列**并以 `current_account_id()` 限定租户；`pkg/sql/plan/function/func_builtin.go::{builtInMoShowVisibleBin,builtInMoShowVisibleBinEnum,builtInInternalCharLength,builtInInternalNumericPrecision,builtInInternalNumericScale,builtInInternalDatetimeScale,builtInInternalCharacterSet}` 定义默认值、基础及带宽度类型、字符宽度、数值精度、DATETIME scale 和字符集；`pkg/sql/plan/build_ddl.go` / `make.go` 定义无主键及复合主键表的逻辑隐藏列，`pkg/catalog/tuplesGen.go` 定义目录序号与空性来源。
+
+Rust 没有 MO 的 `mo_columns` 行目录及向量函数调用链，现有权威元数据是同事务 View 可读的持久 `Schema`。本块在 `storage.rs` 注册 `information_schema.columns` 和完整 22 列 Schema，在 `engine/relation_catalog.rs` 复用目录扫描、预算及取消，从 `Schema.fields/primary/indexes` 实时生成 `TABLE_CATALOG` 至 `SRS_ID` 的完整行；`collect!` 对该视图及 statistics 只保留当前 tenant，sys 同样只看 account 0。`COLUMN_DEFAULT` 使用既有 `ColumnDefault.sql`，`DATA_TYPE` 为无宽度大写基础类型，`COLUMN_TYPE` 复用 `catalog_query::type_name` 的带宽度形式；字符 octet length 遵循 `VarlenaSize(24) * width`，数值 precision/scale 仅 DECIMAL 非 NULL，DATETIME precision 使用声明 scale，字符集及排序规则为 `utf8` / `utf8_bin`。当前 Schema 无生成表达式时 `GENERATION_EXPRESSION` 为空，`SRS_ID` 为 NULL。
+
+无主键表在用户字段后追加 `BIGINT UNSIGNED AUTO_INCREMENT` 的 `__mo_fake_pk_col`，复合主键表追加 `VARCHAR(65535)` 的 `__mo_cpkey_col`，两者均非空，视图不伪造主键，临时表不进入持久目录。用户主键优先映射 PRI，唯一索引成员映射 UNI。`catalog_query.rs` 仅提升现有类型显示函数的 crate 可见性；`engine/roles.rs` 让 columns 与 statistics 共用公开 SELECT 鉴权，物理覆盖对象保持原路径；`query.rs` 只放开该完整视图的通配，其他不完整系统表通配仍拒绝。无第二份目录、依赖、执行器、ABI、wire、spill、持久字段或格式变化，最大格式 v66。
+
+最终同一 SHA256 `fb204e894c172752ff854aeff6c059965365d97d2fd480e197486708b5f55d05`（mtime `2026-11-15 11:23:28 +0800`）串行回放三份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`ddl/alter_table_add_drop_primary_key.sql`](../compatibility/results/2026-11-15-information-columns-alter-primary-regression-macos-arm64.json) | 208 | 57 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-15-information-columns-index-metadata-regression-macos-arm64.json) | 86 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`zz_accesscontrol/inner_object.sql`](../compatibility/results/2026-11-15-information-columns-inner-object-regression-macos-arm64.json) | 93 | 71 | 16 | 0 | 0 | 1 / failed |
+
+三份结果分别记录，不加总，均未整份通过；均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。ALTER PRIMARY 中直接 `table "columns" does not exist` 已全部消失；第 **203、217** 行仍显示 PRI，是第 **192、199、212** 行独立 DROP PRIMARY 未执行后的真实 Schema 状态，其余失败属于 BINARY、临时/外部表、权限、多操作 ALTER 和大语句。index_metadata 的 success/error 日志与上一交付候选 `primary-replacement-index-metadata-final2-20261114` 逐字一致，第 **594、601、602** 行仍为 FULLTEXT 及级联。inner_object 第 **319、340** 行的全部数据行逐行等于官方结果，剩余差异仅为表达式自动列名：actual `is_nullable = 'YES'`，expected `is_nullable = YES`；第 **171** 行空目录是第 **167** 行 `PARTITION BY RANGE COLUMNS` 建表失败的级联。完整 SQL、前后日志、剩余分类、输入及产物摘要见[机器审计](../compatibility/results/2026-11-15-information-columns-final-audit-macos-arm64.json)。
+
+`relation_catalog` **8/8** 通过，新增测试覆盖完整 22 列通配、VARCHAR 默认值/宽度/octet/comment/PRI、INT UNIQUE、DECIMAL(10,2)、DATETIME(3)、fake/cpkey 隐藏列、视图无 fake、sys/tenant 隔离、事务回滚、重启和普通用户公开 SELECT。cargo check tests、make build、fmt check、make inventory、diff check 和定向 Clippy 通过，回放后二进制 SHA256 不变。inventory 为 **408 个代码文件、106572 物理行**。定向 Clippy 使用 `-D warnings`，首次仅命中未改的 `sql.rs:983 collapsible_if`，随后单独允许该 lint 后通过，未运行 `--all-targets`。
+
+`information_schema_columns_user_relation_22_field_subscope_accepted=true`、`information_schema_columns_current_account_visibility_accepted=true`、`information_schema_columns_logical_hidden_primary_projection_accepted=true` 仅接受上述当前租户用户关系子范围；`information_schema_columns_full_support=false`、`information_schema_system_relation_projection_accepted=false`、`alter_primary_official_file_strict_accepted=false`、`index_metadata_official_file_strict_accepted=false`、`inner_object_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_mo_catalog_support=false`、`system_table_wildcard_support=false`、`full_wire_metadata_verified=false`、`full_alter_support=false`。系统关系自身目录、schemata/tables/views 等其他信息模式视图、完整表达式标签、FULLTEXT、独立 DROP PRIMARY、多操作 ALTER、完整子查询、事务隔离与锁、协议和持久恢复保持缺口。
+
+未跑 make check、1009、历史长清单或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 IN 子查询括号集合形状与共同绑定诊断
 
 Confirmed（有界共同机制，`31d40397…`）：固定 MO `pkg/sql/parsers/dialect/mysql/mysql_sql.y:6092-6157` 的 `select_with_parens` 递归保留括号查询，`simple_select` 允许括号操作数位于 UNION 左右侧；`pkg/sql/plan/base_binder.go:933-976` 在标量左操作数对应 `RowSize>1` 的 IN 子查询时返回 `NewInvalidInput(subquery returns more than 1 column)`；`pkg/sql/plan/query_builder.go:3305-3340,4358-4374` 展开通配后对空投影返回 `NewParseError(No tables used)`。行值左操作数继续使用独立宽度检查。

@@ -172,7 +172,7 @@ pub(crate) fn show_index(
     })
 }
 
-fn type_name(field: &Field, show_create: bool) -> String {
+pub(crate) fn type_name(field: &Field, show_create: bool) -> String {
     let kind = &field.kind;
     let name = match (kind, show_create) {
         (Kind::Binary, _) => "binary".into(),
