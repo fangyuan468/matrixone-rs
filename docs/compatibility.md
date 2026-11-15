@@ -1,5 +1,27 @@
 # MO 替代能力矩阵
 
+Confirmed（ROUND 数值重载与精确刻度共同求值，`0e6deeb5…`）：固定 MO `list_builtIn.go` 的 ROUND 重载、`func_binary.go::generalMathMulti` 常量刻度检查、整数/浮点/DECIMAL 算法及 `base_binder.go` 的结果 scale 规则已改编到现有 Rust 标量求值 owner。
+
+Rust 在 `scalar_math.rs`、`decimal.rs` 统一有符号/无符号整数、ties-to-even 浮点及 BigDecimal half-up 精确求值，普通 SELECT、DML、JOIN 共用 `expr.rs` 入口。动态第二参数按固定 MO 在绑定阶段拒绝，空关系同样生效；NULL/CAST(NULL) 及实际 NULL 参数在执行前拒绝，PREPARE 的 NULL 推断保持。直接 INT64 字面量刻度与其他常量表达式的 DECIMAL 输出 scale 分别处理。`schema.rs::coerce` 复用现有 numeric CAST 补齐 DECIMAL→FLOAT/FLOAT32 目标列赋值。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67。
+
+最终同一 SHA256 `0e6deeb5b7b91bc43d71a31fa4daca8fe7281da786e067b91f7060ef2791ee62`（mtime `2026-11-15 15:24:56 +0800`）串行回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`function/func_math_round.test`](../compatibility/results/2026-11-15-round-overloads-math-round-regression-macos-arm64.json) | 98 | 3 | 64 | 0 | 0 | 1 / failed |
+| [`function/func_math_abs.test`](../compatibility/results/2026-11-15-round-overloads-math-abs-regression-macos-arm64.json) | 40 | 0 | 2 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`expression/case_when.sql`](../compatibility/results/2026-11-15-round-overloads-case-when-regression-macos-arm64.json) | 80 | 40 | 0 | 0 | 0 | 1 / failed |
+
+三份结果不加总，均无异常、未执行、解析或基础设施诊断。ROUND 相对第 43 块新增成功 **37**、丢失成功 **0**、新增失败 **0**；剩余第 **115、124、130** 行是既有 HAVING alias 绑定缺口，失败块逐字不变。ABS 与 CASE WHEN 的成功/失败日志均与基线逐字一致。完整证据见[回归记录](mo-regression.md#2026-11-15-round-数值重载与精确刻度共同求值)和[机器审计](../compatibility/results/2026-11-15-round-overloads-final-audit-macos-arm64.json)。
+
+六个 Rust 守护目标 **128 通过、0 失败、2 个既有条件忽略**，使用既有 8 MiB 测试栈。make build、定向 Clippy、fmt check、inventory 和 diff check 通过；inventory 为 **410 个代码文件、108448 物理行**，内核模块无环。定向 Clippy 允许既有 `collapsible_if`、`unnecessary_map_or`，未运行 `--all-targets`。
+
+`round_numeric_overload_common_evaluation_subscope_accepted=true`、`round_decimal_exact_scale_subscope_accepted=true`、`round_constant_scale_validation_subscope_accepted=true`、`round_decimal_float_assignment_subscope_accepted=true` 仅接受上述子范围；`dynamic_round_scale_support=false`、`selected_official_files_accepted=false`、`full_expression_evaluation_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。ROUND 与 CASE WHEN 未整份通过，ABS 仅含官方忽略通过。
+
+未跑 make check、1009、历史长清单、JOIN/IN/rightjoin/fullouterjoin 官方原文件或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（MO 未别名 SELECT 表达式自动列名共同格式化，`4f02b735…`）：固定 MO `pkg/sql/plan/query_builder.go::appendSelectList` 在未别名投影上剥离最外层括号并调用 `tree.String`；`pkg/sql/parsers/tree/{format,expr,constant}.go` 定义递归格式、函数名原始大小写、连续一元分隔、参数 `?` 和字符串转义。
 
 Rust 以 `labels.rs` 统一普通投影、聚合、派生关系及 JOIN 的自动标题，覆盖字面量、操作符、谓词、CASE/CAST、函数、COLLATE、CEIL/FLOOR 和子查询等当前可执行 AST。PREPARE 在参数绑定为 NULL 做类型推断前保存原始 `?` 标题；显式别名、直接列、变量标签、表达式求值、结果类型和持久 SQL 保持原规则。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v67。
@@ -21,8 +43,6 @@ Rust 以 `labels.rs` 统一普通投影、聚合、派生关系及 JOIN 的自�
 `mo_unaliased_expression_heading_common_format_subscope_accepted=true`、`aggregate_derived_join_heading_owner_subscope_accepted=true`、`prepare_parameter_heading_preservation_subscope_accepted=true` 仅接受上述子范围；`selected_official_files_accepted=false`、`full_expression_evaluation_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。完整表达式求值、执行期预处理元数据、子查询、协议和持久恢复保持缺口。
 
 未跑 make check、1009、历史长清单、JOIN/IN/rightjoin/fullouterjoin 官方原文件或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
-
-以下为各自历史候选记录，不覆盖本次验收。
 
 Confirmed（`information_schema.SCHEMATA/TABLES/VIEWS` 完整列投影，`2310f4d3…`）：固定 MO `pkg/util/sysview/predefined.go` 定义三张视图的 6/21/10 列、当前账号过滤、关系类型、下一自增值、创建时间及 creator→definer 语义。
 

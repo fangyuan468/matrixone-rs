@@ -1,5 +1,33 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 ROUND 数值重载与精确刻度共同求值
+
+Confirmed（有界共同机制，`0e6deeb5…`）：固定 MO `pkg/sql/plan/function/list_builtIn.go:7641-7769` 注册 UINT64、INT64、FLOAT64、DECIMAL64/128/256 的一参数及 INT64 刻度两参数 ROUND 重载；`func_binary.go::generalMathMulti` 拒绝常量 NULL 和非常量第二参数。`roundUint64/roundInt64/roundFloat64` 定义整数负刻度、checked 溢出、浮点 ties-to-even 及 ±308 边界，`roundDecimal64/128/256` 定义固定宽度精确刻度；`base_binder.go:2105-2124` 区分直接 INT64 字面量刻度与其他常量表达式的结果 scale。
+
+Rust 复用现有 `scalar_math.rs`、`expr.rs` 标量 owner，普通 SELECT、DML 和 JOIN 共用 `evaluate_round`。有符号整数保留 MO 负余数算法，包括 `ROUND(-1004,-2)=-1100` 与负的精确整十倍数再向下移动一档，checked 运算把溢出映射为既有 1690 错误；无符号整数在 -1..-19 十进制半向上，<=-20 返回 0；浮点使用 ties-to-even 和 MO 的刻度边界。`decimal.rs` 以 BigDecimal 精确执行 half-up ROUND，不经过浮点中间值，保留直接字面量刻度将 DECIMAL 输出 scale 限制为 `min(输入 scale, clamp(digits,0,38))`、其他常量表达式保留输入 scale、单参数 scale=0 的规则，并检查 64/128/256 位固定宽度系数。
+
+第二参数的 AST 常量 Visitor 在绑定阶段拒绝列、变量、占位符表达式、子查询及非白名单函数，因此空关系也拒绝动态刻度；实际执行前仍检查常量求值结果。`sql.rs` 在参数完成替换后检查 NULL 与 CAST(NULL) 刻度，覆盖空关系及实际 NULL 参数；PREPARE 保留既有 NULL 类型推断，`ROUND(?,?)` 可准备，执行时绑定实际值。`schema.rs::coerce` 在现有目标 CAST 边界复用 `numeric_cast::cast` 处理 DECIMAL→FLOAT/FLOAT32，修复 ROUND 结果 INSERT…SELECT 写入及后续 JOIN。Rust 使用锁定的 sqlparser 0.53 AST、行式 Cell 和 BigDecimal，未移植 MO 计划树、函数向量包装或固定宽度 Decimal 存储。无新增依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v67。
+
+最终同一 SHA256 `0e6deeb5b7b91bc43d71a31fa4daca8fe7281da786e067b91f7060ef2791ee62`（mtime `2026-11-15 15:24:56 +0800`，size 27450498）串行回放三份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`function/func_math_round.test`](../compatibility/results/2026-11-15-round-overloads-math-round-regression-macos-arm64.json) | 98 | 3 | 64 | 0 | 0 | 1 / failed |
+| [`function/func_math_abs.test`](../compatibility/results/2026-11-15-round-overloads-math-abs-regression-macos-arm64.json) | 40 | 0 | 2 | 0 | 0 | 0 / passed（含官方忽略） |
+| [`expression/case_when.sql`](../compatibility/results/2026-11-15-round-overloads-case-when-regression-macos-arm64.json) | 80 | 40 | 0 | 0 | 0 | 1 / failed |
+
+三份结果分别记录，不加总；均无未报告、上游跳过、超时、结果解析诊断或基础设施诊断。ROUND 相对第 43 块新增成功 **37**、丢失成功 **0**、新增失败 **0**，旧成功日志为最终日志的子序列。解除第 **7、8、17、18、21–23、25、26、56、61–64、96–110、236、248–252、256、275** 行失败，覆盖数值重载、极值、常量表达式刻度、精确 DECIMAL scale、算术组合、FLOAT 写入和 JOIN。剩余第 **115、124、130** 行的 SQL、expected、actual 与基线逐字一致，均是 HAVING 对 SELECT alias 的绑定缺口，不计为 ROUND 求值失败。官方动态列刻度用例继续处于忽略块，当前按固定 MO 拒绝动态第二参数。
+
+ABS 的 success/error 日志与第 43 块逐字一致，tester exit 0，仅含官方忽略通过；CASE WHEN 的 success/error 日志也逐字一致，40 条剩余失败保持原表达式求值与类型缺口。完整 SQL、逐语句比较、产物哈希和旧候选隔离说明见[机器审计](../compatibility/results/2026-11-15-round-overloads-final-audit-macos-arm64.json)。
+
+最终 Rust 最小守护为 **128 通过/0 失败/2 个既有条件忽略**：lib 101/1、aggregate 10、decimal_columns 2/1、format_math 9、numeric_cast 2、sql_prepare 4。新增覆盖空关系动态/NULL 刻度、实际 NULL 参数、PREPARE、有符号/无符号溢出、DECIMAL 精确刻度、FLOAT/DOUBLE 写入和 JOIN。统一使用既有 `RUST_MIN_STACK=8388608`，未删除或放宽测试，默认测试线程栈问题仍未关闭。
+
+make build、定向 Clippy、fmt check、make inventory 和 diff check 通过，回放后二进制 SHA256 不变；inventory 为 **410 个代码文件、108448 物理行**，内核模块无环。定向 Clippy 使用 `-D warnings` 并允许既有 `collapsible_if`、`unnecessary_map_or`，未运行 `--all-targets`。官方 case/result/resources 未改，官方源码仅有既有未跟踪 `.worktrees/`；tester 仅保留既有 `RSMetaData.java` 补丁。
+
+`round_numeric_overload_common_evaluation_subscope_accepted=true`、`round_decimal_exact_scale_subscope_accepted=true`、`round_constant_scale_validation_subscope_accepted=true`、`round_decimal_float_assignment_subscope_accepted=true` 仅接受上述子范围；`dynamic_round_scale_support=false`、`func_math_round_official_file_strict_accepted=false`、`case_when_official_file_strict_accepted=false`、`selected_official_files_accepted=false`，ABS 仅含官方忽略通过。`full_expression_evaluation_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。HAVING alias、完整表达式求值、完整子查询、执行期预处理元数据、协议和持久恢复保持缺口。
+
+未跑 make check、1009、历史长清单、JOIN/IN/rightjoin/fullouterjoin、information_schema/system_table 或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 MO 未别名 SELECT 表达式自动列名共同格式化
 
 Confirmed（有界共同机制，`4f02b735…`）：固定 MO `pkg/sql/plan/query_builder.go::appendSelectList` 对显式别名使用 `Origin()`、直接列使用 `ColNameOrigin()`，其他未别名表达式剥离最外层 `ParenExpr` 后以 `tree.String(expr, dialect.MYSQL)` 生成 heading；`pkg/sql/parsers/tree/format.go`、`expr.go` 和 `constant.go` 定义递归括号、操作符、函数名原始大小写、连续一元分隔、`ParamExpr=?` 及字符串转义。

@@ -103,6 +103,201 @@ fn format_composes_with_scalar_math_and_preserves_integer_rounding() {
 }
 
 #[test]
+fn round_unifies_decimal_float_and_integer_overloads() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    let result = sql(
+        &mut session,
+        "SELECT ROUND(5.5),ROUND(-5.5),ROUND(5.64,1),ROUND(5.64,2),ROUND(5.64,-1),ROUND(5.64,-2),ROUND(1.000,2),ROUND(SIN(0.45),COS(0.8))",
+    );
+    assert_eq!(
+        result.rows,
+        vec![vec![
+            Cell::Decimal("6".into()),
+            Cell::Decimal("-6".into()),
+            Cell::Decimal("5.6".into()),
+            Cell::Decimal("5.64".into()),
+            Cell::Decimal("10".into()),
+            Cell::Decimal("0".into()),
+            Cell::Decimal("1.00".into()),
+            Cell::Float(0.4),
+        ]]
+    );
+    assert_eq!(
+        result
+            .columns
+            .iter()
+            .map(|column| column.scale)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(0),
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(0),
+            Some(0),
+            Some(2),
+            None,
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT ROUND(111,-10),ROUND(-1004,-2),ROUND(-1000,-1),ROUND(-5000111000111000155,-1),ROUND(15000111000111000155,-1),ROUND(18446744073709551614,-1),ROUND(4,-4294967200),ROUND(1e0,-309),ROUND(1e1,308),ROUND(CAST(1.25 AS DOUBLE),1)"
+        )
+        .rows,
+        vec![vec![
+            Cell::Int(0),
+            Cell::Int(-1100),
+            Cell::Int(-1010),
+            Cell::Int(-5000111000111000160),
+            Cell::UInt(15000111000111000160),
+            Cell::UInt(18446744073709551610),
+            Cell::Int(0),
+            Cell::Float(0.0),
+            Cell::Float(10.0),
+            Cell::Float(1.2),
+        ]]
+    );
+
+    sql(
+        &mut session,
+        "CREATE TABLE round_values(id INT PRIMARY KEY,qty DECIMAL(16,6),dps TINYINT UNSIGNED)",
+    );
+    sql(&mut session, "INSERT INTO round_values VALUES(1,1.1325,3)");
+    let result = sql(
+        &mut session,
+        "SELECT ROUND(qty,3),ROUND(qty,100),ROUND(qty,COS(0.8)) FROM round_values",
+    );
+    assert_eq!(
+        result.rows,
+        vec![vec![
+            Cell::Decimal("1.133".into()),
+            Cell::Decimal("1.132500".into()),
+            Cell::Decimal("1.100000".into()),
+        ]]
+    );
+    assert_eq!(
+        result
+            .columns
+            .iter()
+            .map(|column| column.scale)
+            .collect::<Vec<_>>(),
+        vec![Some(3), Some(6), Some(6)]
+    );
+    assert_eq!(
+        session
+            .execute("SELECT ROUND(?,?)", &[Cell::Int(15), Cell::Int(-1)], false)
+            .unwrap()
+            .rows,
+        vec![vec![Cell::Int(20)]]
+    );
+    assert_eq!(
+        session
+            .execute("SELECT ROUND(?,?)", &[], true)
+            .unwrap()
+            .parameters,
+        2
+    );
+}
+
+#[test]
+fn round_decimal_results_assign_to_float_columns_and_join() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    for statement in [
+        "CREATE TABLE round_left(a INT,b FLOAT,c DOUBLE)",
+        "CREATE TABLE round_right(a INT,b FLOAT,c DOUBLE)",
+        "INSERT INTO round_left SELECT ROUND(12124.413),ROUND(-4213.413),ROUND(-4213.413)",
+        "INSERT INTO round_left SELECT ROUND(12124.123),ROUND(-42413.409),ROUND(-42413.409)",
+        "INSERT INTO round_right SELECT ROUND(14124.413),ROUND(-4213.413),ROUND(-4213.413)",
+        "INSERT INTO round_right SELECT ROUND(984798.123),ROUND(-980.409),ROUND(-980.409)",
+    ] {
+        sql(&mut session, statement);
+    }
+    assert_eq!(
+        sql(&mut session, "SELECT a,b,c FROM round_left").rows,
+        vec![
+            vec![Cell::Int(12124), Cell::Float(-4213.), Cell::Float(-4213.)],
+            vec![Cell::Int(12124), Cell::Float(-42413.), Cell::Float(-42413.)],
+        ]
+    );
+    assert_eq!(
+        sql(
+            &mut session,
+            "SELECT round_left.a,round_right.a FROM round_left JOIN round_right ON ROUND(round_left.b)=ROUND(round_right.b)"
+        )
+        .rows,
+        vec![vec![Cell::Int(12124), Cell::Int(14124)]]
+    );
+}
+
+#[test]
+fn round_rejects_dynamic_scales_and_checked_integer_overflow() {
+    let fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(
+        &mut session,
+        "CREATE TABLE round_scales(value DECIMAL(16,6),digits INT)",
+    );
+    sql(&mut session, "INSERT INTO round_scales VALUES(1.1325,3)");
+    sql(
+        &mut session,
+        "CREATE TABLE empty_round_scales(value DECIMAL(16,6),digits INT)",
+    );
+    sql(&mut session, "SET @digits='3'");
+    for query in [
+        "SELECT ROUND(value,digits) FROM round_scales",
+        "SELECT ROUND(value,digits) FROM empty_round_scales",
+        "SELECT ROUND(1,NULL)",
+        "SELECT ROUND(1,CAST(NULL AS SIGNED))",
+        "SELECT ROUND(value,NULL) FROM empty_round_scales",
+        "SELECT ROUND(value,CAST(NULL AS SIGNED)) FROM empty_round_scales",
+        "SELECT ROUND(1,@digits)",
+    ] {
+        let error = session.execute(query, &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (20203, "HY000"), "{query}");
+        assert_eq!(
+            error.message,
+            "invalid argument the second argument of the round, bad value not const"
+        );
+    }
+    let error = session
+        .execute(
+            "SELECT ROUND(value,?) FROM empty_round_scales",
+            &[Cell::Null],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!((error.code, error.state), (20203, "HY000"));
+    assert_eq!(
+        error.message,
+        "invalid argument the second argument of the round, bad value not const"
+    );
+    for (query, kind) in [
+        (
+            "SELECT ROUND(CAST(9223372036854775807 AS SIGNED),-1)",
+            "int64",
+        ),
+        (
+            "SELECT ROUND(CAST(-9223372036854775808 AS SIGNED),-1)",
+            "int64",
+        ),
+        (
+            "SELECT ROUND(CAST(18446744073709551615 AS UNSIGNED),-1)",
+            "uint64",
+        ),
+    ] {
+        let error = session.execute(query, &[], false).unwrap_err();
+        assert_eq!((error.code, error.state), (1690, "22001"), "{query}");
+        assert_eq!(
+            error.message,
+            format!("data out of range: data type {kind}, ROUND")
+        );
+    }
+}
+
+#[test]
 fn math_conversion_errors_and_failed_writes_remain_atomic() {
     let fixture = Fixture::new();
     let mut session = fixture.session();
@@ -133,7 +328,6 @@ fn math_conversion_errors_and_failed_writes_remain_atomic() {
         "SELECT CEIL(1.2)",
         "SELECT CEIL(1,2)",
         "SELECT FLOOR(1 TO DAY)",
-        "SELECT ROUND(1,2)",
         "SELECT SIN(TRUE)",
         "SELECT SIN(1,2)",
         "SELECT CEIL('0x1p2')",
@@ -262,7 +456,7 @@ fn abs_rejects_boolean_inputs_and_comparison_projection_preserves_view_types() {
         "SELECT ABS(-100)>ABS(-102),ABS(-100)<>ABS(100),'a'<>'b',id=id FROM numbers",
     );
     assert!(result.columns.iter().all(|column| column.kind == "boolean"));
-    assert_eq!(result.columns[1].name, "abs(-100) != abs(100)");
+    assert_eq!(result.columns[1].name, "ABS(-100) != ABS(100)");
     assert_eq!(result.columns[2].name, "a != b");
     assert_eq!(
         result.rows,

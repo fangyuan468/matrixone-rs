@@ -331,6 +331,50 @@ pub(crate) fn abs(value: Cell, kind: &Kind) -> Result<Cell> {
     cast(value, kind)
 }
 
+pub(crate) fn round(value: Cell, kind: &Kind, digits: i64) -> Result<Cell> {
+    let Kind::Decimal(precision, output_scale) = kind else {
+        unreachable!("DECIMAL ROUND requires a decimal result")
+    };
+    let value = match value {
+        Cell::Int(value) => value.to_string(),
+        Cell::UInt(value) => value.to_string(),
+        Cell::Text(value) | Cell::Decimal(value) => value,
+        _ => {
+            return Err(Error::unsupported(
+                "DECIMAL ROUND input type is not implemented",
+            ));
+        }
+    };
+    let number = parse(&value)?.ok_or_else(|| bad("invalid DECIMAL ROUND input"))?;
+    let (_, input_scale) = number.as_bigint_and_exponent();
+    let (minimum, maximum, bits) = if *precision <= 18 {
+        (-18, 19, 64)
+    } else if *precision <= 38 {
+        (-38, 39, 128)
+    } else {
+        (-65, 65, 256)
+    };
+    let digits = digits.clamp(minimum, maximum);
+    let rounded = if digits >= input_scale {
+        number
+    } else {
+        number.with_scale_round(digits, RoundingMode::HalfUp)
+    };
+    // MO's isConst flag controls the fixed-width representation. Text cells
+    // instead carry their display scale explicitly, so normalize exactly once.
+    let rounded = rounded.with_scale(*output_scale as i64);
+    let (coefficient, _) = rounded.as_bigint_and_exponent();
+    let bound = bigdecimal::num_bigint::BigInt::from(1u8) << (bits - 1);
+    if coefficient < -&bound || coefficient >= bound {
+        return Err(Error::new(
+            1690,
+            "22001",
+            format!("data out of range: data type decimal{bits}, ROUND"),
+        ));
+    }
+    Ok(Cell::Decimal(format!("{rounded:.output_scale$}")))
+}
+
 pub(crate) fn coerce(value: Cell, precision: usize, scale: usize) -> Result<Cell> {
     let value = match value {
         Cell::Int(value) => value.to_string(),
@@ -483,6 +527,32 @@ mod tests {
             compare(&Cell::Decimal("1.00".into()), &Cell::Int(1)).unwrap(),
             Ordering::Equal
         );
+    }
+
+    #[test]
+    fn round_preserves_literal_and_dynamic_result_scales() {
+        for (input, input_kind, output_kind, digits, expected) in [
+            ("5.64", (18, 2), (18, 1), 1, "5.6"),
+            ("5.64", (18, 2), (18, 0), -1, "10"),
+            ("1.132500", (16, 6), (16, 3), 3, "1.133"),
+            ("1.132500", (16, 6), (16, 6), 3, "1.133000"),
+            ("1.2345", (5, 4), (5, 4), 2, "1.2300"),
+            ("99999", (5, 0), (5, 0), -1, "100000"),
+        ] {
+            let (precision, input_scale) = input_kind;
+            let (output_precision, output_scale) = output_kind;
+            assert_eq!(precision, output_precision);
+            let value = coerce(Cell::Text(input.into()), precision, input_scale).unwrap();
+            assert_eq!(
+                round(
+                    value,
+                    &Kind::Decimal(output_precision, output_scale),
+                    digits
+                )
+                .unwrap(),
+                Cell::Decimal(expected.into())
+            );
+        }
     }
 
     #[test]

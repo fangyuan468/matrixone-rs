@@ -1930,6 +1930,35 @@ fn compile_with_legacy_strings(
     if let ControlFlow::Break(error) = VisitMut::visit(&mut statement, &mut bind) {
         return Err(error);
     }
+    if !prepare {
+        struct NullRoundScale;
+        impl Visitor for NullRoundScale {
+            type Break = Error;
+
+            fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Error> {
+                let Expr::Function(function) = expr else {
+                    return ControlFlow::Continue(());
+                };
+                if !function.name.to_string().eq_ignore_ascii_case("round") {
+                    return ControlFlow::Continue(());
+                }
+                let Ok(values) = crate::bind::args(function) else {
+                    return ControlFlow::Continue(());
+                };
+                if values.len() == 2
+                    && let Err(error) = crate::scalar_math::validate_null_scale(values[1])
+                {
+                    return ControlFlow::Break(error);
+                }
+                ControlFlow::Continue(())
+            }
+        }
+        // Preparation replaces placeholders with NULL for inference. Check
+        // actual statements after binding so empty relations cannot skip it.
+        if let ControlFlow::Break(error) = statement.visit(&mut NullRoundScale) {
+            return Err(error);
+        }
+    }
     let count = bind.count;
     if !prepare && count != params.len() {
         return Err(bad("parameter count mismatch"));

@@ -1039,11 +1039,20 @@ pub(crate) fn eval(
                 }
                 name if crate::scalar_math::supports(name) => {
                     let kind = crate::bind::validate_expr_in(expr, schema, context)?;
-                    let values = values
+                    let scale = if name == "round" && values.len() == 2 {
+                        values.get(1).copied()
+                    } else {
+                        None
+                    };
+                    let evaluated = values
                         .iter()
                         .map(|value| crate::string_functions::numeric_value(value, &recurse))
                         .collect::<Result<Vec<_>>>()?;
-                    crate::scalar_math::evaluate(name, values, &kind)
+                    if name == "round" {
+                        crate::scalar_math::evaluate_round(evaluated, scale, &kind)
+                    } else {
+                        crate::scalar_math::evaluate(name, evaluated, &kind)
+                    }
                 }
                 "mod" if values.len() == 2 => {
                     let kind = crate::bind::validate_expr_in(expr, schema, context)?;

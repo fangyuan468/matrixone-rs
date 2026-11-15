@@ -1,0 +1,380 @@
+{
+  "date": "2026-11-15",
+  "scope": "ROUND有符号/无符号整数、浮点与DECIMAL重载、精确结果刻度、常量第二参数校验及SELECT/DML/JOIN共同求值",
+  "conclusion": "Confirmed（有界共同机制）：固定MO重载、generalMathMulti、base_binder刻度规则和整数/浮点/DECIMAL算法已改编到现有Rust表达式owner。最终ROUND为98/3/64，相对第43块新增成功37、丢失成功0、新增失败0；剩余115、124、130为既有HAVING别名缺口。ABS含官方忽略通过且CASE WHEN日志不变。ROUND与CASE WHEN未整份通过；动态刻度按固定MO拒绝，完整表达式、wire与持久恢复未验收。",
+  "base_head": "8a7d4fcf12da1249ec181952fd56386079a507e6",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "0e6deeb5b7b91bc43d71a31fa4daca8fe7281da786e067b91f7060ef2791ee62",
+  "binary_mtime_at_official_run": "2026-11-15 15:24:56 +0800",
+  "binary_size": 27450498,
+  "binary_sha256_after_official_run_identical": true,
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "persistent_format_change": "无。复用现有Cell、Schema与行式存储；最大存储格式保持v67，无新增依赖、执行器、ABI、wire或spill。",
+  "mo_source_functions": {
+    "pkg/sql/plan/function/list_builtIn.go:7641-7769": "ROUND注册有符号/无符号整数、FLOAT64和DECIMAL64/128/256的一参数及INT64刻度两参数重载。",
+    "pkg/sql/plan/function/func_binary.go:165-176": "generalMathMulti在读取刻度前拒绝const NULL和非常量第二参数，并返回invalid argument ... not const。",
+    "pkg/sql/plan/function/func_binary.go:557-651": "roundUint64、roundInt64和roundFloat64定义负刻度、checked溢出、ties-to-even及±308边界。",
+    "pkg/sql/plan/function/func_binary.go:828-879": "roundDecimal64/128/256分别把刻度限制在[-18,19]、[-38,39]、[-65,65]并调用固定宽度Decimal.Round。",
+    "pkg/sql/plan/base_binder.go:2105-2124": "单参数DECIMAL结果scale为0；直接INT64字面量刻度将结果scale限制为min输入scale与clamp(digits,0,38)，其他常量表达式保留输入scale。",
+    "pkg/container/types/decimal.go:1553-1604,1744+": "Decimal64/128/256到浮点的转换基准。",
+    "pkg/sql/plan/function/func_cast.go:4274-4350,4856+": "DECIMAL到FLOAT32/FLOAT64的目标CAST及float32范围检查。"
+  },
+  "rust_adaptation": {
+    "crates/kernel/src/scalar_math.rs": "统一ROUND一到两参数绑定、常量刻度Visitor、空关系动态刻度拒绝、有符号/无符号checked整数、ties-to-even浮点及DECIMAL分派。Rust以i64/u64 checked_add/sub把MO溢出panic映射为既有1690错误。",
+    "crates/kernel/src/decimal.rs": "以BigDecimal精确刻度执行half-up ROUND，保留字面量/常量表达式结果scale差异并检查64/128/256位固定宽度系数；不经过浮点中间值。",
+    "crates/kernel/src/expr.rs": "普通SELECT、DML和JOIN既有标量求值入口共同调用evaluate_round，第二参数AST仅用于常量校验。",
+    "crates/kernel/src/sql.rs": "实际语句在参数替换后、执行前检查NULL及CAST(NULL)刻度，空关系不会跳过；PREPARE保留NULL推断，因此ROUND(?,?)可准备而实际NULL参数被拒绝。",
+    "crates/kernel/src/schema.rs": "在现有目标列CAST边界复用numeric_cast处理DECIMAL到FLOAT/FLOAT32，覆盖INSERT SELECT及后续JOIN。",
+    "crates/kernel/tests/format_math.rs": "覆盖重载、精确刻度、极值、溢出、动态/NULL刻度、空关系、PREPARE、FLOAT/DOUBLE写入及JOIN。"
+  },
+  "accepted_semantics": {
+    "round_numeric_overload_common_evaluation_subscope_accepted": true,
+    "round_decimal_exact_scale_subscope_accepted": true,
+    "round_constant_scale_validation_subscope_accepted": true,
+    "round_decimal_float_assignment_subscope_accepted": true,
+    "dynamic_round_scale_support": false,
+    "func_math_round_official_file_strict_accepted": false,
+    "case_when_official_file_strict_accepted": false,
+    "func_math_abs_official_file_strict_accepted": false,
+    "func_math_abs_official_file_with_upstream_ignored_accepted": true,
+    "selected_official_files_accepted": false,
+    "full_expression_evaluation_support": false,
+    "full_subquery_support": false,
+    "full_prepared_execute_wire_metadata_verified": false,
+    "full_wire_metadata_verified": false,
+    "full_persistent_recovery_verified": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "function/func_math_round.test",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope function/func_math_round.test --fixture-user dump --label gg-round-overloads-final3-round-20261115",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 165,
+        "success": 98,
+        "failed": 3,
+        "ignored": 64,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_round.test",
+        "total": 165,
+        "success": 98,
+        "failed": 3,
+        "ignored": 64,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-round-overloads-final3-round-20261115",
+      "record": "compatibility/results/2026-11-15-round-overloads-math-round-regression-macos-arm64.json",
+      "case_sha256": "0d26d5977def14c032788cf49887a15900d1d5c83c7a8d9e70e515930df48bc2",
+      "result_sha256": "723307035be71952a2246023917f8b2e2c46deef62f309df152acae510690eb1",
+      "case_result_sha256": "51bc1e6880ba85c6afbea3b954f6b95eda0764d807cc1b5a7ae266fe609370f3",
+      "artifact_sha256": {
+        "error.txt": "78c9040c93370f27958f487dceb49c1db4a945ef94c992d5fc89a38c47f3cb39",
+        "first-mismatches.json": "51b05cc863ad9206f6c07752e4763fb3bbb49a7434a490bd4d131bbd0f69a0bc",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "4a18cbabb11226889730799b804c71e8f0b98174f42d4af1f19cbc0461a07d28",
+        "server.log": "02ca6806086879d2fd32509d05039200f6ec115f7d93c7d71aac4695994d8275",
+        "success.txt": "e5d8510f55d895f08fd5f927e4162a1803fe4e35b3caf8d2351efcf960a97540",
+        "summary.json": "b1ca71d0e61db5a890f91875551f4be1b880672a0a1a4044a350ba52e9bdd1c4",
+        "tester.log": "891035d5790e2cbd4edb1a969b8b12d7b499ee9d0ce633e7c68ca8da6c9cf4f9",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "function/func_math_abs.test",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope function/func_math_abs.test --fixture-user dump --label gg-round-overloads-final3-abs-20261115",
+      "runner_exit": 0,
+      "status": "passed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 42,
+        "success": 40,
+        "failed": 0,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/function/func_math_abs.test",
+        "total": 42,
+        "success": 40,
+        "failed": 0,
+        "ignored": 2,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-round-overloads-final3-abs-20261115",
+      "record": "compatibility/results/2026-11-15-round-overloads-math-abs-regression-macos-arm64.json",
+      "case_sha256": "be5dbaa6702de5f050922475a8111c291d02dbe7d55afd5ce74d4fbe866db741",
+      "result_sha256": "5f89ff64568844967272d73aa18f97d4fe67de22842e8c55cde7c250ae9d4b69",
+      "case_result_sha256": "a7125e976516d47345c4cc3eadbfc3d5f165ca94fd512f6f3ec2411e6b7d86c7",
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "4a4cb5c386eb1fd88739513a2f4518d42501a1ed928d7941f820196500cebf3e",
+        "server.log": "8551360d5bcae3c86aed600884d5618c2e8fd38ae11a5a63a724eb7a7a08a54b",
+        "success.txt": "d4e16de97eceebd40340809c0778f2fd226d6822f1444bf36093c355373b3f62",
+        "summary.json": "280952233fc8b5fbc8a7b81c1d8f620ae51b26aed28c6e382f50ed2cc2b389e2",
+        "tester.log": "ad850f86316356b5d820f37d1ca506a409b014b2042c0aa550dd092b152bf7d6",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "expression/case_when.sql",
+      "command": "rtk proxy python3 scripts/mo_regression.py --mo-source /Users/fangyuan/code/matrixone --scope expression/case_when.sql --fixture-user dump --label gg-round-overloads-final3-case-when-20261115",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 120,
+        "success": 80,
+        "failed": 40,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "file_summary": {
+        "file": "cases/expression/case_when.sql",
+        "total": 120,
+        "success": 80,
+        "failed": 40,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-round-overloads-final3-case-when-20261115",
+      "record": "compatibility/results/2026-11-15-round-overloads-case-when-regression-macos-arm64.json",
+      "case_sha256": "5ccbf6f2ea06e850e5261fb1095502da29d30d4acb342a2afe08dafb582b0e58",
+      "result_sha256": "d74a4143eaa08bb7a8b6b65dfacb001286649d767a4cffbec44550948c934642",
+      "case_result_sha256": "562ac9e88d84b36fe945d8233a8096fbd08d88877f68702ec08271f05c454f85",
+      "artifact_sha256": {
+        "error.txt": "b1cf8faf2c8a8981007ed8c0a09cbbb704b4da388a67b38a9d47dbadcb234663",
+        "first-mismatches.json": "6f3206eb5fd7dcae79e81a970c8e40d906295b0248b906c2cf079f29d8fb9507",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "ca4e0465cdc03423b7754ba2eb5608d3d089406d39dfbfc0099787b919727c4e",
+        "server.log": "a1a2f72439f2d52d09a1c1a0b3ce1a509f4f0c006fce04064c547d507e80e5ae",
+        "success.txt": "5f486495023a1355e88bbeeee97c12166e14f40b809d8cf98fd6d9eebd44217f",
+        "summary.json": "6ceeb7a5c3ea5285a1a7bcd7d8fb508dcc880bea0b1ed34fcfdc8c5596b45829",
+        "tester.log": "2b3a9144319cd9b781df00af442b20ac08dced5f6b23e4298bb6287a72a2cd06",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "official_comparisons": {
+    "function/func_math_round.test": {
+      "baseline_evidence": "target/mo-regression/gg-expression-headings-final-math-round-20261115",
+      "final_evidence": "target/mo-regression/gg-round-overloads-final3-round-20261115",
+      "success_log_identical": false,
+      "error_log_identical": false,
+      "baseline_success_subsequence": true,
+      "lost_success_statements": 0,
+      "added_success_statements": 37,
+      "resolved_failure_rows": [
+        7,
+        8,
+        17,
+        18,
+        21,
+        22,
+        23,
+        25,
+        26,
+        56,
+        61,
+        62,
+        63,
+        64,
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110,
+        236,
+        248,
+        249,
+        250,
+        251,
+        252,
+        256,
+        275
+      ],
+      "new_failure_rows": [],
+      "changed_remaining_failure_rows": [],
+      "remaining_failure_rows": [
+        115,
+        124,
+        130
+      ],
+      "common_failure_blocks_byte_identical": true,
+      "remaining_failure_details": [
+        {
+          "row": 115,
+          "sql": "SELECT a, 0.1*0+1 r2, SUM(1) r1 FROM t1 WHERE a = 1 GROUP BY a HAVING r1>1 AND r2=1;",
+          "actual": "SQL syntax error: column \"r1\" must appear in the GROUP BY clause or be used in an aggregate function"
+        },
+        {
+          "row": 124,
+          "sql": "SELECT a, ROUND(sin(100)*10) r2, SUM(1) r1 FROM t1 WHERE a = 1\nGROUP BY a HAVING SUM(1)>1 AND ROUND(sin(100)*10)<=2 ORDER BY a+r2+r1;",
+          "actual": "SQL syntax error: column \"r2\" must appear in the GROUP BY clause or be used in an aggregate function"
+        },
+        {
+          "row": 130,
+          "sql": "SELECT SUM(a)*SUM(b) AS d FROM t1 WHERE a=1 GROUP BY c HAVING d > 0;",
+          "actual": "SQL syntax error: column \"d\" must appear in the GROUP BY clause or be used in an aggregate function"
+        }
+      ]
+    },
+    "function/func_math_abs.test": {
+      "baseline_evidence": "target/mo-regression/gg-expression-headings-final-math-abs-20261115",
+      "final_evidence": "target/mo-regression/gg-round-overloads-final3-abs-20261115",
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "lost_success_statements": 0,
+      "added_success_statements": 0,
+      "new_failure_rows": []
+    },
+    "expression/case_when.sql": {
+      "baseline_evidence": "target/mo-regression/gg-expression-headings-final-case-when-20261115",
+      "final_evidence": "target/mo-regression/gg-round-overloads-final3-case-when-20261115",
+      "success_log_identical": true,
+      "error_log_identical": true,
+      "lost_success_statements": 0,
+      "added_success_statements": 0,
+      "new_failure_rows": [],
+      "remaining_failure_rows": [
+        11,
+        15,
+        16,
+        17,
+        19,
+        21,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        43,
+        69,
+        89,
+        91,
+        180,
+        189,
+        197,
+        206,
+        211,
+        219,
+        223,
+        232,
+        236,
+        243,
+        246,
+        249,
+        252,
+        255,
+        260,
+        261,
+        269,
+        278,
+        280,
+        285,
+        286,
+        292,
+        293,
+        294
+      ]
+    }
+  },
+  "rust_validation": {
+    "library_and_shared_suites": {
+      "passed": 128,
+      "failed": 0,
+      "ignored": 2,
+      "command": "RUST_MIN_STACK=8388608 rtk proxy cargo test -p mors-kernel --lib --test format_math --test decimal_columns --test aggregate --test numeric_cast --test sql_prepare --locked",
+      "suites": {
+        "lib": {
+          "passed": 101,
+          "ignored": 1
+        },
+        "aggregate": {
+          "passed": 10,
+          "ignored": 0
+        },
+        "decimal_columns": {
+          "passed": 2,
+          "ignored": 1
+        },
+        "format_math": {
+          "passed": 9,
+          "ignored": 0
+        },
+        "numeric_cast": {
+          "passed": 2,
+          "ignored": 0
+        },
+        "sql_prepare": {
+          "passed": 4,
+          "ignored": 0
+        }
+      },
+      "note": "六个目标合计128通过、2个既有条件忽略；不与开发期单目标重跑加总。"
+    },
+    "default_test_thread_stack": "最终守护使用既有RUST_MIN_STACK=8388608；未删除或放宽测试，未宣称默认测试线程栈问题已修复。",
+    "make_build": "passed",
+    "clippy": "cargo clippy -p mors-kernel --lib --test format_math --locked -- -D warnings -A clippy::collapsible_if -A clippy::unnecessary_map_or：passed",
+    "fmt_check": "passed",
+    "inventory": "410个代码文件，108448物理行；cgo/C ABI边界及Rust模块无环检查通过",
+    "diff_check": "passed"
+  },
+  "development_corrections": [
+    "首候选ROUND为93/8，确认5条DECIMAL ROUND到FLOAT写入/JOIN失败来自schema::coerce共同分派缺口；复用numeric_cast补齐后不作为最终验收候选。",
+    "第二候选ROUND为98/3；随后空表窄测发现动态与常量NULL刻度会跳过逐行检查，新增绑定及实际参数替换后的编译校验并重新生成最终候选。",
+    "开发期一次空表NULL刻度测试按预期失败，实际返回空Reply；修正后同一测试通过。所有旧候选结果均不并入最终计数。"
+  ],
+  "not_run": [
+    "make check",
+    "1009",
+    "--all-targets严格Clippy",
+    "JOIN/IN/rightjoin/fullouterjoin及information_schema/system_table官方原文件",
+    "完整表达式求值、完整子查询、动态ROUND刻度、执行期PREPARE及wire元数据验收",
+    "真实断电/满盘及全部旧reader恢复矩阵"
+  ]
+}

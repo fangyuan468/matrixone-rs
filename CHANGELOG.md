@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — ROUND 数值重载与精确刻度共同求值
+
+- Added/Changed：对照固定 MO `list_builtIn.go` ROUND 重载、`func_binary.go::generalMathMulti` 与整数/浮点/DECIMAL 算法、`base_binder.go` 结果 scale 规则，在现有标量求值 owner 统一有符号/无符号整数、ties-to-even 浮点及 BigDecimal half-up 精确 ROUND。普通 SELECT、DML、JOIN 共用入口；动态第二参数在绑定期拒绝，NULL/CAST(NULL) 和实际 NULL 参数在执行前拒绝，空关系覆盖且 PREPARE 推断保持。DECIMAL 区分直接 INT64 字面量与其他常量表达式的输出 scale，检查固定宽度系数；目标列 CAST 边界补齐 DECIMAL→FLOAT/FLOAT32。无新增依赖、ABI、wire、spill 或格式变化，最大格式保持 v67。
+- Validation：同一 SHA256 `0e6deeb5…` 串行回放未改官方原文件，`function/func_math_round.test` **98 成功/3 失败/64 官方忽略/0 异常/0 未执行**，相对第 43 块新增成功 37、丢失成功 0、新增失败 0，剩余第 115、124、130 行为既有 HAVING alias 缺口；`function/func_math_abs.test` **40/0/2/0/0** 含官方忽略通过，`expression/case_when.sql` **80/40/0/0/0**，两份成功及失败日志均与基线逐字一致。三份均 0 解析及基础设施诊断，结果不加总。六个 Rust 守护目标 **128 通过、2 个既有条件忽略**，使用既有 8 MiB 栈。make build、定向 Clippy、fmt、inventory、diff check 通过，inventory 为 410 个代码文件、108448 行，内核模块无环。[逐文件结果与审计](docs/mo-regression.md#2026-11-15-round-数值重载与精确刻度共同求值)。
+- Limitations：`round_numeric_overload_common_evaluation_subscope_accepted=true`、`round_decimal_exact_scale_subscope_accepted=true`、`round_constant_scale_validation_subscope_accepted=true`、`round_decimal_float_assignment_subscope_accepted=true` 仅接受上述子范围；`dynamic_round_scale_support=false`、`selected_official_files_accepted=false`、`full_expression_evaluation_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。ROUND 与 CASE WHEN 未整份通过，ABS 仅含官方忽略通过。定向 Clippy 允许既有 `collapsible_if`、`unnecessary_map_or`，未跑 --all-targets、make check、1009、JOIN/IN/rightjoin/fullouterjoin 或历史长清单；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — MO 未别名 SELECT 表达式自动列名共同格式化
 
 - Added/Changed：对照固定 MO `query_builder.go::appendSelectList`、`tree.String`、`ParamExpr/UnaryExpr/FuncExpr.Format` 和 `FormatString`，新增 `labels.rs` 统一递归生成未别名表达式标题；普通投影、聚合、派生关系与 JOIN 共用入口，显式别名、直接列及变量标签保持原规则。覆盖字符串转义、操作符、谓词、CASE/CAST、函数大小写、DISTINCT、COLLATE、CEIL/FLOOR、十六进制/位字面量和子查询；最外层括号剥离，连续一元操作符保留分隔空格。PREPARE 在参数绑定为 NULL 做类型推断前保留原始 `?` 标题，实际参数值与求值不变。删除 conditional/numeric_cast/string_functions/query 中的分散标签实现，无新增依赖、ABI、wire、spill 或格式变化，最大格式保持 v67。
