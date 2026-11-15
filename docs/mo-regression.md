@@ -1,5 +1,32 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 非唯一二级索引两阶段校验与分批维护
+
+Confirmed（有界共同机制，`886007ce…`）：固定 MO `pkg/sql/colexec/preinsertsecondaryindex/preinsertsecondaryindex.go::Call` 每次消费一个输入 batch，复用缓冲投影普通二级索引键、主键及 UPDATE rowid；`multi_update/multi_update.go::update/updateOneBatch` 对每个 batch 遍历主表、唯一索引和普通二级索引，先执行 DeleteCols 再执行 InsertCols，`insert.go::insert_secondary_index_table` 复用该批写路径。`s3writer_delegate.go` 的 Insert/Delete 写阈值为 64 MiB，`objectio/const.go::BlockMaxRows=8192`。
+
+Rust 使用行式 `Cell/Row`、redb `secondary_indexes_v1` 和同事务 staged write，没有可搬移的 MO 向量 batch、隐藏索引表、S3 writer 或计划树。本块只借用逐批投影和有界缓冲机制：`indexes.rs::prepare` 对小语句保留原全量 `Changes`；纯非唯一索引语句的累计键字节超过 16 MiB 或增删项超过 100000 时，释放已收集的索引增量，重新对完整语句执行两阶段校验。含唯一索引的语句继续返回原 `secondary index write exceeds local-alpha budget`，DDL reshape/backfill 预算不变。
+
+完整校验要求旧索引项存在；新键若已存在，只允许等于同一行即将删除的旧键。应用阶段逐个索引、按 4096 个行变更分块，单块最多 8192 条增删项，先删后插。批路径完整校验后在旧行仍可读取时维护全部索引，再写行；小路径仍先写行后应用已准备索引。所有阶段由同一事务提交，应用阶段不响应迟到取消，保持原写路径语义。行变更及其既有写预算仍在原 owner 中，本块不宣称完整流式 DML、spill 或无限语句。
+
+最终同一 SHA256 `886007ceb22652bb597ca3097d1984aa94371cf5e7993633218e389509c1ceec`（mtime `2026-11-15 10:16:05 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-index-batch-subquery-with-in-final-regression-macos-arm64.json) | 708 | 6 | 21 | 0 | 0 | 1 / failed |
+| [`join/join.sql`](../compatibility/results/2026-11-15-index-batch-join-final-regression-macos-arm64.json) | 180 | 0 | 0 | 0 | 0 | 0 / passed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误；subquery tester exit 1 对应六条真实剩余失败。相对第 37 块 `0d20a6c2…`，subquery 新增成功 **2**、丢失成功 **0**、新增失败 **0**：成功日志只插入第 **1123** 行 `update task_detail set task_id = task_id % 10000;` 和第 **1124** 行后续 IN 查询，失败日志只移除这两条。第 1123 行不再出现索引写预算错误，第 1124 行官方期望由 tester 接受；Rust 同形集成测试也直接断言结果为 **20**。剩余失败为第 **10、11、33、34、553、1186** 行，即四条诊断文案、双重括号 UNION 解析及 mo_ctl FLUSH。
+
+JOIN 的 success.txt 和 error.txt 与第 37 块逐字一致，error.txt 为空，整份原文件继续严格完整通过；第 **176–178、187–188、192、199–201、203** 行保持成功。两份结果分别记录，不加总。完整 SQL、基线失败 actual、成功日志差异、剩余失败、守护行、输入及日志摘要见[机器审计](../compatibility/results/2026-11-15-index-batch-final-audit-macos-arm64.json)。
+
+核心 Rust 守护共 **39 通过、0 失败、0 忽略**：`secondary_indexes` 9/9、`insert_select` 8/8、`joins` 11/11、`limit` 4/4、`relation_catalog` 7/7。新增十万行 UPDATE 测试覆盖显式事务回滚、重开后 100000 个索引项及后续 IN=20；3000 行文本 UPDATE 以约 18 MiB 编码增量覆盖字节预算分支。lib 故障/强杀矩阵 **1/1**，新增批路径 `index_entries_written` 与 `index_rows_written` 两个检查点的 fail/crash 四组合，恢复后无部分行或索引残留，格式至少 v58。`predicate_subqueries` 为 **19 通过、3 个既有失败、0 忽略**，仍是 EXISTS UNION 列数错误和两处 `rows_v1` 嵌套打开，未转写为本块通过或新回归。
+
+make build、fmt check、make inventory、diff check 和定向 Clippy 通过，回放后二进制 SHA256 不变。inventory 为 **408 个代码文件、105905 物理行**。定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。开发期首次事务内 IN 验证遇到既有嵌套 `rows_v1` 打开限制，改以事务内单表 COUNT 验证并将 IN 放到回滚后的读路径；第二次仅修正测试对初始 IN=90001 的算术期望，未修改产品代码规避。
+
+`subquery-with-in.result` 使用旧式列头。固定 tester 的 `ResultParser` 为期望列补 `Types.VARCHAR,0,0` 且 `fullMetaInfo=false`，`RSMetaData.equals()` 只比较列标签。第 1124 行的 `[-5,64,0]` 文本差随级联失败消失，但不是完整 wire 元数据验收；本块未改 Schema、gateway 或结果类型上报，`full_wire_metadata_verified=false`。
+
+`bounded_nonunique_secondary_index_batch_maintenance_subscope_accepted=true` 仅接受上述纯非唯一索引大语句的完整校验和有界分批维护。`full_secondary_index_maintenance_support=false`、`secondary_index_spill_accepted=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_subquery_support=false`、`full_wire_metadata_verified=false`。既有 INNER JOIN 侧选择与配对次序、Top-N 堆、混合批次 CTAS、mo_indexes 15 列通配、JOIN 流式、数值赋值、SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围未改。唯一索引大语句、DDL 大批量、通用索引批量写、spill、完整目录、事务隔离与锁、协议和完整持久恢复保持缺口。rightjoin/fullouterjoin 未重跑；未跑 make check、1009、历史长清单或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 INNER JOIN 有界 Build/Probe 侧选择与配对发射次序
 
 Confirmed（有界共同机制，`4caaddeb…`）：固定 MO `pkg/sql/plan/stats.go::QueryBuilder.determineBuildAndProbeSide` 在 `left.Stats.Outcnt*factor1 < right.Stats.Outcnt*factor2` 时交换 INNER/OUTER children；直接表扫描的因子来自 `SizeMap` 总和的 `pow(totalSize,0.1)`，`pkg/sql/plan/query_builder.go` 与 `associative_law.go` 在计划阶段调用。`pkg/sql/colexec/hashbuild/build.go` 保存 Build 批次并构造 JoinMap，`pkg/sql/colexec/hashjoin/join.go::Call/container.probe` 按 Probe 输入行及匹配 Build `GroupSels` 的顺序发射配对。

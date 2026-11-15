@@ -10,6 +10,9 @@ use std::{
 
 const ENTRIES: TableDefinition<&str, u8> = TableDefinition::new("secondary_indexes_v1");
 const VERSION: u64 = 58;
+const MAX_WRITE_ENTRIES: usize = 100_000;
+// At most two deltas per row and index: one MO block's worth of entries.
+const WRITE_BATCH_ROWS: usize = 4096;
 
 pub(crate) fn initialize(tx: &WriteTransaction) -> Result<()> {
     tx.open_table(ENTRIES).map_err(storage)?;
@@ -135,6 +138,21 @@ fn entry(
 pub(crate) struct Changes {
     remove: HashSet<String>,
     insert: Vec<String>,
+}
+
+pub(crate) struct PreparedWrite {
+    kind: PreparedWriteKind,
+}
+
+enum PreparedWriteKind {
+    Inline(Changes),
+    Batched { table: String, schema: Schema },
+}
+
+impl PreparedWrite {
+    pub(crate) fn is_batched(&self) -> bool {
+        matches!(self.kind, PreparedWriteKind::Batched { .. })
+    }
 }
 
 /// Validate the complete old index set and stage its replacement before DDL mutates rows.
@@ -270,7 +288,7 @@ pub(crate) fn prepare(
     schema: &Schema,
     changes: &[(String, Option<Vec<u8>>)],
     cancel: &AtomicBool,
-) -> Result<Option<Changes>> {
+) -> Result<Option<PreparedWrite>> {
     if schema.indexes.is_empty() || changes.is_empty() {
         return Ok(None);
     }
@@ -307,10 +325,21 @@ pub(crate) fn prepare(
                 size = size.saturating_add(entry.key.len());
                 add.push(entry);
             }
-            if size > MAX_SCAN || add.len().saturating_add(remove.len()) > 100_000 {
-                return Err(Error::resource(
-                    "secondary index write exceeds local-alpha budget",
-                ));
+            if size > MAX_SCAN || add.len().saturating_add(remove.len()) > MAX_WRITE_ENTRIES {
+                if schema.indexes.iter().any(|index| index.unique) {
+                    return Err(Error::resource(
+                        "secondary index write exceeds local-alpha budget",
+                    ));
+                }
+                drop(entries);
+                drop(rows);
+                validate_batched(tx, table, schema, changes, cancel)?;
+                return Ok(Some(PreparedWrite {
+                    kind: PreparedWriteKind::Batched {
+                        table: table.to_owned(),
+                        schema: schema.clone(),
+                    },
+                }));
             }
         }
     }
@@ -342,24 +371,134 @@ pub(crate) fn prepare(
             return Err(storage("unexpected secondary index entry"));
         }
     }
-    Ok(Some(Changes {
-        remove,
-        insert: add.into_iter().map(|e| e.key).collect(),
+    Ok(Some(PreparedWrite {
+        kind: PreparedWriteKind::Inline(Changes {
+            remove,
+            insert: add.into_iter().map(|e| e.key).collect(),
+        }),
     }))
 }
 
-pub(crate) fn apply(tx: &WriteTransaction, changes: Option<Changes>) -> Result<()> {
-    let Some(changes) = changes else {
-        return Ok(());
-    };
+fn validate_batched(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    changes: &[(String, Option<Vec<u8>>)],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let rows = tx.open_table(ROWS).map_err(storage)?;
+    let entries = tx.open_table(ENTRIES).map_err(storage)?;
+    for (key, value) in changes {
+        check_cancel(cancel)?;
+        let old = rows
+            .get(key.as_str())
+            .map_err(storage)?
+            .map(|v| serde_json::from_slice::<Row>(v.value()).map_err(storage))
+            .transpose()?;
+        let new = value
+            .as_ref()
+            .map(|v| serde_json::from_slice::<Row>(v).map_err(storage))
+            .transpose()?;
+        for index in &schema.indexes {
+            check_cancel(cancel)?;
+            let old_entry = old
+                .as_ref()
+                .map(|row| entry(table, index, schema, key, row))
+                .transpose()?;
+            if let Some(old_entry) = &old_entry
+                && entries
+                    .get(old_entry.key.as_str())
+                    .map_err(storage)?
+                    .is_none()
+            {
+                return Err(storage("missing secondary index entry"));
+            }
+            if let Some(row) = &new {
+                let new_entry = entry(table, index, schema, key, row)?;
+                if entries
+                    .get(new_entry.key.as_str())
+                    .map_err(storage)?
+                    .is_some()
+                    && !old_entry
+                        .as_ref()
+                        .is_some_and(|old| old.key == new_entry.key)
+                {
+                    return Err(storage("unexpected secondary index entry"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_batched(
+    tx: &WriteTransaction,
+    table: &str,
+    schema: &Schema,
+    changes: &[(String, Option<Vec<u8>>)],
+) -> Result<()> {
+    // The caller has validated every delta. Old rows remain available until all
+    // index batches are applied, so semantic errors cannot leave a partial statement.
+    let rows = tx.open_table(ROWS).map_err(storage)?;
     let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
-    for key in changes.remove {
+    for index in &schema.indexes {
+        for chunk in changes.chunks(WRITE_BATCH_ROWS) {
+            let mut remove = Vec::new();
+            let mut insert = Vec::new();
+            for (key, value) in chunk {
+                let old = rows
+                    .get(key.as_str())
+                    .map_err(storage)?
+                    .map(|v| serde_json::from_slice::<Row>(v.value()).map_err(storage))
+                    .transpose()?;
+                if let Some(row) = &old {
+                    remove.push(entry(table, index, schema, key, row)?.key);
+                }
+                if let Some(value) = value {
+                    let new = serde_json::from_slice::<Row>(value).map_err(storage)?;
+                    insert.push(entry(table, index, schema, key, &new)?.key);
+                }
+            }
+            for key in remove {
+                entries.remove(key.as_str()).map_err(storage)?;
+            }
+            for key in insert {
+                entries.insert(key.as_str(), 1).map_err(storage)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_changes(tx: &WriteTransaction, changes: &Changes) -> Result<()> {
+    let mut entries = tx.open_table(ENTRIES).map_err(storage)?;
+    for key in &changes.remove {
         entries.remove(key.as_str()).map_err(storage)?;
     }
-    for key in changes.insert {
+    for key in &changes.insert {
         entries.insert(key.as_str(), 1).map_err(storage)?;
     }
     Ok(())
+}
+
+pub(crate) fn apply_prepared(
+    tx: &WriteTransaction,
+    prepared: Option<&PreparedWrite>,
+    changes: &[(String, Option<Vec<u8>>)],
+) -> Result<()> {
+    match prepared.map(|prepared| &prepared.kind) {
+        None => Ok(()),
+        Some(PreparedWriteKind::Inline(changes)) => apply_changes(tx, changes),
+        Some(PreparedWriteKind::Batched { table, schema }) => {
+            apply_batched(tx, table, schema, changes)
+        }
+    }
+}
+
+pub(crate) fn apply(tx: &WriteTransaction, changes: Option<Changes>) -> Result<()> {
+    changes
+        .as_ref()
+        .map_or(Ok(()), |changes| apply_changes(tx, changes))
 }
 
 /// Remove one object range inside the caller's transaction.

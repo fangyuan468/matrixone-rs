@@ -1835,6 +1835,15 @@ pub(crate) fn execute(
             let index_changes =
                 crate::indexes::prepare(tx, &view.key(&name), &schema, &changes, cancel)?;
             check_cancel(cancel)?;
+            let batched_indexes = index_changes
+                .as_ref()
+                .is_some_and(crate::indexes::PreparedWrite::is_batched);
+            if batched_indexes {
+                // Batched maintenance consumes the old rows, so it precedes row replacement.
+                crate::indexes::apply_prepared(tx, index_changes.as_ref(), &changes)?;
+                #[cfg(test)]
+                crate::ownership::checkpoint("index_entries_written")?;
+            }
             let affected = matched_update.unwrap_or(changes.len() as u64);
             if requires_variable_vectors {
                 let mut format = tx.open_table(FORMAT).map_err(storage)?;
@@ -1848,7 +1857,7 @@ pub(crate) fn execute(
             let mut data = tx.open_table(ROWS).map_err(storage)?;
             // Validation finishes before the first mutation: semantic errors preserve statement atomicity.
             // Once applying starts, finish this bounded statement; late cancellation cannot imply rollback.
-            for (key, value) in changes {
+            for (key, value) in &changes {
                 if let Some(bytes) = value {
                     data.insert(key.as_str(), bytes.as_slice())
                         .map_err(storage)?;
@@ -1859,9 +1868,11 @@ pub(crate) fn execute(
             drop(data);
             #[cfg(test)]
             crate::ownership::checkpoint("index_rows_written")?;
-            crate::indexes::apply(tx, index_changes)?;
-            #[cfg(test)]
-            crate::ownership::checkpoint("index_entries_written")?;
+            if !batched_indexes {
+                crate::indexes::apply_prepared(tx, index_changes.as_ref(), &changes)?;
+                #[cfg(test)]
+                crate::ownership::checkpoint("index_entries_written")?;
+            }
             Ok(Reply {
                 affected,
                 insert_id,

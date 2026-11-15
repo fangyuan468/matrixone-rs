@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（非唯一二级索引两阶段校验与分批维护，`886007ce…`）：固定 MO 的逐批二级索引投影、主表/索引删除后插入和有界写缓冲已改编到现有 Rust 行式写路径。`indexes.rs` 对超过原条数或编码字节预算的纯非唯一索引语句重新执行完整两阶段校验，`write.rs` 按索引和 4096 个行变更分块应用，每块最多 8192 条增删项，批路径在旧行仍在时先维护索引再写行。小语句和唯一索引保持原全量增量集、预算和写序；DDL reshape/backfill 不改。Rust 没有 MO 向量批、隐藏索引表或 S3 writer，本块不提供 spill、通用流式 DML 或完整索引写路径，最大格式 v66。
+
+同一最终候选回放未改 `subquery/subquery-with-in.sql`：**708 成功/6 失败/21 官方忽略**，相对 `0d20a6c2…` 仅第 1123、1124 行新增成功，丢失成功 0、新增失败 0，剩余第 10、11、33、34、553、1186 行；`join/join.sql` **180/0/0**，成功及失败日志逐字一致。两份均 0 异常、0 未执行，不加总。核心 Rust 守护 **39 通过/0 失败/0 忽略**，lib 故障/强杀矩阵 1/1；`predicate_subqueries` 另有 19 通过及 3 个既有失败。make build、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、105905 行。
+
+本块只接受 `bounded_nonunique_secondary_index_batch_maintenance_subscope_accepted=true`。`full_secondary_index_maintenance_support=false`、`secondary_index_spill_accepted=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_wire_metadata_verified=false`；既有 JOIN、CTAS、mo_indexes、数值赋值及 IN/UNION/REAL 子范围保持。完整二级索引批量维护、唯一索引大语句、DDL 大语句、spill、事务隔离与锁、协议和完整持久恢复仍是缺口。第 1124 行旧式类型标记差随级联失败消失，不证明完整 wire 元数据一致。rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-非唯一二级索引两阶段校验与分批维护)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（INNER JOIN 有界 Build/Probe 侧选择与配对发射次序，`4caaddeb…`）：固定 MO `determineBuildAndProbeSide` 的加权侧选择及 hashjoin 的 Probe/Build 配对发射次序已改编到现有 Rust 行式路径。`storage.rs` 在同一事务 View 上有界累计直接存储表的实际行数和编码行值字节，`join.rs` 对直接存储叶的等值 INNER HASH JOIN 使用 `rows*pow(bytes,0.1)`；左侧完整且右侧精确权重或真实下界更大时左建右探，其余保持原方向。每侧最多读取 1025 项，以 1024 为完整扫描阈值；编码字节与 MO `SizeMap` 单位不同，不虚构 `Outcnt`。既有 Build 物化、Probe 流式、桶内顺序、Top-N 和投影列序未改，无新执行器、依赖、wire、spill 或格式变化，最大格式 v66。
 
 同一最终候选回放未改 `join/join.sql`：**180 成功/0 失败/0 官方忽略**，tester exit 0，整份原文件严格完整通过；相对 `5a869ebf…` 仅第 201 行新增成功，丢失成功 0、新增失败 0，第 176–178、187–188、192、199、200、203 行保持成功。`subquery/subquery-with-in.sql` **706/8/21**，成功及失败日志逐字不变。两份均 0 异常、0 未执行，不加总。定向 Rust **30 通过/0 失败/0 忽略**；make build、fmt check、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、105625 行。

@@ -1,0 +1,398 @@
+{
+  "date": "2026-11-15",
+  "scope": "非唯一二级索引两阶段校验与分批维护",
+  "conclusion": "Confirmed（有界共同机制）：纯非唯一二级索引大语句在完整校验后按索引和4096个行变更分批维护；官方subquery第1123/1124行恢复，708/6/21，join保持180/0/0且日志逐字不变。唯一索引大语句、完整索引写路径、spill和wire未验收。",
+  "base_head": "0d20a6c246ad0d4f6fa9802ee7dfd4d015a803d4",
+  "mo_revision": "f964de9bf3494da9afed7e001f0b44ba23b6f8eb",
+  "tester_revision": "309a0ca650e0c55e90292767fd61e4976818d66d",
+  "binary_sha256": "886007ceb22652bb597ca3097d1984aa94371cf5e7993633218e389509c1ceec",
+  "binary_mtime_at_official_run": "2026-11-15 10:16:05 +0800",
+  "binary_sha256_after_official_run_identical": true,
+  "metadata_compared": true,
+  "full_wire_metadata_verified": false,
+  "legacy_result_metadata_note": "subquery-with-in.result使用旧式列头。ResultParser为期望列补Types.VARCHAR,0,0且fullMetaInfo=false，RSMetaData.equals仅比较列标签。第1124行的[-5,64,0]文本差随级联失败消失，但不是完整wire证据；本块未改schema、gateway或结果类型上报。",
+  "persistent_format_change": "仅改变非唯一二级索引大语句的准备与应用调度；无新增依赖、执行器、ABI、wire、spill、持久字段或格式变化，最大格式v66，故障夹具v58。",
+  "root_cause": "Confirmed（Rust路径）：原prepare为完整语句累计所有索引Entry、remove HashSet和add Vec，编码键字节>16MiB或增删项合计>100000即拒绝，即使所有索引均非唯一。官方第1123行十万行UPDATE产生约二十万条非唯一索引增量，第1124行90001是UPDATE未执行的级联结果。",
+  "mo_source_functions": {
+    "pkg/sql/colexec/preinsertsecondaryindex/preinsertsecondaryindex.go::Call": "每次消费一个输入batch，复用ctr.buf投影普通二级索引键、主键及UPDATE rowid。",
+    "pkg/sql/colexec/multi_update/multi_update.go::update/updateOneBatch": "逐输入batch遍历主表、唯一索引和普通二级索引，先处理DeleteCols再处理InsertCols。",
+    "pkg/sql/colexec/multi_update/insert.go::insert_secondary_index_table": "普通二级索引复用insert_table的逐批写路径。",
+    "pkg/sql/colexec/multi_update/s3writer_delegate.go": "InsertWriteS3Threshold/DeleteWriteS3Threshold为64MiB，batchSize达到阈值时sortAndSync；Rust未移植S3或该回压机制。",
+    "pkg/objectio/const.go::BlockMaxRows": "8192行。Rust选择4096个行变更一块，使单索引每块最多8192条增删项；这只是有界内存改编，不声称与MO block布局同构。"
+  },
+  "go_rust_layout_difference": "MO以向量batch和隐藏索引表逐批写入并可经S3 writer刷新；Rust使用行式Row、redb secondary_indexes_v1和同一事务staged write。本块只借用有界批次思想，在现有indexes.rs/write.rs做两阶段校验和分块应用，不移植计划树、向量算子、隐藏索引表、S3、spill或通用流式DML。",
+  "two_phase_validation": "小语句及含唯一索引语句保持原Changes和预算。纯非唯一索引语句超过原条数/字节预算时释放已收集的索引增量并重新校验完整语句：旧项必须存在；新键若已存在，只允许等于同一行即将删除的旧键。校验完成后才进入应用阶段。",
+  "bounded_application": "每个索引按4096个changes分块，每块最多8192条增删项，先删后插。批路径在旧行仍在时维护索引，再写行；小路径仍先写行后应用索引。所有阶段同一事务提交，应用阶段不响应迟到取消。行变更Vec和原行写预算仍由原owner管理。",
+  "accepted_semantics": {
+    "bounded_nonunique_secondary_index_batch_maintenance_subscope_accepted": true,
+    "bounded_inner_hash_join_build_probe_side_selection_subscope_accepted": true,
+    "inner_join_pair_emission_order_subscope_accepted": true,
+    "join_official_file_strict_accepted": true,
+    "ctas_follow_on_join_accepted": true,
+    "ctas_follow_on_join_scope": "仅未改join/join.sql第199-203行的既有CTAS行集及后续COUNT/ORDER BY+LIMIT配对结果；full_ctas_support=false。",
+    "bounded_top_n_equal_key_heap_semantics_subscope_accepted": true,
+    "bounded_join_top_n_streaming_subscope_accepted": true,
+    "join_limit_early_stop_subscope_accepted": true,
+    "mixed_insert_batch_physical_row_set_subscope_accepted": true,
+    "ctas_unordered_limit_mixed_batch_row_set_subscope_accepted": true,
+    "mo_indexes_complete_15_column_projection_accepted": true,
+    "full_secondary_index_maintenance_support": false,
+    "secondary_index_spill_accepted": false,
+    "full_ctas_support": false,
+    "subquery_with_in_official_file_strict_accepted": false,
+    "selected_official_files_accepted": false,
+    "full_join_support": false,
+    "full_mo_statistics_optimizer_support": false,
+    "full_subquery_support": false,
+    "full_wire_metadata_verified": false,
+    "full_mo_catalog_support": false,
+    "system_table_wildcard_support": false,
+    "join_streaming_spill_accepted": false
+  },
+  "official_source_worktree_clean": false,
+  "official_source_status": "?? .worktrees/",
+  "official_cases_and_resources_unmodified": true,
+  "official_case_resource_status": "",
+  "tester_status": "M src/main/java/io/mo/result/RSMetaData.java",
+  "tester_and_comparator_unmodified_by_this_block": true,
+  "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+  "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+  "official_files": [
+    {
+      "scope": "subquery/subquery-with-in.sql",
+      "runner_exit": 1,
+      "status": "failed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 708,
+        "failed": 6,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-index-batch-final-subquery-with-in-20261115",
+      "runner_console": "target/mo-regression/index-batch-final-20261115-console/subquery-with-in.txt",
+      "runner_console_sha256": "794ff3572d3972005dd7c675c1bd5abcc807c956c29130e2841bbd7c7c76aa50",
+      "record": "compatibility/results/2026-11-15-index-batch-subquery-with-in-final-regression-macos-arm64.json",
+      "case_sha256": "55b306ad718695766b0d383f67e223c0ab5db926999d2f11603f8e615f9bf4f5",
+      "result_sha256": "b297078d7d5f0031adc2979553658fbe010f1c0968ffcc146bc58685220f68d8",
+      "case_result_sha256": "56d558172242617d1c5ab880adbf5ecd6e497451d95fff3bf950a98006a1b686",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "e21482a640ca99522f0527dc75e4e08a9365f346d06a50a1c8ee5a3768cc4713",
+        "first-mismatches.json": "7d658b56559c62e134781fd35fef831c61c74b49d402b62a238249ead10ae2e0",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "575bca39423467b91a3d051cd61ac26efd431c1e816c9f00248a7acbdd187ba5",
+        "server.log": "248f0f257b7115fc5ab67f933c34f253a11e382edb9459f11da72999379d1d0d",
+        "success.txt": "5bc95c3f29cf3a1bdddbc1862c52aa6c35d2521d94ff9168f2a442f74677e08d",
+        "summary.json": "724df44d9595e6e3942d9850dadc95020bdc258681f063950b306799a6248d70",
+        "tester.log": "081a9047d852a918044b55d525018d846fd8de716323e1626820c6458d4d58d4",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    },
+    {
+      "scope": "join/join.sql",
+      "runner_exit": 0,
+      "status": "passed",
+      "summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 180,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "unexecuted": [],
+      "unreported": [],
+      "upstream_skipped": [],
+      "timed_out": false,
+      "parser_diagnostics": 0,
+      "infrastructure_errors": 0,
+      "evidence": "target/mo-regression/gg-index-batch-final-join-20261115",
+      "runner_console": "target/mo-regression/index-batch-final-20261115-console/join.txt",
+      "runner_console_sha256": "75524fed6c6cfa5412a211a4b8426ecbe7266b29148f04ed183fcfaa26929da7",
+      "record": "compatibility/results/2026-11-15-index-batch-join-final-regression-macos-arm64.json",
+      "case_sha256": "f715f69f45e7b0a9ad4412c8f9959316c5c1872c8cacc57c87e9857c23423f40",
+      "result_sha256": "578a672c8cb88a41dd0422e1be81bb5dc63a4d0d462009ca4519a8abf69853f1",
+      "case_result_sha256": "9dbd3ad4e47c84f796d9dc4384ff17272f3cd1aa8a087758a0a23529dbdb1fdc",
+      "tester_classes_and_jars_sha256": "bbd7ae12bd9e064f2c0e5989c7b44ad7e087e631f404dd2f851aab307761ec8b",
+      "tester_diff_sha256": "5fa21d78ff485854ebe1abfc0699257b7af51ef81558846e046c4d9b658abc3a",
+      "artifact_sha256": {
+        "error.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first-mismatches.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "java-version.txt": "67732c1a52f008070b8222ad1b1694a9643188135d8fcb7878cb6c21cda20237",
+        "report.txt": "1762770d8f576690ff24698f4a72e5a96fc28f8e0aece547641f0cf845d6266a",
+        "server.log": "6d330d8d897fd89dc6b68cbe57ff16aa3631201d763966f1c5d161e710fa4582",
+        "success.txt": "cf08061c72bc7b9b20c8a19a0efca2ac1c5785d3b62d596cd8711737b8d3e288",
+        "summary.json": "5d78d8c722266c2ba33385d2d970f9b847db693e0c53826b75186873b225a2ec",
+        "tester.log": "2f4a9b99810fba9b38de54d878780aec60cda644f0b7391ac0a58ae5c2eac760",
+        "tester.patch": "feeb04112b797ee5f55ac90baa2d3a45d9263942a6afe6954e32c06ecd00ac91"
+      }
+    }
+  ],
+  "line_comparison": {
+    "subquery/subquery-with-in.sql": {
+      "baseline_head": "0d20a6c246ad0d4f6fa9802ee7dfd4d015a803d4",
+      "baseline_evidence": "target/mo-regression/gg-join-side-final-subquery-with-in-20261115",
+      "final_evidence": "target/mo-regression/gg-index-batch-final-subquery-with-in-20261115",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 706,
+        "failed": 8,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 735,
+        "success": 708,
+        "failed": 6,
+        "ignored": 21,
+        "abnormal": 0
+      },
+      "success_log_only_insertions": [
+        "[cases/subquery/subquery-with-in.sql]:update task_detail set task_id = task_id % 10000;",
+        "[cases/subquery/subquery-with-in.sql]:select 100000 - count(*) from task_detail where task_id in (select id from task where id > 1);"
+      ],
+      "success_log_removals": [],
+      "recovered_failure_rows": [
+        1123,
+        1124
+      ],
+      "new_failure_rows": [],
+      "lost_successes": [],
+      "added_successes": [
+        1123,
+        1124
+      ],
+      "remaining_failure_rows": [
+        10,
+        11,
+        33,
+        34,
+        553,
+        1186
+      ],
+      "unchanged_remaining_failures_verified": true,
+      "recovered_baseline_failures": [
+        {
+          "file": "cases/subquery/subquery-with-in.sql",
+          "row": 1123,
+          "sql": "update task_detail set task_id = task_id % 10000;",
+          "expected": "null",
+          "actual": "secondary index write exceeds local-alpha budget"
+        },
+        {
+          "file": "cases/subquery/subquery-with-in.sql",
+          "row": 1124,
+          "sql": "select 100000 - count(*) from task_detail where task_id in (select id from task where id > 1);",
+          "expected": "➤ 100000 - count(*)[12,0,0]  𝄀\n20",
+          "actual": "➤ 100000 - count(*)[-5,64,0]  𝄀\n90001"
+        }
+      ],
+      "final_1123_budget_error_removed": true,
+      "final_1124_official_result_accepted": true,
+      "rust_equivalent_1124_asserted_value": 20,
+      "remaining_failures": [
+        {
+          "file": "cases/subquery/subquery-with-in.sql",
+          "row": 10,
+          "sql": "SELECT * FROM (SELECT 1) a  WHERE 1 IN (SELECT 1,1);",
+          "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+          "actual": "IN subquery must return one column"
+        },
+        {
+          "file": "cases/subquery/subquery-with-in.sql",
+          "row": 11,
+          "sql": "SELECT * FROM (SELECT 1) b WHERE 1 IN (SELECT *);",
+          "expected": "➤ SQL parser error: No tables used[12,0,0]",
+          "actual": "wildcard requires a table"
+        },
+        {
+          "file": "cases/subquery/subquery-with-in.sql",
+          "row": 33,
+          "sql": "select * from t3 where a in (select a,b from t2);",
+          "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+          "actual": "IN subquery must return one column"
+        },
+        {
+          "file": "cases/subquery/subquery-with-in.sql",
+          "row": 34,
+          "sql": "select * from t3 where a in (select * from t2);",
+          "expected": "➤ invalid input: subquery returns more than 1 column[12,0,0]",
+          "actual": "IN subquery must return one column"
+        },
+        {
+          "file": "cases/subquery/subquery-with-in.sql",
+          "row": 553,
+          "sql": "SELECT * FROM t1 WHERE a IN    ( ( SELECT 1 UNION SELECT 1 )  UNION SELECT 1 );",
+          "expected": "➤ a[12,0,0]  𝄀\n1",
+          "actual": "SQL parser error: You have an error in your SQL syntax; check the manual that corresponds to your MatrixOne server version for the right syntax to use. syntax error at line 1 column 67 near \"  UNION SELECT 1 );\";"
+        },
+        {
+          "file": "cases/subquery/subquery-with-in.sql",
+          "row": 1186,
+          "sql": "select mo_ctl('dn','flush','test.test');",
+          "expected": "➤ mo_ctl(dn, flush, test.test)[12,0,0]  𝄀\n{\\n  \"method\": \"Flush\",\\n  \"result\": [\\n    {\\n      \"returnStr\": \"OK\"\\n    }\\n  ]\\n}\\n",
+          "actual": "not supported: command FLUSH not supported"
+        }
+      ]
+    },
+    "join/join.sql": {
+      "baseline_head": "0d20a6c246ad0d4f6fa9802ee7dfd4d015a803d4",
+      "baseline_evidence": "target/mo-regression/gg-join-side-final-join-20261115",
+      "final_evidence": "target/mo-regression/gg-index-batch-final-join-20261115",
+      "baseline_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 180,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "final_summary": {
+        "file": "SUMMARY",
+        "total": 180,
+        "success": 180,
+        "failed": 0,
+        "ignored": 0,
+        "abnormal": 0
+      },
+      "success_error_logs_byte_identical": {
+        "success.txt": true,
+        "error.txt": true
+      },
+      "recovered_failure_rows": [],
+      "new_failure_rows": [],
+      "lost_successes": [],
+      "added_successes": [],
+      "remaining_failure_rows": [],
+      "final_error_log_empty": true,
+      "guard_rows": [
+        176,
+        177,
+        178,
+        187,
+        188,
+        192,
+        199,
+        200,
+        201,
+        203
+      ],
+      "guard_success_verified": true
+    }
+  },
+  "tests": [
+    {
+      "command": "cargo test -p mors-kernel --locked --test secondary_indexes --test insert_select --test joins --test limit --test relation_catalog -- --test-threads=1",
+      "targets": {
+        "secondary_indexes": {
+          "passed": 9,
+          "failed": 0,
+          "ignored": 0
+        },
+        "insert_select": {
+          "passed": 8,
+          "failed": 0,
+          "ignored": 0
+        },
+        "joins": {
+          "passed": 11,
+          "failed": 0,
+          "ignored": 0
+        },
+        "limit": {
+          "passed": 4,
+          "failed": 0,
+          "ignored": 0
+        },
+        "relation_catalog": {
+          "passed": 7,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      "core_passed": 39,
+      "console": "target/mo-regression/index-batch-final-20261115-console/rust-guards.txt",
+      "console_sha256": "61d142d5b205d4760f1d802404a3bfa7d9b4d34a0c3cb785e7e77e4e0a5ae722"
+    },
+    {
+      "command": "cargo test -p mors-kernel --locked --test predicate_subqueries -- --test-threads=1",
+      "targets": {
+        "predicate_subqueries": {
+          "passed": 19,
+          "failed": 3,
+          "ignored": 0
+        }
+      },
+      "classification": "三个既有失败：EXISTS UNION列数错误及两处rows_v1嵌套打开；不计为本块新增回归或通过。",
+      "failed_tests": [
+        "independent_predicates_preserve_nulls_scopes_and_nested_queries",
+        "independent_scalar_subqueries_preserve_types_cardinality_and_query_scopes",
+        "independent_subqueries_use_the_transaction_and_recheck_privileges"
+      ],
+      "console": "target/mo-regression/index-batch-final-20261115-console/rust-guards.txt",
+      "console_sha256": "61d142d5b205d4760f1d802404a3bfa7d9b4d34a0c3cb785e7e77e4e0a5ae722"
+    },
+    {
+      "command": "cargo test -p mors-kernel --locked --lib write::tests::secondary_indexes_recover_atomically_after_faults_and_process_kills -- --exact --test-threads=1",
+      "targets": {
+        "lib_secondary_index_fault_matrix": {
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0,
+          "filtered": 99
+        }
+      },
+      "new_batch_cases": [
+        "index_entries_written/fail",
+        "index_entries_written/crash",
+        "index_rows_written/fail",
+        "index_rows_written/crash"
+      ],
+      "console": "target/mo-regression/index-batch-final-20261115-console/index-fault-matrix.txt",
+      "console_sha256": "437dd8a0895852ddd058f9824ba9b204647d143c6bda1b571d2260e7506e876c"
+    },
+    {
+      "command": "cargo clippy -p mors-kernel --lib --test secondary_indexes --test insert_select --test joins --test limit --test relation_catalog --test predicate_subqueries --locked -- -D warnings -A clippy::collapsible_if",
+      "passed": true,
+      "console": "target/mo-regression/index-batch-final-20261115-console/clippy.txt",
+      "console_sha256": "60f858df838ecb001381bc507b94fa7978db5944828c0a0e804d306afbb5b878"
+    }
+  ],
+  "engineering": {
+    "make_build": true,
+    "build_console": "target/mo-regression/index-batch-final-20261115-console/build.txt",
+    "build_console_sha256": "7df35e2a356914e9e1b90033c11f9ed41c1c83efc3c1292731d4f24b79101abf",
+    "mors_version": {
+      "kernel_version": "0.0.1",
+      "abi_major": 14,
+      "abi_minor": 0,
+      "feature_bits": 31,
+      "stage": "local-alpha"
+    },
+    "final_checks_console": "target/mo-regression/index-batch-final-20261115-console/final-checks.txt",
+    "final_checks_console_sha256": "601a75452ad470c56d02d2aef2ffb1424182feb344383ba3c08bbf13c1af1b2f",
+    "cargo_fmt_check": true,
+    "make_inventory": true,
+    "inventory": {
+      "code_files": 408,
+      "physical_lines": 105905
+    },
+    "git_diff_check": true,
+    "make_check": false,
+    "all_1009": false,
+    "rightjoin_fullouterjoin": false,
+    "official_results_aggregated": false
+  },
+  "development_notes": "十万行UPDATE/回滚窄测、超16MiB文本索引窄测和扩展故障/强杀矩阵均先于正式候选通过。首次事务内IN验证遇到既有rows_v1嵌套打开限制，改为事务内单表COUNT并将IN放到回滚后的读路径；第二次只修正初始IN=90001的测试算术期望。最终核心守护39/39，predicate_subqueries保留19通过/3既有失败。官方runner使用/opt/homebrew/bin/python3.12，subquery tester exit 1对应六条真实剩余失败，JOIN exit 0。未修改官方case/result/resources/tester/comparator，未运行make check、1009、rightjoin/fullouterjoin或历史长清单，未清理target，未触碰现有MO容器或数据。"
+}

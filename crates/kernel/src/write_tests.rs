@@ -32,6 +32,7 @@ fn secondary_index_fault_child() {
         "rekey" => "UPDATE t SET id=3-id",
         "move" => "UPDATE t SET id=3 WHERE id=1",
         "delete" => "DELETE FROM t WHERE id=1",
+        "batch_update" => "UPDATE task_detail SET task_id=task_id%10000",
         _ => panic!("unknown operation"),
     };
     let stage = std::env::var("MORS_TEST_OWNERSHIP_FAIL")
@@ -51,54 +52,71 @@ fn secondary_index_fault_child() {
 
 #[test]
 fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
-    use redb::{ReadableDatabase, TableDefinition};
+    use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 
     let executable = std::env::current_exe().unwrap();
     for operation in [
-        "create", "backfill", "drop", "insert", "update", "rekey", "move", "delete",
+        "create",
+        "backfill",
+        "drop",
+        "insert",
+        "update",
+        "rekey",
+        "move",
+        "delete",
+        "batch_update",
     ] {
         for transaction in ["auto", "implicit", "explicit"] {
-            let stages: &[&str] = match (operation, transaction == "auto") {
-                ("create", true) => &[
-                    "index_table_created",
-                    "index_format_written",
-                    "index_catalog_written",
-                    "index_create_before_commit",
-                    "index_create_after_commit",
-                ],
-                ("create", false) => &[
-                    "index_table_created",
-                    "index_format_written",
-                    "index_catalog_written",
-                ],
-                ("backfill", true) => &[
-                    "index_table_created",
-                    "index_format_written",
-                    "index_backfill_entries_written",
-                    "index_backfill_catalog_written",
-                    "index_create_before_commit",
-                    "index_create_after_commit",
-                ],
-                ("backfill", false) => &[
-                    "index_table_created",
-                    "index_format_written",
-                    "index_backfill_entries_written",
-                    "index_backfill_catalog_written",
-                ],
-                ("drop", true) => &[
-                    "index_drop_entries_written",
-                    "index_drop_catalog_written",
-                    "index_drop_before_commit",
-                    "index_drop_after_commit",
-                ],
-                ("drop", false) => &["index_drop_entries_written", "index_drop_catalog_written"],
-                (_, true) => &[
-                    "index_rows_written",
-                    "index_entries_written",
-                    "index_before_commit",
-                    "index_after_commit",
-                ],
-                (_, false) => &["index_rows_written", "index_entries_written"],
+            if operation == "batch_update" && transaction != "auto" {
+                continue;
+            }
+            let stages: &[&str] = if operation == "batch_update" {
+                &["index_rows_written", "index_entries_written"]
+            } else {
+                match (operation, transaction == "auto") {
+                    ("create", true) => &[
+                        "index_table_created",
+                        "index_format_written",
+                        "index_catalog_written",
+                        "index_create_before_commit",
+                        "index_create_after_commit",
+                    ],
+                    ("create", false) => &[
+                        "index_table_created",
+                        "index_format_written",
+                        "index_catalog_written",
+                    ],
+                    ("backfill", true) => &[
+                        "index_table_created",
+                        "index_format_written",
+                        "index_backfill_entries_written",
+                        "index_backfill_catalog_written",
+                        "index_create_before_commit",
+                        "index_create_after_commit",
+                    ],
+                    ("backfill", false) => &[
+                        "index_table_created",
+                        "index_format_written",
+                        "index_backfill_entries_written",
+                        "index_backfill_catalog_written",
+                    ],
+                    ("drop", true) => &[
+                        "index_drop_entries_written",
+                        "index_drop_catalog_written",
+                        "index_drop_before_commit",
+                        "index_drop_after_commit",
+                    ],
+                    ("drop", false) => {
+                        &["index_drop_entries_written", "index_drop_catalog_written"]
+                    }
+                    (_, true) => &[
+                        "index_rows_written",
+                        "index_entries_written",
+                        "index_before_commit",
+                        "index_after_commit",
+                    ],
+                    (_, false) => &["index_rows_written", "index_entries_written"],
+                }
             };
             let mut stages = stages.to_vec();
             if transaction != "auto" {
@@ -113,7 +131,25 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                     fs::create_dir(&path).unwrap();
                     let engine = Engine::open(&path).unwrap();
                     let mut session = engine.session();
-                    if operation != "create" {
+                    if operation == "batch_update" {
+                        session
+                            .execute(
+                                "CREATE TABLE task_detail(\
+                                 id BIGINT PRIMARY KEY, task_id BIGINT NOT NULL, \
+                                 KEY order_id(task_id))",
+                                &[],
+                                false,
+                            )
+                            .unwrap();
+                        session
+                            .execute(
+                                "INSERT INTO task_detail SELECT *,* \
+                                 FROM generate_series(1,50001) g",
+                                &[],
+                                false,
+                            )
+                            .unwrap();
+                    } else if operation != "create" {
                         let create = if operation == "backfill" {
                             "CREATE TABLE t(id INT PRIMARY KEY, a INT)"
                         } else if operation == "drop" {
@@ -241,6 +277,31 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
                             .execute("INSERT INTO t VALUES(3,30)", &[], false)
                             .unwrap();
                         drop((session, engine));
+                    } else if operation == "batch_update" {
+                        assert_eq!(
+                            session
+                                .execute(
+                                    "SELECT count(*) FROM task_detail WHERE task_id=0",
+                                    &[],
+                                    false,
+                                )
+                                .unwrap()
+                                .rows,
+                            vec![vec![Cell::Int(0)]],
+                            "{stage} {mode}"
+                        );
+                        drop((session, engine));
+                        let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                        let read = db.begin_read().unwrap();
+                        let entries = read
+                            .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
+                            .unwrap();
+                        assert_eq!(entries.len().unwrap(), 50001, "{stage} {mode}");
+                        let format = read
+                            .open_table(TableDefinition::<&str, u64>::new("format"))
+                            .unwrap();
+                        assert!(format.get("version").unwrap().unwrap().value() >= 58);
+                        drop((entries, format, read, db));
                     } else if operation == "drop" {
                         assert_eq!(
                             session

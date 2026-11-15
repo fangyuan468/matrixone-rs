@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — 非唯一二级索引两阶段校验与分批维护
+
+- Added/Changed：对照固定 MO `preinsertsecondaryindex/preinsertsecondaryindex.go::Call`、`multi_update/multi_update.go::updateOneBatch`、`insert.go` 与 `s3writer_delegate.go` 的逐批索引投影、删除后插入和有界写缓冲，在现有 `indexes.rs` / `write.rs` 增加非唯一二级索引大语句分批维护。小语句和含唯一索引的语句保持原全量 `Changes` 与预算；非唯一索引增量超过 16 MiB 或 100000 项时，重新校验完整语句，旧项必须存在，新项冲突只允许替换同一行旧项。应用阶段按索引和 4096 个行变更分块，每块最多 8192 条增删项，先删后插；批路径在旧行仍在时维护索引，再写行并在同一事务提交。Rust 没有 MO 向量 batch、隐藏索引表或 S3 writer，本块不移植这些结构，也不宣称 spill 或完整流式写入。DDL reshape/backfill、唯一索引大语句预算、小语句写序和存储格式不变，最大格式 v66，故障夹具 v58。
+- Validation：同一 SHA256 `886007ce…` 串行回放未改 `subquery/subquery-with-in.sql` **708 成功/6 失败/21 官方忽略**，相对 `0d20a6c2…` 仅第 1123、1124 行新增成功，丢失成功 0、新增失败 0，剩余第 10、11、33、34、553、1186 行；`join/join.sql` **180/0/0**，成功及失败日志逐字一致，tester exit 0。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。核心 Rust 守护 **39 通过/0 失败/0 忽略**；`predicate_subqueries` 为 19 通过及 3 个既有失败，另 1 项故障/强杀矩阵通过。make build、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、105905 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-非唯一二级索引两阶段校验与分批维护)。
+- Limitations：`bounded_nonunique_secondary_index_batch_maintenance_subscope_accepted=true` 仅接受上述非唯一索引两阶段校验和有界分批维护；`full_secondary_index_maintenance_support=false`、`secondary_index_spill_accepted=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_wire_metadata_verified=false`。完整二级索引写路径、唯一索引大语句、通用批量 DML、spill、事务隔离与锁、协议和完整持久恢复未验收。第 1124 行不再出现旧式类型标记文本差，但该结果文件的 tester 比较不构成完整 wire 验收。未跑 make check、1009、历史长清单、rightjoin/fullouterjoin 或其他官方 SQL 子块；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — INNER JOIN 有界 Build/Probe 侧选择与配对发射次序
 
 - Added/Changed：对照固定 MO `pkg/sql/plan/stats.go::QueryBuilder.determineBuildAndProbeSide`、`query_builder.go`、`associative_law.go` 及 `colexec/hashjoin/join.go` / `hashbuild/build.go`，在现有 `join.rs` 为直接存储叶的等值 INNER HASH JOIN 增加 Build/Probe 侧选择。`storage.rs::View::scan_stats` 在同一事务 View 的有界 redb 范围预扫中累计实际行数和编码行值字节；每侧最多读取 1025 项，以 1024 为完整扫描阈值。左侧完整且右侧 `rows*pow(bytes,0.1)` 的精确值或真实下界更大时改为左建右探，其余情况保持原方向；派生表、生成器、APPLY、系统表、非等值 INNER 和 LEFT/RIGHT/FULL 不参与。Rust 复用加权决策形状，编码字节与 MO `SizeMap` 单位不同，不虚构 `Outcnt`。哈希桶内顺序、流式 Probe、残差复验、配对预算及 `SELECT *` 的语句列序不变，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

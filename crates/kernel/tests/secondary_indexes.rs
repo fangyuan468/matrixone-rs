@@ -358,3 +358,72 @@ fn indexed_writes_obey_permissions_and_account_deletion_is_isolated() {
     );
     assert!(keys.iter().any(|key| key.starts_with("default.t/")));
 }
+
+#[test]
+fn nonunique_indexes_batch_large_updates_and_preserve_rollback() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(&mut s, "CREATE TABLE task(id BIGINT PRIMARY KEY)");
+    sql(
+        &mut s,
+        "CREATE TABLE task_detail(\
+         id BIGINT PRIMARY KEY, task_id BIGINT NOT NULL, KEY order_id(task_id))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO task SELECT * FROM generate_series(1,10000) g",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO task_detail SELECT *,* FROM generate_series(1,100000) g",
+    );
+    let follow_on = "SELECT 100000-count(*) FROM task_detail \
+                     WHERE task_id IN (SELECT id FROM task WHERE id>1)";
+
+    sql(&mut s, "BEGIN");
+    let updated = sql(&mut s, "UPDATE task_detail SET task_id=task_id%10000");
+    assert_eq!(updated.affected, 100000);
+    let zeros = "SELECT count(*) FROM task_detail WHERE task_id=0";
+    assert_eq!(sql(&mut s, zeros).rows, vec![vec![Cell::Int(10)]]);
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(sql(&mut s, zeros).rows, vec![vec![Cell::Int(0)]]);
+    assert_eq!(sql(&mut s, follow_on).rows, vec![vec![Cell::Int(90001)]]);
+
+    sql(&mut s, "UPDATE task_detail SET task_id=task_id%10000");
+    assert_eq!(sql(&mut s, follow_on).rows, vec![vec![Cell::Int(20)]]);
+    drop(s);
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_read().unwrap();
+    let entries = tx
+        .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
+        .unwrap();
+    assert_eq!(entries.len().unwrap(), 100000);
+}
+
+#[test]
+fn nonunique_indexes_batch_when_encoded_deltas_exceed_inline_bytes() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE t(id INT PRIMARY KEY, v VARCHAR(1600), KEY kv(v))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO t SELECT result,REPEAT('x',1500) FROM generate_series(1,3000,1) g",
+    );
+    sql(&mut s, "UPDATE t SET v=REPEAT('y',1500)");
+    assert_eq!(
+        sql(&mut s, "SELECT count(*) FROM t WHERE v LIKE 'y%'").rows,
+        vec![vec![Cell::Int(3000)]]
+    );
+    drop(s);
+    fixture.engine.take();
+    let db = redb::Database::open(fixture.path.join("mors.redb")).unwrap();
+    let tx = db.begin_read().unwrap();
+    let entries = tx
+        .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
+        .unwrap();
+    assert_eq!(entries.len().unwrap(), 3000);
+}
