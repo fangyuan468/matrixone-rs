@@ -1,5 +1,43 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 MO 精确 DECIMAL 算术与字符串数值共同转换
+
+Confirmed（有界共同机制，`1b6ccecb…`）：固定 MO `pkg/sql/plan/function/type_check.go:28-150` 以 `fixedTypeCastRule1/2` 分别约束 `+ - *`、比较、MOD 与 `/`、`DIV` 的候选转换；`list_operator.go:1797-2040` 定义乘法、除法结果刻度、DIV 的 INT64 结果和 MOD 返回左操作数类型并提升 scale。`arith_decimal_fast.go` 的 Decimal64/128/256 Add/Sub/Mul/Div/IntDiv/Mod 实现给出固定宽度溢出、19 位分段 half-up、除法中间扩宽和 DIV legacy 十进制溢出检查；`arithmetic.go:816-855` 定义 DECIMAL 商转 INT64 的范围错误。`pkg/container/types/decimal.go::Parse128/Parse256` 与 `pkg/sql/plan/base_binder.go:2399-2449` 定义字面量数字上限、首次丢弃位舍入及 Decimal64/128/256 选择。
+
+Rust 在 `decimal.rs` 以同一 `ArithmeticPlan` 统一六种中缀运算，函数 MOD 与中缀 `%` 共用计划。加减和 MOD 取最大 scale，乘法取 `min(s1+s2,max(12,s1,s2))`，`/` 取 `max(s1,min(12,s1+6))` 并 half-up，DIV 向零截断。DECIMAL64/128 与文本或浮点混合提升 DOUBLE，DECIMAL256 文本按共同 scale 精确转换；固定表中缺失的整数左值与右侧 DECIMAL256 组合继续拒绝。MOD 在同族直接操作时保留左侧声明宽度，NULL 采用另一侧类型，不将显示宽度误作 18/38/65 的容量宽度。
+
+字面量先按 MO Parse128 的 38 个数字字符处理，失败后按 Parse256 的 76 个字符处理；前导零计入宽度，第 39 个整数数字使 Parse128 失败，小数点后只使用第一个丢弃数字 half-up，进位末尾为零时收缩 scale。Decimal64 要求高 64 位为零、低 64 位不超过 999999999999999999 且 scale 不超过 18；一元符号在字面量选择后恢复。因此 39 位 `i128::MAX` 及其加一表达式选择 DECIMAL256，不错误归入 Decimal128 溢出。
+
+执行以 BigDecimal 精确系数和显式 64/128/256 位边界复刻外部语义：乘法按 19 位分段舍入，DECIMAL256 在缩刻度前检查原始乘积，除法允许更宽中间值但按结果宽度报错，MOD 余数符号跟随被除数。普通算术溢出使用 20301/`HY000` 及对应 Decimal64/128/256 操作文本；DIV 十进制自身溢出与 INT64 转换超界分别保留 20301 和 1690，后者文本为 `data out of range: data type BIGINT, `。普通 SELECT 除零返回 NULL，已求值 DML 除零保持 1365/`22001`，失败语句原子性不变。
+
+`bind.rs` 与 `expr.rs` 让常量、列、空关系、条件表达式外层、字符串展开、PREPARE 和 DML 共用同一绑定及执行入口；`string_functions.rs`、`conditional.rs` 和 `aggregate.rs` 的字面量类型与实际值共享 Parse128/256 结果，避免二次转换产生不同舍入。开发期 inventory 检出 `decimal` 反向依赖后，浮点 DIV 回退改由 `expr` 回调提供，`decimal` 保持底层 owner，最终模块无环。Rust 使用锁定的 sqlparser 0.53 AST、行式 Cell/Kind 与 BigDecimal，未移植 MO 计划树、向量包装或固定位域内部表示。无新增依赖、执行器、ABI、spill 或存储格式变化，最大格式保持 v67。
+
+最终同一 SHA256 `1b6ccecb0b07eda3378c6c9b172475bd1d69d42c35b62153a4d630e3ebaa50b7`（mtime `2026-11-15 20:37:44 +0800`，size 27486066）串行回放七份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`dtype/decimal.test`](../compatibility/results/2026-11-15-decimal-arithmetic-decimal-regression-macos-arm64.json) | 505 | 77 | 8 | 0 | 0 | 1 / failed |
+| [`dtype/decimal_256.test`](../compatibility/results/2026-11-15-decimal-arithmetic-decimal-256-regression-macos-arm64.json) | 9 | 1 | 0 | 0 | 0 | 1 / failed |
+| [`expression/case_when.sql`](../compatibility/results/2026-11-15-decimal-arithmetic-case-when-regression-macos-arm64.json) | 117 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_if.test`](../compatibility/results/2026-11-15-decimal-arithmetic-if-regression-macos-arm64.json) | 86 | 13 | 10 | 0 | 0 | 1 / failed |
+| [`function/func_coalesce.test`](../compatibility/results/2026-11-15-decimal-arithmetic-coalesce-regression-macos-arm64.json) | 131 | 12 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_div_by_zero.sql`](../compatibility/results/2026-11-15-decimal-arithmetic-div-zero-regression-macos-arm64.json) | 118 | 47 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_div_by_zero_strict_mode.sql`](../compatibility/results/2026-11-15-decimal-arithmetic-div-zero-strict-regression-macos-arm64.json) | 20 | 24 | 0 | 0 | 0 | 1 / failed |
+
+七份结果分别记录，不加总；均无未报告、上游跳过、超时、异常、未执行、结果解析诊断或基础设施诊断，七份均未整份通过。CASE WHEN 相对第 45 块最终候选新增成功 **1**、丢失成功 **0**、新增失败 **0**，解除第 **21** 行外层字符串/DECIMAL 算术；剩余第 **292** 行是持久 numeric CAST 视图 gate，第 **293、294** 行是缺表级联，共有失败块逐字不变。
+
+IF 相对同一第 45 块候选新增成功 **2**、丢失成功 **0**、新增失败 **0**，解除第 **19、51** 行 DECIMAL 除法。第 **20、54** 行从写入失败级联推进到结果元数据差，仍按失败记录；其余第 **70、71、81、118、119、125、152–155、204** 行保持表达式形状标识符 DDL、官方期望错误、FROM_UNIXTIME、固定 MO 与官方元数据差异等既有分类。COALESCE 的 success/error 日志与第 45 块逐字一致，剩余第 **49、51、126、128、133、137、139、144、177、181–183** 行不变。
+
+两份 DECIMAL 原文件及两份除零原文件没有第 45 块同 HEAD 基线，只报告最终计数，不以开发候选差分冒充交付收益。`decimal.test` 剩余失败包括普通裸 DECIMAL SELECT、CEIL/FLOOR、CAST/赋值、科学计数比较、unsigned/十六进制输入及其级联、浮点数学函数、SUM 溢出和 EXPLAIN；第 **688、689、695** 行的算术查询仍受前置十六进制写入失败级联影响。`decimal_256.test` 仅剩第 **40** 行 SIGN/CEIL/FLOOR/TRUNCATE 组合。除零文件的直接 DECIMAL MOD 类型与 DIV INT64 范围错误已对齐；剩余失败主要是 SQL mode 赋值及默认值、INSERT IGNORE、无符号整数 DIV、表达式标题和 NULL 元数据，严格模式文件还包含相应写入级联。完整 SQL、actual、逐语句比较、输入及产物哈希见[机器审计](../compatibility/results/2026-11-15-decimal-arithmetic-final-audit-macos-arm64.json)。
+
+最终 12 个 Rust 目标为 **166 通过/0 失败/2 个既有条件忽略**：lib 101/1、aggregate 10、conditional 6、decimal_columns 2/1、format_math 9、insert_select 8、joins 11、numeric_cast 2、scalar_division 4、scalar_float 3、sql_prepare 4、string_composition 6。新增覆盖六种运算、精确刻度、Parse128/256、原始乘积与结果宽度、MOD 声明精度及 NULL、DIV legacy/INT64 范围、文本组合、条件外层、空关系、PREPARE 和 DML 原子性。统一使用既有 `RUST_MIN_STACK=8388608`，默认测试线程栈问题未关闭。
+
+make build、定向 Clippy、fmt、make inventory 和 diff check 通过，回放后二进制 SHA256 不变；inventory 为 **410 个代码文件、110232 物理行**，内核模块无环。定向 Clippy 使用 `-D warnings` 并仅允许既有 `collapsible_if`、`unnecessary_map_or`，未运行 `--all-targets`。官方 case/result/resources 未改，官方源码仅有既有未跟踪 `.worktrees/`；tester 仅保留既有 `RSMetaData.java` 补丁，本块未修改 tester 或 comparator。
+
+`decimal_arithmetic_common_plan_subscope_accepted=true`、`decimal_arithmetic_exact_rounding_subscope_accepted=true`、`decimal_string_numeric_common_conversion_subscope_accepted=true`、`decimal_arithmetic_dml_zero_policy_subscope_accepted=true` 仅接受上述子范围；七份文件的严格验收均为 false，`selected_official_files_accepted=false`。`full_expression_evaluation_support=false`、`full_conditional_view_support=false`、`generic_json_cast_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。普通裸 DECIMAL 求值、完整 CAST/聚合/数学函数、SQL mode、持久条件视图、通用 JSON CAST、完整子查询、协议与持久恢复保持缺口。
+
+未跑 make check、1009、历史长清单、完整 time_columns/真实旧 reader 矩阵、JOIN/IN/rightjoin/fullouterjoin、information_schema/system_table 或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 CASE/IF/IFF/IFNULL/NULLIF/COALESCE 比较绑定与共同结果类型
 
 Confirmed（有界共同机制，`d4ac2d31…`）：固定 MO `pkg/sql/plan/function/operatorSet.go:41-57,91-210,390-462` 定义字符串/数值混合、CASE 与 IFF 候选检查；`func_binary.go:895-1000` 定义 COALESCE 及共同 DECIMAL 提升；`type_check.go:227-250,401-513` 定义 `tryToMatch` 成本、整数位宽、最大 scale/整数位和字符串宽度。`list_operator.go:2380-2668` 与 `list_builtIn.go:11784-11803` 保留 CASE/IFF 返回首结果参数及 COALESCE 重载顺序，其中 DATETIME 直接匹配保留首参刻度、TIME 返回 scale 0、TIMESTAMP 取最大 scale。`base_binder.go:2317-2340` 和 `make.go:540-555` 分别提供精确数值字面量与字符串 rune 宽度基准；`pkg/container/types/types.go:635-638` 定义 DECIMAL256 宽度 76。

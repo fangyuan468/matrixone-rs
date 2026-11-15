@@ -1,5 +1,6 @@
 //! Bounded exact decimal conversion for columns and explicit casts.
 use crate::types::*;
+use bigdecimal::num_bigint::{BigInt, Sign};
 use bigdecimal::{BigDecimal, RoundingMode};
 use sqlparser::ast::{BinaryOperator, DataType, ExactNumberInfo, Expr, UnaryOperator, Value};
 use std::cmp::Ordering;
@@ -110,9 +111,89 @@ pub(crate) fn literal(expr: &Expr) -> Option<String> {
     }
 }
 
+// MO Parse128/Parse256 count every digit, including leading zeroes. At the
+// width boundary only the first discarded digit participates in rounding.
+fn parse_literal_fixed(value: &str, width: usize, precision: usize) -> Option<BigDecimal> {
+    let (negative, value) = value
+        .strip_prefix('-')
+        .map_or((false, value), |value| (true, value));
+    let bound = BigInt::from(1u8) << (decimal_bits(precision) - 1);
+    let mut coefficient = BigInt::from(0u8);
+    let mut digits = 0;
+    let mut scale = None;
+    let mut saw_digit = false;
+    for byte in value.bytes() {
+        match byte {
+            b'.' if scale.is_none() => scale = Some(0),
+            b'0'..=b'9' => {
+                if digits == width {
+                    // Parse128/Parse256 reject another integer digit. After a
+                    // decimal point they round once and ignore the remainder.
+                    let mut scale = scale?;
+                    if byte >= b'5' {
+                        coefficient += 1u8;
+                        if coefficient >= bound {
+                            return None;
+                        }
+                        if &coefficient % 10u8 == BigInt::from(0u8) {
+                            coefficient /= 10u8;
+                            scale -= 1;
+                        }
+                    }
+                    return Some(BigDecimal::new(
+                        if negative { -coefficient } else { coefficient },
+                        scale,
+                    ));
+                }
+                let digit = BigInt::from(byte - b'0');
+                coefficient = coefficient * 10u8 + digit;
+                if coefficient >= bound {
+                    return None;
+                }
+                saw_digit = true;
+                digits += 1;
+                if let Some(scale) = &mut scale {
+                    *scale += 1;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if !saw_digit {
+        return None;
+    }
+    Some(BigDecimal::new(
+        if negative { -coefficient } else { coefficient },
+        scale.unwrap_or(0),
+    ))
+}
+
+fn decimal_cell(number: BigDecimal) -> Cell {
+    let (_, scale) = number.as_bigint_and_exponent();
+    Cell::Decimal(format!("{number:.scale$}", scale = scale as usize))
+}
+
+fn null_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(Value::Null) => true,
+        Expr::Nested(inner) => null_literal(inner),
+        _ => false,
+    }
+}
+
+fn boolean_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(Value::Boolean(_)) => true,
+        Expr::Nested(inner) => boolean_literal(inner),
+        _ => false,
+    }
+}
+
 // Arithmetic operands recover the exact SQL decimal literal before the general
 // scalar literal evaluator can classify it as DOUBLE or reject a wide integer.
-pub(crate) fn arithmetic_literal(expr: &Expr) -> Result<Option<Kind>> {
+// Unary signs are bound outside the numeric literal in MO, so width selection
+// uses the magnitude and the selected value receives the sign afterwards.
+fn arithmetic_literal_number(expr: &Expr) -> Result<Option<(Kind, BigDecimal)>> {
     let Some(value) = literal(expr) else {
         return Ok(None);
     };
@@ -121,34 +202,100 @@ pub(crate) fn arithmetic_literal(expr: &Expr) -> Result<Option<Kind>> {
     {
         return Ok(None);
     }
-    let number = parse(&value)?.ok_or_else(|| bad("invalid DECIMAL literal"))?;
-    let (_, scale) = number.as_bigint_and_exponent();
-    if !(0..=38).contains(&scale) {
-        return Err(Error::unsupported(
-            "arithmetic DECIMAL literal scale over 38 is not implemented",
-        ));
+    if value.len() > MAX_INPUT {
+        return Err(Error::resource("DECIMAL input exceeds 1024 bytes"));
     }
-    let precision = if value.len() < 18 && scale < 18 {
-        18
-    } else {
-        38
+    let unsigned = value.strip_prefix('-').unwrap_or(&value);
+    let signed = |number: BigDecimal| {
+        if value.starts_with('-') {
+            -number
+        } else {
+            number
+        }
     };
-    check_coefficient(&number, precision)?;
-    Ok(Some(Kind::Decimal(precision, scale as usize)))
+    if let Some(number) = parse_literal_fixed(unsigned, 38, 38) {
+        let (_, scale) = number.as_bigint_and_exponent();
+        let (coefficient, _) = number.as_bigint_and_exponent();
+        let precision = if scale <= 18 && coefficient <= BigInt::from(999_999_999_999_999_999u64) {
+            18
+        } else {
+            38
+        };
+        return Ok(Some((
+            Kind::Decimal(precision, scale as usize),
+            signed(number),
+        )));
+    }
+    let number =
+        parse_literal_fixed(unsigned, 76, 65).ok_or_else(|| bad("invalid DECIMAL literal"))?;
+    let (_, scale) = number.as_bigint_and_exponent();
+    Ok(Some((Kind::Decimal(65, scale as usize), signed(number))))
 }
 
-// Return None for the existing integer/float/vector owners. Mixed decimal/float
-// and decimal/string coercions need their own fixed-MO conversion rules.
-pub(crate) fn arithmetic_kind(
+pub(crate) fn arithmetic_literal(expr: &Expr) -> Result<Option<Kind>> {
+    Ok(arithmetic_literal_number(expr)?.map(|(kind, _)| kind))
+}
+
+pub(crate) fn arithmetic_literal_value(expr: &Expr) -> Result<Option<Cell>> {
+    Ok(arithmetic_literal_number(expr)?.map(|(_, number)| decimal_cell(number)))
+}
+
+#[derive(Clone, Copy)]
+struct ArithmeticOperand {
+    precision: usize,
+    scale: usize,
+}
+
+pub(crate) struct ArithmeticInput<'a> {
+    pub(crate) expr: &'a Expr,
+    pub(crate) kind: &'a Kind,
+    pub(crate) value: Cell,
+}
+
+struct ArithmeticPlan {
+    result: Kind,
+    left: Option<ArithmeticOperand>,
+    right: Option<ArithmeticOperand>,
+}
+
+impl ArithmeticPlan {
+    fn float(op: &BinaryOperator) -> Self {
+        Self {
+            result: if *op == BinaryOperator::MyIntegerDivide {
+                Kind::Int
+            } else {
+                Kind::Float
+            },
+            left: None,
+            right: None,
+        }
+    }
+}
+
+fn decimal_precision(kind: &Kind) -> Option<usize> {
+    match kind {
+        Kind::Decimal(precision, _) if *precision <= 18 => Some(18),
+        Kind::Decimal(precision, _) if *precision <= 38 => Some(38),
+        Kind::Decimal(precision, _) if *precision <= 76 => Some(65),
+        _ => None,
+    }
+}
+
+fn arithmetic_plan(
     op: &BinaryOperator,
     left: &Expr,
     l: &Kind,
     right: &Expr,
     r: &Kind,
-) -> Result<Option<Kind>> {
+) -> Result<Option<ArithmeticPlan>> {
     if !matches!(
         op,
-        BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
+        BinaryOperator::Plus
+            | BinaryOperator::Minus
+            | BinaryOperator::Multiply
+            | BinaryOperator::Divide
+            | BinaryOperator::MyIntegerDivide
+            | BinaryOperator::Modulo
     ) {
         return Ok(None);
     }
@@ -161,107 +308,469 @@ pub(crate) fn arithmetic_kind(
     let typed_decimal = matches!(l, Kind::Decimal(..)) || matches!(r, Kind::Decimal(..));
     let l = arithmetic_literal(left)?.unwrap_or_else(|| l.clone());
     let r = arithmetic_literal(right)?.unwrap_or_else(|| r.clone());
-    if !matches!(l, Kind::Decimal(..)) && !matches!(r, Kind::Decimal(..)) {
+    let lp = decimal_precision(&l);
+    let rp = decimal_precision(&r);
+    if lp.is_none() && rp.is_none() {
         return Ok(None);
     }
-    // A true floating operand and a decimal literal already used DOUBLE in the
-    // existing evaluator. Explicit DECIMAL mixed with floating values stays out.
+    // A true floating operand and an untyped decimal literal already used DOUBLE
+    // in the existing evaluator. Explicit DECIMAL uses the same MO promotion.
     if !typed_decimal
         && (matches!(l, Kind::Float | Kind::Float32) || matches!(r, Kind::Float | Kind::Float32))
     {
         return Ok(None);
     }
-    fn null(expr: &Expr) -> bool {
-        match expr {
-            Expr::Value(Value::Null) => true,
-            Expr::Nested(inner) => null(inner),
-            _ => false,
-        }
+    if matches!(l, Kind::Float | Kind::Float32) || matches!(r, Kind::Float | Kind::Float32) {
+        return Ok(Some(ArithmeticPlan::float(op)));
     }
-    fn boolean(expr: &Expr) -> bool {
-        match expr {
-            Expr::Value(Value::Boolean(_)) => true,
-            Expr::Nested(inner) => boolean(inner),
-            _ => false,
-        }
+    let left_null = null_literal(left);
+    let right_null = null_literal(right);
+    let string = |kind: &Kind| kind.is_text();
+    // fixedTypeCastRule1/2 promotes CHAR/VARCHAR/TEXT with DECIMAL64/128 to
+    // DOUBLE. DECIMAL256 instead converts the string to the decimal scale.
+    if (!left_null && string(&l) && rp.is_some_and(|precision| precision <= 38))
+        || (!right_null && string(&r) && lp.is_some_and(|precision| precision <= 38))
+    {
+        return Ok(Some(ArithmeticPlan::float(op)));
     }
-    let descriptor = |expr: &Expr, kind: &Kind| match kind {
-        _ if null(expr) => Ok((0, 0)),
-        _ if boolean(expr) => Err(Error::unsupported(
+    if boolean_literal(left) || boolean_literal(right) {
+        return Err(Error::unsupported(
             "DECIMAL arithmetic with BOOL is not implemented",
-        )),
-        Kind::Decimal(p, s) if *p <= 38 && *s <= 38 => Ok((if *p <= 18 { 18 } else { 38 }, *s)),
-        kind if kind.is_integer() => Ok((38, 0)),
-        _ => Err(Error::unsupported(
-            "DECIMAL arithmetic conversion or width is not implemented",
-        )),
-    };
-    let (lp, ls) = descriptor(left, &l)?;
-    let (rp, rs) = descriptor(right, &r)?;
-    let precision = if *op == BinaryOperator::Multiply {
+        ));
+    }
+    // MO's fixed tables have DECIMAL256 on the left for integer combinations.
+    // Preserve the asymmetric unsupported right-hand case instead of inventing
+    // a conversion absent from fixedTypeCastRule1/2.
+    if lp.is_none() && rp == Some(65) && !left_null && l.is_integer() {
+        return Err(Error::unsupported(
+            "integer and right-hand DECIMAL256 arithmetic is not implemented",
+        ));
+    }
+    let precision = if lp == Some(65) || rp == Some(65) {
+        65
+    } else if lp == Some(38) || rp == Some(38) {
+        38
+    } else if (lp == Some(18) && rp == Some(18))
+        || (lp == Some(18) && right_null)
+        || (rp == Some(18) && left_null)
+    {
+        18
+    } else if lp == Some(18) || rp == Some(18) {
+        // An integer and DECIMAL64 are both promoted to DECIMAL128.
         38
     } else {
-        lp.max(rp)
+        return Err(Error::unsupported(
+            "DECIMAL arithmetic conversion or width is not implemented",
+        ));
     };
-    let scale = if *op == BinaryOperator::Multiply {
-        12.max(ls).max(rs).min(ls + rs)
+    let descriptor = |expr_null: bool,
+                      kind: &Kind,
+                      source_precision: Option<usize>,
+                      other_scale: usize|
+     -> Result<ArithmeticOperand> {
+        if expr_null {
+            return Ok(ArithmeticOperand {
+                precision,
+                scale: other_scale,
+            });
+        }
+        if let Some(source_precision) = source_precision {
+            let Kind::Decimal(_, scale) = kind else {
+                unreachable!()
+            };
+            debug_assert!(source_precision <= precision || precision == 65);
+            return Ok(ArithmeticOperand {
+                precision,
+                scale: *scale,
+            });
+        }
+        if kind.is_integer() || string(kind) {
+            return Ok(ArithmeticOperand {
+                precision,
+                scale: 0,
+            });
+        }
+        Err(Error::unsupported(
+            "DECIMAL arithmetic conversion or width is not implemented",
+        ))
+    };
+    let source_scale = |kind: &Kind| match kind {
+        Kind::Decimal(_, scale) => *scale,
+        _ => 0,
+    };
+    let mut left_operand = descriptor(left_null, &l, lp, source_scale(&r))?;
+    let mut right_operand = descriptor(right_null, &r, rp, source_scale(&l))?;
+    if (!left_null && string(&l)) || (!right_null && string(&r)) {
+        let scale = left_operand.scale.max(right_operand.scale);
+        left_operand.scale = scale;
+        right_operand.scale = scale;
+    }
+    let (ls, rs) = (left_operand.scale, right_operand.scale);
+    let scale = match op {
+        BinaryOperator::Multiply => 12.max(ls).max(rs).min(ls + rs),
+        BinaryOperator::Divide => 12.min(ls + 6).max(ls),
+        BinaryOperator::MyIntegerDivide => 0,
+        _ => ls.max(rs),
+    };
+    let result_precision = if matches!(op, BinaryOperator::Multiply | BinaryOperator::Divide) {
+        precision.max(38)
+    } else if *op == BinaryOperator::Modulo {
+        // MOD returns the left post-cast type and only raises its scale. Same
+        // family operands retain the declared width; NULL adopts the other side.
+        let source = if right_null {
+            Some(&l)
+        } else if left_null {
+            Some(&r)
+        } else if lp == rp {
+            Some(&l)
+        } else {
+            None
+        };
+        match source {
+            Some(Kind::Decimal(width, _)) => *width,
+            _ => precision,
+        }
     } else {
-        ls.max(rs)
+        precision
     };
-    Ok(Some(Kind::Decimal(precision, scale)))
+    let result = if *op == BinaryOperator::MyIntegerDivide {
+        Kind::Int
+    } else {
+        Kind::Decimal(result_precision, scale)
+    };
+    Ok(Some(ArithmeticPlan {
+        result,
+        left: Some(left_operand),
+        right: Some(right_operand),
+    }))
+}
+
+// Return None for the existing integer/float/vector owners. The plan is
+// recomputed at execution so literal and column operands share the same casts.
+pub(crate) fn arithmetic_kind(
+    op: &BinaryOperator,
+    left: &Expr,
+    l: &Kind,
+    right: &Expr,
+    r: &Kind,
+) -> Result<Option<Kind>> {
+    Ok(arithmetic_plan(op, left, l, right, r)?.map(|plan| plan.result))
+}
+
+fn decimal_bits(precision: usize) -> usize {
+    if precision <= 18 {
+        64
+    } else if precision <= 38 {
+        128
+    } else {
+        256
+    }
+}
+
+fn coefficient_fits(value: &BigDecimal, precision: usize) -> bool {
+    let (coefficient, _) = value.as_bigint_and_exponent();
+    let bound = BigInt::from(1u8) << (decimal_bits(precision) - 1);
+    coefficient >= -&bound && coefficient < bound
 }
 
 fn check_coefficient(value: &BigDecimal, precision: usize) -> Result<()> {
-    use bigdecimal::num_bigint::BigInt;
-    let (coefficient, _) = value.as_bigint_and_exponent();
-    let bits = if precision <= 18 { 64 } else { 128 };
-    let bound = BigInt::from(1u8) << (bits - 1);
-    if coefficient < -&bound || coefficient >= bound {
-        return Err(Error::new(
-            1690,
-            "22001",
-            format!("data out of range: DECIMAL{bits} arithmetic"),
-        ));
+    if coefficient_fits(value, precision) {
+        return Ok(());
     }
-    Ok(())
+    Err(Error::new(
+        1690,
+        "22001",
+        format!(
+            "data out of range: DECIMAL{} arithmetic",
+            decimal_bits(precision)
+        ),
+    ))
 }
 
-pub(crate) fn arithmetic(
+fn arithmetic_overflow(
     op: &BinaryOperator,
-    left: Cell,
-    right: Cell,
+    precision: usize,
+    left: &BigDecimal,
+    left_scale: usize,
+    right: &BigDecimal,
+    right_scale: usize,
+) -> Error {
+    let (name, symbol) = match op {
+        BinaryOperator::Plus => ("Add", "+"),
+        BinaryOperator::Minus => ("Sub", "-"),
+        BinaryOperator::Multiply => ("Mul", "*"),
+        BinaryOperator::Divide => ("Div", "/"),
+        BinaryOperator::MyIntegerDivide => ("IntDiv", " DIV "),
+        BinaryOperator::Modulo => ("Mod", "%"),
+        _ => unreachable!("non-decimal arithmetic operator"),
+    };
+    Error::new(
+        20301,
+        "HY000",
+        format!(
+            "invalid input: Decimal{} {name} overflow: {left:.left_scale$}{symbol}{right:.right_scale$}",
+            decimal_bits(precision)
+        ),
+    )
+}
+
+fn arithmetic_operand(value: Cell, target: ArithmeticOperand) -> Result<BigDecimal> {
+    let text = matches!(value, Cell::Text(_));
+    let value = if text {
+        coerce(value, target.precision, target.scale)?
+    } else {
+        value
+    };
+    let number = match value {
+        Cell::Int(value) => BigDecimal::from(value),
+        Cell::UInt(value) => BigDecimal::from(value),
+        Cell::Text(value) | Cell::Decimal(value) => {
+            parse(&value)?.ok_or_else(|| bad("invalid DECIMAL arithmetic operand"))?
+        }
+        _ => {
+            return Err(Error::unsupported(
+                "DECIMAL arithmetic operand is not implemented",
+            ));
+        }
+    };
+    let number = if text {
+        number.with_scale_round(target.scale as i64, RoundingMode::HalfUp)
+    } else {
+        number.with_scale(target.scale as i64)
+    };
+    check_coefficient(&number, target.precision)?;
+    Ok(number)
+}
+
+fn intermediate_precision(precision: usize) -> usize {
+    if precision <= 18 { 38 } else { 65 }
+}
+
+fn checked_scale(value: &BigDecimal, scale: usize, precision: usize) -> Result<BigDecimal> {
+    let scaled = value.with_scale(scale as i64);
+    check_coefficient(&scaled, precision)?;
+    Ok(scaled)
+}
+
+fn power_of_ten(exponent: i64) -> BigInt {
+    debug_assert!((0..=256).contains(&exponent));
+    BigInt::from(10u8).pow(exponent as u32)
+}
+
+fn multiply_scale(value: BigDecimal, target_scale: usize) -> BigDecimal {
+    let (_, mut scale) = value.as_bigint_and_exponent();
+    let target_scale = target_scale as i64;
+    debug_assert!(scale >= target_scale);
+    let mut value = value;
+    // MO's Decimal128/256 kernels round each 19-digit reduction separately.
+    // Keep the staged boundary because it is observable on exact half digits.
+    while scale > target_scale {
+        let step = (scale - target_scale).min(19);
+        scale -= step;
+        value = value.with_scale_round(scale, RoundingMode::HalfUp);
+    }
+    value
+}
+
+fn decimal_quotient(numerator: BigInt, denominator: BigInt, round: bool) -> BigInt {
+    let negative = (numerator.sign() == Sign::Minus) != (denominator.sign() == Sign::Minus);
+    let numerator = if numerator.sign() == Sign::Minus {
+        -numerator
+    } else {
+        numerator
+    };
+    let denominator = if denominator.sign() == Sign::Minus {
+        -denominator
+    } else {
+        denominator
+    };
+    let mut quotient = &numerator / &denominator;
+    let remainder = numerator % &denominator;
+    if round && remainder * 2 >= denominator {
+        quotient += 1;
+    }
+    if negative { -quotient } else { quotient }
+}
+
+fn division_result(
+    left: &BigDecimal,
+    right: &BigDecimal,
+    result_scale: usize,
+    result_precision: usize,
+) -> Option<BigDecimal> {
+    let (left_coefficient, left_scale) = left.as_bigint_and_exponent();
+    let (right_coefficient, right_scale) = right.as_bigint_and_exponent();
+    let adjustment = result_scale as i64 - left_scale + right_scale;
+    debug_assert!(adjustment >= 0);
+    let numerator = BigDecimal::new(left_coefficient * power_of_ten(adjustment), 0);
+    // Decimal64/128 division can scale and divide in Decimal256, but the final
+    // result must fit the selected result width.
+    if !coefficient_fits(&numerator, intermediate_precision(result_precision)) {
+        return None;
+    }
+    let quotient = decimal_quotient(
+        numerator.as_bigint_and_exponent().0,
+        right_coefficient,
+        true,
+    );
+    let result = BigDecimal::new(quotient, result_scale as i64);
+    coefficient_fits(&result, result_precision).then_some(result)
+}
+
+pub(crate) fn arithmetic<F>(
+    op: &BinaryOperator,
+    left: ArithmeticInput<'_>,
+    right: ArithmeticInput<'_>,
     kind: &Kind,
-) -> Result<Cell> {
+    zero_is_error: bool,
+    float_divide: F,
+) -> Result<Cell>
+where
+    F: FnOnce(Cell, Cell, bool) -> Result<Cell>,
+{
+    let (left_expr, left_kind, left) = (left.expr, left.kind, left.value);
+    let (right_expr, right_kind, right) = (right.expr, right.kind, right.value);
     if left == Cell::Null || right == Cell::Null {
         return Ok(Cell::Null);
     }
-    let Kind::Decimal(precision, scale) = kind else {
-        unreachable!()
+    let plan = arithmetic_plan(op, left_expr, left_kind, right_expr, right_kind)?
+        .ok_or_else(|| Error::unsupported("DECIMAL arithmetic plan is not implemented"))?;
+    debug_assert_eq!(kind, &plan.result);
+    let (left_target, right_target) = match (plan.left, plan.right) {
+        (Some(left), Some(right)) => (left, right),
+        _ if *op == BinaryOperator::MyIntegerDivide => {
+            return float_divide(left, right, zero_is_error);
+        }
+        _ => {
+            return Err(Error::unsupported(
+                "floating DECIMAL arithmetic must use the floating owner",
+            ));
+        }
     };
-    let number = |value: Cell| match value {
-        Cell::Int(v) => Ok(BigDecimal::from(v)),
-        Cell::UInt(v) => Ok(BigDecimal::from(v)),
-        Cell::Decimal(v) => parse(&v)?.ok_or_else(|| bad("invalid DECIMAL arithmetic operand")),
-        _ => Err(Error::unsupported(
-            "DECIMAL arithmetic operand is not implemented",
-        )),
+    let left = arithmetic_operand(left, left_target)?;
+    let right = arithmetic_operand(right, right_target)?;
+    let zero = || {
+        if zero_is_error {
+            Err(Error::new(1365, "22001", "division by zero"))
+        } else {
+            Ok(Cell::Null)
+        }
     };
-    let (mut left, mut right) = (number(left)?, number(right)?);
-    if *op != BinaryOperator::Multiply {
-        left = left.with_scale(*scale as i64);
-        right = right.with_scale(*scale as i64);
-        check_coefficient(&left, *precision)?;
-        check_coefficient(&right, *precision)?;
+    if matches!(
+        op,
+        BinaryOperator::Divide | BinaryOperator::MyIntegerDivide | BinaryOperator::Modulo
+    ) && right.as_bigint_and_exponent().0.sign() == Sign::NoSign
+    {
+        return zero();
     }
-    let result = match op {
-        BinaryOperator::Plus => left + right,
-        BinaryOperator::Minus => left - right,
-        BinaryOperator::Multiply => left * right,
-        _ => unreachable!(),
+    let error_left = left.clone();
+    let error_right = right.clone();
+    let overflow = |operation: &BinaryOperator, precision: usize| {
+        arithmetic_overflow(
+            operation,
+            precision,
+            &error_left,
+            left_target.scale,
+            &error_right,
+            right_target.scale,
+        )
+    };
+    let Kind::Decimal(result_precision, result_scale) = plan.result else {
+        if *op != BinaryOperator::MyIntegerDivide {
+            return Err(Error::unsupported("DECIMAL result type is not implemented"));
+        }
+        // Decimal64 DIV uses MO's Decimal128 kernel; Decimal128 can fall back
+        // to Decimal256 for intermediate scaling before its INT64 conversion.
+        let kernel_precision = left_target.precision.max(38);
+        let (left_coefficient, left_scale) = left.as_bigint_and_exponent();
+        let (right_coefficient, right_scale) = right.as_bigint_and_exponent();
+        let adjustment = right_scale - left_scale;
+        let (numerator, denominator) = if adjustment >= 0 {
+            let numerator = BigDecimal::new(left_coefficient * power_of_ten(adjustment), 0);
+            if !coefficient_fits(&numerator, 65) {
+                return Err(overflow(op, kernel_precision));
+            }
+            (numerator.as_bigint_and_exponent().0, right_coefficient)
+        } else {
+            let denominator = BigDecimal::new(right_coefficient * power_of_ten(-adjustment), 0);
+            if !coefficient_fits(&denominator, 65) {
+                return Err(overflow(op, kernel_precision));
+            }
+            (left_coefficient, denominator.as_bigint_and_exponent().0)
+        };
+        let quotient = decimal_quotient(numerator, denominator, false);
+        if !coefficient_fits(&BigDecimal::new(quotient.clone(), 0), kernel_precision) {
+            return Err(overflow(op, kernel_precision));
+        }
+        return match quotient.to_string().parse::<i64>() {
+            Ok(quotient) => Ok(Cell::Int(quotient)),
+            Err(_) if kernel_precision == 38 => {
+                let legacy_scale = left_target.scale.max(right_target.scale) + 6;
+                if division_result(&left, &right, legacy_scale, 38).is_none() {
+                    Err(overflow(&BinaryOperator::Divide, 38))
+                } else {
+                    Err(Error::new(
+                        1690,
+                        "22001",
+                        "data out of range: data type BIGINT, ",
+                    ))
+                }
+            }
+            Err(_) => Err(Error::new(
+                1690,
+                "22001",
+                "data out of range: data type BIGINT, ",
+            )),
+        };
+    };
+    match op {
+        BinaryOperator::Plus | BinaryOperator::Minus => {
+            let left = checked_scale(&left, result_scale, left_target.precision)
+                .map_err(|_| overflow(op, result_precision))?;
+            let right = checked_scale(&right, result_scale, right_target.precision)
+                .map_err(|_| overflow(op, result_precision))?;
+            let result = if *op == BinaryOperator::Plus {
+                left + right
+            } else {
+                left - right
+            };
+            if !coefficient_fits(&result, result_precision) {
+                return Err(overflow(op, result_precision));
+            }
+            Ok(Cell::Decimal(format!("{result:.result_scale$}")))
+        }
+        BinaryOperator::Multiply => {
+            let raw = left * right;
+            if result_precision == 65 && !coefficient_fits(&raw, 65) {
+                // Decimal256 checks the unscaled product before reducing scale.
+                return Err(overflow(op, result_precision));
+            }
+            let result = multiply_scale(raw, result_scale);
+            if !coefficient_fits(&result, result_precision) {
+                return Err(overflow(op, result_precision));
+            }
+            Ok(Cell::Decimal(format!("{result:.result_scale$}")))
+        }
+        BinaryOperator::Divide => {
+            let result = division_result(&left, &right, result_scale, result_precision)
+                .ok_or_else(|| overflow(op, result_precision))?;
+            Ok(Cell::Decimal(format!("{result:.result_scale$}")))
+        }
+        BinaryOperator::Modulo => {
+            let intermediate = intermediate_precision(left_target.precision);
+            let left = checked_scale(&left, result_scale, intermediate)
+                .map_err(|_| overflow(op, result_precision))?;
+            let right = checked_scale(&right, result_scale, intermediate)
+                .map_err(|_| overflow(op, result_precision))?;
+            let result = left % right;
+            if !coefficient_fits(&result, result_precision) {
+                return Err(overflow(op, result_precision));
+            }
+            Ok(Cell::Decimal(format!("{result:.result_scale$}")))
+        }
+        BinaryOperator::MyIntegerDivide => unreachable!(),
+        _ => Err(Error::unsupported("DECIMAL operator is not implemented")),
     }
-    .with_scale(*scale as i64);
-    check_coefficient(&result, *precision)?;
-    Ok(Cell::Decimal(format!("{result:.scale$}")))
 }
 
 pub(crate) fn comparison_literal(expr: &Expr) -> Result<Option<String>> {

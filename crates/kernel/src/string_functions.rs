@@ -1008,13 +1008,9 @@ where
             }
             return crate::decimal::coerce(Cell::Text(value), 65, 0);
         }
-        let scale = value.split_once('.').unwrap().1.len();
-        if scale > 38 {
-            return Err(Error::unsupported(
-                "string expansion literal scale over 38 is not implemented",
-            ));
-        }
-        return crate::decimal::coerce(Cell::Text(value), 65, scale);
+        return crate::decimal::arithmetic_literal_value(expr)?.ok_or_else(|| {
+            Error::unsupported("string expansion DECIMAL literal is not implemented")
+        });
     }
     eval(expr)
 }

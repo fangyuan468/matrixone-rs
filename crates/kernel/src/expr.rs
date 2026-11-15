@@ -737,15 +737,17 @@ pub(crate) fn eval(
             } else {
                 None
             };
+            let decimal_kind = if arithmetic {
+                let l = crate::bind::validate_expr_in(left, schema, context)?;
+                let r = crate::bind::validate_expr_in(right, schema, context)?;
+                let l = crate::string_functions::numeric_kind(left, &l)?;
+                let r = crate::string_functions::numeric_kind(right, &r)?;
+                crate::decimal::arithmetic_kind(op, left, &l, right, &r)?
+            } else {
+                None
+            };
             let operand = |value| {
-                if result_kind
-                    .as_ref()
-                    .is_some_and(|kind| matches!(kind, Kind::Decimal(..)))
-                    && matches!(
-                        op,
-                        BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
-                    )
-                {
+                if decimal_kind.is_some() {
                     return crate::string_functions::numeric_value(value, &recurse);
                 }
                 if arithmetic && !result_kind.as_ref().is_some_and(Kind::is_text) {
@@ -794,13 +796,50 @@ pub(crate) fn eval(
                     context.division_by_zero_is_error,
                 );
             }
-            if let Some(kind @ Kind::Decimal(..)) = &result_kind
-                && matches!(
-                    op,
-                    BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply
-                )
+            let (a, b) = if decimal_kind
+                .as_ref()
+                .is_some_and(|kind| matches!(kind, Kind::Float | Kind::Float32))
             {
-                return crate::decimal::arithmetic(op, a, b, kind);
+                (
+                    crate::numeric_cast::cast(a, &Kind::Float)?,
+                    crate::numeric_cast::cast(b, &Kind::Float)?,
+                )
+            } else {
+                (a, b)
+            };
+            if let Some(kind) = &decimal_kind
+                && !matches!(kind, Kind::Float | Kind::Float32)
+            {
+                return crate::decimal::arithmetic(
+                    op,
+                    crate::decimal::ArithmeticInput {
+                        expr: left,
+                        kind: &crate::string_functions::numeric_kind(
+                            left,
+                            &crate::bind::validate_expr_in(left, schema, context)?,
+                        )?,
+                        value: a,
+                    },
+                    crate::decimal::ArithmeticInput {
+                        expr: right,
+                        kind: &crate::string_functions::numeric_kind(
+                            right,
+                            &crate::bind::validate_expr_in(right, schema, context)?,
+                        )?,
+                        value: b,
+                    },
+                    kind,
+                    context.division_by_zero_is_error,
+                    |left, right, zero_is_error| {
+                        crate::arithmetic::evaluate(
+                            op,
+                            crate::numeric_cast::cast(left, &Kind::Float)?,
+                            crate::numeric_cast::cast(right, &Kind::Float)?,
+                            &Kind::Float,
+                            zero_is_error,
+                        )
+                    },
+                );
             }
             if *op == BinaryOperator::Modulo && result_kind == Some(Kind::Decimal(38, 0)) {
                 return crate::arithmetic::decimal_integer_modulo(
@@ -1098,8 +1137,58 @@ pub(crate) fn eval(
                 }
                 "mod" if values.len() == 2 => {
                     let kind = crate::bind::validate_expr_in(expr, schema, context)?;
+                    let left_kind = crate::string_functions::numeric_kind(
+                        values[0],
+                        &crate::bind::validate_expr_in(values[0], schema, context)?,
+                    )?;
+                    let right_kind = crate::string_functions::numeric_kind(
+                        values[1],
+                        &crate::bind::validate_expr_in(values[1], schema, context)?,
+                    )?;
+                    let decimal_kind = crate::decimal::arithmetic_kind(
+                        &BinaryOperator::Modulo,
+                        values[0],
+                        &left_kind,
+                        values[1],
+                        &right_kind,
+                    )?;
                     let left = crate::string_functions::numeric_value(values[0], &recurse)?;
                     let right = crate::string_functions::numeric_value(values[1], &recurse)?;
+                    if let Some(decimal_kind) = decimal_kind {
+                        if decimal_kind == Kind::Float {
+                            return crate::arithmetic::evaluate(
+                                &BinaryOperator::Modulo,
+                                crate::numeric_cast::cast(left, &Kind::Float)?,
+                                crate::numeric_cast::cast(right, &Kind::Float)?,
+                                &Kind::Float,
+                                context.division_by_zero_is_error,
+                            );
+                        }
+                        return crate::decimal::arithmetic(
+                            &BinaryOperator::Modulo,
+                            crate::decimal::ArithmeticInput {
+                                expr: values[0],
+                                kind: &left_kind,
+                                value: left,
+                            },
+                            crate::decimal::ArithmeticInput {
+                                expr: values[1],
+                                kind: &right_kind,
+                                value: right,
+                            },
+                            &decimal_kind,
+                            context.division_by_zero_is_error,
+                            |left, right, zero_is_error| {
+                                crate::arithmetic::evaluate(
+                                    &BinaryOperator::Modulo,
+                                    crate::numeric_cast::cast(left, &Kind::Float)?,
+                                    crate::numeric_cast::cast(right, &Kind::Float)?,
+                                    &Kind::Float,
+                                    zero_is_error,
+                                )
+                            },
+                        );
+                    }
                     if kind == Kind::Decimal(38, 0) {
                         return crate::arithmetic::decimal_integer_modulo(
                             left,

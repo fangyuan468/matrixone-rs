@@ -447,15 +447,9 @@ impl VisitorMut for Binder<'_, '_> {
                 let argument = argument.as_ref().unwrap();
                 if boolean_expression(argument) {
                     kind = Some(Kind::Bool);
-                } else if let Some(decimal_kind @ Kind::Decimal(p, s)) =
-                    crate::decimal::arithmetic_literal(argument)?
-                {
+                } else if let Some(decimal_kind) = crate::decimal::arithmetic_literal(argument)? {
                     kind = Some(decimal_kind);
-                    constant = Some(crate::decimal::coerce(
-                        Cell::Decimal(crate::decimal::literal(argument).unwrap()),
-                        p,
-                        s,
-                    )?);
+                    constant = Some(crate::decimal::arithmetic_literal_value(argument)?.unwrap());
                 }
             }
             if distinct || !matches!(operation, Operation::Count | Operation::Any) {

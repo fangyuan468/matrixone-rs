@@ -1,5 +1,31 @@
 # MO 替代能力矩阵
 
+Confirmed（MO 精确 DECIMAL 算术与字符串数值共同转换，`1b6ccecb…`）：固定 MO `fixedTypeCastRule1/2`、六种算术重载、Decimal64/128/256 kernel、Parse128/256 与字面量绑定规则已改编到现有 Rust 绑定和标量执行 owner。
+
+`decimal.rs` 以共同计划统一 `+ - * / DIV %/MOD` 的候选转换、结果类型与刻度、精确舍入、除零和溢出。加减/MOD 取最大 scale，乘法与除法使用 MO 刻度公式；DIV 向零截断，MOD 保留左侧后转换声明宽度。DECIMAL64/128 与文本或浮点提升 DOUBLE，DECIMAL256 文本走精确共同 scale。字面量按 38/76 数字字符及首个丢弃位舍入选择 Decimal64/128/256；执行以 BigDecimal 和显式固定位宽边界实现 19 位分段 half-up、中间扩宽、原始乘积检查及 20301/1690 分类。普通 SELECT 除零为 NULL，已求值 DML 为 1365。常量、列、条件外层、字符串展开、PREPARE 和 DML 共用入口，字面量类型与实际值共享解析结果。无新增依赖、ABI、spill 或格式变化，最大格式 v67。
+
+最终同一 SHA256 `1b6ccecb0b07eda3378c6c9b172475bd1d69d42c35b62153a4d630e3ebaa50b7`（mtime `2026-11-15 20:37:44 +0800`，size 27486066）串行回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`dtype/decimal.test`](../compatibility/results/2026-11-15-decimal-arithmetic-decimal-regression-macos-arm64.json) | 505 | 77 | 8 | 0 | 0 | 1 / failed |
+| [`dtype/decimal_256.test`](../compatibility/results/2026-11-15-decimal-arithmetic-decimal-256-regression-macos-arm64.json) | 9 | 1 | 0 | 0 | 0 | 1 / failed |
+| [`expression/case_when.sql`](../compatibility/results/2026-11-15-decimal-arithmetic-case-when-regression-macos-arm64.json) | 117 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_if.test`](../compatibility/results/2026-11-15-decimal-arithmetic-if-regression-macos-arm64.json) | 86 | 13 | 10 | 0 | 0 | 1 / failed |
+| [`function/func_coalesce.test`](../compatibility/results/2026-11-15-decimal-arithmetic-coalesce-regression-macos-arm64.json) | 131 | 12 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_div_by_zero.sql`](../compatibility/results/2026-11-15-decimal-arithmetic-div-zero-regression-macos-arm64.json) | 118 | 47 | 0 | 0 | 0 | 1 / failed |
+| [`function/func_div_by_zero_strict_mode.sql`](../compatibility/results/2026-11-15-decimal-arithmetic-div-zero-strict-regression-macos-arm64.json) | 20 | 24 | 0 | 0 | 0 | 1 / failed |
+
+七份分别记录，不加总，均无异常、未执行、解析或基础设施诊断，均未整份通过。CASE WHEN 相对第 45 块新增成功 **1**、丢失成功 **0**、新增失败 **0**，解除第 21 行；IF 新增成功 **2**、丢失成功 **0**、新增失败 **0**，解除第 19、51 行，第 20、54 行仍为结果元数据差。COALESCE 日志逐字不变。两份 DECIMAL 与两份除零文件没有同 HEAD 基线，仅报告最终计数。完整证据见[回归记录](mo-regression.md#2026-11-15-mo-精确-decimal-算术与字符串数值共同转换)和[机器审计](../compatibility/results/2026-11-15-decimal-arithmetic-final-audit-macos-arm64.json)。
+
+12 个 Rust 守护目标 **166 通过、0 失败、2 个既有条件忽略**，使用既有 8 MiB 测试栈。make build、定向 Clippy、fmt、inventory 和 diff check 通过；inventory 为 **410 个代码文件、110232 物理行**，内核模块无环。回放后二进制哈希不变。
+
+`decimal_arithmetic_common_plan_subscope_accepted=true`、`decimal_arithmetic_exact_rounding_subscope_accepted=true`、`decimal_string_numeric_common_conversion_subscope_accepted=true`、`decimal_arithmetic_dml_zero_policy_subscope_accepted=true` 仅接受上述子范围；`selected_official_files_accepted=false`、`full_expression_evaluation_support=false`、`full_conditional_view_support=false`、`generic_json_cast_support=false`、`full_subquery_support=false`、`full_prepared_execute_wire_metadata_verified=false`、`full_wire_metadata_verified=false`、`full_persistent_recovery_verified=false`。普通裸 DECIMAL、完整 CAST/聚合/数学函数、SQL mode、持久条件视图、协议及持久恢复未验收。
+
+未跑 make check、1009、历史长清单、完整 time_columns/真实旧 reader 矩阵、JOIN/IN/rightjoin/fullouterjoin 或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（CASE/IF/IFF/IFNULL/NULLIF/COALESCE 比较绑定与共同结果类型，`d4ac2d31…`）：固定 MO `caseCheck/iffCheck/coalesceCheck`、`tryToMatch`、共同 DECIMAL 与字符串/时间元数据规则已改编到现有 Rust 绑定和标量执行 owner。
 
 `conditional.rs` 按三者各自候选顺序计算隐式转换成本；同 OID 成本为 0，preferred cast 为 1，其他转换为 `preferLevel * inputCount`，严格低成本获胜。混合 Int64/Uint64 选择 Int64，执行时超界值保持 1690。DECIMAL 取最大 scale 与整数位并按 18/38/76 容量提升；普通标量数字推断不变，条件表达式局部恢复精确 DECIMAL、BOOL 和字符串字面量类型。简单 CASE/NULLIF 与普通比较共享校验，CASE/IF/IFF/IFNULL/COALESCE 仅求值选中分支，再按来源 Kind 转换。UNION 复用 COALESCE 共同类型。Go 结果层接受 76 位 DECIMAL256 元数据，文本和二进制行仍使用精确字符串。无新增依赖、ABI、spill 或格式变化，最大格式 v67，持久条件视图及旧 reader gate 保持拒绝。

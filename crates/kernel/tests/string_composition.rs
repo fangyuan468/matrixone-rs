@@ -71,8 +71,217 @@ fn exact_intermediates_compose_with_strings_casts_and_grouping() {
         .rows,
         vec![vec![Cell::Text("9007199254740993.50".into())]]
     );
-    // Fast MO Decimal128 multiplication truncates its reduced result scale.
+    // MO Decimal128 multiplication rounds its reduced result scale half-up.
     assert_eq!(sql(&mut s,"SELECT CAST('0.9999999' AS DECIMAL(18,7))*CAST('0.9999999' AS DECIMAL(18,7)),CAST('-0.9999999' AS DECIMAL(18,7))*CAST('0.9999999' AS DECIMAL(18,7))").rows,vec![vec![Cell::Decimal("0.999999800000".into()),Cell::Decimal("-0.999999800000".into())]]);
+}
+
+#[test]
+fn decimal_arithmetic_preserves_mo_scales_rounding_and_wide_text() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE scales(id INT PRIMARY KEY,a DECIMAL(12,2))",
+    );
+    sql(&mut s, "INSERT INTO scales VALUES(1,301934.27)");
+    let reply = sql(
+        &mut s,
+        "SELECT a*4589.6,a*4589.60,a/4589.6,4589.6/a,4589.60/a,CAST('0.12345678' AS DECIMAL(18,8))*CAST('0.12345678' AS DECIMAL(18,8)),CAST('0.00000000000000000015' AS DECIMAL(38,20))*CAST('0.03000000000000000000' AS DECIMAL(38,20)) FROM scales",
+    );
+    assert_eq!(
+        reply.rows,
+        vec![vec![
+            Cell::Decimal("1385757525.592".into()),
+            Cell::Decimal("1385757525.5920".into()),
+            Cell::Decimal("65.78661975".into()),
+            Cell::Decimal("0.0152007".into()),
+            Cell::Decimal("0.01520066".into()),
+            Cell::Decimal("0.015241576528".into()),
+            Cell::Decimal("0.00000000000000000001".into()),
+        ]]
+    );
+    assert_eq!(
+        reply
+            .columns
+            .iter()
+            .map(|column| (column.length, column.scale))
+            .collect::<Vec<_>>(),
+        vec![
+            (Some(38), Some(3)),
+            (Some(38), Some(4)),
+            (Some(38), Some(8)),
+            (Some(38), Some(7)),
+            (Some(38), Some(8)),
+            (Some(38), Some(12)),
+            (Some(38), Some(20)),
+        ]
+    );
+    let empty = s
+        .execute(
+            "SELECT a*4589.60,a/4589.6,4589.60/a,a%4589.6,a DIV 4589.6 FROM scales WHERE 1=0",
+            &[],
+            true,
+        )
+        .unwrap();
+    assert!(empty.rows.is_empty());
+    assert_eq!(
+        empty
+            .columns
+            .iter()
+            .map(|column| (column.kind.as_str(), column.scale))
+            .collect::<Vec<_>>(),
+        vec![
+            ("decimal", Some(4)),
+            ("decimal", Some(8)),
+            ("decimal", Some(8)),
+            ("decimal", Some(2)),
+            ("int", None),
+        ]
+    );
+
+    let prepared = "SELECT CAST(? AS DECIMAL(20,2))/CAST(? AS DECIMAL(20,1)),CAST(? AS DECIMAL(20,2))%CAST(? AS DECIMAL(20,1)),CAST(? AS DECIMAL(20,2)) DIV CAST(? AS DECIMAL(20,1))";
+    let metadata = s.execute(prepared, &[], true).unwrap();
+    assert_eq!(metadata.parameters, 6);
+    assert_eq!(metadata.columns[0].scale, Some(8));
+    assert_eq!(metadata.columns[1].scale, Some(2));
+    assert_eq!(metadata.columns[2].kind, "int");
+    assert_eq!(
+        s.execute(
+            prepared,
+            &[
+                Cell::Text("7.50".into()),
+                Cell::Text("2.50".into()),
+                Cell::Text("7.50".into()),
+                Cell::Text("2.50".into()),
+                Cell::Text("7.50".into()),
+                Cell::Text("2.50".into()),
+            ],
+            false,
+        )
+        .unwrap()
+        .rows,
+        vec![vec![
+            Cell::Decimal("3.00000000".into()),
+            Cell::Decimal("0.00".into()),
+            Cell::Int(3),
+        ]]
+    );
+
+    sql(
+        &mut s,
+        "CREATE TABLE decimal_write(id INT PRIMARY KEY,q DECIMAL(38,8),r DECIMAL(38,2),d BIGINT)",
+    );
+    assert_eq!(
+        sql(
+            &mut s,
+            "INSERT INTO decimal_write SELECT id,a/4589.6,a%4589.6,a DIV 4589.6 FROM scales",
+        )
+        .affected,
+        1
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT q,r,d FROM decimal_write").rows,
+        vec![vec![
+            Cell::Decimal("65.78661975".into()),
+            Cell::Decimal("3610.27".into()),
+            Cell::Int(65),
+        ]]
+    );
+
+    let wide = sql(
+        &mut s,
+        "SELECT CAST('1.25' AS DECIMAL(65,30))+'2.50',CAST('7.5' AS DECIMAL(65,1))/2,CAST('7.5' AS DECIMAL(65,1))%2,CAST('7.5' AS DECIMAL(65,1)) DIV 2,CONCAT(MOD(1.5,1),'!'),CONCAT((0.1+0.2)/(0.1+0.1),'!'),REPEAT('x',7.5 DIV 2.5)",
+    );
+    assert_eq!(
+        wide.rows,
+        vec![vec![
+            Cell::Decimal("3.750000000000000000000000000000".into()),
+            Cell::Decimal("3.7500000".into()),
+            Cell::Decimal("1.5".into()),
+            Cell::Int(3),
+            Cell::Text("0.5!".into()),
+            Cell::Text("1.5000000!".into()),
+            Cell::Text("xxx".into()),
+        ]]
+    );
+    assert_eq!(wide.columns[0].length, Some(65));
+    assert_eq!(wide.columns[0].scale, Some(30));
+    assert_eq!(wide.columns[1].length, Some(65));
+    assert_eq!(wide.columns[1].scale, Some(7));
+}
+
+#[test]
+fn decimal_literals_share_mo_parsing_and_overflow_classification() {
+    let fixture = Fixture::new();
+    let mut s = fixture.session();
+
+    let reply = sql(
+        &mut s,
+        "SELECT 0.32846287164921643232142372817438921749321*CAST('0.1221212134567890987654321333546543213' AS DECIMAL(38,37))",
+    );
+    assert_eq!(
+        reply.rows,
+        vec![vec![Cell::Decimal(
+            "0.0401122844613038803331760546727756160".into()
+        )]]
+    );
+    assert_eq!(reply.columns[0].length, Some(38));
+    assert_eq!(reply.columns[0].scale, Some(37));
+
+    for (query, expected) in [
+        (
+            "SELECT 12345678909876543212345678909876543243 DIV 4",
+            "invalid input: Decimal128 Div overflow: 12345678909876543212345678909876543243/4",
+        ),
+        (
+            "SELECT 12345678909876543212345678909876543243/4",
+            "invalid input: Decimal128 Div overflow: 12345678909876543212345678909876543243/4",
+        ),
+        (
+            "SELECT 99999999999999999999999999999999999999*2",
+            "invalid input: Decimal128 Mul overflow: 99999999999999999999999999999999999999*2",
+        ),
+        (
+            "SELECT 21737187383787273829839184932843922131/3",
+            "invalid input: Decimal128 Div overflow: 21737187383787273829839184932843922131/3",
+        ),
+        (
+            "SELECT 12345678965412365478965444565896532145/CAST('0.1221212134567890987654321333546543213' AS DECIMAL(38,37))",
+            "invalid input: Decimal128 Div overflow: 12345678965412365478965444565896532145/0.1221212134567890987654321333546543213",
+        ),
+        (
+            "SELECT CAST('12345645678978945612312345678885229999' AS DECIMAL(38,0))*0.2871438217498217489217843728134214212143",
+            "invalid input: Decimal128 Mul overflow: 12345645678978945612312345678885229999*0.2871438217498217489217843728134214212",
+        ),
+    ] {
+        let error = s.execute(query, &[], false).unwrap_err();
+        assert_eq!(error.code, 20301, "{query}");
+        assert_eq!(error.message, expected, "{query}");
+    }
+
+    for query in [
+        "SELECT 9223372036854775808.0 DIV 1",
+        "SELECT CAST(99999999999999999999 AS DECIMAL(38,0)) DIV CAST(1 AS DECIMAL(38,0))",
+        "SELECT CAST(-99999999999999999999 AS DECIMAL(38,0)) DIV CAST(1 AS DECIMAL(38,0))",
+    ] {
+        let error = s.execute(query, &[], false).unwrap_err();
+        assert_eq!(error.code, 1690, "{query}");
+        assert_eq!(
+            error.message, "data out of range: data type BIGINT, ",
+            "{query}"
+        );
+    }
+
+    let small = format!("0.{}", "1".repeat(64));
+    let error = s
+        .execute(
+            &format!("SELECT CAST('{small}' AS DECIMAL(65,65))*CAST('{small}' AS DECIMAL(65,65))"),
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 20301);
+    assert!(error.message.contains("Decimal256 Mul overflow"));
 }
 
 #[test]
@@ -282,28 +491,55 @@ fn precise_arithmetic_rejects_overflow_and_preserves_failed_batches() {
         sql(&mut s, "SELECT * FROM calculation ORDER BY id").rows,
         before
     );
-    for query in [
-        "SELECT CAST('1' AS DECIMAL(65,0))+1",
-        "SELECT CAST('1' AS DECIMAL(8,2))+CAST(1 AS DOUBLE)",
-        "SELECT CAST('1' AS DECIMAL(8,2))/2",
-        "SELECT CAST('1' AS DECIMAL(8,2))%2",
-    ] {
-        assert_eq!(
-            s.execute(query, &[], false).unwrap_err().code,
-            1235,
-            "{query}"
-        );
-    }
-    assert_eq!(s.execute("SELECT CAST('922337203685477580' AS DECIMAL(18,0))+CAST('922337203685477580' AS DECIMAL(18,0))*0",&[],false).unwrap().rows,vec![vec![Cell::Decimal("922337203685477580".into())]]);
-    let exact = "170141183460469231731687303715884105727";
-    assert_eq!(
-        sql(&mut s, &format!("SELECT {exact}+0")).rows,
-        vec![vec![Cell::Decimal(exact.into())]]
+    let promoted = sql(
+        &mut s,
+        "SELECT CAST('1' AS DECIMAL(65,0))+1,CAST('1' AS DECIMAL(8,2))+CAST(1 AS DOUBLE),CAST('1' AS DECIMAL(8,2))/2,CAST('1' AS DECIMAL(8,2))%2,CAST(1 AS DOUBLE) DIV CAST('2.5' AS DECIMAL(8,1)),CAST('7.5' AS DECIMAL(8,1)) DIV CAST(2 AS DOUBLE),CAST('1.25' AS DECIMAL(20,2))+'2.50'",
     );
     assert_eq!(
-        s.execute(&format!("SELECT {exact}+1"), &[], false)
+        promoted.rows,
+        vec![vec![
+            Cell::Decimal("2".into()),
+            Cell::Float(2.0),
+            Cell::Decimal("0.50000000".into()),
+            Cell::Decimal("1.00".into()),
+            Cell::Int(0),
+            Cell::Int(3),
+            Cell::Float(3.75),
+        ]]
+    );
+    assert_eq!(promoted.columns[4].kind, "int");
+    assert_eq!(promoted.columns[5].kind, "int");
+    assert_eq!(
+        s.execute("SELECT 1+CAST('1' AS DECIMAL(65,0))", &[], false)
             .unwrap_err()
             .code,
-        1690
+        1235
+    );
+    assert_eq!(s.execute("SELECT CAST('922337203685477580' AS DECIMAL(18,0))+CAST('922337203685477580' AS DECIMAL(18,0))*0",&[],false).unwrap().rows,vec![vec![Cell::Decimal("922337203685477580".into())]]);
+    let exact = "170141183460469231731687303715884105727";
+    let wide = sql(&mut s, &format!("SELECT {exact}+0,{exact}+1"));
+    assert_eq!(
+        wide.rows,
+        vec![vec![
+            Cell::Decimal(exact.into()),
+            Cell::Decimal("170141183460469231731687303715884105728".into())
+        ]]
+    );
+    assert_eq!(wide.columns[0].length, Some(65));
+    assert_eq!(wide.columns[1].length, Some(65));
+    let decimal128_max_literal = "99999999999999999999999999999999999999";
+    let error = s
+        .execute(
+            &format!("SELECT {decimal128_max_literal}+{decimal128_max_literal}"),
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, 20301);
+    assert_eq!(
+        error.message,
+        format!(
+            "invalid input: Decimal128 Add overflow: {decimal128_max_literal}+{decimal128_max_literal}"
+        )
     );
 }

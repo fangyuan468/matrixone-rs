@@ -94,10 +94,13 @@ pub(crate) fn value_kind(expr: &Expr, bound: &Kind) -> Result<Kind> {
 }
 
 fn literal_value(expr: &Expr, input: &Kind, value: Cell) -> Result<Cell> {
-    if let Kind::Decimal(precision, scale) = input
-        && let Some(literal) = crate::decimal::literal(expr)
-    {
-        return crate::decimal::coerce(Cell::Decimal(literal), *precision, *scale);
+    if let Kind::Decimal(precision, scale) = input {
+        if crate::decimal::arithmetic_literal(expr)?.as_ref() == Some(input) {
+            return Ok(crate::decimal::arithmetic_literal_value(expr)?.unwrap());
+        }
+        if let Some(literal) = crate::decimal::literal(expr) {
+            return crate::decimal::coerce(Cell::Decimal(literal), *precision, *scale);
+        }
     }
     Ok(value)
 }

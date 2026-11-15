@@ -61,10 +61,8 @@ pub(crate) fn boolean_literal(expr: &Expr) -> bool {
     }
 }
 
-// The existing binder classifies decimal literals as floating point. Do not
-// silently use that approximation in division, even through another scalar
-// expression. A validated explicit CAST has already chosen its conversion;
-// its inner binder rejects decimal operations that are not implemented.
+// Locate exact decimal literals that must not silently become floating
+// intermediates. An explicit CAST chooses its own conversion boundary.
 pub(crate) fn implicit_decimal(expr: &Expr) -> bool {
     struct Find {
         cast_depth: usize,

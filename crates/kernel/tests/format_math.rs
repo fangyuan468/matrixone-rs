@@ -502,6 +502,19 @@ fn text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy() {
     assert_eq!(result.columns[2].kind, "int8");
     assert_eq!(result.columns[3].kind, "uint64");
     assert_eq!(result.columns[5].kind, "float32");
+    let decimal_text = sql(
+        &mut session,
+        "SELECT CAST(7 AS DECIMAL(5,2))%'2',CAST(7.5 AS DECIMAL(65,1))%'2',CAST(7.5 AS DECIMAL(65,1))/'2'",
+    );
+    assert_eq!(
+        decimal_text.rows,
+        vec![vec![
+            Cell::Float(1.0),
+            Cell::Decimal("1.5".into()),
+            Cell::Decimal("3.7500000".into()),
+        ]]
+    );
+    assert_eq!(decimal_text.columns[0].kind, "float");
     for (query, expected) in [
         (
             "SELECT FORMAT(47832.43,2) MOD 2",
@@ -521,11 +534,7 @@ fn text_modulo_casts_to_the_other_operand_type_and_keeps_zero_policy() {
             expected
         );
     }
-    for query in [
-        "SELECT '7'%'2'",
-        "SELECT TRUE%'2'",
-        "SELECT CAST(7 AS DECIMAL(5,2))%'2'",
-    ] {
+    for query in ["SELECT '7'%'2'", "SELECT TRUE%'2'"] {
         assert!(session.execute(query, &[], false).is_err(), "{query}");
     }
     sql(&mut session, "CREATE TABLE t(id INT PRIMARY KEY, v INT)");

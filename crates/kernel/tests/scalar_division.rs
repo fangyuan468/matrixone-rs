@@ -70,11 +70,63 @@ fn division_and_remainder_preserve_precedence_nulls_and_bounds() {
         "SELECT 1 DIV )",
         "SELECT MOD(1)",
         "SELECT true / 2",
-        "SELECT 1.5 % 1",
-        "SELECT (0.1+0.2) % (0.1+0.1)",
-        "SELECT (0.1+0.2) / (0.1+0.1)",
     ] {
         assert!(session.execute(invalid, &[], false).is_err(), "{invalid}");
+    }
+    let decimal = sql(
+        &mut session,
+        "SELECT 1.5%1,(0.1+0.2)%(0.1+0.1),(0.1+0.2)/(0.1+0.1),1.0/256.0,-1.0/256.0,7.5 DIV 2,-7.5 DIV 2,7.5 DIV -2,-7.5%2,7.5%-2",
+    );
+    assert_eq!(
+        decimal.rows,
+        vec![vec![
+            Cell::Decimal("0.5".into()),
+            Cell::Decimal("0.1".into()),
+            Cell::Decimal("1.5000000".into()),
+            Cell::Decimal("0.0039063".into()),
+            Cell::Decimal("-0.0039063".into()),
+            Cell::Int(3),
+            Cell::Int(-3),
+            Cell::Int(-3),
+            Cell::Decimal("-1.5".into()),
+            Cell::Decimal("1.5".into()),
+        ]]
+    );
+    assert_eq!(
+        decimal
+            .columns
+            .iter()
+            .map(|column| (column.kind.as_str(), column.scale))
+            .collect::<Vec<_>>(),
+        vec![
+            ("decimal", Some(1)),
+            ("decimal", Some(1)),
+            ("decimal", Some(7)),
+            ("decimal", Some(7)),
+            ("decimal", Some(7)),
+            ("int", None),
+            ("int", None),
+            ("int", None),
+            ("decimal", Some(1)),
+            ("decimal", Some(1)),
+        ]
+    );
+    let modulo = sql(
+        &mut session,
+        "SELECT CAST(10.5 AS DECIMAL(10,2)) % CAST(0 AS DECIMAL(10,2)), CAST(10.5 AS DECIMAL(10,2)) % CAST(2 AS DECIMAL(10,2)), CAST(10.5 AS DECIMAL(10,2)) % NULL, NULL % CAST(10.5 AS DECIMAL(10,2))",
+    );
+    assert_eq!(
+        modulo.rows,
+        vec![vec![
+            Cell::Null,
+            Cell::Decimal("0.50".into()),
+            Cell::Null,
+            Cell::Null
+        ]]
+    );
+    for column in &modulo.columns {
+        assert_eq!(column.length, Some(10));
+        assert_eq!(column.scale, Some(2));
     }
     assert_eq!(
         sql(&mut session, "SELECT CAST(0.1+0.2 AS DOUBLE) DIV 1").rows,
@@ -186,6 +238,9 @@ fn division_by_zero_obeys_dml_context_and_statement_atomicity() {
         "DELETE FROM src WHERE 4 DIV 0=1",
         "INSERT INTO dst VALUES(1,MOD(4,0))",
         "INSERT INTO dst VALUES(1,4/0)",
+        "INSERT INTO dst VALUES(1,4.5 DIV 0)",
+        "INSERT INTO dst VALUES(1,MOD(4.5,0))",
+        "INSERT INTO dst VALUES(1,4.5/0)",
     ] {
         assert_eq!(
             session.execute(statement, &[], false).unwrap_err().code,
@@ -201,6 +256,10 @@ fn division_by_zero_obeys_dml_context_and_statement_atomicity() {
     assert_eq!(
         sql(&mut session, "SELECT 4 DIV 0, NULL DIV 0").rows,
         vec![vec![Cell::Null, Cell::Null]]
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT 4.5 DIV 0,4.5%0,4.5/0,NULL/0.0").rows,
+        vec![vec![Cell::Null; 4]]
     );
     sql(&mut session, "INSERT INTO dst VALUES(2,NULL DIV 0)");
     assert_eq!(

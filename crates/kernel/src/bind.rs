@@ -264,17 +264,34 @@ fn validate_expansion_argument(
     schema: Option<&Schema>,
     validation: Option<EvalContext<'_>>,
 ) -> Result<()> {
-    if matches!(
-        expr,
-        Expr::BinaryOp {
-            op: BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply,
-            ..
+    let arithmetic = match expr {
+        Expr::BinaryOp { left, op, right }
+            if matches!(
+                op,
+                BinaryOperator::Plus
+                    | BinaryOperator::Minus
+                    | BinaryOperator::Multiply
+                    | BinaryOperator::Divide
+                    | BinaryOperator::MyIntegerDivide
+                    | BinaryOperator::Modulo
+            ) =>
+        {
+            Some((left.as_ref(), op.clone(), right.as_ref()))
         }
-    ) && matches!(
-        validate_expr_with(expr, schema, validation)?,
-        Kind::Decimal(..)
-    ) {
-        return Ok(());
+        Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("mod") => {
+            let values = args(f)?;
+            (values.len() == 2).then_some((values[0], BinaryOperator::Modulo, values[1]))
+        }
+        _ => None,
+    };
+    if let Some((left, op, right)) = arithmetic {
+        let l = validate_expr_with(left, schema, validation)?;
+        let r = validate_expr_with(right, schema, validation)?;
+        let l = crate::string_functions::numeric_kind(left, &l)?;
+        let r = crate::string_functions::numeric_kind(right, &r)?;
+        if crate::decimal::arithmetic_kind(&op, left, &l, right, &r)?.is_some() {
+            return Ok(());
+        }
     }
     if crate::decimal::literal(expr).is_some() || !crate::arithmetic::implicit_decimal(expr) {
         return Ok(());
@@ -287,7 +304,13 @@ fn validate_expansion_argument(
         }
         Expr::BinaryOp {
             left,
-            op: BinaryOperator::Plus | BinaryOperator::Minus | BinaryOperator::Multiply,
+            op:
+                BinaryOperator::Plus
+                | BinaryOperator::Minus
+                | BinaryOperator::Multiply
+                | BinaryOperator::Divide
+                | BinaryOperator::MyIntegerDivide
+                | BinaryOperator::Modulo,
             right,
         } => {
             let l = validate_expr_with(left, schema, validation)?;
@@ -1031,6 +1054,9 @@ fn validate_expr_with(
                 BinaryOperator::MyIntegerDivide | BinaryOperator::Modulo => {
                     let l = crate::string_functions::numeric_kind(left, &l)?;
                     let r = crate::string_functions::numeric_kind(right, &r)?;
+                    if let Some(kind) = crate::decimal::arithmetic_kind(op, left, &l, right, &r)? {
+                        return Ok(kind);
+                    }
                     crate::arithmetic::validate(op, left, &l, right, &r)
                 }
                 BinaryOperator::Eq
@@ -1171,13 +1197,26 @@ fn validate_expr_with(
                 name if crate::temporal_components::is_component(name) => {
                     crate::temporal_components::validate(name, &values, &kinds)
                 }
-                "mod" if values.len() == 2 => crate::arithmetic::validate(
-                    &BinaryOperator::Modulo,
-                    values[0],
-                    &kinds[0],
-                    values[1],
-                    &kinds[1],
-                ),
+                "mod" if values.len() == 2 => {
+                    let l = crate::string_functions::numeric_kind(values[0], &kinds[0])?;
+                    let r = crate::string_functions::numeric_kind(values[1], &kinds[1])?;
+                    if let Some(kind) = crate::decimal::arithmetic_kind(
+                        &BinaryOperator::Modulo,
+                        values[0],
+                        &l,
+                        values[1],
+                        &r,
+                    )? {
+                        return Ok(kind);
+                    }
+                    crate::arithmetic::validate(
+                        &BinaryOperator::Modulo,
+                        values[0],
+                        &l,
+                        values[1],
+                        &r,
+                    )
+                }
                 name @ ("if" | "iff" | "ifnull" | "nullif" | "coalesce") => {
                     crate::conditional::validate_function(
                         name,
