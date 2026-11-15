@@ -1,5 +1,33 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 混合 INSERT 批次物理行集与无序 CTAS LIMIT
+
+Confirmed（有界共同机制，`581a072f…`）：固定 MO `pkg/objectio/const.go` 定义 `BlockMaxRows=8192`；`pkg/vm/engine/disttae/txn.go::batchAllocNewRowIds` 按 block 分配行 ID，`mergeTxnWorkspaceLocked` 对 `RowCount()>=4096` 的 batch 跳过小批次合并，小 batch 可在 8192 上限内 Append 并重写 RowID。`build_ddl.go` 和 `compile/ddl.go::Scope.CreateTable` 只包装并执行 CTAS 的 INSERT SELECT，`colexec/limit/limit.go::Call` 截断上游 batch，不补充排序。
+
+Go 的 block/batch workspace 与 Rust 行式 redb 保序键、事务 View、staged write 没有可直接搬移的同构物理布局。本块在 `storage.rs` 以 `RowIdLane` 表达可复用的行集差异：实际 INSERT 输入小于 4096 行使用从 1 开始的追加段，至少 4096 行使用从 `1 << 62` 开始的大批次段；`write.rs` 对 VALUES 和物化 SELECT 共用该分类，只在仍有后续行时推进 ID。小段扫描先于大段，大批次内部保持原行序，小 SELECT 仍按追加顺序。既有 `row_key` 的 16 位十六进制身份和二级索引编码直接承载高段，主键表不变。无新依赖、执行器、线程、ABI、wire、spill、目录字段或格式变化，最大格式 v66。
+
+只接受无主键表的混合批次隐藏行段及该布局经既有扫描/LIMIT/CTAS 产生的无序行集子范围。未宣称通用无序扫描顺序、Go 对象布局同构或完整 CTAS；ORDER BY 并列键语义和官方期望未改。
+
+最终同一 SHA256 `581a072fad324600644e2dc611196bffaaeaf63091e72646407e275a30f4e026`（官方回放时 mtime `2026-11-15 08:09:34 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-ctas-batch-order-join-final-regression-macos-arm64.json) | 179 | 1 | 0 | 0 | 0 | 1 / failed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-ctas-batch-order-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 0 | 0 | 1 / failed |
+
+两份均无未报告、上游跳过、超时、结果解析诊断或基础设施错误；tester exit 1 对应文件内真实剩余失败。JOIN 相对 `b1aba11e…` 新增成功 **1**、丢失成功 **0**、新增失败 **0**：旧失败日志只移除第 **200** 行，旧成功日志仅插入该条 COUNT；tester 已接受其 100005 结果和元数据。第 **176–178、187–188、192、199、203** 行保持成功。
+
+第 **201** 行仍是唯一 JOIN 失败，expected 与上一候选逐字相同；actual 已包含 1、2、3、10、20 和五个 42 来源行，不再缺少 10、20。剩余差异是既有 ORDER BY 并列键 Top-N 顺序及结果元数据，本块未修改 tie 或结果类型，不计该行成功，整份 JOIN 仍未通过。
+
+subquery 相对 `gg-nested-join-stream-final-subquery-with-in-20261115` 基线新增成功 **0**、丢失成功 **0**、新增失败 **0**，success.txt 和 error.txt 均逐字一致。第 **10、11、33、34、553、1123、1124、1186** 行保持原失败。两份结果分别记录，不加总。逐行 SQL、期望值、前后 actual、守护行、输入及日志摘要见[机器审计](../compatibility/results/2026-11-15-ctas-batch-order-final-audit-macos-arm64.json)。
+
+定向 Rust 共 **27 通过、0 失败、0 忽略**：`insert_select` 8/8、`joins` 11/11、`relation_catalog` 7/7、lib 故障恢复 1/1。新增集成测试以精确 4096 行验证阈值、后写小 VALUES 的扫描行集、重启、CTAS LIMIT 10、后续 JOIN COUNT=20485 和小 SELECT 追加顺序。新增故障矩阵覆盖追加/大批次 × 行/索引/提交前后检查点 × 注入错误/进程强杀，共 16 组合；逐组检查行数、二级索引条目、高段行键及 v58 格式不变。既有 mo_indexes 通配、子 JOIN 探测侧流式、最终 JOIN 聚合/Top-N、CTAS 和数值赋值守护保持。
+
+make build、fmt、inventory 和 diff check 通过；最终 release 重建后二进制 SHA256 与官方回放候选完全相同。inventory 为 **408 个代码文件、105347 物理行**。lib+insert_select+joins+relation_catalog 的定向 Clippy 使用 `-D warnings` 并仅允许未改的 `sql.rs collapsible_if` 后通过，未运行 `--all-targets`。
+
+`mixed_insert_batch_physical_row_set_subscope_accepted=true`、`ctas_unordered_limit_mixed_batch_row_set_subscope_accepted=true` 仅指上述有界子范围；`full_ctas_support=false`、`ctas_follow_on_join_accepted=false`、`join_official_file_strict_accepted=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_wire_metadata_verified=false`。既有 mo_indexes 15 列通配、JOIN 流式、数值赋值、SOME/ANY、WHERE/HAVING、量化 IN、epoch 比较、括号 IN、REAL、DML IN、UNION 和独立/相关 IN 子范围未改。完整 CTAS/JOIN/子查询、通用物理行序、tie、完整目录、spill、事务隔离与锁、协议和完整持久恢复保持缺口。两份结果不加总，rightjoin/fullouterjoin 未重跑。未跑 make check、1009、历史长清单或其他已交付 SQL 子块；未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+
 ## 2026-11-15 mo_indexes 完整 15 列通配投影
 
 Confirmed（有界共同机制，`0496fcf5…`）：固定 MO `pkg/sql/compile/util.go::genInsertMOIndexesSql` 对主键和二级索引写入同一 15 列目录，`pkg/sql/colexec/index_metadata.go` 定义列名、MO 类型及 PRIMARY/UNIQUE/MULTIPLE 等分类。Rust 的 `storage.rs` 已按顺序声明这 15 列，`engine/relation_catalog.rs::index_rows` 已从同一事务 View 的 `Schema.primary/indexes` 生成完整行，并保留持久对象 ID、隐藏主键 alias、租户范围和扫描预算。

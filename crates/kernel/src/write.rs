@@ -2,7 +2,7 @@ use crate::context::{EvalContext, OuterColumn};
 use crate::expr::{eval, truth};
 use crate::schema::{coerce, field_index, has_variable_vector, schema, table_name};
 use crate::sql::{Command, relation};
-use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, View, next_row_id, row_key};
+use crate::storage::{CATALOG, DATABASES, FORMAT, ROWS, RowIdLane, View, next_row_id, row_key};
 use crate::types::*;
 use redb::{ReadableTable, WriteTransaction};
 use sqlparser::ast::*;
@@ -1604,8 +1604,14 @@ pub(crate) fn execute(
                 Command::Insert(insert, _) => {
                     let indices = insert_assignments(insert, &schema, context)?;
                     let selected = indices.iter().copied().collect::<HashSet<_>>();
+                    let batch_rows = match insert.source.as_ref().unwrap().body.as_ref() {
+                        SetExpr::Values(values) => values.rows.len(),
+                        SetExpr::Select(_) => selected_rows.as_ref().map_or(0, Vec::len),
+                        _ => return Err(storage("invalid INSERT source")),
+                    };
+                    let row_lane = RowIdLane::for_batch(batch_rows);
                     let mut hidden = if schema.primary.is_empty() {
-                        Some(next_row_id(tx, &view.key(&name))?)
+                        Some(next_row_id(tx, &view.key(&name), row_lane)?)
                     } else {
                         None
                     };
@@ -1694,12 +1700,14 @@ pub(crate) fn execute(
                     insert_id = sequences.fill(&schema, &mut rows)?;
                     let data = tx.open_table(ROWS).map_err(storage)?;
                     let mut keys = HashSet::new();
-                    for row in rows {
+                    for (row_index, row) in rows.into_iter().enumerate() {
                         check_cancel(cancel)?;
                         let key = if schema.primary.is_empty() {
                             let id = hidden
                                 .ok_or_else(|| Error::resource("hidden row identity exhausted"))?;
-                            hidden = id.checked_add(1);
+                            if row_index + 1 < batch_rows {
+                                hidden = Some(row_lane.advance(id)?);
+                            }
                             row_key(&view.key(&name), id)
                         } else {
                             primary_row_key(&view.key(&name), &schema, &row)?

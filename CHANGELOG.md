@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — 混合 INSERT 批次物理行集与无序 CTAS LIMIT
+
+- Added/Changed：对照固定 MO `objectio/const.go` 的 8192 行 block 和 `disttae/txn.go::mergeTxnWorkspaceLocked` 的 4096 行小批次合并边界，`storage.rs` 为无主键表增加 `RowIdLane`，`write.rs` 按 VALUES 或物化 SELECT 的实际输入行数选择隐藏行 ID 段。小于 4096 行从 1 追加，至少 4096 行从 `1 << 62` 追加；复用既有保序行键、二级索引、事务 View 和 staged write。Go block/batch 与 Rust 行式 redb 布局不同，因此以 ID 段表达小批次追加大批次分离的物理行集，不移植计划树或向量算子。无新依赖、执行器、ABI、wire、spill、目录字段或格式变化，最大格式 v66。
+- Validation：同一 SHA256 `581a072f…` 回放未改 `join/join.sql` **179 成功/1 失败/0 官方忽略**，相对 `b1aba11e…` 仅第 200 行新增成功，丢失成功 0、新增失败 0；第 201 行保留并列键 Top-N 顺序和元数据差。`subquery/subquery-with-in.sql` **706/8/21**，成功及失败日志与基线逐字一致。两份均 0 异常、0 未执行、0 解析诊断、0 基础设施错误，结果不加总。定向 Rust **27 通过/0 失败/0 忽略**，含 16 组隐藏行段故障/强杀恢复组合；make build、fmt、inventory、diff check 和定向 Clippy 通过，最终重建 hash 不变，inventory 为 408 个代码文件、105347 行。[逐行结果与审计](docs/mo-regression.md#2026-11-15-混合-insert-批次物理行集与无序-ctas-limit)。
+- Limitations：`mixed_insert_batch_physical_row_set_subscope_accepted=true`、`ctas_unordered_limit_mixed_batch_row_set_subscope_accepted=true` 仅接受无主键表的上述隐藏行段及既有扫描/LIMIT/CTAS 行集子范围；`full_ctas_support=false`、`ctas_follow_on_join_accepted=false`、`join_official_file_strict_accepted=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_wire_metadata_verified=false`。未改 ORDER BY tie 语义或官方期望，完整 CTAS/JOIN/子查询、通用物理行序、spill、事务隔离与锁、协议及完整持久恢复未验收。既有 mo_indexes 通配、JOIN 流式、数值赋值和 IN/UNION/REAL 等子范围保持。未跑 make check、1009、历史长清单、rightjoin/fullouterjoin 或其他已交付 SQL 子块；未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — mo_indexes 完整 15 列通配投影
 
 - Added/Changed：对照固定 MO `compile/util.go::genInsertMOIndexesSql` 与 `colexec/index_metadata.go` 的 15 列目录布局，`query.rs::select_with_options` 仅对已具备完整 Schema 和目录行的 `SystemTable::Indexes` 解除通配完备性门禁。复用既有持久关系 ID、索引组成列、租户可见性、同事务 View 和扫描预算；其他部分系统表通配及目录写入继续拒绝。无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。

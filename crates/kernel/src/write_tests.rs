@@ -375,6 +375,152 @@ fn secondary_indexes_recover_atomically_after_faults_and_process_kills() {
 }
 
 #[test]
+fn hidden_row_lane_fault_child() {
+    let Ok(path) = std::env::var("MORS_TEST_HIDDEN_ROW_LANE_PATH") else {
+        return;
+    };
+    let engine = Engine::open(Path::new(&path)).unwrap();
+    let mut session = engine.session();
+    let statement = match std::env::var("MORS_TEST_HIDDEN_ROW_LANE_OPERATION")
+        .unwrap()
+        .as_str()
+    {
+        "append" => "INSERT INTO t VALUES(2),(3)",
+        "bulk" => "INSERT INTO t SELECT result FROM generate_series(2,4097,1) g",
+        _ => panic!("unknown hidden row lane operation"),
+    };
+    let error = session.execute(statement, &[], false).unwrap_err();
+    assert!(
+        error.message.contains("injected ownership failure"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn hidden_row_lanes_and_indexes_recover_atomically_after_fault_or_kill() {
+    use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+
+    let executable = std::env::current_exe().unwrap();
+    for operation in ["append", "bulk"] {
+        for stage in [
+            "index_rows_written",
+            "index_entries_written",
+            "index_before_commit",
+            "index_after_commit",
+        ] {
+            for mode in ["fail", "crash"] {
+                let path = std::env::temp_dir().join(format!(
+                    "mors-hidden-row-lane-{}-{operation}-{stage}-{mode}",
+                    std::process::id()
+                ));
+                fs::create_dir(&path).unwrap();
+                let engine = Engine::open(&path).unwrap();
+                let mut session = engine.session();
+                session
+                    .execute("CREATE TABLE t(v INT, KEY kv(v))", &[], false)
+                    .unwrap();
+                session
+                    .execute("INSERT INTO t VALUES(1)", &[], false)
+                    .unwrap();
+                drop((session, engine));
+
+                let log_path = path.join("child.log");
+                let mut command = Command::new(&executable);
+                command
+                    .args([
+                        "--exact",
+                        "write::tests::hidden_row_lane_fault_child",
+                        "--nocapture",
+                    ])
+                    .env("MORS_TEST_HIDDEN_ROW_LANE_PATH", &path)
+                    .env("MORS_TEST_HIDDEN_ROW_LANE_OPERATION", operation)
+                    .env(
+                        if mode == "fail" {
+                            "MORS_TEST_OWNERSHIP_FAIL"
+                        } else {
+                            "MORS_TEST_OWNERSHIP_CRASH"
+                        },
+                        stage,
+                    )
+                    .stdout(Stdio::from(fs::File::create(&log_path).unwrap()));
+                let mut child = command.spawn().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    if mode == "crash"
+                        && fs::read_to_string(&log_path)
+                            .unwrap()
+                            .contains(&format!("ownership-checkpoint:{stage}"))
+                    {
+                        child.kill().unwrap();
+                        child.wait().unwrap();
+                        break;
+                    }
+                    if let Some(status) = child.try_wait().unwrap() {
+                        assert!(
+                            mode == "fail" && status.success(),
+                            "{}",
+                            fs::read_to_string(&log_path).unwrap()
+                        );
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("hidden row lane checkpoint timed out: {operation} {stage} {mode}");
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+
+                let committed = stage.ends_with("after_commit");
+                let inserted = if committed {
+                    if operation == "bulk" { 4096 } else { 2 }
+                } else {
+                    0
+                };
+                let engine = Engine::open(&path).unwrap();
+                let mut session = engine.session();
+                assert_eq!(
+                    session
+                        .execute("SELECT COUNT(*) FROM t", &[], false)
+                        .unwrap()
+                        .rows,
+                    vec![vec![Cell::Int(1 + inserted)]],
+                    "{operation} {stage} {mode}"
+                );
+                drop((session, engine));
+
+                let db = redb::Database::open(path.join("mors.redb")).unwrap();
+                let read = db.begin_read().unwrap();
+                assert_eq!(
+                    read.open_table(crate::storage::FORMAT)
+                        .unwrap()
+                        .get("version")
+                        .unwrap()
+                        .unwrap()
+                        .value(),
+                    58,
+                    "hidden row lanes must not change the storage format"
+                );
+                let entries = read
+                    .open_table(TableDefinition::<&str, u8>::new("secondary_indexes_v1"))
+                    .unwrap();
+                let mut entry_count = 0;
+                let mut has_bulk_entry = false;
+                for entry in entries.iter().unwrap() {
+                    let (key, _) = entry.unwrap();
+                    entry_count += 1;
+                    has_bulk_entry |= key.value().ends_with("/c000000000000000");
+                }
+                assert_eq!(entry_count, 1 + inserted as usize);
+                assert_eq!(has_bulk_entry, committed && operation == "bulk");
+                drop((entries, read, db));
+                fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn uint64_sequence_fault_child() {
     let Ok(path) = std::env::var("MORS_TEST_UINT64_SEQUENCE_PATH") else {
         return;

@@ -677,23 +677,60 @@ pub(crate) fn row_key(table: &str, key: i64) -> String {
     format!("{table}/{:016x}", (key as u64) ^ (1 << 63))
 }
 
+const BULK_BATCH_MIN_ROWS: usize = 4096;
+const BULK_ROW_ID_START: i64 = 1 << 62;
+
+/// Small writes share an appendable physical range; large writes use independent
+/// bulk ranges, matching MO's workspace/block split without new persisted metadata.
+#[derive(Clone, Copy)]
+pub(crate) enum RowIdLane {
+    Append,
+    Bulk,
+}
+
+impl RowIdLane {
+    pub(crate) fn for_batch(rows: usize) -> Self {
+        if rows >= BULK_BATCH_MIN_ROWS {
+            Self::Bulk
+        } else {
+            Self::Append
+        }
+    }
+
+    pub(crate) fn advance(self, id: i64) -> Result<i64> {
+        let limit = match self {
+            Self::Append => BULK_ROW_ID_START - 1,
+            Self::Bulk => i64::MAX,
+        };
+        id.checked_add(1)
+            .filter(|next| *next <= limit)
+            .ok_or_else(|| Error::resource("hidden row identity exhausted"))
+    }
+}
+
 // Hidden identities have no external sequence semantics. A deleted tail may be
 // reused only because its secondary entries are removed in the same transaction.
-pub(crate) fn next_row_id(tx: &WriteTransaction, table: &str) -> Result<i64> {
+pub(crate) fn next_row_id(tx: &WriteTransaction, table: &str, lane: RowIdLane) -> Result<i64> {
     let data = tx.open_table(ROWS).map_err(storage)?;
-    let start = format!("{table}/");
-    let end = format!("{table}0");
+    let prefix = format!("{table}/");
+    let (start, end, first) = match lane {
+        RowIdLane::Append => (prefix.clone(), row_key(table, BULK_ROW_ID_START), 1),
+        RowIdLane::Bulk => (
+            row_key(table, BULK_ROW_ID_START),
+            format!("{table}0"),
+            BULK_ROW_ID_START,
+        ),
+    };
     let mut range = data.range(start.as_str()..end.as_str()).map_err(storage)?;
     match range.next_back().transpose().map_err(storage)? {
         Some((key, _)) => {
             let encoded = key
                 .value()
-                .strip_prefix(&start)
+                .strip_prefix(&prefix)
                 .ok_or_else(|| storage("invalid row identity prefix"))?;
             let last = (u64::from_str_radix(encoded, 16).map_err(storage)? ^ (1 << 63)) as i64;
-            last.checked_add(1)
-                .ok_or_else(|| Error::resource("hidden row identity exhausted"))
+            lane.advance(last)
         }
-        None => Ok(1),
+        None => Ok(first),
     }
 }

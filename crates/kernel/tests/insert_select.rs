@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Fixture, sql};
-use mors_kernel::engine::Cell;
+use mors_kernel::engine::{Cell, Engine};
 
 #[test]
 fn insert_select_materializes_sources_and_uses_transaction_view() {
@@ -335,6 +335,68 @@ fn create_table_as_validates_before_create_and_rolls_back() {
         session
             .execute("SELECT * FROM rolled_back", &[], false)
             .is_err()
+    );
+}
+
+#[test]
+fn mixed_insert_batches_define_stable_unordered_ctas_row_sets() {
+    let mut fixture = Fixture::new();
+    let mut session = fixture.session();
+    sql(&mut session, "CREATE TABLE x1(a INT, b INT)");
+    sql(&mut session, "INSERT INTO x1 VALUES(1,1),(2,2),(3,3)");
+    assert_eq!(
+        sql(
+            &mut session,
+            "INSERT INTO x1 SELECT 42,result FROM generate_series(1,4096,1) g",
+        )
+        .affected,
+        4096
+    );
+    sql(&mut session, "INSERT INTO x1 VALUES(10,10),(20,20)");
+
+    drop(session);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut session = fixture.session();
+    assert_eq!(
+        sql(&mut session, "SELECT a,b FROM x1 LIMIT 8").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(1)],
+            vec![Cell::Int(2), Cell::Int(2)],
+            vec![Cell::Int(3), Cell::Int(3)],
+            vec![Cell::Int(10), Cell::Int(10)],
+            vec![Cell::Int(20), Cell::Int(20)],
+            vec![Cell::Int(42), Cell::Int(1)],
+            vec![Cell::Int(42), Cell::Int(2)],
+            vec![Cell::Int(42), Cell::Int(3)],
+        ]
+    );
+
+    sql(&mut session, "CREATE TABLE x2 AS SELECT * FROM x1 LIMIT 10");
+    let mut expected = vec![
+        vec![Cell::Int(1), Cell::Int(1)],
+        vec![Cell::Int(2), Cell::Int(2)],
+        vec![Cell::Int(3), Cell::Int(3)],
+        vec![Cell::Int(10), Cell::Int(10)],
+        vec![Cell::Int(20), Cell::Int(20)],
+    ];
+    expected.extend((1..=5).map(|value| vec![Cell::Int(42), Cell::Int(value)]));
+    assert_eq!(
+        sql(&mut session, "SELECT a,b FROM x2 ORDER BY a,b").rows,
+        expected
+    );
+    assert_eq!(
+        sql(&mut session, "SELECT COUNT(*) FROM x2 JOIN x1 ON x1.a=x2.a",).rows,
+        vec![vec![Cell::Int(20485)]]
+    );
+
+    sql(&mut session, "CREATE TABLE small_select(a INT)");
+    sql(&mut session, "INSERT INTO small_select VALUES(1)");
+    sql(&mut session, "INSERT INTO small_select SELECT 2");
+    sql(&mut session, "INSERT INTO small_select VALUES(3)");
+    assert_eq!(
+        sql(&mut session, "SELECT a FROM small_select").rows,
+        vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(3)]]
     );
 }
 
