@@ -1025,6 +1025,7 @@ impl Session {
                         command,
                         crate::sql::Command::AlterAddColumn(..)
                             | crate::sql::Command::AlterAddPrimary(..)
+                            | crate::sql::Command::AlterDropPrimary(..)
                             | crate::sql::Command::AlterDropColumn(..)
                             | crate::sql::Command::AlterRenameColumn(..)
                     );

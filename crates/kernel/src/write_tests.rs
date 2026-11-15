@@ -1217,6 +1217,7 @@ fn alter_reshape_fault_child() {
         "rename" => "ALTER TABLE t RENAME COLUMN b TO z",
         "primary" => "ALTER TABLE t ADD PRIMARY KEY(id)",
         "replace_primary" => "ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY(id)",
+        "drop_primary" => "ALTER TABLE t DROP PRIMARY KEY",
         _ => panic!("unknown reshape operation"),
     };
     let stage = std::env::var("MORS_TEST_OWNERSHIP_FAIL")
@@ -1238,13 +1239,24 @@ fn alter_reshape_fault_child() {
 fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
     use redb::{ReadableDatabase, TableDefinition};
     let executable = std::env::current_exe().unwrap();
-    for operation in ["drop", "rename", "primary", "replace_primary"] {
+    for operation in [
+        "drop",
+        "rename",
+        "primary",
+        "replace_primary",
+        "drop_primary",
+    ] {
         for transaction in ["auto", "implicit", "explicit"] {
-            if matches!(operation, "primary" | "replace_primary") && transaction != "auto" {
+            if matches!(operation, "primary" | "replace_primary" | "drop_primary")
+                && transaction != "auto"
+            {
                 continue;
             }
             let mut stages = vec!["alter_catalog_written"];
-            if matches!(operation, "drop" | "primary" | "replace_primary") {
+            if matches!(
+                operation,
+                "drop" | "primary" | "replace_primary" | "drop_primary"
+            ) {
                 stages.extend(["alter_rows_written", "alter_indexes_written"]);
             }
             if transaction == "auto" {
@@ -1266,7 +1278,7 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                             "CREATE TABLE t(id VARCHAR(20),a INT,b INT,UNIQUE KEY u(a,b),KEY kid(id))",
                             "INSERT INTO t VALUES('x',7,9)",
                         ]
-                    } else if operation == "replace_primary" {
+                    } else if matches!(operation, "replace_primary" | "drop_primary") {
                         vec![
                             "CREATE TABLE t(id VARCHAR(20),a INT,b INT PRIMARY KEY,UNIQUE KEY u(a,b),KEY kid(id))",
                             "INSERT INTO t VALUES('x',7,9)",
@@ -1354,7 +1366,7 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                     );
                     assert_eq!(
                         result.rows,
-                        if matches!(operation, "primary" | "replace_primary") {
+                        if matches!(operation, "primary" | "replace_primary" | "drop_primary") {
                             vec![vec![Cell::Text("x".into()), Cell::Int(7), Cell::Int(9)]]
                         } else if dropped {
                             vec![vec![Cell::Int(7), Cell::Int(9)]]
@@ -1362,7 +1374,15 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                             vec![vec![Cell::Int(i64::MAX), Cell::Int(7), Cell::Int(9)]]
                         }
                     );
-                    if matches!(operation, "primary" | "replace_primary") {
+                    if operation == "drop_primary" {
+                        let duplicate =
+                            session.execute("INSERT INTO t VALUES('x',8,9)", &[], false);
+                        if committed {
+                            duplicate.unwrap();
+                        } else {
+                            assert_eq!(duplicate.unwrap_err().code, 1062);
+                        }
+                    } else if matches!(operation, "primary" | "replace_primary") {
                         let values = if operation == "replace_primary" {
                             "('x',8,10)"
                         } else {
@@ -1388,7 +1408,7 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                     }
                     let insert = if operation == "primary" {
                         "INSERT INTO t VALUES('y',NULL,10)"
-                    } else if operation == "replace_primary" {
+                    } else if matches!(operation, "replace_primary" | "drop_primary") {
                         "INSERT INTO t VALUES('y',NULL,11)"
                     } else if dropped {
                         "INSERT INTO t VALUES(NULL,10)"
@@ -1401,7 +1421,9 @@ fn alter_reshape_recovers_schema_rows_indexes_views_and_slots() {
                             .execute("SELECT a FROM t WHERE a=8", &[], false)
                             .unwrap()
                             .rows,
-                        if matches!(operation, "primary" | "replace_primary") && committed {
+                        if (matches!(operation, "primary" | "replace_primary") && committed)
+                            || (operation == "drop_primary" && !committed)
+                        {
                             vec![]
                         } else {
                             vec![vec![Cell::Int(8)]]

@@ -328,12 +328,150 @@ fn alter_drop_add_primary_key_replaces_rows_indexes_and_catalog_atomically() {
         1091
     );
     for statement in [
-        "ALTER TABLE t DROP PRIMARY KEY",
         "ALTER TABLE t ADD PRIMARY KEY(u), DROP PRIMARY KEY",
         "ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY(u), ADD KEY extra(u)",
     ] {
         assert!(s.execute(statement, &[], false).is_err(), "{statement}");
     }
+}
+
+#[test]
+fn alter_drop_primary_rekeys_rows_and_switches_catalog_to_fake_primary() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE drop_single(id INT PRIMARY KEY,u INT UNIQUE,n INT,KEY kn(n))",
+    );
+    sql(
+        &mut s,
+        "INSERT INTO drop_single VALUES(1,10,100),(2,20,200)",
+    );
+
+    sql(&mut s, "BEGIN");
+    sql(&mut s, "ALTER TABLE drop_single DROP PRIMARY KEY");
+    sql(&mut s, "ROLLBACK");
+    assert_eq!(
+        s.execute("INSERT INTO drop_single VALUES(1,30,300)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+
+    sql(&mut s, "ALTER TABLE drop_single DROP PRIMARY KEY");
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT column_name,column_key,is_nullable FROM information_schema.columns WHERE table_name='drop_single' ORDER BY ordinal_position",
+        )
+        .rows,
+        vec![
+            vec![Cell::Text("id".into()), Cell::Text(String::new()), Cell::Text("NO".into())],
+            vec![Cell::Text("u".into()), Cell::Text("UNI".into()), Cell::Text("YES".into())],
+            vec![Cell::Text("n".into()), Cell::Text(String::new()), Cell::Text("YES".into())],
+            vec![Cell::Text("__mo_fake_pk_col".into()), Cell::Text("PRI".into()), Cell::Text("NO".into())],
+        ]
+    );
+    let show_create = sql(&mut s, "SHOW CREATE TABLE drop_single");
+    let Cell::Text(ddl) = &show_create.rows[0][1] else {
+        panic!("expected CREATE TABLE text")
+    };
+    assert!(ddl.contains("`id` int NOT NULL"));
+    assert!(!ddl.contains("PRIMARY KEY"));
+    assert!(
+        sql(&mut s, "SHOW INDEX FROM drop_single")
+            .rows
+            .iter()
+            .all(|row| row[2] != Cell::Text("PRIMARY".into()))
+    );
+
+    sql(&mut s, "INSERT INTO drop_single VALUES(1,30,300)");
+    sql(&mut s, "UPDATE drop_single SET id=1 WHERE n=200");
+    assert_eq!(
+        s.execute("INSERT INTO drop_single VALUES(1,20,400)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    assert_eq!(
+        sql(&mut s, "SELECT id FROM drop_single WHERE n=300").rows,
+        vec![vec![Cell::Int(1)]]
+    );
+
+    drop(s);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    sql(&mut s, "INSERT INTO drop_single VALUES(3,40,400)");
+    assert_eq!(
+        sql(&mut s, "SELECT id,n FROM drop_single ORDER BY n").rows,
+        vec![
+            vec![Cell::Int(1), Cell::Int(100)],
+            vec![Cell::Int(1), Cell::Int(200)],
+            vec![Cell::Int(1), Cell::Int(300)],
+            vec![Cell::Int(3), Cell::Int(400)],
+        ]
+    );
+
+    sql(&mut s, "CREATE TABLE no_primary(id INT)");
+    assert_eq!(
+        s.execute("ALTER TABLE no_primary DROP PRIMARY KEY", &[], false)
+            .unwrap_err()
+            .code,
+        1091
+    );
+}
+
+#[test]
+fn alter_drop_composite_primary_supports_prepare_and_atomic_readd() {
+    let mut fixture = Fixture::new();
+    let mut s = fixture.session();
+    sql(
+        &mut s,
+        "CREATE TABLE drop_pair(a INT,b INT,n INT,PRIMARY KEY(a,b),KEY kn(n))",
+    );
+    sql(&mut s, "INSERT INTO drop_pair VALUES(1,1,10),(1,2,20)");
+    sql(
+        &mut s,
+        "PREPARE drop_pair_pk FROM 'ALTER TABLE drop_pair DROP PRIMARY KEY'",
+    );
+    sql(&mut s, "EXECUTE drop_pair_pk");
+
+    assert_eq!(
+        sql(
+            &mut s,
+            "SELECT column_name,column_key FROM information_schema.columns WHERE table_name='drop_pair' ORDER BY ordinal_position",
+        )
+        .rows,
+        vec![
+            vec![Cell::Text("a".into()), Cell::Text(String::new())],
+            vec![Cell::Text("b".into()), Cell::Text(String::new())],
+            vec![Cell::Text("n".into()), Cell::Text(String::new())],
+            vec![Cell::Text("__mo_fake_pk_col".into()), Cell::Text("PRI".into())],
+        ]
+    );
+    sql(&mut s, "INSERT INTO drop_pair VALUES(1,1,30)");
+    sql(&mut s, "UPDATE drop_pair SET b=1 WHERE n=20");
+    assert_eq!(
+        s.execute("ALTER TABLE drop_pair ADD PRIMARY KEY(a,b)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
+    sql(&mut s, "INSERT INTO drop_pair VALUES(1,1,40)");
+
+    drop(s);
+    fixture.engine.take();
+    fixture.engine = Some(Engine::open(&fixture.path).unwrap());
+    let mut s = fixture.session();
+    sql(&mut s, "DELETE FROM drop_pair WHERE n>=20");
+    sql(&mut s, "ALTER TABLE drop_pair ADD PRIMARY KEY(a,b)");
+    assert_eq!(
+        s.execute("INSERT INTO drop_pair VALUES(1,1,50)", &[], false)
+            .unwrap_err()
+            .code,
+        1062
+    );
 }
 
 fn version(fixture: &mut Fixture) -> u64 {

@@ -23,3 +23,9 @@
 固定 MO `build_alter_add_primarykey.go` 在目标 `CopyTableDef` 上依次执行 DROP/ADD PRIMARY，`compile/alter.go` 在 copy 前检查 NULL 和重复键。Rust 保留同一主键 owner，仅接受有序 `DROP PRIMARY KEY, ADD PRIMARY KEY (...)`，在现有 redb 事务内完成旧行预检、类型化 rekey、二级索引重建和目录提交。单独 ADD 的 1068 及无主键表替换的 1091 保持明确语义，其他多操作顺序继续拒绝。
 
 最终 `96ed07b1…` 候选的 `secondary_index_alter.sql` 以 58/0 零忽略通过，两份主键/索引守护保持通过；17 项集成守护和故障矩阵覆盖回滚、重启及提交前后失败。最大格式保持 v66，完整 ALTER、单独 DROP PRIMARY 和视图 nullability 全量迁移仍未验收。[逐行证据与验证限制](../mo-regression.md#2026-11-14-dropadd-primary-原子主键替换)。
+
+## 2026-11-15 后续扩展：独立 DROP PRIMARY
+
+上一节的“单独 DROP PRIMARY 未验收”仅描述该候选。固定 MO `DropPrimaryKey` 对单列只清除 Primary，对复合主键删除隐藏 cpkey，随后清空 Pkey；原列 `NotNull` 保留。Rust 没有物理 cpkey/fake 列，`Schema.primary` 与隐藏行 ID 已分别承担目录和存储职责，因此在同一 `alter_primary` 中增加清空主键的状态转换：旧行改写为追加段连续隐藏 ID，二级索引仍由 `prepare_reshape` 完整校验，`primary_id` 随空主键清除，目录、行和索引在一个 redb 事务内提交。无新持久字段或格式，最大格式保持 v66。
+
+独立命令复用 ALTER 所有权/权限、SQL PREPARE/EXECUTE、临时表明确拒绝及既有故障检查点。最终 `21d9ac06…` 候选的 `alter_table_add_drop_primary_key.sql` 为 239/26/0/0/0，相对上一候选解除 31 个失败行且无新增失败；两份目录守护日志逐字不变。`composite_primary_key` 6/6、ALTER 故障/强杀矩阵 1/1、`relation_catalog` 8/8 通过，覆盖回滚、重启、重复旧主键、二级唯一索引、目录和原子重加。接受的是有界独立 DROP 子范围；大语句 DDL、多操作 ALTER、视图 nullability 全量迁移、完整 ALTER、真实断电/满盘和全部旧 reader 恢复矩阵仍未验收。[逐行证据与验证限制](../mo-regression.md#2026-11-15-独立-drop-primary-key-主键状态转换)。

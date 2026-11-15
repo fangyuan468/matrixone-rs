@@ -1,5 +1,11 @@
 # Changelog
 
+### 2026-11-15 — 独立 DROP PRIMARY KEY 主键状态转换
+
+- Added/Changed：对照固定 MO `build_alter_add_primarykey.go::DropPrimaryKey` 与 `build_alter_table.go`，在现有 SQL 命令和主键写入 owner 中支持独立删除单列/复合主键。`write.rs::alter_primary` 共用 ADD/替换/DROP 的目录、行和二级索引事务路径；DROP 清空 `Schema.primary/primary_id`，以隐藏 fake identity 重建行键，保留原列 `NOT NULL` 和用户字段，后续 SHOW 与 `information_schema.columns` 自动投影 `__mo_fake_pk_col`。SQL PREPARE/EXECUTE、ALTER 鉴权、临时表拒绝、回滚、重启及提交前后 fail/crash 复用原机制。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+- Validation：同一 SHA256 `21d9ac06…` 串行回放未改 `ddl/alter_table_add_drop_primary_key.sql` **239 成功/26 失败/0 官方忽略/0 异常/0 未执行**，相对上一交付新增成功 31、丢失成功 0、新增失败 0；`ddl/index_metadata.sql` **86/3/0/0/0**、`zz_accesscontrol/inner_object.sql` **93/71/16/0/0**，两份成功及失败日志均与上一交付逐字一致。三份 tester exit 1，均未整份通过且结果不加总。`composite_primary_key` 6/6、ALTER 故障/强杀矩阵 1/1、`relation_catalog` 8/8，make build、定向 Clippy、fmt、inventory 和 diff check 通过，inventory 为 408 个代码文件、106777 行。[逐文件结果与审计](docs/mo-regression.md#2026-11-15-独立-drop-primary-key-主键状态转换)。
+- Limitations：仅接受有界独立 DROP 状态转换；`drop_primary_large_statement_accepted=false`、`selected_official_files_accepted=false`、`multi_operation_alter_support=false`、`full_alter_support=false`、`full_persistent_recovery_verified=false`、`full_wire_metadata_verified=false`。剩余失败属于 BINARY、临时/外部表、权限 SHOW、多操作 ALTER 和大语句。定向 Clippy 允许未改的 `collapsible_if` 及上一块 `relation_catalog.rs:594 unnecessary_map_or` 后通过；未跑 make check、1009、历史长清单、JOIN/IN/rightjoin/fullouterjoin 或其他官方 SQL 子块，未修改官方输入/tester/comparator，未触碰 MO 容器、数据或清理 target。
+
 ### 2026-11-15 — information_schema.columns 用户关系完整 22 列目录投影
 
 - Added：对照固定 MO `InformationSchemaColumnsDDL`、`func_builtin.go` 类型/宽度函数及隐藏主键定义，在现有系统表分派与事务目录扫描中增加 `information_schema.columns` 完整 22 列只读投影。覆盖默认值原始 SQL、空性、基础及带宽度类型、字符长度与 `VarlenaSize=24` 八位长度、DECIMAL 精度、DATETIME scale、字符集、PRI/UNI、自增、注释、生成表达式和 SRS 字段；包含 MO 逻辑 `__mo_fake_pk_col` / `__mo_cpkey_col`，视图不伪造主键。复用当前租户过滤、事务 View、预算、取消和公开目录 SELECT，无第二份目录、依赖、ABI、wire 或格式变化，最大格式 v66。

@@ -377,6 +377,7 @@ pub(crate) fn authorize(
         Command::Create(create, ..) => db_of(&table(&create.name)?),
         Command::AlterAddColumn(name, ..)
         | Command::AlterAddPrimary(name, ..)
+        | Command::AlterDropPrimary(name, ..)
         | Command::AlterDropColumn(name, ..)
         | Command::AlterRenameColumn(name, ..) => db_of(&table(name)?),
         Command::CreateView(name, _) => db_of(&table(name)?),

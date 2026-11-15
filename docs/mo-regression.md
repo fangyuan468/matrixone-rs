@@ -1,5 +1,27 @@
 # MO 原始用例回归与缺口
 
+## 2026-11-15 独立 DROP PRIMARY KEY 主键状态转换
+
+Confirmed（有界共同机制，`21d9ac06…`）：固定 MO `pkg/sql/plan/build_alter_add_primarykey.go::DropPrimaryKey` 对 fake primary 返回 1091，单列主键只清除列的 Primary 标记，复合主键删除隐藏 cpkey 并清空 Pkey，原列 `NotNull` 均保留；`build_alter_table.go` 在 `CopyTableDef` 上执行变更并重建受影响索引。`build_ddl.go` 定义无显式主键表的 `__mo_fake_pk_col`。
+
+Rust 的持久 `Schema.primary`、行键和 redb 事务是同一 owner，没有 MO 的 `CopyTableDef` 或 copy pipeline。本块在 `sql.rs` 增加独立 `AlterDropPrimary`，并把 `write.rs` 原 ADD/替换主键路径提取为共用 `alter_primary`：DROP 将旧行切换到追加段连续隐藏 ID，复用 `indexes::prepare_reshape` 完整校验和更新二级索引，`object_ids::initialize_schema` 清除 `primary_id`，目录、行和索引在同一事务提交。原列空性、用户字段和二级索引定义不变；`information_schema.columns` 从同一 Schema 自动切换为 `__mo_fake_pk_col`，复合隐藏 cpkey 消失。SQL PREPARE/EXECUTE、ALTER 鉴权、所有权、临时表拒绝及提交前后故障检查点复用原路径。无新增依赖、执行器、ABI、wire、spill、持久字段或格式变化，最大格式 v66，故障夹具 v58。
+
+最终同一 SHA256 `21d9ac06981e93b7c8a6aa365ab8a4d2171b0c295c1bc46524f2801918d2da9d`（mtime `2026-11-15 11:45:20 +0800`）串行回放三份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`ddl/alter_table_add_drop_primary_key.sql`](../compatibility/results/2026-11-15-drop-primary-alter-primary-regression-macos-arm64.json) | 239 | 26 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-15-drop-primary-index-metadata-regression-macos-arm64.json) | 86 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`zz_accesscontrol/inner_object.sql`](../compatibility/results/2026-11-15-drop-primary-inner-object-regression-macos-arm64.json) | 93 | 71 | 16 | 0 | 0 | 1 / failed |
+
+三份结果分别记录，不加总，均未整份通过；均无未报告、上游跳过、超时、结果解析诊断或基础设施错误。相对上一交付 `fb204e89…`，ALTER PRIMARY 新增成功 **31**、丢失成功 **0**、新增失败 **0**：旧失败第 **192、193、194、195、197、198、199、200、201、203、212、213、214、215、216、217、226、227、228、238、239、240、241、243、244、245、275、279、280、322、331** 行解除，其余失败的 SQL/actual 不变。覆盖单列及复合删除、删除后 SHOW 与 information_schema、SQL prepare、权限会话、显式事务和后续 ADD。剩余 26 行是第 108–110 行 BINARY，171/174 临时表，181–184 外部表，273/274/276/277 权限 SHOW，292–302 多操作 ALTER 及级联，以及 330/335 大语句中断及空结果级联。index_metadata 与 inner_object 的 success/error 日志均和上一交付逐字一致。完整 SQL、前后日志、输入及产物摘要见[机器审计](../compatibility/results/2026-11-15-drop-primary-final-audit-macos-arm64.json)。
+
+`composite_primary_key` **6/6**、ALTER 故障/强杀矩阵 **1/1**、`relation_catalog` **8/8** 通过；新增覆盖单列/复合 DROP、事务回滚、重启、重复旧主键值、二级唯一索引、fake 目录、PREPARE/EXECUTE、失败原子重加及提交前后 fail/crash。cargo check tests、make build、fmt check、make inventory、diff check 和定向 Clippy 通过，回放后二进制 SHA256 不变。inventory 为 **408 个代码文件、106777 物理行**。定向 Clippy 使用 `-D warnings` 并允许未改的 `sql.rs collapsible_if`；首次严格命令另只命中上一块未改的 `relation_catalog.rs:594 unnecessary_map_or`，随后单独允许该项通过，未运行 `--all-targets`。
+
+`independent_drop_single_primary_subscope_accepted=true`、`independent_drop_composite_primary_subscope_accepted=true`、`drop_primary_fake_identity_and_catalog_subscope_accepted=true` 仅接受上述有界状态转换；`drop_primary_large_statement_accepted=false`、`alter_primary_official_file_strict_accepted=false`、`index_metadata_official_file_strict_accepted=false`、`inner_object_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`multi_operation_alter_support=false`、`full_alter_support=false`、`full_persistent_recovery_verified=false`、`full_wire_metadata_verified=false`。多操作 ALTER、大语句 DDL、临时/外部表、完整权限、事务隔离与锁、协议及完整持久恢复保持缺口。
+
+未跑 make check、1009、历史长清单、JOIN/IN/rightjoin/fullouterjoin 或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
 ## 2026-11-15 information_schema.columns 用户关系完整 22 列目录投影
 
 Confirmed（有界共同机制，`fb204e89…`）：固定 MO `pkg/util/sysview/predefined.go::InformationSchemaColumnsDDL` 从 `mo_columns/mo_tables` 投影完整 **22 列**并以 `current_account_id()` 限定租户；`pkg/sql/plan/function/func_builtin.go::{builtInMoShowVisibleBin,builtInMoShowVisibleBinEnum,builtInInternalCharLength,builtInInternalNumericPrecision,builtInInternalNumericScale,builtInInternalDatetimeScale,builtInInternalCharacterSet}` 定义默认值、基础及带宽度类型、字符宽度、数值精度、DATETIME scale 和字符集；`pkg/sql/plan/build_ddl.go` / `make.go` 定义无主键及复合主键表的逻辑隐藏列，`pkg/catalog/tuplesGen.go` 定义目录序号与空性来源。

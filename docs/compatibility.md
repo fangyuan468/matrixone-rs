@@ -1,5 +1,27 @@
 # MO 替代能力矩阵
 
+Confirmed（独立 `DROP PRIMARY KEY` 主键状态转换，`21d9ac06…`）：固定 MO `pkg/sql/plan/build_alter_add_primarykey.go::DropPrimaryKey` 区分单列、复合及 fake primary，保留原列 `NotNull`；`build_alter_table.go` 在目标表定义副本上变更并重建受影响索引。
+
+Rust 在 `sql.rs` 增加独立删除命令，在 `write.rs` 提取共用 `alter_primary`，复用原主键替换的行预检、二级索引 reshape、对象 ID 和 redb 事务。DROP 将行键切换到隐藏 fake identity，清除 `Schema.primary/primary_id`，原列空性和用户字段保持不变；SHOW 与 `information_schema.columns` 从同一 Schema 投影。覆盖单列/复合、PREPARE/EXECUTE、回滚、重启和提交前后故障恢复。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终同一 SHA256 `21d9ac06981e93b7c8a6aa365ab8a4d2171b0c295c1bc46524f2801918d2da9d`（mtime `2026-11-15 11:45:20 +0800`）串行回放未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | 异常 | 未执行 | tester / 文件状态 |
+|---|---:|---:|---:|---:|---:|---|
+| [`ddl/alter_table_add_drop_primary_key.sql`](../compatibility/results/2026-11-15-drop-primary-alter-primary-regression-macos-arm64.json) | 239 | 26 | 0 | 0 | 0 | 1 / failed |
+| [`ddl/index_metadata.sql`](../compatibility/results/2026-11-15-drop-primary-index-metadata-regression-macos-arm64.json) | 86 | 3 | 0 | 0 | 0 | 1 / failed |
+| [`zz_accesscontrol/inner_object.sql`](../compatibility/results/2026-11-15-drop-primary-inner-object-regression-macos-arm64.json) | 93 | 71 | 16 | 0 | 0 | 1 / failed |
+
+三份结果分别记录，不加总，均未整份通过。相对上一交付，ALTER PRIMARY 新增成功 **31**、丢失成功 **0**、新增失败 **0**，覆盖单列/复合删除、目录、prepare、权限会话、显式事务和后续 ADD；剩余失败属于 BINARY、临时/外部表、权限 SHOW、多操作 ALTER 和大语句。两份守护的成功及失败日志与上一交付逐字一致。完整证据见[回归记录](mo-regression.md#2026-11-15-独立-drop-primary-key-主键状态转换)和[机器审计](../compatibility/results/2026-11-15-drop-primary-final-audit-macos-arm64.json)。
+
+`composite_primary_key` **6/6**、ALTER 故障/强杀矩阵 **1/1**、`relation_catalog` **8/8** 通过。make build、定向 Clippy、fmt check、inventory 和 diff check 通过；inventory 为 **408 个代码文件、106777 物理行**。定向 Clippy 允许未改的 `collapsible_if` 及上一块 `relation_catalog.rs:594 unnecessary_map_or` 后通过，未运行 `--all-targets`。
+
+`independent_drop_single_primary_subscope_accepted=true`、`independent_drop_composite_primary_subscope_accepted=true`、`drop_primary_fake_identity_and_catalog_subscope_accepted=true` 仅接受上述有界子范围；`drop_primary_large_statement_accepted=false`、`selected_official_files_accepted=false`、`multi_operation_alter_support=false`、`full_alter_support=false`、`full_persistent_recovery_verified=false`、`full_wire_metadata_verified=false`。多操作 ALTER、大语句 DDL、事务隔离与锁、协议和完整持久恢复保持缺口。
+
+未跑 make check、1009、历史长清单、JOIN/IN/rightjoin/fullouterjoin 或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（`information_schema.columns` 用户关系完整 22 列目录投影，`fb204e89…`）：固定 MO `pkg/util/sysview/predefined.go::InformationSchemaColumnsDDL` 从 `mo_columns/mo_tables` 投影 22 列并按 `current_account_id()` 过滤；`pkg/sql/plan/function/func_builtin.go` 分别实现默认值、基础类型、带宽度类型、字符宽度、DECIMAL 精度、DATETIME scale 和字符集。`build_ddl.go` / `make.go` 还定义无主键及复合主键表的逻辑隐藏列。
 
 Rust 在现有 `storage.rs` 注册系统视图及完整 Schema，在 `engine/relation_catalog.rs` 复用同一事务 `View`、目录扫描、预算和取消，实时投影 `Schema.fields/indexes`，不增加第二份持久目录。投影包含 `__mo_fake_pk_col` / `__mo_cpkey_col`，视图不伪造主键，临时表不进入持久目录。`COLUMN_DEFAULT` 使用原始 SQL，`DATA_TYPE` 使用基础类型名，`COLUMN_TYPE` 复用 SHOW 的带宽度形式，VARCHAR 八位长度遵循 MO `VarlenaSize=24` 算法。普通用户公开 SELECT 与 statistics 共用入口；其他不完整系统表通配拒绝保持不变。无新增依赖、ABI、wire、spill 或格式变化，最大格式 v66。
@@ -19,8 +41,6 @@ Rust 在现有 `storage.rs` 注册系统视图及完整 Schema，在 `engine/rel
 `information_schema_columns_user_relation_22_field_subscope_accepted=true`、`information_schema_columns_current_account_visibility_accepted=true`、`information_schema_columns_logical_hidden_primary_projection_accepted=true` 仅接受上述用户关系子范围；`information_schema_columns_full_support=false`、`information_schema_system_relation_projection_accepted=false`、`selected_official_files_accepted=false`、`full_mo_catalog_support=false`、`system_table_wildcard_support=false`、`full_wire_metadata_verified=false`。系统关系自身目录、schemata/tables/views、完整表达式标签、FULLTEXT、独立 DROP PRIMARY、多操作 ALTER、事务隔离与锁、协议和持久恢复保持缺口。
 
 未跑 make check、1009、历史长清单或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
-
-以下为各自历史候选记录，不覆盖本次验收。
 
 Confirmed（IN 子查询括号集合形状与共同绑定诊断，`31d40397…`）：固定 MO `mysql_sql.y::select_with_parens/simple_select` 允许括号 SELECT 作为 UNION 操作数，`base_binder.go` 对标量 IN 的多列子查询返回 `invalid input: subquery returns more than 1 column`，`query_builder.go::buildSelect/appendSelectList` 对无表通配展开后的空投影返回 `SQL parser error: No tables used`。
 

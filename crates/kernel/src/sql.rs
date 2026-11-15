@@ -282,6 +282,7 @@ pub(crate) enum Command {
     DropIndex(ObjectName, String, bool),
     AlterAddColumn(ObjectName, Field, Option<MySQLColumnPosition>),
     AlterAddPrimary(ObjectName, Vec<String>, bool),
+    AlterDropPrimary(ObjectName),
     AlterDropColumn(ObjectName, String),
     AlterRenameColumn(ObjectName, String, String),
     CreateView(ObjectName, Query),
@@ -2527,6 +2528,9 @@ fn classify_with_index_options(
                 supported(&shape, canonical)?;
             }
             let (column_def, column_position) = match &operations[0] {
+                AlterTableOperation::DropPrimaryKey => {
+                    return Ok(Command::AlterDropPrimary(name.clone()));
+                }
                 AlterTableOperation::AddConstraint(TableConstraint::PrimaryKey {
                     columns,
                     index_type: None,
