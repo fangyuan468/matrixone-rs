@@ -128,6 +128,14 @@ pub(crate) enum View<'a> {
     Read(&'a ReadTransaction, u64, Option<&'a ReadTransaction>),
     Write(&'a WriteTransaction, u64, Option<&'a ReadTransaction>),
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct ScanStats {
+    pub(crate) rows: u64,
+    pub(crate) bytes: u64,
+    pub(crate) complete: bool,
+}
+
 impl View<'_> {
     pub(crate) fn without_temporary(&self) -> View<'_> {
         match self {
@@ -455,6 +463,58 @@ impl View<'_> {
             ),
         }
     }
+    pub(crate) fn scan_stats(
+        &self,
+        name: &str,
+        cancel: &AtomicBool,
+        row_limit: usize,
+    ) -> Result<ScanStats> {
+        if let Some(temporary) = self.temporary(name)? {
+            return temporary.scan_stats(name, cancel, row_limit);
+        }
+        fn scan(
+            table: &impl ReadableTable<&'static str, &'static [u8]>,
+            name: &str,
+            cancel: &AtomicBool,
+            row_limit: usize,
+        ) -> Result<ScanStats> {
+            let start = format!("{name}/");
+            let end = format!("{name}0");
+            let mut stats = ScanStats {
+                rows: 0,
+                bytes: 0,
+                complete: true,
+            };
+            for entry in table
+                .range(start.as_str()..end.as_str())
+                .map_err(storage)?
+                .take(row_limit.saturating_add(1))
+            {
+                check_cancel(cancel)?;
+                let (_, value) = entry.map_err(storage)?;
+                stats.rows = stats.rows.saturating_add(1);
+                stats.bytes = stats.bytes.saturating_add(value.value().len() as u64);
+            }
+            stats.complete = stats.rows <= row_limit as u64;
+            Ok(stats)
+        }
+        let name = self.key(name);
+        match self {
+            Self::Read(tx, _, _) => scan(
+                &tx.open_table(ROWS).map_err(storage)?,
+                &name,
+                cancel,
+                row_limit,
+            ),
+            Self::Write(tx, _, _) => scan(
+                &tx.open_table(ROWS).map_err(storage)?,
+                &name,
+                cancel,
+                row_limit,
+            ),
+        }
+    }
+
     pub(crate) fn rows(
         &self,
         name: &str,

@@ -59,7 +59,7 @@
 | [crates/kernel/src/engine/view_query.rs](../crates/kernel/src/engine/view_query.rs) | 708 |
 | [crates/kernel/src/expr.rs](../crates/kernel/src/expr.rs) | 1309 |
 | [crates/kernel/src/indexes.rs](../crates/kernel/src/indexes.rs) | 398 |
-| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 1477 |
+| [crates/kernel/src/join.rs](../crates/kernel/src/join.rs) | 1555 |
 | [crates/kernel/src/json.rs](../crates/kernel/src/json.rs) | 590 |
 | [crates/kernel/src/lib.rs](../crates/kernel/src/lib.rs) | 75 |
 | [crates/kernel/src/like.rs](../crates/kernel/src/like.rs) | 96 |
@@ -78,7 +78,7 @@
 | [crates/kernel/src/sequences.rs](../crates/kernel/src/sequences.rs) | 367 |
 | [crates/kernel/src/series.rs](../crates/kernel/src/series.rs) | 819 |
 | [crates/kernel/src/sql.rs](../crates/kernel/src/sql.rs) | 2826 |
-| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 736 |
+| [crates/kernel/src/storage.rs](../crates/kernel/src/storage.rs) | 796 |
 | [crates/kernel/src/string_cast.rs](../crates/kernel/src/string_cast.rs) | 366 |
 | [crates/kernel/src/string_codecs.rs](../crates/kernel/src/string_codecs.rs) | 563 |
 | [crates/kernel/src/string_functions.rs](../crates/kernel/src/string_functions.rs) | 2586 |
@@ -415,6 +415,6 @@
 | [scripts/vector_slice_probe.py](../scripts/vector_slice_probe.py) | 157 |
 | [scripts/vector_unary_probe.py](../scripts/vector_unary_probe.py) | 105 |
 
-合计 408 个代码文件，105487 行。
+合计 408 个代码文件，105625 行。
 
 边界检查通过：cgo 仅在 internal/kernel；C 导出仅在 bridge；Rust 内核无直接模块依赖环。

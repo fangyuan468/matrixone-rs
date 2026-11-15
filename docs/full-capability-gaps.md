@@ -1,5 +1,13 @@
 # MO 全功能缺口账本
 
+Confirmed（INNER JOIN 有界 Build/Probe 侧选择与配对发射次序，`4caaddeb…`）：固定 MO `determineBuildAndProbeSide` 的加权侧选择及 hashjoin 的 Probe/Build 配对发射次序已改编到现有 Rust 行式路径。`storage.rs` 在同一事务 View 上有界累计直接存储表的实际行数和编码行值字节，`join.rs` 对直接存储叶的等值 INNER HASH JOIN 使用 `rows*pow(bytes,0.1)`；左侧完整且右侧精确权重或真实下界更大时左建右探，其余保持原方向。每侧最多读取 1025 项，以 1024 为完整扫描阈值；编码字节与 MO `SizeMap` 单位不同，不虚构 `Outcnt`。既有 Build 物化、Probe 流式、桶内顺序、Top-N 和投影列序未改，无新执行器、依赖、wire、spill 或格式变化，最大格式 v66。
+
+同一最终候选回放未改 `join/join.sql`：**180 成功/0 失败/0 官方忽略**，tester exit 0，整份原文件严格完整通过；相对 `5a869ebf…` 仅第 201 行新增成功，丢失成功 0、新增失败 0，第 176–178、187–188、192、199、200、203 行保持成功。`subquery/subquery-with-in.sql` **706/8/21**，成功及失败日志逐字不变。两份均 0 异常、0 未执行，不加总。定向 Rust **30 通过/0 失败/0 忽略**；make build、fmt check、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、105625 行。
+
+本块接受 `bounded_inner_hash_join_build_probe_side_selection_subscope_accepted=true`、`inner_join_pair_emission_order_subscope_accepted=true`、`join_official_file_strict_accepted=true`。`ctas_follow_on_join_accepted=true` 仅限未改 `join/join.sql` 第 199–203 行的既有 CTAS 行集及后续 COUNT/ORDER BY+LIMIT 配对结果；`full_ctas_support=false`、`full_join_support=false`、`full_mo_statistics_optimizer_support=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_wire_metadata_verified=false`、`full_mo_catalog_support=false`、`system_table_wildcard_support=false`。MO overlay 的运行时统计与实际交换为 `Unverified`，缺少 `usearch.h`/`xxhash.h` 及纯 Go 模式的既有 CGO 依赖；Rust 根因已由旧/新配对方向和官方结果确认。完整统计优化器、通用 JOIN/CTAS/子查询、spill、事务隔离与锁、协议和完整持久恢复仍是缺口；既有 Top-N、混合批次 CTAS、mo_indexes、JOIN 流式、数值赋值及 IN/UNION/REAL 等子范围未改。rightjoin/fullouterjoin 未重跑；未跑 make check、1009 或历史长清单，未修改官方输入/tester/comparator，未清理 target 或触碰现有 MO 容器和数据。[逐行证据与审计](mo-regression.md#2026-11-15-inner-join-有界-buildprobe-侧选择与配对发射次序)。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（有界 Top-N 并列键堆语义，`5742fda6…`）：固定 MO 的定容堆比较、严格堆顶替换和 `container/heap` Init/Fix/Pop 已改编到 `query.rs::select_rows_with`。有限 ORDER BY+LIMIT/OFFSET 的并列键只比较排序键，无界全排序保持原 sequence 决胜；流式输入、聚合、预算和提前停止不变，无新依赖、执行器、wire、spill 或格式变化，最大格式 v66。
 
 同一最终候选回放未改 `join/join.sql`：**179 成功/1 失败/0 官方忽略**，`subquery/subquery-with-in.sql`：**706/8/21**。相对 `a9500010…`，两份成功日志逐字一致，新增成功 0、丢失成功 0、新增失败 0；JOIN 第 201 行仍因上游 JOIN 配对输入次序失败，subquery 成功及失败日志逐字不变。两份均 0 异常、0 未执行，不加总。定向 Rust **30 通过/0 失败/0 忽略**；make build、fmt check、inventory、diff check 和定向 Clippy 通过，inventory 为 408 个代码文件、105487 行。

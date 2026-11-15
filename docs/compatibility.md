@@ -1,5 +1,26 @@
 # MO 替代能力矩阵
 
+Confirmed（INNER JOIN 有界 Build/Probe 侧选择与配对发射次序，`4caaddeb…`）：固定 MO `pkg/sql/plan/stats.go::QueryBuilder.determineBuildAndProbeSide` 在 `left.Stats.Outcnt*factor1 < right.Stats.Outcnt*factor2` 时交换 INNER/OUTER children，直接表扫描因子来自 `SizeMap` 总和的 `pow(size,0.1)`；`query_builder.go` 与 `associative_law.go` 在计划阶段调用。`pkg/sql/colexec/hashjoin/join.go` 按 Probe 输入行及 Build `GroupSels` 顺序发射配对。
+
+Rust 没有可搬移的 MO 计划统计优化器或向量 batch。本块在 `storage.rs::View::scan_stats` 从同一事务 View 的实际 redb 范围累计行数和编码行值字节，在 `join.rs` 只对双方均为直接 `Input::Stored` 叶子的等值 INNER HASH JOIN 复用 `rows*pow(bytes,0.1)` 的决策形状。每侧最多读取 1025 项，以 1024 为完整扫描阈值；左侧完整且右侧精确权重或真实下界更大时改为左建右探，左侧未完整时保持原方向。编码字节与 MO `SizeMap` 单位不同，不伪造默认 `Outcnt`。派生表、生成器、APPLY、系统表、非等值 INNER 及 LEFT/RIGHT/FULL 保持既有方向。Build 有界物化、Probe 流式、桶内顺序、残差复验、Top-N 堆和语句投影顺序均未改，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
+
+最终同一 SHA256 `4caaddebd5b83ae8ab4887c9b9b5dfcbf271a81d1d7a56823e7dbf1b61b79725`（mtime `2026-11-15 09:20:06 +0800`）串行回放两份未改官方原文件，`metadata_compared=true`：
+
+| 官方原文件 | 成功 | 失败 | 官方忽略 | tester / 文件状态 |
+|---|---:|---:|---:|---|
+| [`join/join.sql`](../compatibility/results/2026-11-15-join-side-join-final-regression-macos-arm64.json) | 180 | 0 | 0 | 0 / passed |
+| [`subquery/subquery-with-in.sql`](../compatibility/results/2026-11-15-join-side-subquery-with-in-final-regression-macos-arm64.json) | 706 | 8 | 21 | 1 / failed |
+
+相对 `5a869ebf…`，JOIN 新增成功 **1**、丢失成功 **0**、新增失败 **0**：成功日志仅插入第 201 行，error.txt 为空，整份原文件严格完整通过。旧固定右建左探使 `x1` 的 20005 行成为 Build、`x2` 的 10 行成为 Probe；新方向改为 `x2` Build、`x1` Probe，五个 42 的 `(x2.b,x1.b)` 为 `(2,1),(1,1),(5,1),(4,1),(3,1)`，`SELECT *` 仍按 `x2.a,x2.b,x1.a,x1.b` 投影。第 176–178、187–188、192、199、200、203 行保持成功。subquery 成功和失败日志均逐字一致，第 10、11、33、34、553、1123、1124、1186 行不变。两份均 0 异常、0 未执行、0 解析诊断和 0 基础设施错误，结果不加总。完整证据见[回归记录](mo-regression.md#2026-11-15-inner-join-有界-buildprobe-侧选择与配对发射次序)和[机器审计](../compatibility/results/2026-11-15-join-side-final-audit-macos-arm64.json)。
+
+定向 Rust **30 通过/0 失败/0 忽略**：`insert_select` 8/8、`joins` 11/11、`limit` 4/4、`relation_catalog` 7/7。JOIN 守护以官方同形小左表/大右表验证配对进入既有 Top-N 的次序，其余聚合、OFFSET、RIGHT/FULL、重复桶、派生/嵌套流式断言保持。make build、fmt check、inventory、diff check 和定向 Clippy 通过；inventory 为 **408 个代码文件、105625 物理行**。定向 `-D warnings` 仅允许未改的 `sql.rs collapsible_if`，未运行 `--all-targets`。新链接测试二进制出现首次加载延迟，最终均完成。
+
+`bounded_inner_hash_join_build_probe_side_selection_subscope_accepted=true`、`inner_join_pair_emission_order_subscope_accepted=true`、`join_official_file_strict_accepted=true`；`ctas_follow_on_join_accepted=true` 仅接受未改 `join/join.sql` 第 199–203 行的既有 CTAS 行集及后续 COUNT/ORDER BY+LIMIT 配对结果。`full_join_support=false`、`full_mo_statistics_optimizer_support=false`、`full_ctas_support=false`、`subquery_with_in_official_file_strict_accepted=false`、`selected_official_files_accepted=false`、`full_wire_metadata_verified=false`、`full_mo_catalog_support=false`、`system_table_wildcard_support=false`。既有有界 Top-N 并列键堆、混合批次 CTAS、mo_indexes 15 列通配、JOIN 流式、数值赋值、SOME/ANY、WHERE/HAVING、IN/UNION/REAL 子范围未改。
+
+MO overlay 因缺 `usearch.h`/`xxhash.h` 及纯 Go 模式的既有 CGO 依赖而未运行，固定 MO 的运行时 `Outcnt/SizeMap` 与该小表实际计划交换为 `Unverified`；Rust 根因由旧/新配对方向及未改官方结果确认。旧式 result 的期望列由 tester 补 VARCHAR 且只比较标签，打印的类型标记差不作为完整 wire 证据。完整统计优化器、通用 JOIN/CTAS/子查询、spill、事务隔离与锁、协议和完整持久恢复未验收。rightjoin/fullouterjoin 未重跑；未跑 make check、1009、历史长清单或其他官方 SQL 子块，未修改官方 case/result/resources/tester/comparator，未清理 target，未触碰现有 MO 容器或数据。
+
+以下为各自历史候选记录，不覆盖本次验收。
+
 Confirmed（有界 Top-N 并列键堆语义，`5742fda6…`）：固定 MO `pkg/sql/colexec/top/top.go::processBatch/evalInMemory` 只在候选严格小于堆顶时替换，并以 `heap.Init/Fix/Pop` 决定截断和输出；`types.go::compare/Less` 只比较 ORDER BY 键。Rust `query.rs::select_rows_with` 的有限路径以 `Vec<RankedRow>` 复刻这些堆操作，并列键不追加 sequence 决胜；无界全排序保持原 BinaryHeap 和 sequence 次序。既有流式输入、聚合、预算和提前停止不变，无新依赖、执行器、ABI、wire、spill 或格式变化，最大格式 v66。
 
 最终同一 SHA256 `5742fda6b950024a48491ea039cc8e56a59cc958c89eb1f83ad28e0ba52acdd5` 串行回放两份未改官方原文件，`metadata_compared=true`：

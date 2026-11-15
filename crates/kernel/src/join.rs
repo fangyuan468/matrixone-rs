@@ -2,7 +2,7 @@
 use crate::context::{EvalContext, OuterColumn};
 use crate::expr::{eval, truth};
 use crate::schema::table_name;
-use crate::storage::View;
+use crate::storage::{ScanStats, View};
 use crate::types::*;
 use sqlparser::ast::*;
 use std::{
@@ -11,6 +11,7 @@ use std::{
 
 const MAX_PAIRS: usize = 1_000_000;
 const MAX_PAIR_BYTES: usize = 128 * 1024 * 1024;
+const MAX_STATS_SCAN_ROWS: usize = 1024;
 
 struct Source {
     alias: String,
@@ -805,6 +806,49 @@ fn build_hash(
     Ok(table)
 }
 
+fn stored_leaf(node: &Node, inputs: &[Input<'_>]) -> Option<usize> {
+    let NodeKind::Leaf(index) = &node.kind else {
+        return None;
+    };
+    matches!(inputs[*index], Input::Stored(_)).then_some(*index)
+}
+
+fn prepare_hash_join_stats(
+    node: &Node,
+    view: &View<'_>,
+    cancel: &AtomicBool,
+    inputs: &[Input<'_>],
+    sources: &[Source],
+    stats: &mut [Option<ScanStats>],
+) -> Result<()> {
+    let NodeKind::Join {
+        left,
+        right,
+        mode,
+        condition,
+    } = &node.kind
+    else {
+        return Ok(());
+    };
+    let current_schema = schema(&sources[node.start..node.end]);
+    if matches!(mode, Mode::Inner)
+        && hash_plan(condition.as_deref(), left.width, &current_schema).is_some()
+        && let (Some(left_index), Some(right_index)) =
+            (stored_leaf(left, inputs), stored_leaf(right, inputs))
+    {
+        for index in [left_index, right_index] {
+            if stats[index].is_none() {
+                let Input::Stored(name) = &inputs[index] else {
+                    unreachable!()
+                };
+                stats[index] = Some(view.scan_stats(name, cancel, MAX_STATS_SCAN_ROWS)?);
+            }
+        }
+    }
+    prepare_hash_join_stats(left, view, cancel, inputs, sources, stats)?;
+    prepare_hash_join_stats(right, view, cancel, inputs, sources, stats)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_node(
     node: &Node,
@@ -815,6 +859,7 @@ fn execute_node(
     execute_derived: Option<&DerivedExecutor<'_>>,
     execute_system: &SystemExecutor<'_>,
     inputs: &[Input<'_>],
+    scan_stats: &[Option<ScanStats>],
     sources: &[Source],
     pairs: &SharedCell<usize>,
     pair_bytes: &SharedCell<usize>,
@@ -840,9 +885,29 @@ fn execute_node(
             emit,
         );
     };
-    // Keep the build side bounded, but stream the probe subtree directly into
-    // this join. RIGHT reverses the sides to retain right outer-row order.
-    let build_right = !matches!(mode, Mode::Right);
+    let current_schema = schema(&sources[node.start..node.end]);
+    let hash = hash_plan(condition.as_deref(), left.width, &current_schema);
+    // MO swaps INNER children when left Outcnt*size_factor is smaller, making
+    // the original left side the build input. Rust uses actual row counts and
+    // encoded value bytes from the same View for that bounded decision. An
+    // incomplete right scan is a lower bound; an incomplete left scan cannot
+    // prove a swap. Other modes and non-leaf inputs retain their direction.
+    let build_right = if matches!(mode, Mode::Right) {
+        false
+    } else if matches!(mode, Mode::Inner) && hash.is_some() {
+        let side_stats =
+            |node: &Node| stored_leaf(node, inputs).and_then(|index| scan_stats[index]);
+        match (side_stats(left), side_stats(right)) {
+            (Some(left), Some(right)) if left.complete => {
+                let weighted =
+                    |stats: ScanStats| stats.rows as f64 * (stats.bytes as f64).powf(0.1);
+                weighted(left) >= weighted(right)
+            }
+            _ => true,
+        }
+    } else {
+        true
+    };
     let (build_node, probe_node) = if build_right {
         (right, left)
     } else {
@@ -859,6 +924,7 @@ fn execute_node(
         execute_derived,
         execute_system,
         inputs,
+        scan_stats,
         sources,
         pairs,
         pair_bytes,
@@ -868,7 +934,6 @@ fn execute_node(
         },
     )?;
     let mut matched = vec![false; build_rows.len()];
-    let current_schema = schema(&sources[node.start..node.end]);
     let pair = |l: &Row, r: &Row| -> Result<Option<Row>> {
         check_cancel(cancel)?;
         pairs.set(pairs.get().saturating_add(1));
@@ -893,7 +958,7 @@ fn execute_node(
         }
         Ok(Some(row))
     };
-    if let Some(plan) = hash_plan(condition.as_deref(), left.width, &current_schema) {
+    if let Some(plan) = hash {
         let (build_columns, probe_columns) = if build_right {
             (&plan.right, &plan.left)
         } else {
@@ -909,6 +974,7 @@ fn execute_node(
             execute_derived,
             execute_system,
             inputs,
+            scan_stats,
             sources,
             pairs,
             pair_bytes,
@@ -968,6 +1034,7 @@ fn execute_node(
             execute_derived,
             execute_system,
             inputs,
+            scan_stats,
             sources,
             pairs,
             pair_bytes,
@@ -1000,6 +1067,7 @@ fn execute_node(
         execute_derived,
         execute_system,
         inputs,
+        scan_stats,
         sources,
         pairs,
         pair_bytes,
@@ -1374,6 +1442,15 @@ pub(crate) fn select(
             }
             return Ok(());
         }
+        let mut scan_stats = vec![None; inputs.len()];
+        prepare_hash_join_stats(
+            tree.as_ref().unwrap(),
+            view,
+            cancel,
+            &inputs,
+            &sources,
+            &mut scan_stats,
+        )?;
         let pairs = SharedCell::new(0usize);
         let pair_bytes = SharedCell::new(0usize);
         execute_node(
@@ -1385,6 +1462,7 @@ pub(crate) fn select(
             execute_derived,
             execute_system,
             &inputs,
+            &scan_stats,
             &sources,
             &pairs,
             &pair_bytes,

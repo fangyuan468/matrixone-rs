@@ -775,11 +775,11 @@ fn join_streams_matches_into_aggregates_top_n_and_early_limit() {
             vec![Cell::Int(3), Cell::Int(3), Cell::Int(3), Cell::Int(3)],
             vec![Cell::Int(10), Cell::Int(10), Cell::Int(10), Cell::Int(10)],
             vec![Cell::Int(20), Cell::Int(20), Cell::Int(20), Cell::Int(20)],
-            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(4)],
-            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(3)],
-            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(7)],
-            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(2)],
-            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(6)],
+            vec![Cell::Int(42), Cell::Int(2), Cell::Int(42), Cell::Int(1)],
+            vec![Cell::Int(42), Cell::Int(1), Cell::Int(42), Cell::Int(1)],
+            vec![Cell::Int(42), Cell::Int(5), Cell::Int(42), Cell::Int(1)],
+            vec![Cell::Int(42), Cell::Int(4), Cell::Int(42), Cell::Int(1)],
+            vec![Cell::Int(42), Cell::Int(3), Cell::Int(42), Cell::Int(1)],
         ]
     );
     assert_eq!(
